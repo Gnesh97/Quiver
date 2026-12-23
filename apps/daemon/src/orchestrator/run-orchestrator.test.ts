@@ -1,0 +1,144 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AdapterContract, WsServerMessage } from "@acp/shared";
+import { WorktreeManager } from "@acp/core";
+import { openDatabase } from "../db/connection.js";
+import { runMigrations } from "../db/migrate.js";
+import { DaemonRepository } from "../db/repository.js";
+import { readRunLogs } from "../storage/jsonl-logger.js";
+import { RunOrchestrator } from "./run-orchestrator.js";
+
+const tmpDirs: string[] = [];
+
+function createMockRepo(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-"));
+  tmpDirs.push(dir);
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "T"], { cwd: dir });
+  fs.writeFileSync(path.join(dir, "README.md"), "init\n", "utf8");
+  execFileSync("git", ["add", "README.md"], { cwd: dir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+  return dir;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+});
+
+describe("RunOrchestrator", () => {
+  it("handles ENOENT spawn error without crashing and rolls back worktree", async () => {
+    const repoDir = createMockRepo();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-data-"));
+    tmpDirs.push(dataDir);
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+
+    const missingAdapter: AdapterContract = {
+      id: "codex-cli",
+      binary: "definitely-not-installed-binary-xyz",
+      capabilities: {
+        supportsJsonStream: false,
+        supportsMidFlightSteering: false,
+        supportsSessionResume: false,
+        supportsMcpInjection: false,
+        supportsEffortFlag: false,
+        supportsApprovalHook: false
+      },
+      buildCommand: ({ cwd }) => ({ command: "definitely-not-installed-binary-xyz", args: [], cwd }),
+      parseLine: (line, stream) => ({ type: "run.output", summary: line, data: { stream }, highSignal: false })
+    };
+
+    const orchestrator = new RunOrchestrator({
+      repo,
+      worktreeManager: new WorktreeManager(),
+      dataDir,
+      resolveAdapter: () => missingAdapter
+    });
+
+    await expect(orchestrator.startTask(ws, "will fail", "codex-cli")).rejects.toThrow();
+    const tasks = repo.listTasks();
+    expect(tasks).toHaveLength(1);
+    const failedTask = tasks[0]!;
+    expect(failedTask.status).toBe("failed");
+    expect(failedTask.worktreePath).toBeNull();
+    expect(failedTask.branchName).toBeNull();
+    expect(repo.listTaskRuns(failedTask.id)[0]?.status).toBe("failed");
+    expect(repo.listEventsByTask(failedTask.id).some((e) => e.type === "run.error")).toBe(true);
+    const wtDir = path.join(dataDir, "worktrees", ws.id, failedTask.id);
+    expect(fs.existsSync(wtDir)).toBe(false);
+    expect(execFileSync("git", ["branch", "--list", `acp/${failedTask.id}`], { cwd: repoDir, encoding: "utf8" }).trim()).toBe("");
+    db.close();
+  });
+
+  it("writes all lines to JSONL but persists only high-signal events to SQLite", async () => {
+    const repoDir = createMockRepo();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-sig-"));
+    tmpDirs.push(dataDir);
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+
+    const adapter: AdapterContract = {
+      id: "codex-cli",
+      binary: process.execPath,
+      capabilities: {
+        supportsJsonStream: true,
+        supportsMidFlightSteering: false,
+        supportsSessionResume: false,
+        supportsMcpInjection: false,
+        supportsEffortFlag: false,
+        supportsApprovalHook: false
+      },
+      buildCommand: ({ cwd }) => ({
+        command: process.execPath,
+        args: ["-e", `console.log('noise-1'); console.log('noise-2'); console.log('AGENT: summary');`],
+        cwd
+      }),
+      parseLine: (line, stream) => ({
+        type: "run.output",
+        summary: line,
+        data: { stream },
+        highSignal: line.startsWith("AGENT:")
+      })
+    };
+
+    const messages: WsServerMessage[] = [];
+    const orchestrator = new RunOrchestrator({
+      repo,
+      worktreeManager: new WorktreeManager(),
+      dataDir,
+      resolveAdapter: () => adapter,
+      onBroadcast: (message) => messages.push(message)
+    });
+
+    const { task, run } = await orchestrator.startTask(ws, "emit noise and signal", "codex-cli");
+    const deadline = Date.now() + 5000;
+    while (repo.getTask(task.id)?.status === "running" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const logEntries = readRunLogs(run.logPath);
+    expect(logEntries.map((e) => e.line)).toEqual(["noise-1", "noise-2", "AGENT: summary"]);
+
+    const events = repo.listEventsByTask(task.id);
+    const outputEvents = events.filter((e) => e.type === "run.output");
+    expect(outputEvents).toHaveLength(1);
+    expect(outputEvents[0]?.payload.summary).toBe("AGENT: summary");
+    expect(outputEvents[0]?.logOffset).toBeTypeOf("number");
+    expect(events.some((e) => e.type === "run.started")).toBe(true);
+    expect(events.some((e) => e.type === "run.exited")).toBe(true);
+    expect(messages.flatMap((m) => m.kind === "run.chunk" ? [m.line] : [])).toEqual([
+      "noise-1", "noise-2", "AGENT: summary"
+    ]);
+    expect(messages.flatMap((m) => m.kind === "event" && m.event.type === "run.output" ? [m.event.payload.summary] : []))
+      .toEqual(["AGENT: summary"]);
+    db.close();
+  });
+});

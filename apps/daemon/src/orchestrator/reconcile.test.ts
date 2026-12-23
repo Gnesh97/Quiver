@@ -1,0 +1,90 @@
+import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isProcessAlive, spawnProcess, WorktreeManager } from "@acp/core";
+import { openDatabase } from "../db/connection.js";
+import { runMigrations } from "../db/migrate.js";
+import { DaemonRepository } from "../db/repository.js";
+import { reconcileOnStartup } from "./reconcile.js";
+
+const tmpDirs: string[] = [];
+
+afterEach(() => {
+  while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe("reconcileOnStartup", () => {
+  it("kills orphan running PID, marks run reconciled, and marks task failed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+
+    const orphan = spawnProcess(process.execPath, ["-e", "setTimeout(() => process.exit(0), 10000)"], { cwd: dir });
+    const closed = once(orphan, "close");
+    try {
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir, mainBranch: "main" });
+      const task = repo.createTask({ workspaceId: ws.id, prompt: "orphan test" });
+      repo.updateTaskStatus(task.id, "running");
+      const run = repo.createTaskRun({
+        taskId: task.id,
+        provider: "codex-cli",
+        pid: orphan.pid!,
+        logPath: path.join(dir, "runs", "orphan.jsonl")
+      });
+
+      const count = await reconcileOnStartup(repo, new WorktreeManager());
+      expect(count).toBe(1);
+      expect(isProcessAlive(orphan.pid!)).toBe(false);
+      expect(repo.getTaskRun(run.id)?.status).toBe("reconciled");
+      expect(repo.getTask(task.id)?.status).toBe("failed");
+    } finally {
+      try {
+        if (orphan.pid && isProcessAlive(orphan.pid)) orphan.kill();
+        await closed;
+      } finally {
+        db.close();
+      }
+    }
+  });
+
+  it("reconciles a run without a PID, records the event, and prunes worktrees", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const task = repo.createTask({ workspaceId: ws.id, prompt: "interrupted spawn" });
+      repo.updateTaskStatus(task.id, "running");
+      const run = repo.createTaskRun({
+        taskId: task.id,
+        provider: "codex-cli",
+        pid: null,
+        logPath: path.join(dir, "runs", "orphan.jsonl")
+      });
+      const worktreeManager = new WorktreeManager();
+      const prune = vi.spyOn(worktreeManager, "pruneWorktrees").mockResolvedValue(undefined);
+
+      expect(await reconcileOnStartup(repo, worktreeManager)).toBe(1);
+      expect(repo.getTaskRun(run.id)?.status).toBe("reconciled");
+      expect(repo.getTask(task.id)?.status).toBe("failed");
+      expect(repo.listEventsByTask(task.id)).toEqual([
+        expect.objectContaining({
+          type: "run.reconciled",
+          runId: run.id,
+          payload: { reason: "daemon_restarted_while_running", previousPid: null }
+        })
+      ]);
+      expect(prune).toHaveBeenCalledWith(dir);
+      expect(await reconcileOnStartup(repo, worktreeManager)).toBe(0);
+      expect(repo.listEventsByTask(task.id)).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+});

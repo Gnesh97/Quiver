@@ -1,0 +1,34 @@
+import { isProcessAlive, killProcessTree, type WorktreeManager } from "@acp/core";
+import type { DaemonRepository } from "../db/repository.js";
+
+export async function reconcileOnStartup(
+  repo: DaemonRepository,
+  worktreeManager: WorktreeManager
+): Promise<number> {
+  const orphanRuns = repo.getRunningTaskRuns();
+  for (const run of orphanRuns) {
+    if (run.pid && isProcessAlive(run.pid)) {
+      await killProcessTree(run.pid, 500);
+    }
+    repo.runInTransaction(() => {
+      repo.finishTaskRun(run.id, "reconciled", null);
+      repo.updateTaskStatus(run.taskId, "failed");
+      repo.appendEvent({
+        taskId: run.taskId,
+        runId: run.id,
+        type: "run.reconciled",
+        payload: { reason: "daemon_restarted_while_running", previousPid: run.pid },
+        logOffset: null
+      });
+    });
+  }
+
+  for (const ws of repo.listWorkspaces()) {
+    try {
+      await worktreeManager.pruneWorktrees(ws.rootPath);
+    } catch {
+      // Workspace path may have been moved or deleted externally
+    }
+  }
+  return orphanRuns.length;
+}
