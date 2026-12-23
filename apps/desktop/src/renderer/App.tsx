@@ -30,6 +30,8 @@ export function App() {
   const [selectedWs, setSelectedWs] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const selectedTaskIdRef = useRef<string | null>(null);
+  const logPreRef = useRef<HTMLPreElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
   const nextOffsetByRunRef = useRef<Record<string, number>>({});
   const [profile, setProfile] = useState<TaskProfileId>("quick_fix");
@@ -59,6 +61,7 @@ export function App() {
     if (selectedTaskIdRef.current !== taskId) {
       setTerminalOpen(false);
       setInstruction("");
+      stickToBottomRef.current = true;
     }
     selectedTaskIdRef.current = taskId;
     setSelectedTaskId(taskId);
@@ -322,6 +325,11 @@ export function App() {
     return [header, ...(logsByRun[runId] ?? []).map((entry) => `[${entry.stream}] ${entry.line}`)].join("\n");
   }).join("\n\n");
 
+  useEffect(() => {
+    const el = logPreRef.current;
+    if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [logText, selectedTaskId]);
+
   return (
     <div className="flex h-screen flex-col bg-zinc-950 font-sans text-sm text-zinc-200">
       <TopBar
@@ -392,7 +400,14 @@ export function App() {
           )}
           <section className="flex min-h-0 flex-1 flex-col rounded border border-zinc-800">
             <h2 className="border-b border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-400">Live Log</h2>
-            <pre className="flex-1 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs text-zinc-200">
+            <pre
+              ref={logPreRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+              }}
+              className="flex-1 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs text-zinc-200"
+            >
               {logText || "No logs yet."}
             </pre>
           </section>
