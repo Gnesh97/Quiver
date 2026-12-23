@@ -15,8 +15,12 @@ describe("PtyTerminalManager", () => {
         () => {}
       );
       const cmd = process.platform === "win32" ? "echo ('ACP_' + 'PTY_OK')\r" : "printf '%s%s\\n' ACP_ PTY_OK\n";
+      const promptDeadline = Date.now() + 15000;
+      while (!/[>$#]\s*$/.test(out.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "")) && Date.now() < promptDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
       mgr.write(session.id, cmd);
-      const deadline = Date.now() + 10000;
+      const deadline = Date.now() + 15000;
       while (!out.includes("ACP_PTY_OK") && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 50));
       }
@@ -29,5 +33,5 @@ describe("PtyTerminalManager", () => {
     } finally {
       mgr.killAll();
     }
-  }, 20000);
+  }, 35000);
 });
