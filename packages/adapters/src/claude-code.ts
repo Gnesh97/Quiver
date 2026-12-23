@@ -9,6 +9,7 @@ import type {
   ErrorRules,
   ParsedAdapterEvent
 } from "@acp/shared";
+import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 
 export class ClaudeCodeAdapter implements AdapterContract {
@@ -20,7 +21,7 @@ export class ClaudeCodeAdapter implements AdapterContract {
     supportsMidFlightSteering: false,
     supportsSessionResume: true,
     supportsMcpInjection: true,
-    supportsEffortFlag: false,
+    supportsEffortFlag: true,
     supportsApprovalHook: true
   };
 
@@ -33,8 +34,10 @@ export class ClaudeCodeAdapter implements AdapterContract {
         "stream-json",
         "--verbose",
         "--permission-mode",
-        "acceptEdits",
+        input.readOnly ? "plan" : "acceptEdits",
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
+        ...(input.model ? ["--model", input.model] : []),
+        ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : []),
         "--",
         input.prompt
       ],
@@ -51,10 +54,12 @@ export class ClaudeCodeAdapter implements AdapterContract {
         "stream-json",
         "--verbose",
         "--permission-mode",
-        "acceptEdits",
+        input.readOnly ? "plan" : "acceptEdits",
         "--resume",
         input.sessionId,
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
+        ...(input.model ? ["--model", input.model] : []),
+        ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : []),
         "--",
         input.prompt
       ],

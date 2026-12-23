@@ -7,6 +7,7 @@ export * from "./antigravity-cli.js";
 export * from "./codex-cli.js";
 export * from "./claude-code.js";
 export * from "./deny-settings.js";
+export * from "./effort-clamp.js";
 export * from "./error-classifier.js";
 
 const adapters = new Map<string, AdapterContract>([

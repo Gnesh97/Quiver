@@ -9,6 +9,7 @@ import type {
   ErrorRules,
   ParsedAdapterEvent
 } from "@acp/shared";
+import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 
 export class AntigravityCliAdapter implements AdapterContract {
@@ -40,9 +41,11 @@ export class AntigravityCliAdapter implements AdapterContract {
         "--output-format",
         "stream-json",
         "--mode",
-        "accept-edits",
+        input.readOnly ? "plan" : "accept-edits",
         ...extra,
-        ...(input.settingsFile ? ["--settings", input.settingsFile] : [])
+        ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
+        ...(input.model ? ["--model", input.model] : []),
+        ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : [])
       ],
       cwd: input.cwd
     };
@@ -73,18 +76,21 @@ export class AntigravityCliAdapter implements AdapterContract {
           return event("run.error", String(result.error || result.status || "ERROR"));
         }
 
-        if (eventName === "step_update" && step?.state === "DONE") {
-          if (step.step_type === "tool") {
-            const toolInfo = step.tool_info as { name?: unknown; error?: { message?: unknown; type?: unknown } } | undefined;
+        if (eventName === "step_update" && step?.step_type === "tool") {
+          const toolInfo = step.tool_info as { name?: unknown; error?: { message?: unknown; type?: unknown } } | undefined;
+          if (step.state === "ACTIVE") {
+            return event("run.tool", String(step.tool_name ?? toolInfo?.name ?? "tool"), false);
+          }
+          if (step.state === "DONE") {
             const toolError = toolInfo?.error;
             if (toolError) {
               return event("run.error", String(toolError.message ?? toolError.type ?? step.tool_name ?? "tool_error"));
             }
             return event("run.tool", String(step.tool_name ?? toolInfo?.name ?? "tool"));
           }
-          if (step.step_type === "agent_response" && typeof step.text_delta === "string") {
-            return event("run.output", step.text_delta.trim() || "agent_response");
-          }
+        }
+        if (eventName === "step_update" && step?.state === "DONE" && step.step_type === "agent_response" && typeof step.text_delta === "string") {
+          return event("run.output", step.text_delta.trim() || "agent_response");
         }
 
         return event("run.output", eventName || "event", false);

@@ -5,6 +5,91 @@ import { describe, expect, it } from "vitest";
 import type { ErrorRules } from "@acp/shared";
 import { getAdapter } from "./index.js";
 
+describe("Effort clamping", () => {
+  it("preserves supported efforts and clamps to the nearest supported rank", async () => {
+    const { clampEffort, EFFORT_ORDER } = await import("./index.js");
+    expect(EFFORT_ORDER).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(clampEffort("high", ["low", "high", "max"])).toBe("high");
+    expect(clampEffort("max", ["high", "low", "xhigh"])).toBe("xhigh");
+    expect(clampEffort("medium", ["max", "low", "high"])).toBe("low");
+    expect(clampEffort("low", ["max", "high"])).toBe("high");
+    expect(() => clampEffort("medium", [])).toThrow(RangeError);
+  });
+});
+
+describe("Model, effort and read-only command options", () => {
+  const input = { cwd: "/repo", prompt: "--check-this" };
+  const sessionId = "session-1";
+
+  it.each(["gpt-6-luna", "gpt-6.3-astra", "gpt-6"])("builds Codex commands for %s", (model) => {
+    const codex = getAdapter("codex-cli");
+    const options = { ...input, model, effort: "max" as const, readOnly: true };
+    const effort = model === "gpt-6" ? "max" : "xhigh";
+    const flags = ["-m", model, "-c", `model_reasoning_effort="${effort}"`, "--", input.prompt];
+    expect(codex.buildCommand(options).args).toEqual([
+      "exec", "--json", "--color", "never", "--sandbox", "read-only", "-C", input.cwd, ...flags
+    ]);
+    expect(codex.buildResumeCommand({ ...options, sessionId }).args).toEqual([
+      "exec", "resume", "--json", "-c", 'sandbox_mode="read-only"', sessionId, ...flags
+    ]);
+  });
+
+  it("builds Claude commands with settings and all requested options", () => {
+    const claude = getAdapter("claude-code");
+    const options = { ...input, model: "opus", effort: "high" as const, readOnly: true, settingsFile: "/data/s.json" };
+    const base = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"];
+    const flags = ["--settings", options.settingsFile, "--model", "opus", "--effort", "high", "--", input.prompt];
+    expect(claude.capabilities.supportsEffortFlag).toBe(true);
+    expect(claude.buildCommand(options).args).toEqual([...base, ...flags]);
+    expect(claude.buildResumeCommand({ ...options, sessionId }).args).toEqual([...base, "--resume", sessionId, ...flags]);
+  });
+
+  it("builds agy commands with settings and all requested options", () => {
+    const agy = getAdapter("antigravity-cli");
+    const options = { ...input, model: "gemini", effort: "max" as const, readOnly: true, settingsFile: "/data/s.json" };
+    const base = ["-p", input.prompt, "--output-format", "stream-json", "--mode", "plan"];
+    const flags = ["--settings", options.settingsFile, "--model", "gemini", "--effort", "max"];
+    expect(agy.buildCommand(options).args).toEqual([...base, ...flags]);
+    expect(agy.buildResumeCommand({ ...options, sessionId }).args).toEqual([...base, "--conversation", sessionId, ...flags]);
+  });
+
+  it.each(["codex-cli", "claude-code", "antigravity-cli"])("keeps optional flags independent for %s", (id) => {
+    const adapter = getAdapter(id);
+    const modelFlag = id === "codex-cli" ? "-m" : "--model";
+    const effortFlag = id === "codex-cli" ? 'model_reasoning_effort="medium"' : "--effort";
+    const commands = (options: Parameters<typeof adapter.buildCommand>[0]) => [
+      adapter.buildCommand(options).args,
+      adapter.buildResumeCommand({ ...options, sessionId }).args
+    ];
+    expect(commands({ ...input, readOnly: false })).toEqual(commands(input));
+    for (const args of commands({ ...input, readOnly: false })) {
+      expect(args).not.toContain(modelFlag);
+      expect(args).not.toContain(effortFlag);
+      expect(args).not.toContain("plan");
+      expect(args).not.toContain("read-only");
+      expect(args).not.toContain('sandbox_mode="read-only"');
+    }
+    for (const args of commands({ ...input, model: "custom" })) {
+      expect(args).toContain(modelFlag);
+      expect(args).toContain("custom");
+      expect(args).not.toContain(effortFlag);
+    }
+    for (const args of commands({ ...input, effort: "medium" })) {
+      expect(args).not.toContain(modelFlag);
+      expect(args).toContain(effortFlag);
+    }
+    for (const args of commands({ ...input, readOnly: true })) {
+      expect(args).not.toContain(modelFlag);
+      expect(args).not.toContain(effortFlag);
+      if (id === "codex-cli") {
+        expect(args.some((arg) => arg === "read-only" || arg === 'sandbox_mode="read-only"')).toBe(true);
+      } else {
+        expect(args).toContain("plan");
+      }
+    }
+  });
+});
+
 const fixturesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
 const rules: ErrorRules = {
   rate_limit: ["rate[ _-]?limit", "too many requests", "\\b429\\b", "usage limit reached"],
@@ -109,6 +194,24 @@ describe("Golden Trace Replay", () => {
       type: "run.error",
       summary: "denied",
       highSignal: true
+    });
+  });
+
+  it.each([
+    [{ tool_name: "run_command", tool_info: { name: "fallback", parameters: { CommandLine: "git push" } } }, "run_command"],
+    [{ tool_info: { name: "write_file" } }, "write_file"],
+    [{}, "tool"]
+  ] as const)("captures active agy tool steps before completion (%j)", (tool, summary) => {
+    const data = {
+      event: "step_update",
+      step_update: { state: "ACTIVE", step_type: "tool", conversation_id: "c1", ...tool }
+    };
+    expect(getAdapter("antigravity-cli").parseLine(JSON.stringify(data), "stdout")).toEqual({
+      type: "run.tool",
+      summary,
+      data,
+      highSignal: false,
+      externalSessionId: "c1"
     });
   });
 

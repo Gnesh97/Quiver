@@ -9,7 +9,18 @@ import type {
   ErrorRules,
   ParsedAdapterEvent
 } from "@acp/shared";
+import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
+
+function modelEffortArgs(input: AdapterRunInput): string[] {
+  const supported = input.model === "gpt-6-luna" || input.model === "gpt-6.3-astra"
+    ? EFFORT_ORDER.slice(0, -1)
+    : EFFORT_ORDER;
+  return [
+    ...(input.model ? ["-m", input.model] : []),
+    ...(input.effort ? ["-c", `model_reasoning_effort="${clampEffort(input.effort, supported)}"`] : [])
+  ];
+}
 
 export class CodexCliAdapter implements AdapterContract {
   readonly id = "codex-cli";
@@ -27,7 +38,10 @@ export class CodexCliAdapter implements AdapterContract {
   buildCommand(input: AdapterRunInput): AdapterCommand {
     return {
       command: this.binary,
-      args: ["exec", "--json", "--color", "never", "--sandbox", "workspace-write", "-C", input.cwd, "--", input.prompt],
+      args: [
+        "exec", "--json", "--color", "never", "--sandbox", input.readOnly ? "read-only" : "workspace-write",
+        "-C", input.cwd, ...modelEffortArgs(input), "--", input.prompt
+      ],
       cwd: input.cwd
     };
   }
@@ -36,7 +50,10 @@ export class CodexCliAdapter implements AdapterContract {
     // codex exec resume does not accept -C, --sandbox, or --color; cwd is supplied via spawn options.
     return {
       command: this.binary,
-      args: ["exec", "resume", "--json", "-c", 'sandbox_mode="workspace-write"', input.sessionId, "--", input.prompt],
+      args: [
+        "exec", "resume", "--json", "-c", `sandbox_mode="${input.readOnly ? "read-only" : "workspace-write"}"`,
+        input.sessionId, ...modelEffortArgs(input), "--", input.prompt
+      ],
       cwd: input.cwd
     };
   }
