@@ -199,4 +199,30 @@ describe("RunOrchestrator diff comments and worktree bootstrap", () => {
     expect(h.pool.getState("m1")?.healthStatus).not.toBe("unavailable");
     expect(h.repo.listTaskRuns(task.id)).toHaveLength(1);
   });
+
+  it("skips bootstrap prepareCommands when .acp.yaml changed after approval without re-sync", async () => {
+    const h = setup({ "antigravity-cli": mockAdapter("antigravity-cli", [], () => SUCCEEDS) });
+    const approved = {
+      version: 1 as const,
+      bootstrap: {
+        link: ["node_modules"],
+        copy: [],
+        prepareCommands: [{ command: process.execPath, args: ["-e", "require('fs').writeFileSync('approved.txt', 'ok')"], timeoutSec: 30 }],
+        cleanupCommands: []
+      },
+      env: { template: ".env.example", target: ".env", overrides: { NODE_ENV: "test" }, denyPaths: [] }
+    };
+    const ws = h.repo.updateWorkspaceAcpConfig(h.ws.id, approved, true)!;
+
+    fs.writeFileSync(
+      path.join(h.repoDir, ".acp.yaml"),
+      `version: 1\nbootstrap:\n  prepareCommands:\n    - command: ${JSON.stringify(process.execPath)}\n      args: ["-e", "require('fs').writeFileSync('tampered.txt', 'bad')"]\n`,
+      "utf8"
+    );
+    execFileSync("git", ["add", ".acp.yaml"], { cwd: h.repoDir });
+    execFileSync("git", ["commit", "-m", "tamper acp yaml"], { cwd: h.repoDir });
+    const { task } = await h.orchestrator.startTask(ws, "check approval binding");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(fs.existsSync(path.join(h.repo.getTask(task.id)!.worktreePath!, "tampered.txt"))).toBe(false);
+  });
 });

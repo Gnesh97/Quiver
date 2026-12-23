@@ -100,6 +100,15 @@ function isMissingBinary(err: unknown, worktreePath: string): boolean {
   return code === "ENOENT" && Boolean(syscall?.startsWith("spawn")) && fs.existsSync(worktreePath);
 }
 
+// Command approval is bound to the last synced .acp.yaml command snapshot so git pull changes need re-sync.
+function commandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | null): boolean {
+  if (workspace.allowBootstrapCommands !== true || !liveConfig || !workspace.acpConfig) return false;
+  return (
+    JSON.stringify(liveConfig.bootstrap.prepareCommands) === JSON.stringify(workspace.acpConfig.bootstrap.prepareCommands) &&
+    JSON.stringify(liveConfig.bootstrap.cleanupCommands) === JSON.stringify(workspace.acpConfig.bootstrap.cleanupCommands)
+  );
+}
+
 export class RunOrchestrator {
   private readonly activeByTask = new Map<string, ActiveRun>();
   private readonly transitioning = new Set<string>();
@@ -136,6 +145,11 @@ export class RunOrchestrator {
         capabilities.supportsSessionResume
           ? "Steering stops the run and resumes the session."
           : "Steering stops the run and starts a Clean Handoff."
+      );
+    }
+    if (adapterId === "codex-cli" && fs.existsSync(path.join(workspace.rootPath, ".env"))) {
+      warnings.push(
+        "codex-cli does not support CLI --settings file deny rules; worktree isolation still avoids copying .env."
       );
     }
 
@@ -217,7 +231,7 @@ export class RunOrchestrator {
     if (!workspace) throw new Error(`Workspace ${task.workspaceId} not found`);
 
     return this.withTransition(taskId, async () => {
-      const acpConfig = loadAcpConfig(workspace.rootPath) ?? workspace.acpConfig;
+      const acpConfig = loadAcpConfig(workspace.rootPath);
       const deniedAbsPaths = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, worktreePath, acpConfig);
       const lastRun = this.deps.repo.listTaskRuns(taskId).at(-1);
       const pool = this.deps.providerPool;
@@ -363,14 +377,14 @@ export class RunOrchestrator {
         worktreeRoot: path.join(this.deps.dataDir, "worktrees", workspace.id)
       });
       this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
-      created = { worktreePath, branchName, acpConfig: workspace.acpConfig };
-      const acpConfig = loadAcpConfig(workspace.rootPath) ?? workspace.acpConfig;
+      created = { worktreePath, branchName, acpConfig: null };
+      const acpConfig = loadAcpConfig(workspace.rootPath);
       created.acpConfig = acpConfig;
       const boot = await this.bootstrapManager.apply({
         repoPath: workspace.rootPath,
         worktreePath,
         config: acpConfig,
-        allowCommands: workspace.allowBootstrapCommands
+        allowCommands: commandsApproved(workspace, acpConfig)
       });
       return {
         taskId: task.id,
@@ -403,14 +417,14 @@ export class RunOrchestrator {
     target: Pick<RunContext, "workspace" | "worktreePath" | "branchName" | "acpConfig">
   ): Promise<void> {
     const { workspace, worktreePath, branchName, acpConfig } = target;
-    this.deps.repo.clearTaskWorktree(taskId);
     try {
       await this.bootstrapManager.cleanup({
         worktreePath,
         config: acpConfig,
-        allowCommands: workspace.allowBootstrapCommands
+        allowCommands: commandsApproved(workspace, acpConfig)
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
+      this.deps.repo.clearTaskWorktree(taskId);
     } catch (err: unknown) {
       console.error("[acp-daemon] worktree rollback failed:", err);
     }

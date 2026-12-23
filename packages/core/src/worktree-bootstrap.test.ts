@@ -60,6 +60,8 @@ describe("loadAcpConfig & matchDenyPath", () => {
     expect(matchDenyPath(".env.example", DEFAULT_DENY_PATHS)).toBe(false);
     expect(matchDenyPath("apps/api/.env.test.example", DEFAULT_DENY_PATHS)).toBe(false);
     expect(matchDenyPath("src/index.ts", DEFAULT_DENY_PATHS)).toBe(false);
+    expect(matchDenyPath("prod.pem", ["**/*.pem"])).toBe(true);
+    expect(matchDenyPath("certs/nested/prod.pem", ["**/*.pem"])).toBe(true);
     expect(matchDenyPath("apps/api/secret.txt", ["apps/**/secret.?xt", "!apps/api/secret.txt"])).toBe(false);
   });
 });
@@ -141,19 +143,28 @@ describe("WorktreeBootstrapManager", () => {
     expect(fs.existsSync(worktreePath)).toBe(true);
   });
 
-  it("refuses env injection through a shared directory link", async () => {
+  it("blocks linking a directory containing a nested denied file and refuses denied env.template", async () => {
     const repoPath = tempDir("acp-boot-repo-");
     const worktreePath = tempDir("acp-boot-wt-");
     writeFile(repoPath, "shared/.env", "SECRET=prod-value\n");
     writeFile(repoPath, ".env.example", "SECRET=test-default\n");
-    const config = AcpProjectConfigSchema.parse({
-      version: 1, bootstrap: { link: ["shared"] },
-      env: { template: ".env.example", target: "shared/.env" }
-    });
     const boot = new WorktreeBootstrapManager();
-    await expect(boot.apply({ repoPath, worktreePath, config })).rejects.toThrow(/symbolic link/i);
-    expect(fs.readFileSync(path.join(repoPath, "shared/.env"), "utf8")).toBe("SECRET=prod-value\n");
-    await boot.cleanup({ worktreePath, config });
+
+    const linkCfg = AcpProjectConfigSchema.parse({
+      version: 1,
+      bootstrap: { link: ["shared"] },
+      env: { template: ".env.example", target: "shared/.env", denyPaths: ["custom.secret"] }
+    });
+    const res = await boot.apply({ repoPath, worktreePath, config: linkCfg });
+    expect(res.linkedPaths).toEqual([]);
+    expect(res.warnings.some((w) => w.includes("shared/.env"))).toBe(true);
+    expect(fs.existsSync(path.join(repoPath, "shared/.env"))).toBe(true);
+
+    const tplCfg = AcpProjectConfigSchema.parse({
+      version: 1,
+      env: { template: ".env", target: ".env" }
+    });
+    await expect(boot.apply({ repoPath, worktreePath, config: tplCfg })).rejects.toThrow(/env\.template/i);
   });
 
   it("copies allowed files while filtering nested denied files and reports missing sources", async () => {
@@ -177,14 +188,13 @@ describe("WorktreeBootstrapManager", () => {
     expect(fs.existsSync(path.join(worktreePath, "assets/prod.pem"))).toBe(false);
   });
 
-  it("collects root and immediate apps/packages secrets on both sides and only exempts the worktree env target", async () => {
+  it("collects nested secrets recursively on both sides and only exempts the worktree env target", async () => {
     const repoPath = tempDir("acp-boot-repo-");
     const worktreePath = tempDir("acp-boot-wt-");
     const boot = new WorktreeBootstrapManager();
-    const denied = [".env", "apps/api/.env.local", "packages/ui/prod.key"];
+    const denied = [".env", "apps/api/.env.local", "apps/api/nested/.env", "packages/ui/prod.key"];
     for (const root of [repoPath, worktreePath]) {
       for (const rel of denied) writeFile(root, rel, "secret");
-      writeFile(root, "apps/api/nested/.env", "outside scan depth");
       writeFile(root, ".env.example", "sample");
     }
     expect(boot.collectDeniedAbsPaths(repoPath, worktreePath, null).sort()).toEqual(
@@ -192,7 +202,7 @@ describe("WorktreeBootstrapManager", () => {
     );
     const config = AcpProjectConfigSchema.parse({ version: 1, env: { template: ".env.example", target: "apps\\api\\.env.local" } });
     const res = await boot.apply({ repoPath, worktreePath, config: null });
-    expect(res.deniedAbsPaths).toHaveLength(6);
+    expect(res.deniedAbsPaths).toHaveLength(8);
     expect(boot.collectDeniedAbsPaths(repoPath, worktreePath, config)).not.toContain(path.resolve(worktreePath, "apps/api/.env.local"));
     expect(boot.collectDeniedAbsPaths(repoPath, worktreePath, config)).toContain(path.resolve(repoPath, "apps/api/.env.local"));
   });

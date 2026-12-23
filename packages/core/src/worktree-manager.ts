@@ -94,8 +94,8 @@ export class WorktreeManager {
   }
 
   async getDiff(worktreePath: string): Promise<string> {
-    const trackedDiff = await runGit(["diff", "HEAD"], worktreePath);
-    const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath);
+    const trackedDiff = await runGit(["-c", "core.quotePath=false", "diff", "HEAD"], worktreePath);
+    const untracked = await runGit(["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z"], worktreePath);
     const root = path.resolve(worktreePath);
     const untrackedList = untracked.split("\0").filter(Boolean).filter((f) => {
       try {

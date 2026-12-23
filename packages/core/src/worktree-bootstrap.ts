@@ -7,10 +7,55 @@ import { resolveExecutable } from "./process-tree.js";
 
 const execFileAsync = promisify(execFile);
 
+const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
+const MAX_SCAN_DEPTH = 6;
+const MAX_SCAN_ENTRIES = 500;
+
 function globToRegExp(glob: string): RegExp {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  const pattern = escaped.replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, ".").replace(/\0/g, ".*");
+  const pattern = escaped
+    .replace(/\*\*\//g, "\x01")
+    .replace(/\*\*/g, "\x00")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, ".")
+    .replace(/\x01/g, "(?:.*/)?")
+    .replace(/\x00/g, ".*");
   return new RegExp(`^${pattern}$`, "i");
+}
+
+function effectiveDenyPaths(config: AcpProjectConfig | null): string[] {
+  const merged = [...DEFAULT_DENY_PATHS, ...(config?.env.denyPaths ?? [])];
+  return Array.from(new Set(merged));
+}
+
+function hasDeniedDescendant(
+  rootDir: string,
+  baseRel: string,
+  denyPaths: string[],
+  budget: { count: number } = { count: 0 },
+  depth = 0
+): string | null {
+  if (depth > MAX_SCAN_DEPTH || budget.count >= MAX_SCAN_ENTRIES) return null;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    if (budget.count >= MAX_SCAN_ENTRIES) return null;
+    budget.count += 1;
+    const rel = `${baseRel}/${entry.name}`;
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) {
+      if (SKIP_SCAN_DIRS.has(entry.name)) continue;
+      const nested = hasDeniedDescendant(path.join(rootDir, entry.name), rel, denyPaths, budget, depth + 1);
+      if (nested) return nested;
+    } else if (entry.isFile() && matchDenyPath(rel, denyPaths)) {
+      return rel;
+    }
+  }
+  return null;
 }
 
 export function matchDenyPath(relPath: string, patterns: string[]): boolean {
@@ -105,7 +150,7 @@ export class WorktreeBootstrapManager {
     allowCommands?: boolean;
   }): Promise<WorktreeBootstrapResult> {
     const { repoPath, worktreePath, config, allowCommands } = opts;
-    const denyPaths = config?.env.denyPaths ?? DEFAULT_DENY_PATHS;
+    const denyPaths = effectiveDenyPaths(config);
     const linkedPaths: string[] = [];
     const copiedPaths: string[] = [];
     const warnings: string[] = [];
@@ -125,11 +170,28 @@ export class WorktreeBootstrapManager {
         continue;
       }
       if (lstatIfExists(dst)) continue;
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
       const isDir = fs.statSync(src).isDirectory();
+      if (isDir) {
+        const deniedInner = hasDeniedDescendant(src, rel.replace(/\\/g, "/"), denyPaths);
+        if (deniedInner) {
+          warnings.push(`Blocked linking directory containing denied path: ${rel} (${deniedInner})`);
+          continue;
+        }
+      }
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
       const linkType = isDir ? (process.platform === "win32" ? "junction" : "dir") : "file";
-      fs.symlinkSync(src, dst, linkType);
-      linkedPaths.push(rel);
+      try {
+        fs.symlinkSync(src, dst, linkType);
+        linkedPaths.push(rel);
+      } catch (err: unknown) {
+        if (!isDir && (err as NodeJS.ErrnoException).code === "EPERM") {
+          fs.copyFileSync(src, dst);
+          copiedPaths.push(rel);
+          warnings.push(`Copied file instead of symlink due to EPERM: ${rel}`);
+        } else {
+          throw err;
+        }
+      }
     }
 
     for (const rel of config?.bootstrap.copy ?? []) {
@@ -159,6 +221,9 @@ export class WorktreeBootstrapManager {
     }
 
     if (config?.env.template) {
+      if (matchDenyPath(config.env.template, denyPaths)) {
+        throw new Error(`Refusing to use denied path as env.template: ${config.env.template}`);
+      }
       const tplPath = resolveContained(repoPath, config.env.template);
       const targetPath = resolveContained(worktreePath, config.env.target);
       assertNoSymbolicLinks(repoPath, tplPath);
@@ -228,38 +293,32 @@ export class WorktreeBootstrapManager {
   }
 
   collectDeniedAbsPaths(repoPath: string, worktreePath: string, config: AcpProjectConfig | null): string[] {
-    const denyPaths = config?.env.denyPaths ?? DEFAULT_DENY_PATHS;
+    const denyPaths = effectiveDenyPaths(config);
     const found = new Set<string>();
-    const readDir = (dir: string): fs.Dirent[] => {
-      try {
-        return fs.lstatSync(dir).isDirectory() ? fs.readdirSync(dir, { withFileTypes: true }) : [];
-      } catch {
-        return [];
-      }
-    };
-    const scanDir = (base: string, relDir: string, allowEnvTarget?: string) => {
+    const scanDir = (base: string, relDir: string, depth: number, allowEnvTarget?: string) => {
+      if (depth > MAX_SCAN_DEPTH || found.size >= MAX_SCAN_ENTRIES) return;
       const fullDir = relDir ? path.join(base, relDir) : base;
-      for (const entry of readDir(fullDir)) {
-        if (found.size >= 500) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.lstatSync(fullDir).isDirectory() ? fs.readdirSync(fullDir, { withFileTypes: true }) : [];
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (found.size >= MAX_SCAN_ENTRIES) return;
         const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
         const fullPath = path.resolve(base, rel);
+        if (entry.isSymbolicLink()) continue;
         if (allowEnvTarget && !path.relative(fullPath, allowEnvTarget)) continue;
         if (matchDenyPath(rel, denyPaths)) found.add(fullPath);
-      }
-    };
-
-    const scanRoot = (root: string, allowEnvTarget?: string) => {
-      scanDir(root, "", allowEnvTarget);
-      for (const sub of ["apps", "packages"]) {
-        for (const child of readDir(path.join(root, sub))) {
-          if (found.size >= 500) return;
-          if (child.isDirectory()) scanDir(root, `${sub}/${child.name}`, allowEnvTarget);
+        if (entry.isDirectory() && !SKIP_SCAN_DIRS.has(entry.name)) {
+          scanDir(base, rel, depth + 1, allowEnvTarget);
         }
       }
     };
 
-    scanRoot(repoPath);
-    scanRoot(worktreePath, config?.env.template ? resolveContained(worktreePath, config.env.target) : undefined);
+    scanDir(repoPath, "", 0);
+    scanDir(worktreePath, "", 0, config?.env.template ? resolveContained(worktreePath, config.env.target) : undefined);
     return Array.from(found);
   }
 }
