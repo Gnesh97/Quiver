@@ -1,12 +1,12 @@
 # AGENTS.md — Agent Control Plane Geliştirme ve Skill Rehberi
 
-> **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve faz kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_2.md` (v1.2) belgesi esastır. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
+> **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve faz kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_3.md` (v1.3) belgesi esastır. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
 
 ---
 
 ## 1. Temel Çalışma Disiplini
 
-1. **Faz Kilidi (Katı Kural):** Geliştirme sırası kesin olarak **Faz 0 → Faz 1A → Faz 1B → Faz 2 → Faz 3 → Faz 4** şeklindedir. Aktif fazın tüm **Kabul Kriterleri (DoD)** doğrulanmadan sonraki fazdan dosya, tablo veya soyutlama oluşturma.
+1. **Faz Kilidi (Katı Kural):** Geliştirme sırası kesin olarak **Faz 0 → Faz 1A → Faz 1B → Faz 2 → Faz 3A → Faz 3B → Faz 4** şeklindedir. Aktif fazın tüm **Kabul Kriterleri (DoD)** doğrulanmadan sonraki fazdan dosya, tablo veya soyutlama oluşturma.
 2. **Önce Şema, Sonra Kod:** Her özellikte önce `packages/shared` içindeki Zod şemalarını ve gerekiyorsa `apps/daemon` SQLite migrasyonunu güncelle; ardından uygulama kodunu yaz.
 3. **BYO-Subscription Odağı:** İlk sürümlerde `openai-compat` / ham HTTP API veya `apps/cli` kapsam dışıdır. Tüm orkestrasyon mevcut abonelik CLI'ları (`codex-cli`, `claude-code`, `antigravity-cli`) üzerinden yürütülür; `AdapterContract` ileride genişletilebilir biçimde soyut tutulur.
 4. **Deterministik Test + Golden Trace:** `packages/core` mantığı ve `packages/adapters` parser/hata sınıflandırıcıları harici LLM çağrısı gerektirmeden `vitest` ve maskelenmiş kayıtlı akış fikstürleriyle doğrulanmalıdır.
@@ -26,7 +26,7 @@ Global olarak kurulu skill'leri **yalnızca ilgili olduğu katman ve fazda** kul
 | **`hono`** | `apps/daemon` HTTP/WS rotaları, middleware'ler (`Host`/`Origin` + Bearer Token kontrolü), hata yönetimi. | Faz 0 – 4 |
 | **`zod`** | `packages/shared` kontratları (`Workspace`, `Task`, `TaskRun`, `Event`, `AdapterContract`, `Inbox`), YAML doğrulama. | Faz 0 – 4 |
 | **`latency-critical-systems`** | Daemon olay akışı, JSONL yazıcı, süreç ağacı sonlandırma, WebSocket backpressure ve yüksek hızlı `ripgrep` taramaları. | Faz 0 – 3 |
-| **`mcp-builder`** | Daemon içi **Unified Memory MCP** sunucusu (`memory_search`, `memory_add`, `memory_supersede`) ve `packages/mcp-bridge` tasarımı. | **Yalnızca Faz 3+** |
+| **`mcp-builder`** | Daemon içi **Unified Memory MCP** (`memory_search`, `memory_add`, `memory_supersede`), **Control Plane MCP** araçları ve `packages/mcp-bridge` tasarımı. | **Yalnızca Faz 3A+** |
 
 ### B. Masaüstü Kokpit Arayüzü (`apps/desktop`)
 | Skill | Kullanım Alanı | Aktif Fazlar |
