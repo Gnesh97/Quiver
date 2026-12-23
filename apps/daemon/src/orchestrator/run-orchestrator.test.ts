@@ -51,6 +51,9 @@ describe("RunOrchestrator", () => {
         supportsApprovalHook: false
       },
       buildCommand: ({ cwd }) => ({ command: "definitely-not-installed-binary-xyz", args: [], cwd }),
+      buildResumeCommand: ({ cwd }) => ({ command: "definitely-not-installed-binary-xyz", args: [], cwd }),
+      healthCheck: async () => ({ ok: false, version: null, error: "not installed" }),
+      classifyError: (text) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text }),
       parseLine: (line, stream) => ({ type: "run.output", summary: line, data: { stream }, highSignal: false })
     };
 
@@ -101,6 +104,9 @@ describe("RunOrchestrator", () => {
         args: ["-e", `console.log('noise-1'); console.log('noise-2'); console.log('AGENT: summary');`],
         cwd
       }),
+      buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }),
+      healthCheck: async () => ({ ok: true, version: "test", error: null }),
+      classifyError: (text) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text }),
       parseLine: (line, stream) => ({
         type: "run.output",
         summary: line,

@@ -5,14 +5,16 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
-import { WorktreeManager } from "@acp/core";
+import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
+import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
+import { PtyTerminalManager } from "./terminal/pty-manager.js";
 
 export interface StartDaemonOptions {
   dataDir?: string;
@@ -32,6 +34,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
 
   let db: Database.Database | undefined;
   let server: ReturnType<typeof serve> | undefined;
+  let configLoader: ProvidersConfigLoader | undefined;
   try {
     db = openDatabase(path.join(dataDir, "acp.sqlite"));
     runMigrations(db);
@@ -40,8 +43,27 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     await reconcileOnStartup(repo, worktreeManager);
 
     const token = crypto.randomBytes(32).toString("hex");
-    const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir });
-    const { app, injectWebSocket } = createDaemonApp({ repo, orchestrator, worktreeManager, token });
+    const loader = new ProvidersConfigLoader(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "providers.yaml")
+    );
+    configLoader = loader;
+    const providerPool = new ProviderPool(repo, loader);
+    const ptyManager = new PtyTerminalManager();
+    const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir, providerPool });
+    const { app, injectWebSocket, broadcast } = createDaemonApp({
+      repo,
+      orchestrator,
+      worktreeManager,
+      token,
+      dataDir,
+      providerPool,
+      ptyManager
+    });
+    providerPool.setOnUpdated((state) => broadcast({ kind: "provider.updated", provider: state }));
+    loader.startWatching(() => {
+      providerPool.syncConfig();
+      broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
+    });
 
     server = serve({
       fetch: app.fetch,
@@ -63,6 +85,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
+      loader.close();
+      ptyManager.killAll();
       void orchestrator
         .stopAll()
         .catch(() => {})
@@ -78,6 +102,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
 
     return { server, port: address.port, token, dataDir, db };
   } catch (err) {
+    configLoader?.close();
     server?.close();
     db?.close();
     cleanupDaemonFiles(dataDir);

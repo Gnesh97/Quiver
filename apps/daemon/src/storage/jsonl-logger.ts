@@ -7,6 +7,10 @@ export interface JsonlLogEntry {
   line: string;
 }
 
+export interface OffsetJsonlLogEntry extends JsonlLogEntry {
+  offset: number;
+}
+
 export class JsonlLogWriter {
   private readonly fd: number;
   private offset: number;
@@ -32,30 +36,64 @@ export class JsonlLogWriter {
 
 const MAX_LOG_READ_BYTES = 4 * 1024 * 1024;
 
-export function readRunLogs(filePath: string, fromOffset = 0): JsonlLogEntry[] {
-  if (!fs.existsSync(filePath)) return [];
+export function readRunLogsWithOffsets(
+  filePath: string,
+  fromOffset = 0
+): { entries: OffsetJsonlLogEntry[]; nextOffset: number } {
+  if (!fs.existsSync(filePath)) return { entries: [], nextOffset: fromOffset };
   const fd = fs.openSync(filePath, "r");
-  let text = "";
   try {
     const fileSize = fs.fstatSync(fd).size;
     const start = Math.max(0, Math.min(fromOffset, fileSize));
     const remaining = fileSize - start;
-    if (remaining <= 0) return [];
+    if (remaining <= 0) return { entries: [], nextOffset: start };
     const readLen = Math.min(remaining, MAX_LOG_READ_BYTES);
-    const buf = Buffer.allocUnsafe(readLen);
+    let buf = Buffer.allocUnsafe(readLen);
     const bytesRead = fs.readSync(fd, buf, 0, readLen, start);
-    text = buf.subarray(0, bytesRead).toString("utf8");
+    buf = buf.subarray(0, bytesRead);
+
+    const entries: OffsetJsonlLogEntry[] = [];
+    let cursor = 0;
+    while (cursor < buf.byteLength) {
+      const nlIndex = buf.indexOf(0x0a, cursor);
+      if (nlIndex === -1) break; // Leave incomplete trailing line for next read
+      const lineBuf = buf.subarray(cursor, nlIndex);
+      const entryOffset = start + cursor;
+      cursor = nlIndex + 1;
+      const text = lineBuf.toString("utf8").trim();
+      if (!text) continue;
+      try {
+        const parsed = JSON.parse(text) as JsonlLogEntry;
+        entries.push({ ...parsed, offset: entryOffset });
+      } catch {
+        // Skip corrupted line without breaking offset cursor
+      }
+    }
+
+    // Advance past a single line exceeding MAX_LOG_READ_BYTES so hydration never stalls.
+    let nextOffset = start + cursor;
+    if (cursor === 0 && bytesRead === MAX_LOG_READ_BYTES) {
+      nextOffset = start + bytesRead;
+      const skipChunk = Buffer.allocUnsafe(64 * 1024);
+      let scanPos = nextOffset;
+      while (scanPos < fileSize) {
+        const n = fs.readSync(fd, skipChunk, 0, skipChunk.byteLength, scanPos);
+        if (n <= 0) break;
+        const nl = skipChunk.subarray(0, n).indexOf(0x0a);
+        if (nl !== -1) {
+          nextOffset = scanPos + nl + 1;
+          break;
+        }
+        scanPos += n;
+        nextOffset = scanPos;
+      }
+    }
+    return { entries, nextOffset };
   } finally {
     fs.closeSync(fd);
   }
-  const entries: JsonlLogEntry[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      entries.push(JSON.parse(line) as JsonlLogEntry);
-    } catch {
-      // Ignore partial trailing line during active write
-    }
-  }
-  return entries;
+}
+
+export function readRunLogs(filePath: string, fromOffset = 0): JsonlLogEntry[] {
+  return readRunLogsWithOffsets(filePath, fromOffset).entries;
 }

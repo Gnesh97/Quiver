@@ -1,16 +1,22 @@
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import { WebSocket } from "ws";
 import type { AdapterContract } from "@acp/shared";
-import { WorktreeManager } from "@acp/core";
+import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
+import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
-import { createDaemonApp } from "./app.js";
+import { PtyTerminalManager } from "../terminal/pty-manager.js";
+import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
 import { createSecurityMiddleware } from "./auth-middleware.js";
 
 const tmpDirs: string[] = [];
@@ -84,7 +90,10 @@ describe("Daemon HTTP security & task lifecycle", () => {
         args: ["-e", `require('node:fs').writeFileSync('a.txt', 'changed\\n'); console.log('ok-line');`],
         cwd
       }),
-      parseLine: (line, stream) => ({ type: "run.output", summary: line, data: { stream }, highSignal: false })
+      parseLine: (line, stream) => ({ type: "run.output", summary: line, data: { stream }, highSignal: false }),
+      buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }),
+      healthCheck: async () => ({ ok: true, version: "test", error: null }),
+      classifyError: (text) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text })
     };
 
     const orchestrator = new RunOrchestrator({
@@ -93,7 +102,7 @@ describe("Daemon HTTP security & task lifecycle", () => {
       dataDir,
       resolveAdapter: () => fakeAdapter
     });
-    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager: worktrees, token });
+    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager: worktrees, token, dataDir });
 
     // CORS preflight with allowed local Origin -> 204 without Bearer token
     const preflightOk = await app.request("http://127.0.0.1:4000/api/tasks", {
@@ -208,8 +217,155 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const logsRes = await app.request(`http://127.0.0.1:4000/api/runs/${created.run.id}/logs`, {
       headers: authHeaders
     });
-    const logs = (await logsRes.json()) as { entries: Array<{ line: string }> };
+    const logs = (await logsRes.json()) as { entries: Array<{ line: string; offset: number }>; nextOffset: number };
     expect(logs.entries.some((e) => e.line.includes("ok-line"))).toBe(true);
+    expect(logs.entries[0]?.offset).toBe(0);
+    expect(logs.nextOffset).toBe(fs.statSync(repo.getTaskRun(created.run.id)!.logPath).size);
     db.close();
   });
+});
+
+function createFixture() {
+  const repoDir = createMockRepo();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-data-"));
+  tmpDirs.push(dataDir);
+  const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const worktreeManager = new WorktreeManager();
+  const workspace = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "trunk" });
+  const token = "c".repeat(64);
+  const headers = {
+    Host: "127.0.0.1:4000",
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json"
+  };
+  return { dataDir, db, repo, worktreeManager, workspace, token, headers };
+}
+
+describe("broadcastWithBackpressure", () => {
+  it("drops run.chunk for slow sockets, throttles resync.required, and forwards control frames", () => {
+    const slow: string[] = [];
+    const fast: string[] = [];
+    const sockets = new Set([
+      { raw: { bufferedAmount: MAX_WS_BUFFERED_BYTES + 1 }, send: (d: string) => void slow.push(d) },
+      { raw: { bufferedAmount: 0 }, send: (d: string) => void fast.push(d) }
+    ]);
+    const chunk = { kind: "run.chunk", taskId: "t1", runId: "r1", stream: "stdout", line: "x", offset: 0 } as const;
+    broadcastWithBackpressure(sockets, chunk);
+    broadcastWithBackpressure(sockets, chunk);
+    broadcastWithBackpressure(sockets, { kind: "providers.synced", providers: [] });
+
+    expect(slow.map((d) => JSON.parse(d))).toEqual([
+      { kind: "resync.required", taskId: "t1", runId: "r1" },
+      { kind: "providers.synced", providers: [] }
+    ]);
+    expect(fast.map((d) => (JSON.parse(d) as { kind: string }).kind)).toEqual([
+      "run.chunk",
+      "run.chunk",
+      "providers.synced"
+    ]);
+  });
+});
+
+describe("Daemon Phase 1A routes", () => {
+  it("serves providers and a deterministic dry-run preview, and validates steer/reset input", async () => {
+    const f = createFixture();
+    const configPath = path.join(f.dataDir, "providers.yaml");
+    const membership = (id: string, adapter: string, priority: number) =>
+      `  - { id: ${id}, adapter: ${adapter}, label: ${id}, binary: ${adapter}, priority: ${priority} }\n`;
+    fs.writeFileSync(
+      configPath,
+      `version: 1\nmemberships:\n${membership("codex-a", "codex-cli", 1)}${membership("claude-b", "claude-code", 2)}errorRules: {}\n`,
+      "utf8"
+    );
+    const providerPool = new ProviderPool(f.repo, new ProvidersConfigLoader(configPath));
+    const orchestrator = new RunOrchestrator({
+      repo: f.repo,
+      worktreeManager: f.worktreeManager,
+      dataDir: f.dataDir,
+      providerPool
+    });
+    const { app } = createDaemonApp({ ...f, orchestrator, providerPool });
+    const post = (url: string, body?: unknown) =>
+      app.request(`http://127.0.0.1:4000${url}`, {
+        method: "POST",
+        headers: f.headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+
+    const providers = await app.request("http://127.0.0.1:4000/api/providers", { headers: f.headers });
+    expect(((await providers.json()) as { providers: unknown[] }).providers).toHaveLength(2);
+
+    const preview = await post("/api/tasks/dry-run", { workspaceId: f.workspace.id, prompt: "p" });
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({
+      selectedMembershipId: "codex-a",
+      fallbackOrder: ["claude-b"],
+      capabilities: { supportsJsonStream: true }
+    });
+    expect((await post("/api/tasks/dry-run", {})).status).toBe(400);
+    expect((await post("/api/tasks/dry-run", { workspaceId: "nope", prompt: "p" })).status).toBe(404);
+
+    expect((await post("/api/providers/codex-a/reset-cooldown")).status).toBe(200);
+    expect((await post("/api/providers/missing/reset-cooldown")).status).toBe(404);
+    expect((await post("/api/tasks/nope/steer", {})).status).toBe(400);
+    expect((await post("/api/tasks/nope/steer", { instruction: "go" })).status).toBe(404);
+    f.db.close();
+  });
+
+  it("opens /ws/terminal only for a worktree inside dataDir/worktrees", async () => {
+    const f = createFixture();
+    const inside = path.join(f.dataDir, "worktrees", "wt");
+    fs.mkdirSync(inside, { recursive: true });
+    const makeTask = (worktreePath: string) => {
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p", profile: "quick_fix" });
+      f.repo.setTaskWorktree(task.id, worktreePath, "b");
+      return task.id;
+    };
+    const good = makeTask(inside);
+    const escaped = makeTask(path.join(f.dataDir, "worktrees", "..", ".."));
+    const orchestrator = new RunOrchestrator({
+      repo: f.repo,
+      worktreeManager: f.worktreeManager,
+      dataDir: f.dataDir
+    });
+    const ptyManager = new PtyTerminalManager();
+    const { app, injectWebSocket } = createDaemonApp({ ...f, orchestrator, ptyManager });
+    const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+    injectWebSocket(server);
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const open = (taskId: string) =>
+      new WebSocket(`ws://127.0.0.1:${port}/ws/terminal?taskId=${taskId}&token=${f.token}`);
+
+    try {
+      const rejected = open(escaped);
+      const [code] = (await once(rejected, "close")) as [number];
+      expect(code).toBe(1008);
+
+      const socket = open(good);
+      let out = "";
+      socket.on("message", (data) => {
+        out += String(data);
+      });
+      await once(socket, "open");
+      socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 30 }));
+      const data = process.platform === "win32" ? "echo ('ACP_' + 'WS_OK')\r" : "printf '%s%s\\n' ACP_ WS_OK\n";
+      socket.send(JSON.stringify({ type: "input", data }));
+      const deadline = Date.now() + 10000;
+      while (!out.includes("ACP_WS_OK") && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(out).toContain("ACP_WS_OK");
+      socket.close();
+      await once(socket, "close");
+    } finally {
+      ptyManager.killAll();
+      server.close();
+      // Windows keeps the PTY cwd locked until the shell has exited.
+      await new Promise((r) => setTimeout(r, 500));
+      f.db.close();
+    }
+  }, 20000);
 });

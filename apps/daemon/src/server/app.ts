@@ -1,34 +1,93 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Hono } from "hono";
 import { createNodeWebSocket } from "@hono/node-ws";
-import { CreateTaskInputSchema, CreateWorkspaceInputSchema, type WsServerMessage } from "@acp/shared";
+import {
+  CreateTaskInputSchema,
+  CreateWorkspaceInputSchema,
+  SteerTaskInputSchema,
+  type WsServerMessage
+} from "@acp/shared";
 import type { WorktreeManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
-import { readRunLogs } from "../storage/jsonl-logger.js";
+import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
+import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware } from "./auth-middleware.js";
+
+export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
+const RESYNC_INTERVAL_MS = 1000;
+
+export interface BroadcastSocket {
+  send: (data: string) => void;
+  raw?: unknown;
+}
+
+const resyncSentBySocket = new WeakMap<BroadcastSocket, Map<string, number>>();
+
+export function broadcastWithBackpressure(
+  sockets: Set<BroadcastSocket>,
+  msg: WsServerMessage,
+  maxBufferedBytes = MAX_WS_BUFFERED_BYTES
+): void {
+  const encoded = JSON.stringify(msg);
+  for (const ws of sockets) {
+    try {
+      const buffered = (ws.raw as { bufferedAmount?: number } | undefined)?.bufferedAmount ?? 0;
+      if (msg.kind !== "run.chunk" || buffered <= maxBufferedBytes) {
+        ws.send(encoded);
+        continue;
+      }
+      const sent = resyncSentBySocket.get(ws) ?? new Map<string, number>();
+      resyncSentBySocket.set(ws, sent);
+      const now = Date.now();
+      if (now - (sent.get(msg.runId) ?? 0) < RESYNC_INTERVAL_MS) continue;
+      sent.set(msg.runId, now);
+      ws.send(JSON.stringify({ kind: "resync.required", taskId: msg.taskId, runId: msg.runId }));
+    } catch {
+      sockets.delete(ws);
+    }
+  }
+}
+
+/** Returns the real path of a task worktree only if it is a directory strictly inside dataDir/worktrees. */
+function resolveWorktree(dataDir: string, worktreePath: string): string | null {
+  try {
+    const root = fs.realpathSync(path.resolve(dataDir, "worktrees")) + path.sep;
+    const resolved = fs.realpathSync(path.resolve(worktreePath));
+    return resolved.startsWith(root) && fs.statSync(resolved).isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseTerminalMessage(data: unknown): Record<string, unknown> | null {
+  if (typeof data !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(data);
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface DaemonAppDeps {
   repo: DaemonRepository;
   orchestrator: RunOrchestrator;
   worktreeManager: WorktreeManager;
   token: string;
+  dataDir: string;
+  providerPool?: ProviderPool;
+  ptyManager?: PtyTerminalManager;
 }
 
 export function createDaemonApp(deps: DaemonAppDeps) {
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
-  const sockets = new Set<{ send: (data: string) => void }>();
+  const sockets = new Set<BroadcastSocket>();
 
-  const broadcast = (msg: WsServerMessage) => {
-    const encoded = JSON.stringify(msg);
-    for (const ws of sockets) {
-      try {
-        ws.send(encoded);
-      } catch {
-        sockets.delete(ws);
-      }
-    }
-  };
+  const broadcast = (msg: WsServerMessage) => broadcastWithBackpressure(sockets, msg);
 
   deps.orchestrator.setBroadcaster(broadcast);
   app.use("*", createSecurityMiddleware(deps.token));
@@ -58,7 +117,45 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     }
   });
 
+  app.get("/api/providers", (c) => c.json({ providers: deps.providerPool?.listStates() ?? [] }));
+
+  app.post("/api/providers/health-check", async (c) =>
+    c.json({ providers: (await deps.providerPool?.runHealthChecks()) ?? [] })
+  );
+
+  app.post("/api/providers/:id/reset-cooldown", (c) => {
+    const provider = deps.providerPool?.resetCooldown(c.req.param("id"));
+    if (!provider) return c.json({ error: "Provider not found" }, 404);
+    return c.json({ provider });
+  });
+
   app.get("/api/tasks", (c) => c.json({ tasks: deps.repo.listTasks() }));
+
+  app.post("/api/tasks/dry-run", async (c) => {
+    const parsed = CreateTaskInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const { profile, membershipId, provider } = parsed.data;
+    try {
+      return c.json(await deps.orchestrator.previewDryRun(workspace, { profile, membershipId, provider }));
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
+    }
+  });
+
+  app.post("/api/tasks/:id/steer", async (c) => {
+    const parsed = SteerTaskInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const task = deps.repo.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    try {
+      const { runId } = await deps.orchestrator.steerTask(task.id, parsed.data.instruction);
+      return c.json({ ok: true, runId });
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to steer task" }, 409);
+    }
+  });
 
   app.post("/api/tasks", async (c) => {
     const parsed = CreateTaskInputSchema.safeParse(await c.req.json().catch(() => undefined));
@@ -66,7 +163,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
     try {
-      const result = await deps.orchestrator.startTask(workspace, parsed.data.prompt, parsed.data.provider);
+      const { prompt, profile, membershipId, provider } = parsed.data;
+      const result = await deps.orchestrator.startTask(workspace, prompt, { profile, membershipId, provider });
       return c.json(result, 201);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to start task" }, 400);
@@ -99,8 +197,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const run = deps.repo.getTaskRun(c.req.param("id"));
     if (!run) return c.json({ error: "Run not found" }, 404);
     const fromOffset = Number(c.req.query("offset") ?? 0);
-    const entries = readRunLogs(run.logPath, Number.isFinite(fromOffset) ? fromOffset : 0);
-    return c.json({ runId: run.id, entries });
+    const offset = Number.isFinite(fromOffset) ? Math.max(0, Math.trunc(fromOffset)) : 0;
+    return c.json({ runId: run.id, ...readRunLogsWithOffsets(run.logPath, offset) });
   });
 
   app.get(
@@ -113,6 +211,47 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         sockets.delete(ws);
       }
     }))
+  );
+
+  app.get(
+    "/ws/terminal",
+    upgradeWebSocket((c) => {
+      const taskId = c.req.query("taskId") ?? "";
+      let sessionId: string | null = null;
+      return {
+        onOpen(_evt, ws) {
+          const task = deps.repo.getTask(taskId);
+          const cwd = task?.worktreePath ? resolveWorktree(deps.dataDir, task.worktreePath) : null;
+          if (!task || !cwd || !deps.ptyManager) {
+            ws.close(1008, "Terminal unavailable for task");
+            return;
+          }
+          try {
+            sessionId = deps.ptyManager.createSession(
+              task.id,
+              cwd,
+              (data) => ws.send(data),
+              () => ws.close(1000, "Terminal exited")
+            ).id;
+          } catch (err: unknown) {
+            console.error("[acp-daemon] terminal spawn rejected:", err);
+            ws.close(1013, "Terminal session unavailable");
+          }
+        },
+        onMessage(evt) {
+          const msg = parseTerminalMessage(evt.data);
+          if (!sessionId || !msg) return;
+          if (msg.type === "input" && typeof msg.data === "string") {
+            deps.ptyManager?.write(sessionId, msg.data);
+          } else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") {
+            deps.ptyManager?.resize(sessionId, msg.cols, msg.rows);
+          }
+        },
+        onClose() {
+          if (sessionId) deps.ptyManager?.kill(sessionId);
+        }
+      };
+    })
   );
 
   return { app, injectWebSocket, broadcast };

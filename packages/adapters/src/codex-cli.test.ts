@@ -53,6 +53,24 @@ describe("CodexCliAdapter", () => {
     expect(noisyEv).toMatchObject({ type: "run.output", summary: "thread.started", highSignal: false });
   });
 
+  it("builds resume command without -C, --sandbox, or --color", () => {
+    const cmd = new CodexCliAdapter().buildResumeCommand({
+      cwd: "C:/wt/task_1",
+      sessionId: "sess-1",
+      prompt: "--help && echo bad"
+    });
+    expect(cmd).toEqual({
+      command: "codex",
+      args: ["exec", "resume", "--json", "-c", 'sandbox_mode="workspace-write"', "sess-1", "--", "--help && echo bad"],
+      cwd: "C:/wt/task_1"
+    });
+  });
+
+  it("maps thread_id to externalSessionId", () => {
+    const ev = new CodexCliAdapter().parseLine(JSON.stringify({ type: "thread.started", thread_id: "t-1" }), "stdout");
+    expect(ev.externalSessionId).toBe("t-1");
+  });
+
   it("resolves registered adapters and rejects unknown ids", () => {
     expect(getAdapter("codex-cli").id).toBe("codex-cli");
     expect(() => getAdapter("missing")).toThrow(/Unknown adapter/);

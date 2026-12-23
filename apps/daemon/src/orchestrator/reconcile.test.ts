@@ -87,4 +87,29 @@ describe("reconcileOnStartup", () => {
       db.close();
     }
   });
+
+  it("fails tasks left running without an active run after a crash between handoffs", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const task = repo.createTask({ workspaceId: ws.id, prompt: "mid-handoff crash" });
+      repo.updateTaskStatus(task.id, "running");
+
+      expect(await reconcileOnStartup(repo, new WorktreeManager())).toBe(1);
+      expect(repo.getTask(task.id)?.status).toBe("failed");
+      expect(repo.listEventsByTask(task.id)).toEqual([
+        expect.objectContaining({
+          type: "run.reconciled",
+          runId: null,
+          payload: { reason: "daemon_restarted_without_active_run" }
+        })
+      ]);
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -5,7 +5,12 @@ import {
   RuntimeInfoSchema,
   TaskRunSchema,
   TaskSchema,
-  WorkspaceSchema
+  WorkspaceSchema,
+  DryRunPreviewSchema,
+  ProvidersFileSchema,
+  ProviderStateSchema,
+  TASK_PROFILES,
+  WsServerMessageSchema
 } from "./index.js";
 
 describe("@acp/shared schemas", () => {
@@ -97,5 +102,105 @@ describe("@acp/shared schemas", () => {
         startedAt: "2026-12-23T19:00:00.000Z"
       })
     ).toThrow();
+  });
+});
+
+describe("@acp/shared Phase 1A schemas", () => {
+  it("validates providers file, provider state, dry-run preview, profiles, and resync WS frame", () => {
+    const file = ProvidersFileSchema.parse({
+      version: 1,
+      defaultCooldownSec: 300,
+      maxHandoffs: 2,
+      memberships: [
+        {
+          id: "codex-primary",
+          adapter: "codex-cli",
+          label: "Codex Primary",
+          binary: "codex",
+          priority: 1,
+          concurrencyLimit: 2,
+          windowLimit: 60,
+          windowDurationSec: 18000,
+          enabled: true
+        }
+      ],
+      errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }
+    });
+    expect(file.memberships[0]?.id).toBe("codex-primary");
+
+    const state = ProviderStateSchema.parse({
+      membershipId: "codex-primary",
+      adapter: "codex-cli",
+      label: "Codex Primary",
+      priority: 1,
+      enabled: true,
+      healthStatus: "healthy",
+      activeRuns: 0,
+      concurrencyLimit: 2,
+      windowCount: 1,
+      windowLimit: 60,
+      windowStartedAt: "2026-12-23T18:00:00.000Z",
+      cooldownUntil: null,
+      lastError: null,
+      lastHealthCheckAt: null,
+      manualResetAt: null
+    });
+    expect(state.healthStatus).toBe("healthy");
+
+    const preview = DryRunPreviewSchema.parse({
+      workspaceId: "ws_1",
+      profile: "quick_fix",
+      selectedMembershipId: "codex-primary",
+      adapter: "codex-cli",
+      fallbackOrder: ["claude-primary"],
+      branchName: "acp/preview",
+      dirtyRepo: false,
+      capabilities: {
+        supportsJsonStream: true,
+        supportsMidFlightSteering: false,
+        supportsSessionResume: true,
+        supportsMcpInjection: true,
+        supportsEffortFlag: true,
+        supportsApprovalHook: false
+      },
+      warnings: []
+    });
+    expect(preview.fallbackOrder).toEqual(["claude-primary"]);
+    expect(TASK_PROFILES.quick_fix.label).toBe("Quick Fix");
+
+    const resync = WsServerMessageSchema.parse({
+      kind: "resync.required",
+      taskId: "task_1",
+      runId: "run_1"
+    });
+    expect(resync.kind).toBe("resync.required");
+
+    const synced = WsServerMessageSchema.parse({
+      kind: "providers.synced",
+      providers: [state]
+    });
+    expect(synced.kind).toBe("providers.synced");
+
+    expect(() =>
+      ProvidersFileSchema.parse({
+        ...file,
+        errorRules: { rate_limit: ["[unclosed"], auth: [], transient: [] }
+      })
+    ).toThrow(/Invalid regular expression/);
+
+    const taskWithCounts = TaskSchema.parse({
+      id: "task_1",
+      workspaceId: "ws_1",
+      prompt: "test",
+      profile: "quick_fix",
+      status: "done",
+      worktreePath: null,
+      branchName: null,
+      runCount: 2,
+      handoffCount: 1,
+      createdAt: "2026-12-23T18:00:00.000Z",
+      updatedAt: "2026-12-23T18:00:00.000Z"
+    });
+    expect(taskWithCounts.handoffCount).toBe(1);
   });
 });

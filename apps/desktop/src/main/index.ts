@@ -1,8 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, session } from "electron";
 import { buildDynamicCsp } from "./csp.js";
 import { ensureDaemonRunning } from "./daemon-launcher.js";
+import { openDirectoryInVsCode } from "./vscode.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../..");
@@ -32,6 +33,17 @@ async function boot() {
   ipcMain.handle("acp:select-folder", async () => {
     const res = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     return res.canceled ? null : (res.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle("acp:open-in-vscode", (_evt, targetPath: string) => {
+    openDirectoryInVsCode(targetPath);
+  });
+
+  ipcMain.handle("acp:notify", (_evt, input: { title: string; body: string }) => {
+    if (!input || typeof input.title !== "string" || typeof input.body !== "string") {
+      throw new Error("Invalid notification input");
+    }
+    if (Notification.isSupported()) new Notification({ title: input.title, body: input.body }).show();
   });
 
   const win = new BrowserWindow({

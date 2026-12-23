@@ -1,4 +1,15 @@
-import type { AdapterCapabilities, AdapterCommand, AdapterContract, AdapterRunInput, ParsedAdapterEvent } from "@acp/shared";
+import type {
+  AdapterCapabilities,
+  AdapterCommand,
+  AdapterContract,
+  AdapterHealthResult,
+  AdapterResumeInput,
+  AdapterRunInput,
+  ClassifiedError,
+  ErrorRules,
+  ParsedAdapterEvent
+} from "@acp/shared";
+import { classifyError, probeCliVersion } from "./error-classifier.js";
 
 export class CodexCliAdapter implements AdapterContract {
   readonly id = "codex-cli";
@@ -21,6 +32,15 @@ export class CodexCliAdapter implements AdapterContract {
     };
   }
 
+  buildResumeCommand(input: AdapterResumeInput): AdapterCommand {
+    // codex exec resume does not accept -C, --sandbox, or --color; cwd is supplied via spawn options.
+    return {
+      command: this.binary,
+      args: ["exec", "resume", "--json", "-c", 'sandbox_mode="workspace-write"', input.sessionId, "--", input.prompt],
+      cwd: input.cwd
+    };
+  }
+
   parseLine(line: string, stream: "stdout" | "stderr"): ParsedAdapterEvent {
     const trimmed = line.trim();
     if (stream === "stdout" && trimmed.startsWith("{")) {
@@ -28,20 +48,23 @@ export class CodexCliAdapter implements AdapterContract {
         const parsed = JSON.parse(trimmed) as Record<string, unknown>;
         const rawType = typeof parsed.type === "string" ? parsed.type : "event";
         const item = parsed.item as Record<string, unknown> | undefined;
+        const threadId = typeof parsed.thread_id === "string" ? parsed.thread_id : undefined;
         if (rawType.includes("error")) {
           return {
             type: "run.error",
             summary: String(parsed.message ?? trimmed),
             data: parsed,
-            highSignal: true
+            highSignal: true,
+            externalSessionId: threadId
           };
         }
         if (item && typeof item.type === "string" && item.type.includes("tool")) {
           return {
             type: "run.tool",
-            summary: String(item.name ?? item.type),
+            summary: String(item.name ?? item.tool ?? item.type),
             data: parsed,
-            highSignal: true
+            highSignal: true,
+            externalSessionId: threadId
           };
         }
         const isAgentMessage = item?.type === "agent_message" && typeof item.text === "string";
@@ -50,7 +73,8 @@ export class CodexCliAdapter implements AdapterContract {
           type: "run.output",
           summary: text,
           data: parsed,
-          highSignal: isAgentMessage
+          highSignal: isAgentMessage,
+          externalSessionId: threadId
         };
       } catch {
         // Fall through to plain line handling
@@ -62,5 +86,13 @@ export class CodexCliAdapter implements AdapterContract {
       data: { stream, raw: line },
       highSignal: stream === "stderr"
     };
+  }
+
+  healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {
+    return probeCliVersion(binaryOverride ?? this.binary);
+  }
+
+  classifyError(text: string, rules: ErrorRules): ClassifiedError {
+    return classifyError(text, rules);
   }
 }
