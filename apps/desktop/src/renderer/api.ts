@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, Event, ProviderState, Task, TaskRun, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, Artifact, CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, ProviderState, ResolveInboxInput, Task, TaskRun, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -52,7 +52,17 @@ export const daemonApi = {
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
     req<{ task: Task; run: TaskRun }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
-    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+  listInbox: (c: DaemonConnection, status?: InboxItemStatus) =>
+    req<{ items: InboxItem[] }>(c, `/api/inbox${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  resolveInboxItem: (c: DaemonConnection, id: string, decision: ResolveInboxInput["decision"], note?: string) =>
+    req<{ item: InboxItem; task: Task }>(c, `/api/inbox/${encodeURIComponent(id)}/resolve`, {
+      method: "POST", body: JSON.stringify({ decision, note })
+    }),
+  listTaskArtifacts: (c: DaemonConnection, taskId: string) =>
+    req<{ artifacts: Artifact[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}/artifacts`),
+  verifyTask: (c: DaemonConnection, taskId: string) =>
+    req<{ artifact: Artifact }>(c, `/api/tasks/${encodeURIComponent(taskId)}/verify`, { method: "POST" }),
   createDiffComment: (c: DaemonConnection, taskId: string, body: CreateDiffCommentInput) =>
     req<{ comment: DiffComment; run: TaskRun | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}/comments`, {
       method: "POST",

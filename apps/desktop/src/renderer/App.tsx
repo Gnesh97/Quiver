@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TASK_PROFILES, WsServerMessageSchema } from "@acp/shared";
-import type { CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, ProviderState, Task, TaskProfileId, TaskStatus, Workspace } from "@acp/shared";
+import type { Artifact, CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, InboxItem, ProviderState, Task, TaskProfileId, TaskStatus, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { DryRunCard } from "./components/DryRunCard";
+import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
+import { InboxPanel } from "./components/InboxPanel";
 import { TaskSidebar } from "./components/TaskSidebar";
 import { TopBar } from "./components/TopBar";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
@@ -30,11 +32,33 @@ function upsertComment(detail: TaskDetail | null, comment: DiffComment): TaskDet
   return { ...detail, comments };
 }
 
+function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
+  return items.some((entry) => entry.id === item.id)
+    ? items.map((entry) => entry.id === item.id ? item : entry)
+    : [...items, item];
+}
+
+function upsertInboxItem(items: InboxItem[], item: InboxItem): InboxItem[] {
+  const existing = items.find((entry) => entry.id === item.id);
+  if (existing && existing.status !== "pending" && item.status === "pending") return items;
+  return upsertById(items, item);
+}
+
+const notificationTitles: Partial<Record<TaskStatus, string>> = {
+  done: "Task completed",
+  failed: "Task failed",
+  needs_approval: "Approval required",
+  ready_to_merge: "Ready to merge"
+};
+
 export function App() {
   const [conn, setConn] = useState<DaemonConnection | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [providers, setProviders] = useState<ProviderState[]>([]);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
+  const [verifyingTaskId, setVerifyingTaskId] = useState<string | null>(null);
   const [selectedWs, setSelectedWs] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const selectedTaskIdRef = useRef<string | null>(null);
@@ -47,7 +71,9 @@ export function App() {
   const [logsByRun, setLogsByRun] = useState<Record<string, LogLine[]>>({});
   const [observedRunsByTask, setObservedRunsByTask] = useState<Record<string, string[]>>({});
   const [detail, setDetail] = useState<TaskDetail | null>(null);
-  const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview } | null>(null);
+  // Preserve live updates that arrive before the selected task's detail response.
+  const detailUpdatesRef = useRef<{ inboxItems: InboxItem[]; artifacts: Artifact[] }>({ inboxItems: [], artifacts: [] });
+  const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview; revision: number } | null>(null);
   const previewRevisionRef = useRef(0);
   const [previewing, setPreviewing] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -65,15 +91,42 @@ export function App() {
   const runIds = [...new Set([...(detailRuns?.map((run) => run.id) ?? []), ...(observedRunIds ?? [])])];
   const worktreePath = activeTask ? activeTask.worktreePath : activeDetail?.task.worktreePath;
   const canOpenWorktree = Boolean(worktreePath);
+  const canVerify = Boolean(conn && canOpenWorktree && activeTask &&
+    !["queued", "running", "verifying"].includes(activeTask.status) && !verifyingTaskId &&
+    !inboxItems.some((item) => item.taskId === selectedTaskId && item.status === "pending" && item.kind !== "verification_failed"));
 
   const selectTask = useCallback((taskId: string) => {
     if (selectedTaskIdRef.current !== taskId) {
       setTerminalOpen(false);
       setInstruction("");
       stickToBottomRef.current = true;
+      detailUpdatesRef.current = { inboxItems: [], artifacts: [] };
     }
     selectedTaskIdRef.current = taskId;
     setSelectedTaskId(taskId);
+  }, []);
+
+  const updateInbox = useCallback((item: InboxItem) => {
+    setInboxItems((prev) => upsertInboxItem(prev, item));
+    if (item.taskId !== selectedTaskIdRef.current) return;
+    detailUpdatesRef.current = {
+      ...detailUpdatesRef.current,
+      inboxItems: upsertInboxItem(detailUpdatesRef.current.inboxItems, item)
+    };
+    setDetail((prev) => prev?.task.id === item.taskId
+      ? { ...prev, inboxItems: upsertInboxItem(prev.inboxItems, item) }
+      : prev);
+  }, []);
+
+  const updateArtifact = useCallback((artifact: Artifact) => {
+    if (artifact.taskId !== selectedTaskIdRef.current) return;
+    detailUpdatesRef.current = {
+      ...detailUpdatesRef.current,
+      artifacts: upsertById(detailUpdatesRef.current.artifacts, artifact)
+    };
+    setDetail((prev) => prev?.task.id === artifact.taskId
+      ? { ...prev, artifacts: upsertById(prev.artifacts, artifact) }
+      : prev);
   }, []);
 
   const rememberRun = useCallback((taskId: string, runId: string) => {
@@ -103,15 +156,17 @@ export function App() {
       .then(async (c) => {
         if (cancelled) return;
         setConn(c);
-        const [{ workspaces: wsList }, { tasks: taskList }, { providers: providerList }] = await Promise.all([
+        const [{ workspaces: wsList }, { tasks: taskList }, { providers: providerList }, { items: pendingInbox }] = await Promise.all([
           daemonApi.listWorkspaces(c),
           daemonApi.listTasks(c),
-          daemonApi.listProviders(c)
+          daemonApi.listProviders(c),
+          daemonApi.listInbox(c, "pending")
         ]);
         if (cancelled) return;
         setWorkspaces(wsList);
         setTasks(taskList);
         setProviders(providerList);
+        setInboxItems(pendingInbox);
         taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
         if (taskList[0]) selectTask(taskList[0].id);
@@ -128,9 +183,10 @@ export function App() {
               const previousStatus = taskStatusesRef.current[msg.task.id];
               taskStatusesRef.current[msg.task.id] = msg.task.status;
               setTasks((prev) => [msg.task, ...prev.filter((task) => task.id !== msg.task.id)]);
-              if (previousStatus !== msg.task.status && (msg.task.status === "done" || msg.task.status === "failed")) {
+              const title = notificationTitles[msg.task.status];
+              if (previousStatus !== msg.task.status && title) {
                 void window.acpBridge.notify({
-                  title: msg.task.status === "done" ? "Task completed" : "Task failed",
+                  title,
                   body: msg.task.prompt
                 }).catch((e: unknown) => {
                   if (!cancelled) setError(errorMessage(e));
@@ -142,6 +198,10 @@ export function App() {
               setProviders(msg.providers);
             } else if (msg.kind === "diff.comment.updated" && msg.comment.taskId === selectedTaskIdRef.current) {
               setDetail((prev) => upsertComment(prev, msg.comment));
+            } else if (msg.kind === "inbox.updated") {
+              updateInbox(msg.item);
+            } else if (msg.kind === "artifact.created") {
+              updateArtifact(msg.artifact);
             } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
               rememberRun(msg.taskId, msg.runId);
               setLogsByRun((prev) => mergeRunLogs(prev, msg.runId, [
@@ -168,14 +228,22 @@ export function App() {
       cancelled = true;
       ws?.close();
     };
-  }, [hydrateRun, rememberRun, selectTask]);
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
     let cancelled = false;
     daemonApi.getTaskDetail(conn, selectedTaskId)
       .then((taskDetail) => {
-        if (!cancelled && selectedTaskIdRef.current === selectedTaskId) setDetail(taskDetail);
+        if (cancelled || selectedTaskIdRef.current !== selectedTaskId) return;
+        const updates = detailUpdatesRef.current;
+        const taskInbox = updates.inboxItems.reduce(upsertInboxItem, taskDetail.inboxItems);
+        setInboxItems((prev) => taskInbox.reduce(upsertInboxItem, prev));
+        setDetail({
+          ...taskDetail,
+          inboxItems: taskInbox,
+          artifacts: updates.artifacts.reduce(upsertById, taskDetail.artifacts)
+        });
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(errorMessage(e));
@@ -265,7 +333,7 @@ export function App() {
     const revision = ++previewRevisionRef.current;
     try {
       const result = await daemonApi.previewDryRun(conn, input);
-      if (revision === previewRevisionRef.current) setPreview({ input, result });
+      if (revision === previewRevisionRef.current) setPreview({ input, result, revision });
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
@@ -349,6 +417,38 @@ export function App() {
     }
   }
 
+  async function handleResolveInbox(id: string, decision: "approved" | "rejected") {
+    if (!conn || resolvingInboxId) return;
+    setError(null);
+    setResolvingInboxId(id);
+    try {
+      const { item, task } = await daemonApi.resolveInboxItem(conn, id, decision);
+      updateInbox(item);
+      setTasks((prev) => {
+        const existing = prev.find((entry) => entry.id === task.id);
+        return existing && existing.updatedAt > task.updatedAt ? prev : upsertById(prev, task);
+      });
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setResolvingInboxId(null);
+    }
+  }
+
+  async function handleVerifyTask() {
+    if (!conn || !selectedTaskId || !canVerify) return;
+    setError(null);
+    setVerifyingTaskId(selectedTaskId);
+    try {
+      const { artifact } = await daemonApi.verifyTask(conn, selectedTaskId);
+      updateArtifact(artifact);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setVerifyingTaskId(null);
+    }
+  }
+
   async function handleOpenVsCode() {
     if (!worktreePath) return;
     try {
@@ -393,7 +493,13 @@ export function App() {
         </div>
       )}
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,5fr)_minmax(0,4fr)]">
-        <TaskSidebar tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={selectTask} />
+        <div className="flex min-h-0 min-w-0 flex-col [&>aside]:flex-1">
+          {inboxItems.length > 0 && (
+            <InboxPanel items={inboxItems} resolvingId={resolvingInboxId}
+              onResolve={handleResolveInbox} onSelectTask={selectTask} />
+          )}
+          <TaskSidebar tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={selectTask} />
+        </div>
         <main className="flex min-h-0 min-w-0 flex-col gap-3 border-r border-zinc-800 p-3">
           <div className="flex flex-wrap items-center gap-1.5" aria-label="Task profile">
             {Object.values(TASK_PROFILES).map((preset) => (
@@ -432,12 +538,14 @@ export function App() {
           {preview && (
             <div className="max-h-[45%] shrink-0 overflow-auto">
               <DryRunCard
+                key={preview.revision}
                 preview={preview.result}
                 starting={starting}
                 onCancel={invalidatePreview}
-                onConfirm={() => handleStartTask({
+                onConfirm={(override) => handleStartTask({
                   ...preview.input,
-                  membershipId: preview.result.selectedMembershipId ?? undefined
+                  membershipId: preview.result.selectedMembershipId ?? undefined,
+                  ...(override ? { override } : {})
                 })}
               />
             </div>
@@ -486,6 +594,11 @@ export function App() {
             onCreateComment={handleCreateComment}
             onResolveComment={handleResolveComment}
           />
+          {selectedTaskId && (
+            <EvidenceBundlePanel artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify}
+              verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
+              onVerify={handleVerifyTask} />
+          )}
           {terminalOpen && conn && selectedTaskId && canOpenWorktree && (
             <div className="flex h-2/5 min-h-0 shrink-0">
               <WorktreeTerminal conn={conn} taskId={selectedTaskId} />
