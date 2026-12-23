@@ -35,4 +35,4 @@ pnpm --filter @acp/desktop start
 
 ## License
 
-All rights reserved. See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE).
