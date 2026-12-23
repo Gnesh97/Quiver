@@ -478,10 +478,11 @@ export function App() {
     if (canOpenWorktree) setTerminalOpen((prev) => !prev);
   }
 
+  const latestRun = detailRuns?.at(-1);
   const logText = runIds.map((runId, index) => {
     const run = detailRuns?.find((entry) => entry.id === runId);
-    const label = run?.membershipId ?? run?.provider ?? runId;
-    const header = `--- ${run?.handoffFromRunId ? "Handoff → " : ""}Run ${index + 1} (${label}) ---`;
+    const meta = [run?.membershipId ?? run?.provider ?? runId, run?.model, run?.effort].filter(Boolean).join(" · ");
+    const header = `--- ${run?.handoffFromRunId ? "Handoff → " : ""}Run ${index + 1} (${meta}) ---`;
     return [header, ...(logsByRun[runId] ?? []).map((entry) => `[${entry.stream}] ${entry.line}`)].join("\n");
   }).join("\n\n");
 
@@ -569,7 +570,14 @@ export function App() {
             </div>
           )}
           <section className="flex min-h-0 flex-1 flex-col rounded border border-zinc-800">
-            <h2 className="border-b border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-400">Live Log</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2 text-xs">
+              <h2 className="font-medium text-zinc-400">Live Log</h2>
+              {latestRun && (
+                <span className="font-mono text-zinc-300">
+                  {[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default", latestRun.effort].filter(Boolean).join(" · ")}
+                </span>
+              )}
+            </div>
             <pre
               ref={logPreRef}
               onScroll={(e) => {
