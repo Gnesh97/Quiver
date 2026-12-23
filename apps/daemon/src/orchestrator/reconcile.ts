@@ -23,8 +23,8 @@ export async function reconcileOnStartup(
     });
   }
 
-  // Catch tasks stuck in running/queued after a crash between handoff/steer runs.
-  const stuckTasks = repo.listTasks().filter((t) => t.status === "running" || t.status === "queued");
+  // Catch tasks stuck in running/queued/verifying after a crash.
+  const stuckTasks = repo.listTasks().filter((t) => t.status === "running" || t.status === "queued" || t.status === "verifying");
   for (const task of stuckTasks) {
     repo.runInTransaction(() => {
       repo.updateTaskStatus(task.id, "failed");

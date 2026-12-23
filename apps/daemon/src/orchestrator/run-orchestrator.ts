@@ -1040,7 +1040,7 @@ export class RunOrchestrator {
   async runManualVerify(taskId: string): Promise<Artifact> {
     const task = this.deps.repo.getTask(taskId);
     if (!task) throw new Error(`Task ${taskId} not found`);
-    if (this.activeByTask.has(taskId) || this.transitioning.has(taskId) || task.status === "queued" || task.status === "running") throw new Error(`Task ${taskId} is busy`);
+    if (this.activeByTask.has(taskId) || this.transitioning.has(taskId) || task.status === "queued" || task.status === "running" || task.status === "verifying") throw new Error(`Task ${taskId} is busy`);
     const workspace = this.deps.repo.getWorkspace(task.workspaceId);
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     return this.withTransition(taskId, async () => {
