@@ -33,13 +33,15 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(3);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(4);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
     expect(tables).toEqual([
+      { name: "artifacts" },
       { name: "diff_comments" },
       { name: "events" },
+      { name: "inbox_items" },
       { name: "provider_state" },
       { name: "task_runs" },
       { name: "tasks" },
@@ -56,7 +58,9 @@ describe("SQLite WAL connection & repository", () => {
       taskId: task.id,
       provider: "codex-cli",
       pid: 1234,
-      logPath: "data/runs/r1.jsonl"
+      logPath: "data/runs/r1.jsonl",
+      model: "gpt-6.2-sol",
+      effort: "high"
     });
     const ev = repo.appendEvent({
       taskId: task.id,
@@ -79,6 +83,7 @@ describe("SQLite WAL connection & repository", () => {
     expect(repo.getTask(task.id)).toMatchObject({ worktreePath: null, branchName: null });
 
     expect(repo.getTaskRun(run.id)).toEqual(run);
+    expect(run).toMatchObject({ model: "gpt-6.2-sol", effort: "high" });
     expect(repo.listTaskRuns(task.id)).toEqual([run]);
     repo.updateTaskRunPid(run.id, 5678);
     expect(repo.getTaskRun(run.id)?.pid).toBe(5678);
@@ -102,6 +107,77 @@ describe("SQLite WAL connection & repository", () => {
     expect(repo.getTaskRun("missing")).toBeNull();
   });
 
+  it("persists inbox items and artifacts and resolves pending items only once", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-phase2-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "First task" });
+    const otherTask = repo.createTask({ workspaceId: ws.id, prompt: "Other task" });
+    const run = repo.createTaskRun({
+      taskId: task.id, provider: "codex-cli", pid: null, logPath: "run.jsonl"
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-23T19:00:00.000Z"));
+    const inbox = repo.createInboxItem({
+      taskId: task.id,
+      runId: run.id,
+      kind: "permission",
+      title: "Approve command",
+      detail: "pnpm test",
+      payload: { command: "pnpm test" }
+    });
+    expect(inbox).toMatchObject({ status: "pending", resolutionNote: null, resolvedAt: null });
+    vi.setSystemTime(new Date("2026-12-23T19:00:01.000Z"));
+    const otherInbox = repo.createInboxItem({
+      taskId: otherTask.id, kind: "doom_loop", title: "Repeated error", detail: "Same error"
+    });
+    expect(otherInbox).toMatchObject({ runId: null, payload: {}, status: "pending" });
+    expect(repo.getInboxItem(inbox.id)).toEqual(inbox);
+    expect(repo.getInboxItem("missing")).toBeNull();
+    expect(repo.listInboxItems()).toEqual([inbox, otherInbox]);
+    expect(repo.listInboxItems({ status: "pending", taskId: task.id })).toEqual([inbox]);
+    expect(repo.listInboxItems({ taskId: otherTask.id })).toEqual([otherInbox]);
+    vi.setSystemTime(new Date("2026-12-23T19:00:02.000Z"));
+    const resolvedInbox = repo.resolveInboxItem(inbox.id, "approved", "Allowed");
+    expect(resolvedInbox).toMatchObject({
+      status: "approved", resolutionNote: "Allowed", resolvedAt: "2026-12-23T19:00:02.000Z"
+    });
+    vi.setSystemTime(new Date("2026-12-23T19:00:03.000Z"));
+    expect(repo.resolveInboxItem(inbox.id, "rejected", "Late rejection")).toEqual(resolvedInbox);
+    expect(repo.getInboxItem(inbox.id)).toEqual(resolvedInbox);
+    expect(repo.resolveInboxItem("missing", "approved")).toBeNull();
+    expect(repo.listInboxItems({ status: "pending" })).toEqual([otherInbox]);
+    expect(repo.listInboxItems({ status: "pending", taskId: task.id })).toEqual([]);
+    expect(repo.listInboxItems({ status: "approved" })).toEqual([resolvedInbox]);
+
+    const artifact = repo.createArtifact({
+      taskId: task.id,
+      runId: run.id,
+      kind: "evidence_bundle",
+      title: "Evidence Bundle",
+      payload: { checks: [{ name: "test", ok: true }] }
+    });
+    const otherArtifact = repo.createArtifact({
+      taskId: otherTask.id, kind: "audit_report", title: "Audit", payload: { findings: [] }
+    });
+    expect(otherArtifact.runId).toBeNull();
+    expect(repo.listArtifactsByTask(task.id)).toEqual([artifact]);
+    expect(repo.listArtifactsByTask(otherTask.id)).toEqual([otherArtifact]);
+    expect(repo.listArtifactsByTask("missing")).toEqual([]);
+
+    db.prepare("DELETE FROM task_runs WHERE id = ?").run(run.id);
+    expect(repo.getInboxItem(inbox.id)?.runId).toBeNull();
+    expect(repo.listArtifactsByTask(task.id)[0]?.runId).toBeNull();
+    db.prepare("DELETE FROM tasks WHERE id = ?").run(task.id);
+    expect(repo.getInboxItem(inbox.id)).toBeNull();
+    expect(repo.listArtifactsByTask(task.id)).toEqual([]);
+    expect(repo.getInboxItem(otherInbox.id)).toEqual(otherInbox);
+  });
+
   it("migrates existing version 1 tasks and runs with backward-compatible defaults", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-migrate-"));
     tmpDirs.push(dir);
@@ -119,13 +195,14 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    expect(db.pragma("user_version", { simple: true })).toBe(4);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
     });
     expect(repo.getTaskRun("run-old")).toMatchObject({
-      provider: "codex-cli", membershipId: null, externalSessionId: null, handoffFromRunId: null, errorClass: null, summary: null
+      provider: "codex-cli", membershipId: null, externalSessionId: null, handoffFromRunId: null,
+      errorClass: null, summary: null, model: null, effort: null
     });
   });
 
@@ -218,7 +295,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(3);
+    expect(db.pragma("user_version", { simple: true })).toBe(4);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });

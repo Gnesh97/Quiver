@@ -13,7 +13,17 @@ import {
   WsServerMessageSchema,
   AcpProjectConfigSchema,
   CreateDiffCommentInputSchema,
-  DEFAULT_DENY_PATHS
+  DEFAULT_DENY_PATHS,
+  ArtifactSchema,
+  ContextSummarySchema,
+  CreateTaskInputSchema,
+  EvidenceBundlePayloadSchema,
+  EventTypeSchema,
+  InboxItemSchema,
+  ResolveInboxInputSchema,
+  RoutingDecisionSchema,
+  RoutingFileSchema,
+  RoutingSignalsSchema
 } from "./index.js";
 
 describe("@acp/shared Phase 1B schemas", () => {
@@ -23,6 +33,7 @@ describe("@acp/shared Phase 1B schemas", () => {
     expect(cfg.bootstrap.copy).toEqual([]);
     expect(cfg.env.target).toBe(".env");
     expect(cfg.env.denyPaths).toEqual(DEFAULT_DENY_PATHS);
+    expect(cfg.verify).toEqual({ build: [], lint: [], test: [] });
 
     expect(() => AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: ["../outside"] } })).toThrow();
     expect(() => AcpProjectConfigSchema.parse({ version: 1, bootstrap: { copy: ["/etc/passwd"] } })).toThrow();
@@ -104,6 +115,8 @@ describe("@acp/shared schemas", () => {
       endedAt: null
     });
     expect(run.pid).toBe(4242);
+    expect(run.model).toBeNull();
+    expect(run.effort).toBeNull();
 
     const ev = EventSchema.parse({
       id: 1,
@@ -221,6 +234,8 @@ describe("@acp/shared Phase 1A schemas", () => {
       warnings: []
     });
     expect(preview.fallbackOrder).toEqual(["claude-primary"]);
+    expect(preview.routing).toBeNull();
+    expect(preview.contextSummary).toBeNull();
     expect(TASK_PROFILES.quick_fix.label).toBe("Quick Fix");
 
     const resync = WsServerMessageSchema.parse({
@@ -257,5 +272,134 @@ describe("@acp/shared Phase 1A schemas", () => {
       updatedAt: "2026-12-23T18:00:00.000Z"
     });
     expect(taskWithCounts.handoffCount).toBe(1);
+  });
+});
+
+describe("@acp/shared Phase 2 schemas", () => {
+  const signals = {
+    oracleStrength: 1,
+    impactRadius: 2,
+    dependencyDepth: 1,
+    ambiguity: 0,
+    contextSize: 2,
+    reasons: ["Multiple files affected"]
+  };
+
+  it("validates routing configuration, matrix, and circuit breaker defaults", () => {
+    const routing = RoutingFileSchema.parse({
+      version: 1,
+      tierModels: {
+        "codex-cli": { fast: "gpt-6-luna", balanced: "gpt-6.2-sol", frontier: "gpt-6.3-astra" },
+        "claude-code": { fast: "claude-sonnet-5-6", balanced: "claude-sonnet-5-6", frontier: "claude-opus-5-6" },
+        "antigravity-cli": { fast: null, balanced: null, frontier: null }
+      },
+      matrix: [
+        { maxScore: 3, tier: "fast", effort: "low" },
+        { maxScore: 6, tier: "balanced", effort: "medium" },
+        { maxScore: 8, tier: "balanced", effort: "high" },
+        { maxScore: 10, tier: "frontier", effort: "high" }
+      ]
+    });
+    expect(routing.contextTokenBudget).toBe(6000);
+    expect(routing.circuitBreaker).toEqual({
+      maxRepeatedErrors: 3, maxConsecutiveToolErrors: 4, maxDiffLines: 1500
+    });
+    expect(routing.matrix).toHaveLength(4);
+    expect(routing.tierModels["antigravity-cli"]?.frontier).toBeNull();
+    expect(RoutingFileSchema.safeParse({ ...routing, contextTokenBudget: 0 }).success).toBe(false);
+    expect(RoutingFileSchema.safeParse({
+      ...routing, circuitBreaker: { maxRepeatedErrors: 0 }
+    }).success).toBe(false);
+  });
+
+  it("validates routing decisions, signal bounds and manual overrides", () => {
+    const decision = {
+      tier: "balanced",
+      effort: "medium",
+      model: "gpt-6.2-sol",
+      score: 6,
+      signals,
+      rationale: ["Score within balanced tier"],
+      overridden: false
+    };
+    expect(RoutingDecisionSchema.parse(decision)).toEqual(decision);
+    expect(RoutingSignalsSchema.safeParse({ ...signals, ambiguity: 3 }).success).toBe(false);
+    expect(RoutingSignalsSchema.safeParse({ ...signals, oracleStrength: 0.5 }).success).toBe(false);
+    expect(RoutingDecisionSchema.safeParse({ ...decision, score: 11 }).success).toBe(false);
+    expect(RoutingDecisionSchema.safeParse({ ...decision, effort: "extreme" }).success).toBe(false);
+
+    const input = {
+      workspaceId: "ws_1", prompt: "Fix tests",
+      override: { tier: "frontier", effort: "xhigh", model: "custom" },
+      skipVerification: true
+    };
+    expect(CreateTaskInputSchema.parse(input)).toMatchObject(input);
+    expect(CreateTaskInputSchema.safeParse({
+      ...input, override: { tier: "unknown" }
+    }).success).toBe(false);
+
+    const contextSummary = {
+      filesIncluded: 3, totalTokensEstimate: 1000, budgetTokens: 6000,
+      secretsMasked: 1, dedupedInstructions: ["AGENTS.md"], usedRipgrep: false
+    };
+    expect(ContextSummarySchema.parse(contextSummary)).toEqual(contextSummary);
+    const preview = DryRunPreviewSchema.parse({
+      workspaceId: "ws_1", profile: "quick_fix", selectedMembershipId: null,
+      adapter: null, fallbackOrder: [], branchName: "acp/preview", dirtyRepo: false,
+      capabilities: null, warnings: [], routing: decision, contextSummary
+    });
+    expect(preview.routing).toEqual(decision);
+    expect(preview.contextSummary).toEqual(contextSummary);
+  });
+
+  it("validates verification commands with existing command constraints", () => {
+    const cfg = AcpProjectConfigSchema.parse({
+      version: 1, verify: { test: [{ command: "pnpm", args: ["test"] }] }
+    });
+    expect(cfg.verify).toEqual({
+      build: [], lint: [], test: [{ command: "pnpm", args: ["test"], timeoutSec: 60 }]
+    });
+    expect(AcpProjectConfigSchema.safeParse({
+      version: 1, verify: { build: Array(6).fill({ command: "pnpm" }) }
+    }).success).toBe(false);
+    expect(AcpProjectConfigSchema.safeParse({
+      version: 1, verify: { lint: [{ command: "" }] }
+    }).success).toBe(false);
+  });
+
+  it("validates inbox resolution, evidence bundles, and Phase 2 WS messages", () => {
+    const now = "2026-12-23T19:00:00.000Z";
+    const item = InboxItemSchema.parse({
+      id: "inb_1", taskId: "task_1", runId: "run_1", kind: "permission",
+      status: "pending", title: "Destructive command requested", detail: "rm -rf dist",
+      payload: { command: "rm -rf dist" }, resolutionNote: null, createdAt: now, resolvedAt: null
+    });
+    expect(ResolveInboxInputSchema.parse({ decision: "approved", note: "Allowed" }))
+      .toEqual({ decision: "approved", note: "Allowed" });
+    expect(ResolveInboxInputSchema.safeParse({ decision: "pending" }).success).toBe(false);
+    expect(InboxItemSchema.safeParse({ ...item, kind: "unknown" }).success).toBe(false);
+
+    const payload = EvidenceBundlePayloadSchema.parse({
+      checks: [{ name: "test", command: "pnpm test", ok: true, exitCode: 0, outputTail: "PASS", durationMs: 120 }],
+      audit: {
+        reviewerMembershipId: "claude-primary", reviewerAdapter: "claude-code",
+        sameMembershipFallback: false, summary: "Review complete",
+        findings: [{ severity: "low", filePath: "src/auth.ts", summary: "Check input handling" }]
+      },
+      riskyFiles: ["src/auth.ts"], diffLineCount: 42
+    });
+    expect(EvidenceBundlePayloadSchema.safeParse({ ...payload, audit: null }).success).toBe(true);
+    expect(EvidenceBundlePayloadSchema.safeParse({
+      ...payload, checks: [{ ...payload.checks[0], name: "deploy" }]
+    }).success).toBe(false);
+    const artifact = ArtifactSchema.parse({
+      id: "art_1", taskId: "task_1", runId: null, kind: "evidence_bundle",
+      title: "Evidence Bundle", payload, createdAt: now
+    });
+    expect(WsServerMessageSchema.parse({ kind: "inbox.updated", item })).toEqual({ kind: "inbox.updated", item });
+    expect(WsServerMessageSchema.parse({ kind: "artifact.created", artifact })).toEqual({ kind: "artifact.created", artifact });
+    for (const type of ["routing.selected", "context.compiled", "inbox.created", "inbox.resolved", "circuit.tripped", "verification.completed"]) {
+      expect(EventTypeSchema.parse(type)).toBe(type);
+    }
   });
 });
