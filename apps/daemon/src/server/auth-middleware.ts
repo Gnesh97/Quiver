@@ -36,7 +36,8 @@ export function createSecurityMiddleware(token: string): MiddlewareHandler {
 
     const authHeader = c.req.header("authorization");
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
-    const queryToken = c.req.path === "/ws" ? c.req.query("token") : undefined;
+    const isWsPath = c.req.path === "/ws" || c.req.path === "/ws/terminal";
+    const queryToken = isWsPath ? c.req.query("token") : undefined;
 
     if (!verifyToken(bearer ?? queryToken, token)) {
       return c.json({ error: "Unauthorized" }, 401);
