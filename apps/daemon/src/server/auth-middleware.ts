@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 
 const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/i;
-const ALLOWED_ORIGIN_RE = /^(https?:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?|app:\/\/-|null)$/i;
+const ALLOWED_ORIGIN_RE = /^(https?:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?|app:\/\/-|file:\/\/|null)$/i;
 
 export function verifyToken(candidate: string | undefined, expected: string): boolean {
   if (!candidate) return false;

@@ -43,6 +43,15 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const ws = await app.request(`http://127.0.0.1:4000/ws?token=${token}`, { headers });
     expect(ws.status).toBe(204);
     expect(ws.headers.get("access-control-allow-origin")).toBe("app://-");
+    const wsFile = await app.request(`http://127.0.0.1:4000/ws?token=${token}`, {
+      headers: { Host: "127.0.0.1:4000", Origin: "file://" }
+    });
+    expect(wsFile.status).toBe(204);
+    expect(wsFile.headers.get("access-control-allow-origin")).toBe("file://");
+    const wsEvil = await app.request(`http://127.0.0.1:4000/ws?token=${token}`, {
+      headers: { Host: "127.0.0.1:4000", Origin: "https://evil.example.com" }
+    });
+    expect(wsEvil.status).toBe(403);
     expect((await app.request(`http://127.0.0.1:4000/health?token=${token}`, { headers })).status).toBe(401);
     expect((await app.request("http://127.0.0.1:4000/health", {
       headers: { ...headers, Authorization: `Bearer ${token}` }

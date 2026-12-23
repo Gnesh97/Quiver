@@ -36,6 +36,9 @@ export function App() {
         if (taskList[0]) setSelectedTaskId(taskList[0].id);
 
         ws = new WebSocket(c.wsUrl);
+        ws.onerror = () => {
+          if (!cancelled) setError("WebSocket connection to daemon failed");
+        };
         ws.onmessage = (evt) => {
           const msg = JSON.parse(String(evt.data)) as WsServerMessage;
           if (msg.kind === "task.updated") {
@@ -110,6 +113,7 @@ export function App() {
     setLogs([]);
     try {
       const { task } = await daemonApi.createTask(conn, { workspaceId: selectedWs, prompt: prompt.trim() });
+      selectedTaskIdRef.current = task.id;
       setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
       setSelectedTaskId(task.id);
       setPrompt("");
