@@ -1,0 +1,32 @@
+version: 1
+contextTokenBudget: 6000
+circuitBreaker:
+  maxRepeatedErrors: 3
+  maxConsecutiveToolErrors: 4
+  maxDiffLines: 1500
+tierModels:
+  codex-cli:
+    fast: gpt-6-luna
+    balanced: gpt-6.2-sol
+    frontier: gpt-6.3-astra
+  claude-code:
+    fast: claude-sonnet-5-6
+    balanced: claude-sonnet-5-6
+    frontier: claude-opus-5-6
+  antigravity-cli:
+    fast: null
+    balanced: null
+    frontier: null
+matrix:
+  - maxScore: 3
+    tier: fast
+    effort: low
+  - maxScore: 6
+    tier: balanced
+    effort: medium
+  - maxScore: 8
+    tier: balanced
+    effort: high
+  - maxScore: 10
+    tier: frontier
+    effort: high

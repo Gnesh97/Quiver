@@ -210,7 +210,8 @@ describe("RunOrchestrator diff comments and worktree bootstrap", () => {
         prepareCommands: [{ command: process.execPath, args: ["-e", "require('fs').writeFileSync('approved.txt', 'ok')"], timeoutSec: 30 }],
         cleanupCommands: []
       },
-      env: { template: ".env.example", target: ".env", overrides: { NODE_ENV: "test" }, denyPaths: [] }
+      env: { template: ".env.example", target: ".env", overrides: { NODE_ENV: "test" }, denyPaths: [] },
+      verify: { build: [], lint: [], test: [] }
     };
     const ws = h.repo.updateWorkspaceAcpConfig(h.ws.id, approved, true)!;
 

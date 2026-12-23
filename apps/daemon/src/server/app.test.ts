@@ -269,6 +269,80 @@ describe("broadcastWithBackpressure", () => {
 });
 
 describe("Daemon Phase 1A routes", () => {
+  it("lists inbox items, returns task artifacts in detail, and rejects double resolution", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p", profile: "quick_fix" });
+    const inbox = f.repo.createInboxItem({
+      taskId: task.id,
+      kind: "permission",
+      title: "Approve action",
+      detail: "safe action",
+      payload: { fingerprint: "fp" }
+    });
+    f.repo.createArtifact({
+      taskId: task.id,
+      kind: "evidence_bundle",
+      title: "Evidence",
+      payload: { checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }
+    });
+    const send = (method: string, url: string, body?: unknown) =>
+      app.request(`http://127.0.0.1:4000${url}`, {
+        method,
+        headers: f.headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+
+    const pending = await send("GET", "/api/inbox?status=pending");
+    expect(pending.status).toBe(200);
+    expect(((await pending.json()) as { items: Array<{ id: string }> }).items.map((item) => item.id)).toContain(inbox.id);
+
+    const artifacts = await send("GET", `/api/tasks/${task.id}/artifacts`);
+    expect(artifacts.status).toBe(200);
+    expect(((await artifacts.json()) as { artifacts: unknown[] }).artifacts).toHaveLength(1);
+
+    const detail = await send("GET", `/api/tasks/${task.id}`);
+    expect(detail.status).toBe(200);
+    expect((await detail.json()) as { artifacts: unknown[]; inboxItems: unknown[] }).toMatchObject({
+      artifacts: expect.any(Array),
+      inboxItems: expect.any(Array)
+    });
+
+    const resolved = await send("POST", `/api/inbox/${inbox.id}/resolve`, { decision: "rejected", note: "No" });
+    expect(resolved.status).toBe(200);
+    const duplicate = await send("POST", `/api/inbox/${inbox.id}/resolve`, { decision: "approved" });
+    expect(duplicate.status).toBe(409);
+    expect(((await duplicate.json()) as { error: string }).error).toContain("already resolved");
+    const remaining = await send("GET", "/api/inbox?status=pending");
+    expect((await remaining.json()) as { items: unknown[] }).toEqual({ items: [] });
+    expect((await send("POST", "/api/inbox/missing/resolve", { decision: "approved" })).status).toBe(404);
+    f.db.close();
+  });
+
+  it("runs manual verification and returns the persisted artifact", async () => {
+    const f = createFixture();
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p", profile: "quick_fix" });
+    const artifact = f.repo.createArtifact({
+      taskId: task.id,
+      kind: "evidence_bundle",
+      title: "Evidence",
+      payload: { checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }
+    });
+    const orchestrator = {
+      setBroadcaster: () => undefined,
+      runManualVerify: async () => artifact
+    } as unknown as RunOrchestrator;
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const response = await app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/verify`, {
+      method: "POST",
+      headers: f.headers
+    });
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { artifact: { id: string } }).artifact.id).toBe(artifact.id);
+    f.db.close();
+  });
+
   it("serves providers and a deterministic dry-run preview, and validates steer/reset input", async () => {
     const f = createFixture();
     const configPath = path.join(f.dataDir, "providers.yaml");

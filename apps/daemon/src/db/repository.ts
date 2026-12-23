@@ -3,14 +3,21 @@ import type Database from "better-sqlite3";
 import {
   AcpProjectConfigSchema,
   type AcpProjectConfig,
+  type Artifact,
+  type ArtifactKind,
   type DiffComment,
   type DiffCommentStatus,
+  type EffortLevel,
   type ErrorClass,
   type Event,
   type EventType,
+  type InboxItem,
+  type InboxItemKind,
+  type InboxItemStatus,
   type ProviderHealthStatus,
   type ProviderMembershipConfig,
   type ProviderState,
+  type ResolveInboxInput,
   type Task,
   type TaskProfileId,
   type TaskRun,
@@ -73,6 +80,32 @@ interface TaskRunRow {
   exit_code: number | null;
   started_at: string;
   ended_at: string | null;
+  model: string | null;
+  effort: EffortLevel | null;
+}
+
+interface InboxItemRow {
+  id: string;
+  task_id: string;
+  run_id: string | null;
+  kind: InboxItemKind;
+  status: InboxItemStatus;
+  title: string;
+  detail: string;
+  payload_json: string;
+  resolution_note: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+interface ArtifactRow {
+  id: string;
+  task_id: string;
+  run_id: string | null;
+  kind: ArtifactKind;
+  title: string;
+  payload_json: string;
+  created_at: string;
 }
 
 interface ProviderStateRow {
@@ -166,7 +199,33 @@ const mapRun = (r: TaskRunRow): TaskRun => ({
   logPath: r.log_path,
   exitCode: r.exit_code,
   startedAt: r.started_at,
-  endedAt: r.ended_at
+  endedAt: r.ended_at,
+  model: r.model,
+  effort: r.effort
+});
+
+const mapInboxItem = (r: InboxItemRow): InboxItem => ({
+  id: r.id,
+  taskId: r.task_id,
+  runId: r.run_id,
+  kind: r.kind,
+  status: r.status,
+  title: r.title,
+  detail: r.detail,
+  payload: JSON.parse(r.payload_json) as Record<string, unknown>,
+  resolutionNote: r.resolution_note,
+  createdAt: r.created_at,
+  resolvedAt: r.resolved_at
+});
+
+const mapArtifact = (r: ArtifactRow): Artifact => ({
+  id: r.id,
+  taskId: r.task_id,
+  runId: r.run_id,
+  kind: r.kind,
+  title: r.title,
+  payload: JSON.parse(r.payload_json) as Record<string, unknown>,
+  createdAt: r.created_at
 });
 
 const mapProviderState = (r: ProviderStateRow): ProviderState => ({
@@ -403,17 +462,21 @@ export class DaemonRepository {
     logPath: string;
     membershipId?: string | null;
     handoffFromRunId?: string | null;
+    model?: string | null;
+    effort?: EffortLevel | null;
   }): TaskRun {
     const startedAt = new Date().toISOString();
     const id = `run_${crypto.randomUUID().slice(0, 8)}`;
     const membershipId = input.membershipId ?? null;
     const handoffFromRunId = input.handoffFromRunId ?? null;
+    const model = input.model ?? null;
+    const effort = input.effort ?? null;
     this.db
       .prepare(
-        `INSERT INTO task_runs (id, task_id, provider, membership_id, handoff_from_run_id, status, pid, log_path, exit_code, started_at, ended_at)
-         VALUES (?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, NULL)`
+        `INSERT INTO task_runs (id, task_id, provider, membership_id, handoff_from_run_id, model, effort, status, pid, log_path, exit_code, started_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, NULL)`
       )
-      .run(id, input.taskId, input.provider, membershipId, handoffFromRunId, input.pid, input.logPath, startedAt);
+      .run(id, input.taskId, input.provider, membershipId, handoffFromRunId, model, effort, input.pid, input.logPath, startedAt);
     return {
       id,
       taskId: input.taskId,
@@ -428,7 +491,9 @@ export class DaemonRepository {
       logPath: input.logPath,
       exitCode: null,
       startedAt,
-      endedAt: null
+      endedAt: null,
+      model,
+      effort
     };
   }
 
@@ -526,6 +591,95 @@ export class DaemonRepository {
         window_started_at = CASE WHEN window_started_at IS NULL OR window_started_at <= ? THEN ? ELSE window_started_at END
       WHERE membership_id = ?
     `).run(cutoff, cutoff, now.toISOString(), membershipId);
+  }
+
+  createInboxItem(input: {
+    taskId: string;
+    runId?: string | null;
+    kind: InboxItemKind;
+    title: string;
+    detail: string;
+    payload?: Record<string, unknown>;
+  }): InboxItem {
+    const id = `inb_${crypto.randomUUID().slice(0, 8)}`;
+    const createdAt = new Date().toISOString();
+    const runId = input.runId ?? null;
+    const payload = input.payload ?? {};
+    this.db.prepare(
+      `INSERT INTO inbox_items (id, task_id, run_id, kind, status, title, detail, payload_json, resolution_note, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, NULL, ?, NULL)`
+    ).run(id, input.taskId, runId, input.kind, input.title, input.detail, JSON.stringify(payload), createdAt);
+    return {
+      id,
+      taskId: input.taskId,
+      runId,
+      kind: input.kind,
+      status: "pending",
+      title: input.title,
+      detail: input.detail,
+      payload,
+      resolutionNote: null,
+      createdAt,
+      resolvedAt: null
+    };
+  }
+
+  getInboxItem(id: string): InboxItem | null {
+    const row = this.db.prepare("SELECT * FROM inbox_items WHERE id = ?").get(id) as InboxItemRow | undefined;
+    return row ? mapInboxItem(row) : null;
+  }
+
+  listInboxItems(opts?: { status?: InboxItemStatus; taskId?: string }): InboxItem[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (opts?.status) {
+      clauses.push("status = ?");
+      params.push(opts.status);
+    }
+    if (opts?.taskId) {
+      clauses.push("task_id = ?");
+      params.push(opts.taskId);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db.prepare(`SELECT * FROM inbox_items${where} ORDER BY created_at ASC, id ASC`).all(...params) as InboxItemRow[];
+    return rows.map(mapInboxItem);
+  }
+
+  resolveInboxItem(id: string, status: ResolveInboxInput["decision"], resolutionNote?: string): InboxItem | null {
+    const resolvedAt = new Date().toISOString();
+    this.db.prepare(
+      "UPDATE inbox_items SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ? AND status = 'pending'"
+    ).run(status, resolutionNote ?? null, resolvedAt, id);
+    return this.getInboxItem(id);
+  }
+
+  createArtifact(input: {
+    taskId: string;
+    runId?: string | null;
+    kind: ArtifactKind;
+    title: string;
+    payload: Record<string, unknown>;
+  }): Artifact {
+    const id = `art_${crypto.randomUUID().slice(0, 8)}`;
+    const createdAt = new Date().toISOString();
+    const runId = input.runId ?? null;
+    this.db.prepare(
+      "INSERT INTO artifacts (id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(id, input.taskId, runId, input.kind, input.title, JSON.stringify(input.payload), createdAt);
+    return {
+      id,
+      taskId: input.taskId,
+      runId,
+      kind: input.kind,
+      title: input.title,
+      payload: input.payload,
+      createdAt
+    };
+  }
+
+  listArtifactsByTask(taskId: string): Artifact[] {
+    const rows = this.db.prepare("SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at ASC, id ASC").all(taskId) as ArtifactRow[];
+    return rows.map(mapArtifact);
   }
 
   appendEvent(input: {

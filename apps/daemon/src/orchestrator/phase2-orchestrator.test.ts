@@ -1,0 +1,201 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { killProcessTree, ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
+import type { AdapterContract, AdapterRunInput, EvidenceBundlePayload, WsServerMessage } from "@acp/shared";
+import { openDatabase } from "../db/connection.js";
+import { runMigrations } from "../db/migrate.js";
+import { DaemonRepository } from "../db/repository.js";
+import { clampCliPrompt, RunOrchestrator } from "./run-orchestrator.js";
+import { ProviderPool } from "./provider-pool.js";
+import type { VerificationGate } from "./verification-gate.js";
+
+// The children below exit on their own. Mock only the OS tree kill, which is
+// denied by the Windows test sandbox, while exercising the real close callback.
+vi.mock("@acp/core", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@acp/core")>(),
+  killProcessTree: vi.fn(async () => {})
+}));
+
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (cleanup.length) await cleanup.pop()!();
+  vi.clearAllMocks();
+});
+
+const emptyEvidence: EvidenceBundlePayload = { checks: [], audit: null, riskyFiles: [], diffLineCount: 0 };
+
+function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: EvidenceBundlePayload) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-phase2-"));
+  const root = path.join(dir, "repo");
+  const worktree = path.join(dir, "worktree");
+  fs.mkdirSync(root);
+  fs.mkdirSync(worktree);
+  fs.writeFileSync(path.join(root, "README.md"), "README parser details\n");
+  fs.writeFileSync(path.join(worktree, "README.md"), "README parser details\n");
+  const configPath = path.join(dir, "routing.yaml");
+  fs.writeFileSync(configPath, `version: 1\ncontextTokenBudget: 6000\ncircuitBreaker: {maxRepeatedErrors: 3, maxConsecutiveToolErrors: 4, maxDiffLines: 1500}\ntierModels: {codex-cli: {fast: fast-model, balanced: balanced-model, frontier: frontier-model}}\nmatrix: [{maxScore: 10, tier: fast, effort: low}]\n`);
+  const loader = new RoutingConfigLoader(configPath);
+  const db = openDatabase(path.join(dir, "acp.sqlite"));
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const workspace = repo.createWorkspace({ name: "phase2", rootPath: root, mainBranch: "main" });
+  const providersPath = path.join(dir, "providers.yaml");
+  fs.writeFileSync(providersPath, `version: 1\nmemberships:\n  - {id: primary, adapter: codex-cli, label: Primary, binary: ${JSON.stringify(process.execPath)}, priority: 1}\n  - {id: fallback, adapter: codex-cli, label: Fallback, binary: ${JSON.stringify(process.execPath)}, priority: 2}\nerrorRules: {}\n`);
+  const providers = new ProvidersConfigLoader(providersPath);
+  const pool = new ProviderPool(repo, providers);
+  const worktrees = new WorktreeManager();
+  vi.spyOn(worktrees, "isDirty").mockResolvedValue(false);
+  vi.spyOn(worktrees, "createWorktree").mockResolvedValue({ worktreePath: worktree, branchName: "acp/test" });
+  vi.spyOn(worktrees, "getDiff").mockResolvedValue("");
+  const builds: AdapterRunInput[] = [];
+  const resumes: string[] = [];
+  const command = (cwd: string, lines: string[]) => ({ command: process.execPath, args: ["-e", `for (const line of ${JSON.stringify(lines)}) console.log(line);`], cwd });
+  const adapter: AdapterContract = {
+    id: "codex-cli", binary: process.execPath,
+    capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true, supportsMcpInjection: false, supportsEffortFlag: true, supportsApprovalHook: false },
+    buildCommand: (input) => {
+      builds.push(input);
+      return command(input.cwd, builds.length === 1 ? firstLines : nextLines);
+    },
+    buildResumeCommand: ({ cwd, sessionId }) => {
+      resumes.push(sessionId);
+      return command(cwd, nextLines);
+    },
+    parseLine: (line) => ({
+      type: line.startsWith("TOOL:") ? "run.tool" : line.startsWith("ERROR:") ? "run.error" : "run.output",
+      summary: line.replace(/^(?:TOOL|ERROR):/, ""),
+      data: line.startsWith("TOOL:") ? { command: line.slice(5) } : {}, highSignal: true,
+      externalSessionId: line === "session" ? "session-1" : undefined
+    }),
+    healthCheck: async () => ({ ok: true, version: "test", error: null }),
+    classifyError: (text) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text })
+  };
+  const messages: WsServerMessage[] = [];
+  const verify = vi.fn(async () => evidence ?? emptyEvidence);
+  const orchestrator = new RunOrchestrator({ repo, worktreeManager: worktrees, dataDir: dir,
+    routingConfigLoader: loader, resolveAdapter: () => adapter, providerPool: pool,
+    verificationGate: evidence ? { run: verify } as unknown as VerificationGate : undefined,
+    onBroadcast: (message) => messages.push(message) });
+  cleanup.push(async () => {
+    await orchestrator.stopAll();
+    loader.close();
+    providers.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  return { repo, workspace, orchestrator, builds, resumes, verify, messages, pool };
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for the task transition");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe("Phase 2 orchestrator", () => {
+  it("clamps the final prompt to 24,000 characters, including custom limits", () => {
+    expect(clampCliPrompt("x".repeat(30_000))).toHaveLength(24_000);
+    expect(clampCliPrompt("short")).toBe("short");
+    expect(clampCliPrompt("x".repeat(100), 12)).toBe("x".repeat(12));
+    expect(clampCliPrompt('"'.repeat(30_000)).length).toBeLessThan(24_000);
+  });
+
+  it("pauses and stops the run without failing, handing off or verifying; resumes the same approved action", async () => {
+    const action = "TOOL:rm -rf ./important";
+    const h = setup(["session", action], [action, "done"], emptyEvidence);
+    const { task } = await h.orchestrator.startTask(h.workspace, "inspect README.md");
+    await waitFor(() => h.repo.listTaskRuns(task.id)[0]?.status === "stopped");
+    expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(h.verify).not.toHaveBeenCalled();
+    expect(killProcessTree).toHaveBeenCalled();
+    expect(h.pool.getState("primary")?.activeRuns).toBe(0);
+    expect(h.pool.getState("fallback")?.activeRuns).toBe(0);
+    expect(h.repo.listTaskRuns(task.id)).toHaveLength(1);
+    const item = h.repo.listInboxItems({ taskId: task.id })[0]!;
+    expect(item).toMatchObject({ kind: "permission", status: "pending", payload: { fingerprint: expect.any(String) } });
+    expect(h.messages.some((m) => m.kind === "inbox.updated" && m.item.id === item.id)).toBe(true);
+    h.pool.acquireSlot("primary");
+    h.pool.acquireSlot("fallback");
+    try {
+      await expect(h.orchestrator.resolveInboxItem(item.id, "approved")).rejects.toThrow("No eligible provider membership");
+      expect(h.repo.getInboxItem(item.id)?.status).toBe("pending");
+    } finally {
+      h.pool.releaseSlot("primary");
+      h.pool.releaseSlot("fallback");
+    }
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "ready_to_merge");
+    expect(h.resumes).toEqual(["session-1"]);
+    expect(h.repo.listInboxItems({ taskId: task.id })).toHaveLength(1);
+    expect(h.repo.listTaskRuns(task.id)).toHaveLength(2);
+    expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "failed")).toEqual([]);
+    expect(h.verify).toHaveBeenCalledTimes(1);
+    await expect(h.orchestrator.resolveInboxItem(item.id, "approved")).rejects.toMatchObject({ code: "CONFLICT" });
+  }, 20_000);
+
+  it("uses a fresh Clean Handoff and escalates model tier and effort for repeated logic errors", async () => {
+    const h = setup(["session", ...Array(3).fill("ERROR:incorrect result")]);
+    const { task } = await h.orchestrator.startTask(h.workspace, "fix README.md parser", { override: { tier: "fast", effort: "low" } });
+    await waitFor(() => h.repo.listTaskRuns(task.id)[0]?.status === "stopped");
+    const item = h.repo.listInboxItems({ taskId: task.id })[0]!;
+    expect(item.kind).toBe("doom_loop");
+    expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(h.resumes).toEqual([]);
+    expect(h.builds[1]).toMatchObject({ prompt: expect.stringContaining("Clean Handoff"), model: "balanced-model", effort: "medium" });
+    expect(h.repo.listTaskRuns(task.id)[1]).toMatchObject({ model: "balanced-model", effort: "medium", handoffFromRunId: item.runId });
+  }, 20_000);
+
+  it("compiles broader context for a context-error continuation", async () => {
+    const h = setup(["session", ...Array(3).fill("ERROR:context window exceeded")]);
+    const { task } = await h.orchestrator.startTask(h.workspace, "fix README.md parser");
+    await waitFor(() => h.repo.listTaskRuns(task.id)[0]?.status === "stopped");
+    await h.orchestrator.resolveInboxItem(h.repo.listInboxItems({ taskId: task.id })[0]!.id, "approved");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(h.resumes).toEqual([]);
+    expect(h.builds[1]?.prompt).toContain("Clean Handoff");
+    expect(h.repo.listEventsByTask(task.id).filter((event) => event.type === "context.compiled").at(-1)?.payload.budgetTokens).toBe(8000);
+  }, 20_000);
+
+  it("previews routing, persists the override, emits context events and stores verification artifacts", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    const override = { tier: "frontier", effort: "high" } as const;
+    const preview = await h.orchestrator.previewDryRun(h.workspace, { prompt: "inspect README.md", override });
+    expect(preview.routing).toMatchObject({ ...override, model: "frontier-model", overridden: true });
+    expect(preview.contextSummary?.budgetTokens).toBe(6000);
+    const { task, run } = await h.orchestrator.startTask(h.workspace, "inspect README.md", { override, skipVerification: true });
+    expect(run).toMatchObject({ model: "frontier-model", effort: "high" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "ready_to_merge");
+    expect(h.verify).toHaveBeenCalledWith(expect.objectContaining({ skipVerification: true }));
+    expect(h.repo.listEventsByTask(task.id).map((e) => e.type)).toEqual(expect.arrayContaining(["routing.selected", "context.compiled", "verification.completed"]));
+    expect(h.repo.listArtifactsByTask(task.id)).toHaveLength(1);
+    const artifact = await h.orchestrator.runManualVerify(task.id);
+    expect(artifact.kind).toBe("evidence_bundle");
+    expect(h.repo.listArtifactsByTask(task.id)).toHaveLength(2);
+    expect(h.verify).toHaveBeenLastCalledWith(expect.objectContaining({ skipVerification: false }));
+  }, 20_000);
+
+  it("requires approval when verification reports a high finding", async () => {
+    const h = setup(["done"], undefined, { ...emptyEvidence, audit: { reviewerMembershipId: "audit", reviewerAdapter: "claude-code", sameMembershipFallback: false, summary: "risk", findings: [{ severity: "high", summary: "bug" }] } });
+    const { task } = await h.orchestrator.startTask(h.workspace, "review parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    const item = h.repo.listInboxItems({ taskId: task.id })[0]!;
+    expect(item.kind).toBe("verification_failed");
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
+    expect(h.builds).toHaveLength(1);
+  }, 20_000);
+
+  it("opens a doom-loop inbox for a diff exceeding the configured limit", async () => {
+    const h = setup(["done"], undefined, { ...emptyEvidence, diffLineCount: 1501 });
+    const { task } = await h.orchestrator.startTask(h.workspace, "change the parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    expect(h.repo.listInboxItems({ taskId: task.id })[0]).toMatchObject({ kind: "doom_loop", payload: { reason: "diff_line_limit" } });
+    expect(h.repo.listArtifactsByTask(task.id)).toHaveLength(1);
+  }, 20_000);
+});

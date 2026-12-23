@@ -5,8 +5,10 @@ export interface TopBarProps {
   workspaces: Workspace[];
   selectedWorkspaceId: string;
   providers: ProviderState[];
+  syncingConfig?: boolean;
   onSelectWorkspace: (id: string) => void;
   onAddWorkspace: () => void;
+  onSyncConfig: (allowBootstrapCommands?: boolean) => void;
   onOpenPalette: () => void;
   onCheckHealth: () => void;
   onResetCooldown: (id: string) => void;
@@ -23,13 +25,16 @@ export function TopBar({
   workspaces,
   selectedWorkspaceId,
   providers,
+  syncingConfig = false,
   onSelectWorkspace,
   onAddWorkspace,
+  onSyncConfig,
   onOpenPalette,
   onCheckHealth,
   onResetCooldown
 }: TopBarProps) {
   const [now, setNow] = useState(() => Date.now());
+  const selectedWorkspace = workspaces.find((workspace) => workspace.id === selectedWorkspaceId);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -55,6 +60,29 @@ export function TopBar({
       <button className="rounded border border-zinc-700 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800" onClick={onAddWorkspace}>
         Add Repo
       </button>
+      {selectedWorkspace && (
+        <>
+          <button
+            className="rounded border border-zinc-700 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+            disabled={syncingConfig}
+            onClick={() => onSyncConfig()}
+          >
+            Sync .acp.yaml
+          </button>
+          <button
+            title="Toggle .acp.yaml bootstrap and verify command execution"
+            className={`rounded border px-3 py-1.5 disabled:opacity-50 ${
+              selectedWorkspace.allowBootstrapCommands
+                ? "border-emerald-700 text-emerald-300 hover:bg-emerald-950"
+                : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+            }`}
+            disabled={syncingConfig}
+            onClick={() => onSyncConfig(!selectedWorkspace.allowBootstrapCommands)}
+          >
+            {selectedWorkspace.allowBootstrapCommands ? "Cmds: On" : "Cmds: Off"}
+          </button>
+        </>
+      )}
       <button
         className="rounded border border-zinc-700 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800"
         onClick={onOpenPalette}

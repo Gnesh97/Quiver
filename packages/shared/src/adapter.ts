@@ -1,9 +1,12 @@
-import type { AdapterCapabilities, ClassifiedError, ErrorRules, EventType } from "./schemas.js";
+import type { AdapterCapabilities, ClassifiedError, EffortLevel, ErrorRules, EventType } from "./schemas.js";
 
 export interface AdapterRunInput {
   cwd: string;
   prompt: string;
   settingsFile?: string;
+  model?: string;
+  effort?: EffortLevel;
+  readOnly?: boolean;
 }
 
 export interface AdapterResumeInput {
@@ -11,6 +14,9 @@ export interface AdapterResumeInput {
   sessionId: string;
   prompt: string;
   settingsFile?: string;
+  model?: string;
+  effort?: EffortLevel;
+  readOnly?: boolean;
 }
 
 export interface AdapterCommand {

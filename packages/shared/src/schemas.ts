@@ -44,9 +44,151 @@ export const AcpProjectConfigSchema = z.object({
       overrides: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2000)).default({}),
       denyPaths: z.array(z.string().trim().min(1).max(200)).max(64).default(DEFAULT_DENY_PATHS)
     })
-    .default({})
+    .default({}),
+  verify: z.object({
+    build: z.array(AcpCommandSpecSchema).max(5).default([]),
+    lint: z.array(AcpCommandSpecSchema).max(5).default([]),
+    test: z.array(AcpCommandSpecSchema).max(5).default([])
+  }).default({})
 });
 export type AcpProjectConfig = z.infer<typeof AcpProjectConfigSchema>;
+
+export const ModelTierSchema = z.enum(["fast", "balanced", "frontier"]);
+export type ModelTier = z.infer<typeof ModelTierSchema>;
+
+export const EffortLevelSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export type EffortLevel = z.infer<typeof EffortLevelSchema>;
+
+export const RoutingSignalsSchema = z.object({
+  oracleStrength: z.number().int().min(0).max(2),
+  impactRadius: z.number().int().min(0).max(2),
+  dependencyDepth: z.number().int().min(0).max(2),
+  ambiguity: z.number().int().min(0).max(2),
+  contextSize: z.number().int().min(0).max(2),
+  reasons: z.array(z.string())
+});
+export type RoutingSignals = z.infer<typeof RoutingSignalsSchema>;
+
+export const RoutingDecisionSchema = z.object({
+  tier: ModelTierSchema,
+  effort: EffortLevelSchema,
+  model: z.string().nullable(),
+  score: z.number().int().min(0).max(10),
+  signals: RoutingSignalsSchema,
+  rationale: z.array(z.string()),
+  overridden: z.boolean()
+});
+export type RoutingDecision = z.infer<typeof RoutingDecisionSchema>;
+
+export const RoutingOverrideSchema = z.object({
+  tier: ModelTierSchema.optional(),
+  effort: EffortLevelSchema.optional(),
+  model: z.string().trim().min(1).optional()
+});
+export type RoutingOverride = z.infer<typeof RoutingOverrideSchema>;
+
+export const RoutingFileSchema = z.object({
+  version: z.literal(1),
+  contextTokenBudget: z.number().int().positive().default(6000),
+  circuitBreaker: z.object({
+    maxRepeatedErrors: z.number().int().positive().default(3),
+    maxConsecutiveToolErrors: z.number().int().positive().default(4),
+    maxDiffLines: z.number().int().positive().default(1500)
+  }).default({}),
+  tierModels: z.record(z.string(), z.object({
+    fast: z.string().nullable(),
+    balanced: z.string().nullable(),
+    frontier: z.string().nullable()
+  })),
+  matrix: z.array(z.object({
+    maxScore: z.number().int().min(0).max(10),
+    tier: ModelTierSchema,
+    effort: EffortLevelSchema
+  })).min(1)
+});
+export type RoutingFile = z.infer<typeof RoutingFileSchema>;
+
+export const ContextSummarySchema = z.object({
+  filesIncluded: z.number().int().nonnegative(),
+  totalTokensEstimate: z.number().int().nonnegative(),
+  budgetTokens: z.number().int().positive(),
+  secretsMasked: z.number().int().nonnegative(),
+  dedupedInstructions: z.array(z.string()),
+  usedRipgrep: z.boolean()
+});
+export type ContextSummary = z.infer<typeof ContextSummarySchema>;
+
+export const InboxItemKindSchema = z.enum(["permission", "doom_loop", "verification_failed"]);
+export type InboxItemKind = z.infer<typeof InboxItemKindSchema>;
+
+export const InboxItemStatusSchema = z.enum(["pending", "approved", "rejected", "dismissed"]);
+export type InboxItemStatus = z.infer<typeof InboxItemStatusSchema>;
+
+export const InboxItemSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().min(1),
+  runId: z.string().nullable(),
+  kind: InboxItemKindSchema,
+  status: InboxItemStatusSchema,
+  title: z.string(),
+  detail: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  resolutionNote: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  resolvedAt: z.string().datetime().nullable()
+});
+export type InboxItem = z.infer<typeof InboxItemSchema>;
+
+export const ResolveInboxInputSchema = z.object({
+  decision: z.enum(["approved", "rejected", "dismissed"]),
+  note: z.string().optional()
+});
+export type ResolveInboxInput = z.infer<typeof ResolveInboxInputSchema>;
+
+export const VerifyCheckResultSchema = z.object({
+  name: z.enum(["build", "lint", "test"]),
+  command: z.string(),
+  ok: z.boolean(),
+  exitCode: z.number().int().nullable(),
+  outputTail: z.string(),
+  durationMs: z.number().nonnegative()
+});
+export type VerifyCheckResult = z.infer<typeof VerifyCheckResultSchema>;
+
+export const AuditFindingSchema = z.object({
+  severity: z.enum(["high", "medium", "low"]),
+  filePath: z.string().optional(),
+  summary: z.string()
+});
+export type AuditFinding = z.infer<typeof AuditFindingSchema>;
+
+export const EvidenceBundlePayloadSchema = z.object({
+  checks: z.array(VerifyCheckResultSchema),
+  audit: z.object({
+    reviewerMembershipId: z.string().nullable(),
+    reviewerAdapter: z.string().nullable(),
+    sameMembershipFallback: z.boolean(),
+    summary: z.string(),
+    findings: z.array(AuditFindingSchema)
+  }).nullable(),
+  riskyFiles: z.array(z.string()),
+  diffLineCount: z.number().int().nonnegative()
+});
+export type EvidenceBundlePayload = z.infer<typeof EvidenceBundlePayloadSchema>;
+
+export const ArtifactKindSchema = z.enum(["evidence_bundle", "audit_report"]);
+export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;
+
+export const ArtifactSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().min(1),
+  runId: z.string().nullable(),
+  kind: ArtifactKindSchema,
+  title: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.string().datetime()
+});
+export type Artifact = z.infer<typeof ArtifactSchema>;
 
 export const DiffCommentStatusSchema = z.enum(["open", "addressed", "resolved"]);
 export type DiffCommentStatus = z.infer<typeof DiffCommentStatusSchema>;
@@ -142,7 +284,9 @@ export const CreateTaskInputSchema = z.object({
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.default("quick_fix"),
   membershipId: z.string().trim().min(1).optional(),
-  provider: z.string().trim().min(1).optional()
+  provider: z.string().trim().min(1).optional(),
+  override: RoutingOverrideSchema.optional(),
+  skipVerification: z.boolean().optional()
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 
@@ -180,6 +324,8 @@ export const TaskRunSchema = z.object({
   handoffFromRunId: z.string().nullable().default(null),
   errorClass: ErrorClassSchema.nullable().default(null),
   summary: z.string().nullable().default(null),
+  model: z.string().nullable().default(null),
+  effort: EffortLevelSchema.nullable().default(null),
   status: TaskRunStatusSchema,
   pid: z.number().int().positive().nullable(),
   logPath: z.string().min(1),
@@ -200,7 +346,13 @@ export const EventTypeSchema = z.enum([
   "run.exited",
   "run.stopped",
   "run.reconciled",
-  "diff.commented"
+  "diff.commented",
+  "routing.selected",
+  "context.compiled",
+  "inbox.created",
+  "inbox.resolved",
+  "circuit.tripped",
+  "verification.completed"
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 
@@ -302,7 +454,9 @@ export const DryRunPreviewSchema = z.object({
   branchName: z.string().min(1),
   dirtyRepo: z.boolean(),
   capabilities: AdapterCapabilitiesSchema.nullable(),
-  warnings: z.array(z.string())
+  warnings: z.array(z.string()),
+  routing: RoutingDecisionSchema.nullable().default(null),
+  contextSummary: ContextSummarySchema.nullable().default(null)
 });
 export type DryRunPreview = z.infer<typeof DryRunPreviewSchema>;
 
@@ -332,6 +486,8 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
     taskId: z.string(),
     runId: z.string()
   }),
-  z.object({ kind: z.literal("diff.comment.updated"), comment: DiffCommentSchema })
+  z.object({ kind: z.literal("diff.comment.updated"), comment: DiffCommentSchema }),
+  z.object({ kind: z.literal("inbox.updated"), item: InboxItemSchema }),
+  z.object({ kind: z.literal("artifact.created"), artifact: ArtifactSchema })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
