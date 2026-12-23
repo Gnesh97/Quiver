@@ -1,0 +1,11 @@
+import { describe, expect, it } from "vitest";
+import { buildDynamicCsp } from "./csp.js";
+
+describe("buildDynamicCsp", () => {
+  it("restricts connect-src to the active 127.0.0.1 daemon port only", () => {
+    const csp = buildDynamicCsp(45123);
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("connect-src 'self' http://127.0.0.1:45123 ws://127.0.0.1:45123");
+    expect(csp).not.toContain("*");
+  });
+});
