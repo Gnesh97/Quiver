@@ -66,4 +66,22 @@ describe("ProviderPool", () => {
     expect(updates.map((s) => s.activeRuns)).toEqual([1, 0]);
     close();
   });
+
+  it("skips a membership whose unexpired usage window is exhausted", () => {
+    const { pool, close } = setup();
+    for (let i = 0; i < 10; i++) {
+      pool.acquireSlot("m1");
+      pool.releaseSlot("m1");
+    }
+    expect(pool.selectMembership()?.id).toBe("m2");
+    close();
+  });
+
+  it("skips a membership marked unavailable", () => {
+    const { pool, close } = setup();
+    pool.markUnavailable("m1", "ENOENT");
+    expect(pool.getState("m1")?.healthStatus).toBe("unavailable");
+    expect(pool.selectMembership()?.id).toBe("m2");
+    close();
+  });
 });

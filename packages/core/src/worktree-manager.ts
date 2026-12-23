@@ -94,9 +94,20 @@ export class WorktreeManager {
   }
 
   async getDiff(worktreePath: string): Promise<string> {
-    const trackedDiff = await runGit(["diff", "HEAD"], worktreePath);
-    const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath);
-    const untrackedList = untracked.split("\0").filter(Boolean);
+    const trackedDiff = await runGit(["-c", "core.quotePath=false", "diff", "HEAD"], worktreePath);
+    const untracked = await runGit(["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z"], worktreePath);
+    const root = path.resolve(worktreePath);
+    const untrackedList = untracked.split("\0").filter(Boolean).filter((f) => {
+      try {
+        // Git for Windows can enumerate files below an NTFS junction.
+        for (let fullPath = path.join(root, f); fullPath !== root; fullPath = path.dirname(fullPath)) {
+          if (fs.lstatSync(fullPath).isSymbolicLink()) return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    });
     if (untrackedList.length === 0) return trackedDiff;
     const untrackedDiffs = untrackedList.map((f) => this.formatUntrackedFileDiff(worktreePath, f)).join("\n");
     return trackedDiff ? `${trackedDiff}\n${untrackedDiffs}` : untrackedDiffs;

@@ -1,18 +1,22 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
-import type {
-  ErrorClass,
-  Event,
-  EventType,
-  ProviderHealthStatus,
-  ProviderMembershipConfig,
-  ProviderState,
-  Task,
-  TaskProfileId,
-  TaskRun,
-  TaskRunStatus,
-  TaskStatus,
-  Workspace
+import {
+  AcpProjectConfigSchema,
+  type AcpProjectConfig,
+  type DiffComment,
+  type DiffCommentStatus,
+  type ErrorClass,
+  type Event,
+  type EventType,
+  type ProviderHealthStatus,
+  type ProviderMembershipConfig,
+  type ProviderState,
+  type Task,
+  type TaskProfileId,
+  type TaskRun,
+  type TaskRunStatus,
+  type TaskStatus,
+  type Workspace
 } from "@acp/shared";
 
 interface WorkspaceRow {
@@ -20,8 +24,24 @@ interface WorkspaceRow {
   name: string;
   root_path: string;
   main_branch: string;
+  acp_config_json: string | null;
+  allow_bootstrap_commands: number;
   created_at: string;
   updated_at: string;
+}
+
+interface DiffCommentRow {
+  id: string;
+  task_id: string;
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  code_snippet: string;
+  body: string;
+  status: DiffCommentStatus;
+  triggered_run_id: string | null;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 interface TaskRow {
@@ -82,13 +102,40 @@ interface EventRow {
   created_at: string;
 }
 
+// Corrupt or outdated stored JSON degrades to null instead of breaking workspace reads.
+const parseAcpConfig = (json: string | null): AcpProjectConfig | null => {
+  if (!json) return null;
+  try {
+    const parsed = AcpProjectConfigSchema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+};
+
 const mapWorkspace = (r: WorkspaceRow): Workspace => ({
   id: r.id,
   name: r.name,
   rootPath: r.root_path,
   mainBranch: r.main_branch,
+  allowBootstrapCommands: Boolean(r.allow_bootstrap_commands),
+  acpConfig: parseAcpConfig(r.acp_config_json),
   createdAt: r.created_at,
   updatedAt: r.updated_at
+});
+
+const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
+  id: r.id,
+  taskId: r.task_id,
+  filePath: r.file_path,
+  startLine: r.start_line,
+  endLine: r.end_line,
+  codeSnippet: r.code_snippet,
+  body: r.body,
+  status: r.status,
+  triggeredRunId: r.triggered_run_id,
+  createdAt: r.created_at,
+  resolvedAt: r.resolved_at
 });
 
 const mapTask = (r: TaskRow): Task => ({
@@ -153,16 +200,125 @@ const mapEvent = (r: EventRow): Event => ({
 export class DaemonRepository {
   constructor(private readonly db: Database.Database) {}
 
-  createWorkspace(input: { name: string; rootPath: string; mainBranch?: string }): Workspace {
+  createWorkspace(input: {
+    name: string;
+    rootPath: string;
+    mainBranch?: string;
+    acpConfig?: AcpProjectConfig | null;
+    allowBootstrapCommands?: boolean;
+  }): Workspace {
     const now = new Date().toISOString();
     const id = `ws_${crypto.randomUUID().slice(0, 8)}`;
     const mainBranch = input.mainBranch ?? "main";
+    const acpConfig = input.acpConfig ?? null;
+    const allowBootstrapCommands = input.allowBootstrapCommands ?? false;
     this.db
       .prepare(
-        "INSERT INTO workspaces (id, name, root_path, main_branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+        "INSERT INTO workspaces (id, name, root_path, main_branch, acp_config_json, allow_bootstrap_commands, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
       )
-      .run(id, input.name, input.rootPath, mainBranch, now, now);
-    return { id, name: input.name, rootPath: input.rootPath, mainBranch, createdAt: now, updatedAt: now };
+      .run(
+        id,
+        input.name,
+        input.rootPath,
+        mainBranch,
+        acpConfig ? JSON.stringify(acpConfig) : null,
+        Number(allowBootstrapCommands),
+        now,
+        now
+      );
+    return {
+      id,
+      name: input.name,
+      rootPath: input.rootPath,
+      mainBranch,
+      allowBootstrapCommands,
+      acpConfig,
+      createdAt: now,
+      updatedAt: now
+    };
+  }
+
+  updateWorkspaceAcpConfig(
+    id: string,
+    acpConfig: AcpProjectConfig | null,
+    allowBootstrapCommands?: boolean
+  ): Workspace | null {
+    const now = new Date().toISOString();
+    const json = acpConfig ? JSON.stringify(acpConfig) : null;
+    if (allowBootstrapCommands === undefined) {
+      this.db
+        .prepare("UPDATE workspaces SET acp_config_json = ?, updated_at = ? WHERE id = ?")
+        .run(json, now, id);
+    } else {
+      this.db
+        .prepare("UPDATE workspaces SET acp_config_json = ?, allow_bootstrap_commands = ?, updated_at = ? WHERE id = ?")
+        .run(json, Number(allowBootstrapCommands), now, id);
+    }
+    return this.getWorkspace(id);
+  }
+
+  createDiffComment(input: {
+    taskId: string;
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    codeSnippet?: string;
+    body: string;
+  }): DiffComment {
+    const id = `cmt_${crypto.randomUUID().slice(0, 8)}`;
+    const createdAt = new Date().toISOString();
+    const codeSnippet = input.codeSnippet ?? "";
+    this.db
+      .prepare(
+        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL)`
+      )
+      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt);
+    return {
+      id,
+      taskId: input.taskId,
+      filePath: input.filePath,
+      startLine: input.startLine,
+      endLine: input.endLine,
+      codeSnippet,
+      body: input.body,
+      status: "open",
+      triggeredRunId: null,
+      createdAt,
+      resolvedAt: null
+    };
+  }
+
+  getDiffComment(id: string): DiffComment | null {
+    const row = this.db.prepare("SELECT * FROM diff_comments WHERE id = ?").get(id) as DiffCommentRow | undefined;
+    return row ? mapDiffComment(row) : null;
+  }
+
+  listDiffComments(taskId: string): DiffComment[] {
+    const rows = this.db
+      .prepare("SELECT * FROM diff_comments WHERE task_id = ? ORDER BY created_at ASC, id ASC")
+      .all(taskId) as DiffCommentRow[];
+    return rows.map(mapDiffComment);
+  }
+
+  setDiffCommentRun(commentId: string, runId: string): DiffComment | null {
+    this.db.prepare("UPDATE diff_comments SET triggered_run_id = ? WHERE id = ?").run(runId, commentId);
+    return this.getDiffComment(commentId);
+  }
+
+  findDiffCommentByRunId(runId: string): DiffComment | null {
+    const row = this.db
+      .prepare("SELECT * FROM diff_comments WHERE triggered_run_id = ? ORDER BY created_at DESC LIMIT 1")
+      .get(runId) as DiffCommentRow | undefined;
+    return row ? mapDiffComment(row) : null;
+  }
+
+  updateDiffCommentStatus(commentId: string, status: DiffCommentStatus): DiffComment | null {
+    const resolvedAt = status === "resolved" ? new Date().toISOString() : null;
+    this.db
+      .prepare("UPDATE diff_comments SET status = ?, resolved_at = ? WHERE id = ?")
+      .run(status, resolvedAt, commentId);
+    return this.getDiffComment(commentId);
   }
 
   listWorkspaces(): Workspace[] {
@@ -345,6 +501,12 @@ export class DaemonRepository {
   markProviderCooldown(membershipId: string, cooldownUntilIso: string, lastError: string): void {
     this.db.prepare("UPDATE provider_state SET health_status = 'cooldown', cooldown_until = ?, last_error = ? WHERE membership_id = ?")
       .run(cooldownUntilIso, lastError, membershipId);
+  }
+
+  markProviderUnavailable(membershipId: string, lastError: string): void {
+    this.db
+      .prepare("UPDATE provider_state SET health_status = 'unavailable', last_error = ?, last_health_check_at = ? WHERE membership_id = ?")
+      .run(lastError, new Date().toISOString(), membershipId);
   }
 
   resetProviderCooldown(membershipId: string): void {

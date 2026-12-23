@@ -3,12 +3,14 @@ import path from "node:path";
 import { Hono } from "hono";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
+  CreateDiffCommentInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
   SteerTaskInputSchema,
+  UpdateDiffCommentInputSchema,
   type WsServerMessage
 } from "@acp/shared";
-import type { WorktreeManager } from "@acp/core";
+import { loadAcpConfig, type WorktreeManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
@@ -18,6 +20,7 @@ import { createSecurityMiddleware } from "./auth-middleware.js";
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const RESYNC_INTERVAL_MS = 1000;
+const SyncConfigInputSchema = CreateWorkspaceInputSchema.pick({ allowBootstrapCommands: true }).optional();
 
 export interface BroadcastSocket {
   send: (data: string) => void;
@@ -107,13 +110,46 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Invalid git repository" }, 400);
     }
+    let acpConfig;
+    try {
+      acpConfig = loadAcpConfig(canonicalRoot);
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Invalid .acp.yaml" }, 400);
+    }
     try {
       const mainBranch =
         parsed.data.mainBranch ?? (await deps.worktreeManager.detectDefaultBranch(canonicalRoot));
-      const ws = deps.repo.createWorkspace({ ...parsed.data, rootPath: canonicalRoot, mainBranch });
+      const ws = deps.repo.createWorkspace({
+        ...parsed.data,
+        rootPath: canonicalRoot,
+        mainBranch,
+        acpConfig,
+        allowBootstrapCommands: parsed.data.allowBootstrapCommands ?? false
+      });
       return c.json(ws, 201);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to create workspace" }, 409);
+    }
+  });
+
+  app.post("/api/workspaces/:id/sync-config", async (c) => {
+    const raw = await c.req.text();
+    let input: unknown;
+    try {
+      input = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    const parsed = SyncConfigInputSchema.safeParse(input);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const ws = deps.repo.getWorkspace(c.req.param("id"));
+    if (!ws) return c.json({ error: "Workspace not found" }, 404);
+    try {
+      const acpConfig = loadAcpConfig(ws.rootPath);
+      const workspace = deps.repo.updateWorkspaceAcpConfig(ws.id, acpConfig, parsed.data?.allowBootstrapCommands);
+      return c.json({ workspace, acpConfig });
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Invalid .acp.yaml" }, 400);
     }
   });
 
@@ -184,7 +220,33 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         diff = "";
       }
     }
-    return c.json({ task, runs, events, diff });
+    return c.json({ task, runs, events, diff, comments: deps.repo.listDiffComments(task.id) });
+  });
+
+  app.post("/api/tasks/:id/comments", async (c) => {
+    const parsed = CreateDiffCommentInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const task = deps.repo.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    const { triggerFix, ...input } = parsed.data;
+    const comment = deps.repo.createDiffComment({ taskId: task.id, ...input });
+    broadcast({ kind: "diff.comment.updated", comment });
+    if (!triggerFix) return c.json({ comment, run: null }, 201);
+    try {
+      return c.json(await deps.orchestrator.runDiffCommentFix(task.id, comment.id), 201);
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to start fix run", comment }, 409);
+    }
+  });
+
+  app.patch("/api/tasks/:id/comments/:commentId", async (c) => {
+    const parsed = UpdateDiffCommentInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const existing = deps.repo.getDiffComment(c.req.param("commentId"));
+    if (!existing || existing.taskId !== c.req.param("id")) return c.json({ error: "Comment not found" }, 404);
+    const comment = deps.repo.updateDiffCommentStatus(existing.id, parsed.data.status)!;
+    broadcast({ kind: "diff.comment.updated", comment });
+    return c.json({ comment });
   });
 
   app.post("/api/tasks/:id/stop", async (c) => {

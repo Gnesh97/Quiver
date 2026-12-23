@@ -27,7 +27,17 @@ export class ClaudeCodeAdapter implements AdapterContract {
   buildCommand(input: AdapterRunInput): AdapterCommand {
     return {
       command: this.binary,
-      args: ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--", input.prompt],
+      args: [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
+        "--",
+        input.prompt
+      ],
       cwd: input.cwd
     };
   }
@@ -44,6 +54,7 @@ export class ClaudeCodeAdapter implements AdapterContract {
         "acceptEdits",
         "--resume",
         input.sessionId,
+        ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
         "--",
         input.prompt
       ],

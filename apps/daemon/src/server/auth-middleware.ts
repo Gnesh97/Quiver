@@ -26,7 +26,7 @@ export function createSecurityMiddleware(token: string): MiddlewareHandler {
       }
       c.header("Access-Control-Allow-Origin", origin);
       c.header("Vary", "Origin");
-      c.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
       c.header("Access-Control-Allow-Headers", "Authorization, Content-Type");
     }
 

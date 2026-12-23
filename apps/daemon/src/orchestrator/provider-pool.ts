@@ -75,6 +75,9 @@ export class ProviderPool {
       if (!state) return true;
       if (state.cooldownUntil && Date.parse(state.cooldownUntil) > Date.now()) return false;
       if (state.healthStatus === "unavailable") return false;
+      const windowActive =
+        state.windowStartedAt !== null && Date.now() - Date.parse(state.windowStartedAt) < m.windowDurationSec * 1000;
+      if (windowActive && state.windowCount >= m.windowLimit) return false;
       return state.activeRuns < m.concurrencyLimit;
     };
 
@@ -110,6 +113,11 @@ export class ProviderPool {
     const sec = retryAfterSec && retryAfterSec > 0 ? retryAfterSec : fallbackSec;
     const until = new Date(Date.now() + sec * 1000).toISOString();
     this.repo.markProviderCooldown(membershipId, until, lastError.slice(0, 300));
+    this.emit(membershipId);
+  }
+
+  markUnavailable(membershipId: string, lastError: string): void {
+    this.repo.markProviderUnavailable(membershipId, lastError.slice(0, 300));
     this.emit(membershipId);
   }
 

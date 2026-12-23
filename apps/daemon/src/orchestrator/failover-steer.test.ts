@@ -80,7 +80,17 @@ function mockAdapter(id: string, script: string, calls: Calls, supportsSessionRe
   };
 }
 
-function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2) {
+function missingBinaryAdapter(id: string, cwds: string[]): AdapterContract {
+  return {
+    ...mockAdapter(id, SUCCEEDS, { build: [], resume: [] }),
+    buildCommand: ({ cwd }) => {
+      cwds.push(cwd);
+      return { command: "nonexistent-binary-xyz-123", args: [], cwd };
+    }
+  };
+}
+
+function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extraMemberships = "") {
   const repoDir = tmpDir("acp-fs-repo-");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir });
   git("init", "-b", "main");
@@ -97,6 +107,7 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2) {
     `version: 1\ndefaultCooldownSec: 60\nmaxHandoffs: ${maxHandoffs}\nmemberships:\n` +
       `  - { id: m1, adapter: codex-cli, label: M1, binary: codex, priority: 1 }\n` +
       `  - { id: m2, adapter: claude-code, label: M2, binary: claude, priority: 2 }\n` +
+      extraMemberships +
       `errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }\n`,
     "utf8"
   );
@@ -106,9 +117,10 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2) {
   const loader = new ProvidersConfigLoader(cfgPath);
   const pool = new ProviderPool(repo, loader);
   const messages: WsServerMessage[] = [];
+  const worktrees = new WorktreeManager();
   const orchestrator = new RunOrchestrator({
     repo,
-    worktreeManager: new WorktreeManager(),
+    worktreeManager: worktrees,
     dataDir,
     providerPool: pool,
     resolveAdapter: (id) => adapters[id]!,
@@ -121,7 +133,7 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2) {
     loader.close();
   });
   const failedUpdates = () => messages.filter((m) => m.kind === "task.updated" && m.task.status === "failed");
-  return { repo, pool, orchestrator, ws, messages, failedUpdates };
+  return { repo, pool, orchestrator, ws, messages, failedUpdates, worktrees };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -276,6 +288,83 @@ describe("RunOrchestrator failover and steering", () => {
 
     expect(second.build[0]).toContain("Do not edit files.");
     expect(h.repo.getTask(task.id)?.status).toBe("done");
+  });
+
+  it("falls back on ENOENT during startTask, reusing the bootstrapped worktree", async () => {
+    const cwds: string[] = [];
+    const h = setup({
+      "codex-cli": missingBinaryAdapter("codex-cli", cwds),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+
+    expect(run.membershipId).toBe("m2");
+    expect(h.repo.getTask(task.id)?.worktreePath).toBe(cwds[0]);
+    expect(fs.existsSync(cwds[0]!)).toBe(true);
+    expect(h.pool.getState("m1")?.healthStatus).toBe("unavailable");
+    expect(h.pool.getState("m1")?.activeRuns).toBe(0);
+    expect(h.failedUpdates()).toEqual([]);
+  });
+
+  it("rolls the worktree back and fails the task when every startTask attempt hits ENOENT", async () => {
+    const cwds: string[] = [];
+    const h = setup({
+      "codex-cli": missingBinaryAdapter("codex-cli", cwds),
+      "claude-code": missingBinaryAdapter("claude-code", cwds)
+    });
+
+    await expect(h.orchestrator.startTask(h.ws, "fix it")).rejects.toThrow(/ENOENT/);
+
+    const task = h.repo.listTasks()[0]!;
+    expect(task.status).toBe("failed");
+    expect(task.worktreePath).toBeNull();
+    expect(cwds).toHaveLength(2);
+    expect(cwds[1]).toBe(cwds[0]);
+    expect(fs.existsSync(cwds[0]!)).toBe(false);
+    expect(h.pool.getState("m2")?.healthStatus).toBe("unavailable");
+    expect(h.pool.getState("m2")?.activeRuns).toBe(0);
+  });
+
+  it("skips a fallback with a missing CLI during rate_limit handoff", async () => {
+    const third = newCalls();
+    const h = setup(
+      {
+        "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+        "claude-code": missingBinaryAdapter("claude-code", []),
+        "antigravity-cli": mockAdapter("antigravity-cli", SUCCEEDS, third)
+      },
+      2,
+      `  - { id: m3, adapter: antigravity-cli, label: M3, binary: agy, priority: 3 }\n`
+    );
+
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it");
+    await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+    expect(third.build).toHaveLength(1);
+    expect(h.pool.getState("m2")?.healthStatus).toBe("unavailable");
+    expect(h.pool.getState("m2")?.activeRuns).toBe(0);
+    expect(h.failedUpdates()).toEqual([]);
+  });
+
+  it("keeps the continuation slot reserved while steering builds the handoff prompt", async () => {
+    const h = setup({ "codex-cli": mockAdapter("codex-cli", HANGS, newCalls(), false) });
+    const { task } = await h.orchestrator.startTask(h.ws, "build feature", "codex-cli");
+    await waitFor(() => h.repo.listTaskRuns(task.id)[0]?.externalSessionId === "sess-1");
+
+    let activeDuringDiff: number | undefined;
+    const original = h.worktrees.getDiff.bind(h.worktrees);
+    h.worktrees.getDiff = async (dir) => {
+      activeDuringDiff = h.pool.getState("m1")?.activeRuns;
+      return original(dir);
+    };
+    await h.orchestrator.steerTask(task.id, "more");
+    await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+
+    expect(activeDuringDiff).toBe(1);
+    expect(h.pool.getState("m1")?.activeRuns).toBe(0);
   });
 
   it("rejects startTask when explicit membershipId is unavailable or unknown", async () => {

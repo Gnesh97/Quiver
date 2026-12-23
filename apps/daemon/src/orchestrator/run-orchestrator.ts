@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import {
   TASK_PROFILES,
+  type AcpProjectConfig,
   type AdapterContract,
+  type DiffComment,
   type DryRunPreview,
   type ErrorRules,
   type EventType,
@@ -14,11 +17,18 @@ import {
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
-import { getAdapter } from "@acp/adapters";
-import { killProcessTree, spawnProcess, type WorktreeManager } from "@acp/core";
+import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
+import {
+  killProcessTree,
+  loadAcpConfig,
+  spawnProcess,
+  WorktreeBootstrapManager,
+  type WorktreeManager
+} from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
+import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
 import type { ProviderPool } from "./provider-pool.js";
 
 const MAX_RECENT_LINES = 25;
@@ -54,6 +64,9 @@ interface RunContext {
   attemptHandoffs: number;
   triedMemberships: Set<string>;
   steering: string[];
+  acpConfig: AcpProjectConfig | null;
+  deniedAbsPaths: string[];
+  diffCommentId: string | null;
 }
 
 interface LaunchRequest {
@@ -81,11 +94,27 @@ function pushBounded(buffer: string[], line: string, max: number): void {
 
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
 
+// A missing cwd or log directory also raises ENOENT; only a spawn failure inside an existing worktree means a missing CLI.
+function isMissingBinary(err: unknown, worktreePath: string): boolean {
+  const { code, syscall } = err as NodeJS.ErrnoException;
+  return code === "ENOENT" && Boolean(syscall?.startsWith("spawn")) && fs.existsSync(worktreePath);
+}
+
+// Command approval is bound to the last synced .acp.yaml command snapshot so git pull changes need re-sync.
+function commandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | null): boolean {
+  if (workspace.allowBootstrapCommands !== true || !liveConfig || !workspace.acpConfig) return false;
+  return (
+    JSON.stringify(liveConfig.bootstrap.prepareCommands) === JSON.stringify(workspace.acpConfig.bootstrap.prepareCommands) &&
+    JSON.stringify(liveConfig.bootstrap.cleanupCommands) === JSON.stringify(workspace.acpConfig.bootstrap.cleanupCommands)
+  );
+}
+
 export class RunOrchestrator {
   private readonly activeByTask = new Map<string, ActiveRun>();
   private readonly transitioning = new Set<string>();
   private readonly transitions = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
+  private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
   private broadcast: (msg: WsServerMessage) => void;
 
@@ -116,6 +145,11 @@ export class RunOrchestrator {
         capabilities.supportsSessionResume
           ? "Steering stops the run and resumes the session."
           : "Steering stops the run and starts a Clean Handoff."
+      );
+    }
+    if (adapterId === "codex-cli" && fs.existsSync(path.join(workspace.rootPath, ".env"))) {
+      warnings.push(
+        "codex-cli does not support CLI --settings file deny rules; worktree isolation still avoids copying .env."
       );
     }
 
@@ -161,11 +195,89 @@ export class RunOrchestrator {
       throw err;
     }
 
-    const run = await this.launchRun(context, {
-      promptText: TASK_PROFILES[profile].promptPrefix + prompt,
-      isInitial: true
+    for (;;) {
+      try {
+        const run = await this.launchRun(context, {
+          promptText: TASK_PROFILES[profile].promptPrefix + prompt,
+          isInitial: true
+        });
+        return { task: this.deps.repo.getTask(context.taskId)!, run };
+      } catch (err: unknown) {
+        const next = this.nextAfterMissingBinary(context, err, options.provider);
+        if (!next) {
+          this.setTaskStatus(context.taskId, "failed");
+          await this.rollbackWorktree(context.taskId, context);
+          throw err;
+        }
+        context = next;
+      }
+    }
+  }
+
+  async runDiffCommentFix(taskId: string, commentId: string): Promise<{ run: TaskRun; comment: DiffComment }> {
+    if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) {
+      throw new Error(`Task ${taskId} is busy`);
+    }
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw new Error(`Task ${taskId} not found`);
+    // startTask is still bootstrapping while the task is queued or running without an active process.
+    if (task.status === "queued" || task.status === "running") throw new Error(`Task ${taskId} is busy`);
+    const comment = this.deps.repo.getDiffComment(commentId);
+    if (!comment || comment.taskId !== taskId) throw new Error(`Comment ${commentId} not found`);
+    const { worktreePath, branchName } = task;
+    // Checked before provider selection: spawning in a missing cwd raises ENOENT and would blame the provider.
+    if (!worktreePath || !fs.existsSync(worktreePath)) throw new Error("Task worktree directory does not exist");
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    if (!workspace) throw new Error(`Workspace ${task.workspaceId} not found`);
+
+    return this.withTransition(taskId, async () => {
+      const acpConfig = loadAcpConfig(workspace.rootPath);
+      const deniedAbsPaths = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, worktreePath, acpConfig);
+      const lastRun = this.deps.repo.listTaskRuns(taskId).at(-1);
+      const pool = this.deps.providerPool;
+      const membership = pool?.selectMembership({ preferredId: lastRun?.membershipId ?? undefined }) ?? null;
+      if (pool && !membership) throw new Error("No eligible provider membership is available");
+      const adapter = this.resolveAdapter(membership?.adapter ?? lastRun?.provider ?? DEFAULT_ADAPTER_ID);
+      const resumeSessionId =
+        adapter.capabilities.supportsSessionResume &&
+        lastRun?.provider === adapter.id &&
+        lastRun.membershipId === (membership?.id ?? null)
+          ? lastRun.externalSessionId
+          : null;
+      const promptText = buildDiffCommentPrompt(comment, task.prompt);
+      const context: RunContext = {
+        taskId,
+        // Carries the comment into failover and steering handoff prompts.
+        rawPrompt: promptText,
+        // A fix run edits files, so a read-only profile constraint must not follow it.
+        profile: "quick_fix",
+        workspace,
+        worktreePath,
+        branchName: branchName ?? "",
+        adapter,
+        membership,
+        attemptHandoffs: 0,
+        triedMemberships: new Set(membership ? [membership.id] : []),
+        steering: [],
+        acpConfig,
+        deniedAbsPaths,
+        diffCommentId: comment.id
+      };
+
+      if (membership) pool!.acquireSlot(membership.id);
+      try {
+        const run = await this.launchRun(context, { promptText, resumeSessionId });
+        this.emitEvent(taskId, run.id, "diff.commented", {
+          summary: `${comment.filePath}:${comment.startLine}-${comment.endLine}`,
+          commentId: comment.id
+        });
+        if (this.stopRequested.has(taskId)) await this.killActive(taskId);
+        return { run, comment: this.deps.repo.getDiffComment(comment.id)! };
+      } catch (err: unknown) {
+        this.setTaskStatus(taskId, "failed");
+        throw err;
+      }
     });
-    return { task: this.deps.repo.getTask(context.taskId)!, run };
   }
 
   async steerTask(taskId: string, instruction: string): Promise<{ runId: string }> {
@@ -188,19 +300,26 @@ export class RunOrchestrator {
       }
 
       const context: RunContext = { ...active.context, steering: [...active.context.steering, instruction] };
+      // Reserve before the next await so another task cannot take the slot while the diff is collected.
+      let slotOwnedHere = false;
       try {
+        if (context.membership) {
+          this.deps.providerPool!.acquireSlot(context.membership.id);
+          slotOwnedHere = true;
+        }
         this.emitEvent(taskId, active.runId, "run.steered", { summary: instruction });
         const resumeSessionId = context.adapter.capabilities.supportsSessionResume ? active.externalSessionId : null;
         const promptText = resumeSessionId
           ? instruction
           : await this.handoffPrompt(context, active.recentLines, "User steering");
 
-        if (context.membership) this.deps.providerPool!.acquireSlot(context.membership.id);
+        slotOwnedHere = false;
         const run = await this.launchRun(context, { promptText, resumeSessionId });
         if (this.stopRequested.has(taskId)) await this.killActive(taskId);
         return { runId: run.id };
       } catch (err: unknown) {
         // No continuation exists, so this is a real terminal failure rather than a transition.
+        if (slotOwnedHere) this.deps.providerPool!.releaseSlot(context.membership!.id);
         this.setTaskStatus(taskId, "failed");
         throw err;
       }
@@ -249,6 +368,7 @@ export class RunOrchestrator {
     membership: ProviderMembershipConfig | null
   ): Promise<RunContext> {
     const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile });
+    let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
         repoPath: workspace.rootPath,
@@ -257,6 +377,15 @@ export class RunOrchestrator {
         worktreeRoot: path.join(this.deps.dataDir, "worktrees", workspace.id)
       });
       this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
+      created = { worktreePath, branchName, acpConfig: null };
+      const acpConfig = loadAcpConfig(workspace.rootPath);
+      created.acpConfig = acpConfig;
+      const boot = await this.bootstrapManager.apply({
+        repoPath: workspace.rootPath,
+        worktreePath,
+        config: acpConfig,
+        allowCommands: commandsApproved(workspace, acpConfig)
+      });
       return {
         taskId: task.id,
         rawPrompt: prompt,
@@ -268,14 +397,59 @@ export class RunOrchestrator {
         membership,
         attemptHandoffs: 0,
         triedMemberships: new Set(membership ? [membership.id] : []),
-        steering: []
+        steering: [],
+        acpConfig,
+        deniedAbsPaths: boot.deniedAbsPaths,
+        diffCommentId: null
       };
     } catch (err: unknown) {
       const error = toError(err);
       this.emitEvent(task.id, null, "run.error", { message: error.message, code: "WORKTREE_ERROR" });
       this.setTaskStatus(task.id, "failed");
+      if (created) await this.rollbackWorktree(task.id, { ...created, workspace });
       throw error;
     }
+  }
+
+  /** Links are removed before the worktree so removal can never follow one into the parent repo. */
+  private async rollbackWorktree(
+    taskId: string,
+    target: Pick<RunContext, "workspace" | "worktreePath" | "branchName" | "acpConfig">
+  ): Promise<void> {
+    const { workspace, worktreePath, branchName, acpConfig } = target;
+    try {
+      await this.bootstrapManager.cleanup({
+        worktreePath,
+        config: acpConfig,
+        allowCommands: commandsApproved(workspace, acpConfig)
+      });
+      await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
+      this.deps.repo.clearTaskWorktree(taskId);
+    } catch (err: unknown) {
+      console.error("[acp-daemon] worktree rollback failed:", err);
+    }
+  }
+
+  /** Reserves the next membership when a launch failed because its CLI is missing. */
+  private nextAfterMissingBinary(context: RunContext, err: unknown, adapterFilter?: string): RunContext | null {
+    const pool = this.deps.providerPool;
+    if (!pool || !context.membership || !isMissingBinary(err, context.worktreePath)) return null;
+    if (context.attemptHandoffs >= (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) return null;
+    const next = pool.selectMembership({ adapterFilter, excludeIds: context.triedMemberships });
+    if (!next) return null;
+    const switched = this.switchMembership(context, next);
+    pool.acquireSlot(next.id);
+    return switched;
+  }
+
+  private switchMembership(context: RunContext, next: ProviderMembershipConfig): RunContext {
+    return {
+      ...context,
+      adapter: this.resolveAdapter(next.adapter),
+      membership: next,
+      attemptHandoffs: context.attemptHandoffs + 1,
+      triedMemberships: new Set([...context.triedMemberships, next.id])
+    };
   }
 
   /** The caller acquires the membership slot; this method releases it on every exit path. */
@@ -298,6 +472,21 @@ export class RunOrchestrator {
       return { updatedTask: t, tempRun: r };
     });
 
+    if (context.diffCommentId) {
+      const comment = this.deps.repo.setDiffCommentRun(context.diffCommentId, tempRun.id);
+      if (comment) this.broadcast({ kind: "diff.comment.updated", comment });
+    }
+
+    let settingsFile: string | undefined;
+    const removeSettingsFile = () => {
+      if (!settingsFile) return;
+      try {
+        fs.unlinkSync(settingsFile);
+      } catch {
+        // Already gone
+      }
+    };
+
     let writer: JsonlLogWriter | null = null;
     let settled = false;
     let resolveClosed: () => void = () => {};
@@ -315,35 +504,34 @@ export class RunOrchestrator {
         // Ignore double close
       }
       releaseSlot();
+      removeSettingsFile();
       const code = (err as NodeJS.ErrnoException).code ?? "SPAWN_ERROR";
-      this.deps.repo.runInTransaction(() => {
-        this.deps.repo.finishTaskRun(tempRun.id, "failed", null);
-        // Continuation runs keep the worktree: it holds the earlier runs' work.
-        if (request.isInitial) this.deps.repo.clearTaskWorktree(taskId);
-      });
+      if (membership && this.deps.providerPool && isMissingBinary(err, worktreePath)) {
+        this.deps.providerPool.markUnavailable(membership.id, err.message);
+      }
+      this.deps.repo.finishTaskRun(tempRun.id, "failed", null);
       this.emitEvent(taskId, tempRun.id, "run.error", { message: err.message, code });
       resolveClosed();
-      if (!request.isInitial) return;
-      this.setTaskStatus(taskId, "failed");
-      try {
-        await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
-      } catch {
-        // Best-effort rollback of freshly created worktree
-      }
     };
 
     let cmd;
     let child;
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
+      const settings = buildCliSettingsPayload(adapter.id, context.deniedAbsPaths);
+      if (settings) {
+        settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
+        fs.writeFileSync(settingsFile, JSON.stringify(settings), "utf8");
+      }
       cmd =
         request.resumeSessionId && adapter.capabilities.supportsSessionResume
           ? adapter.buildResumeCommand({
               cwd: worktreePath,
               sessionId: request.resumeSessionId,
-              prompt: request.promptText
+              prompt: request.promptText,
+              settingsFile
             })
-          : adapter.buildCommand({ cwd: worktreePath, prompt: request.promptText });
+          : adapter.buildCommand({ cwd: worktreePath, prompt: request.promptText, settingsFile });
       const childEnv = { ...process.env };
       delete childEnv.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
@@ -364,7 +552,12 @@ export class RunOrchestrator {
         if (!ready) {
           resolve(false);
         } else {
-          void failRun(err).catch((rollbackError: unknown) => {
+          void (async () => {
+            if (settled) return;
+            await failRun(err);
+            this.setTaskStatus(taskId, "failed");
+            if (request.isInitial) await this.rollbackWorktree(taskId, context);
+          })().catch((rollbackError: unknown) => {
             console.error("[acp-daemon] run rollback failed:", rollbackError);
           });
         }
@@ -434,6 +627,7 @@ export class RunOrchestrator {
       }
       try {
         releaseSlot();
+        removeSettingsFile();
         this.handleClose(active, code);
       } finally {
         resolveClosed();
@@ -457,6 +651,7 @@ export class RunOrchestrator {
     if (code === 0) {
       this.deps.repo.finishTaskRun(runId, "completed", code);
       this.emitEvent(taskId, runId, "run.exited", { exitCode: code });
+      this.markCommentAddressed(context.diffCommentId ?? this.deps.repo.findDiffCommentByRunId(runId)?.id);
       this.setTaskStatus(taskId, "done");
       return;
     }
@@ -493,35 +688,47 @@ export class RunOrchestrator {
     // Yield so the transition is fully registered before listeners can react to run.handoff.
     await null;
     const { taskId, membership } = from.context;
-    let slotOwnedHere = true;
-    try {
+    const announce = (toId: string) =>
       this.emitEvent(taskId, from.runId, "run.handoff", {
-        summary: `Rate limit: ${membership!.id} to ${next.id}`,
+        summary: `Rate limit: ${membership!.id} to ${toId}`,
         fromMembershipId: membership!.id,
-        toMembershipId: next.id
+        toMembershipId: toId
       });
-      const context: RunContext = {
-        ...from.context,
-        adapter: this.resolveAdapter(next.adapter),
-        membership: next,
-        attemptHandoffs: from.context.attemptHandoffs + 1,
-        triedMemberships: new Set([...from.context.triedMemberships, next.id])
-      };
-      const promptText = await this.handoffPrompt(context, from.recentLines, `Rate limit on ${membership!.id}`);
-
-      if (this.stopRequested.has(taskId)) {
-        this.deps.providerPool!.releaseSlot(next.id);
-        this.setTaskStatus(taskId, "failed");
-        return;
+    let reservedId: string | null = next.id;
+    try {
+      announce(next.id);
+      let context = this.switchMembership(from.context, next);
+      for (;;) {
+        const promptText = await this.handoffPrompt(context, from.recentLines, `Rate limit on ${membership!.id}`);
+        if (this.stopRequested.has(taskId)) {
+          this.deps.providerPool!.releaseSlot(reservedId!);
+          this.setTaskStatus(taskId, "failed");
+          return;
+        }
+        reservedId = null;
+        try {
+          await this.launchRun(context, { promptText, handoffFromRunId: from.runId });
+          break;
+        } catch (err: unknown) {
+          const fallback = this.nextAfterMissingBinary(context, err);
+          if (!fallback) throw err;
+          context = fallback;
+          reservedId = fallback.membership!.id;
+          announce(reservedId);
+        }
       }
-      slotOwnedHere = false;
-      await this.launchRun(context, { promptText, handoffFromRunId: from.runId });
       if (this.stopRequested.has(taskId)) await this.killActive(taskId);
     } catch (err: unknown) {
-      if (slotOwnedHere) this.deps.providerPool!.releaseSlot(next.id);
+      if (reservedId) this.deps.providerPool!.releaseSlot(reservedId);
       this.setTaskStatus(taskId, "failed");
       throw err;
     }
+  }
+
+  private markCommentAddressed(commentId: string | undefined): void {
+    if (!commentId || this.deps.repo.getDiffComment(commentId)?.status !== "open") return;
+    const comment = this.deps.repo.updateDiffCommentStatus(commentId, "addressed")!;
+    this.broadcast({ kind: "diff.comment.updated", comment });
   }
 
   private async handoffPrompt(context: RunContext, recentLines: string[], reason: string): Promise<string> {

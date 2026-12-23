@@ -314,6 +314,79 @@ describe("Daemon Phase 1A routes", () => {
     f.db.close();
   });
 
+  it("loads .acp.yaml and toggles allowBootstrapCommands only when the sync body asks", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const repoDir = createMockRepo();
+    const configFile = path.join(repoDir, ".acp.yaml");
+    const post = (url: string, body?: string) =>
+      app.request(`http://127.0.0.1:4000${url}`, { method: "POST", headers: f.headers, body });
+    const create = () => post("/api/workspaces", JSON.stringify({ name: "cfg", rootPath: repoDir }));
+
+    fs.writeFileSync(configFile, "version: 2\n", "utf8");
+    expect((await create()).status).toBe(400);
+
+    fs.writeFileSync(configFile, "version: 1\n", "utf8");
+    const created = await create();
+    expect(created.status).toBe(201);
+    const ws = (await created.json()) as { id: string; allowBootstrapCommands: boolean; acpConfig: unknown };
+    expect(ws.allowBootstrapCommands).toBe(false);
+    expect(ws.acpConfig).not.toBeNull();
+
+    const sync = (body?: string) => post(`/api/workspaces/${ws.id}/sync-config`, body);
+    expect((await sync(JSON.stringify({ allowBootstrapCommands: true }))).status).toBe(200);
+    expect(f.repo.getWorkspace(ws.id)?.allowBootstrapCommands).toBe(true);
+
+    fs.writeFileSync(configFile, "version: 1\nbootstrap:\n  link: [node_modules]\n", "utf8");
+    expect((await sync()).status).toBe(200);
+    expect(f.repo.getWorkspace(ws.id)?.allowBootstrapCommands).toBe(true);
+    expect(f.repo.getWorkspace(ws.id)?.acpConfig?.bootstrap.link).toEqual(["node_modules"]);
+
+    expect((await sync("{")).status).toBe(400);
+    expect((await sync(JSON.stringify({ allowBootstrapCommands: "yes" }))).status).toBe(400);
+    expect((await post("/api/workspaces/nope/sync-config")).status).toBe(404);
+    f.db.close();
+  });
+
+  it("creates, lists and updates diff comments", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p", profile: "quick_fix" });
+    const send = (method: string, url: string, body?: unknown) =>
+      app.request(`http://127.0.0.1:4000${url}`, {
+        method,
+        headers: f.headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+
+    const preflight = await app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/comments/c1`, {
+      method: "OPTIONS",
+      headers: { Host: "127.0.0.1:4000", Origin: "http://localhost:5173" }
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-methods")).toContain("PATCH");
+
+    const input = { filePath: "a.txt", startLine: 1, endLine: 1, body: "fix", triggerFix: false };
+    expect((await send("POST", "/api/tasks/nope/comments", input)).status).toBe(404);
+    expect((await send("POST", `/api/tasks/${task.id}/comments`, {})).status).toBe(400);
+    const created = await send("POST", `/api/tasks/${task.id}/comments`, input);
+    expect(created.status).toBe(201);
+    const { comment } = (await created.json()) as { comment: { id: string } };
+
+    const detail = await send("GET", `/api/tasks/${task.id}`);
+    expect(((await detail.json()) as { comments: Array<{ id: string }> }).comments.map((c) => c.id)).toEqual([
+      comment.id
+    ]);
+
+    const patched = await send("PATCH", `/api/tasks/${task.id}/comments/${comment.id}`, { status: "resolved" });
+    expect(patched.status).toBe(200);
+    expect(f.repo.getDiffComment(comment.id)?.status).toBe("resolved");
+    expect((await send("PATCH", `/api/tasks/other/comments/${comment.id}`, { status: "open" })).status).toBe(404);
+    f.db.close();
+  });
+
   it("opens /ws/terminal only for a worktree inside dataDir/worktrees", async () => {
     const f = createFixture();
     const inside = path.join(f.dataDir, "worktrees", "wt");
