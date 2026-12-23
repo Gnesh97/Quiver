@@ -17,6 +17,14 @@ export const CreateWorkspaceInputSchema = z.object({
 });
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 
+export const TaskProfileIdSchema = z.enum([
+  "quick_fix",
+  "spec_feature",
+  "deep_debug",
+  "cross_review"
+]);
+export type TaskProfileId = z.infer<typeof TaskProfileIdSchema>;
+
 export const TaskStatusSchema = z.enum([
   "queued",
   "running",
@@ -32,9 +40,12 @@ export const TaskSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   prompt: z.string().min(1),
+  profile: TaskProfileIdSchema.default("quick_fix"),
   status: TaskStatusSchema,
   worktreePath: z.string().nullable(),
   branchName: z.string().nullable(),
+  runCount: z.number().int().nonnegative().default(0),
+  handoffCount: z.number().int().nonnegative().default(0),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -43,9 +54,27 @@ export type Task = z.infer<typeof TaskSchema>;
 export const CreateTaskInputSchema = z.object({
   workspaceId: z.string().min(1),
   prompt: z.string().trim().min(1),
-  provider: z.string().trim().min(1).default("codex-cli")
+  profile: TaskProfileIdSchema.default("quick_fix"),
+  membershipId: z.string().trim().min(1).optional(),
+  provider: z.string().trim().min(1).optional()
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
+
+export const SteerTaskInputSchema = z.object({
+  instruction: z.string().trim().min(1).max(4000)
+});
+export type SteerTaskInput = z.infer<typeof SteerTaskInputSchema>;
+
+export const ErrorClassSchema = z.enum(["rate_limit", "auth", "transient", "fatal", "unknown"]);
+export type ErrorClass = z.infer<typeof ErrorClassSchema>;
+
+export const ClassifiedErrorSchema = z.object({
+  errorClass: ErrorClassSchema,
+  retryAfterSec: z.number().int().positive().nullable(),
+  matchedRule: z.string().nullable(),
+  summary: z.string()
+});
+export type ClassifiedError = z.infer<typeof ClassifiedErrorSchema>;
 
 export const TaskRunStatusSchema = z.enum([
   "running",
@@ -60,6 +89,11 @@ export const TaskRunSchema = z.object({
   id: z.string().min(1),
   taskId: z.string().min(1),
   provider: z.string().min(1),
+  membershipId: z.string().nullable().default(null),
+  externalSessionId: z.string().nullable().default(null),
+  handoffFromRunId: z.string().nullable().default(null),
+  errorClass: ErrorClassSchema.nullable().default(null),
+  summary: z.string().nullable().default(null),
   status: TaskRunStatusSchema,
   pid: z.number().int().positive().nullable(),
   logPath: z.string().min(1),
@@ -75,6 +109,8 @@ export const EventTypeSchema = z.enum([
   "run.output",
   "run.tool",
   "run.error",
+  "run.handoff",
+  "run.steered",
   "run.exited",
   "run.stopped",
   "run.reconciled"
@@ -102,6 +138,87 @@ export const AdapterCapabilitiesSchema = z.object({
 });
 export type AdapterCapabilities = z.infer<typeof AdapterCapabilitiesSchema>;
 
+const ValidRegexStringSchema = z
+  .string()
+  .min(1)
+  .refine((pattern) => {
+    try {
+      new RegExp(pattern, "i");
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Invalid regular expression");
+
+export const ErrorRuleSchema = z.object({
+  rate_limit: z.array(ValidRegexStringSchema).default([]),
+  auth: z.array(ValidRegexStringSchema).default([]),
+  transient: z.array(ValidRegexStringSchema).default([])
+});
+export type ErrorRules = z.infer<typeof ErrorRuleSchema>;
+
+export const ProviderMembershipConfigSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+  adapter: z.string().min(1),
+  label: z.string().min(1),
+  binary: z.string().min(1),
+  priority: z.number().int().positive(),
+  concurrencyLimit: z.number().int().positive().default(1),
+  windowLimit: z.number().int().positive().default(50),
+  windowDurationSec: z.number().int().positive().default(18000),
+  enabled: z.boolean().default(true)
+});
+export type ProviderMembershipConfig = z.infer<typeof ProviderMembershipConfigSchema>;
+
+export const ProvidersFileSchema = z.object({
+  version: z.literal(1),
+  defaultCooldownSec: z.number().int().positive().default(300),
+  maxHandoffs: z.number().int().min(0).max(5).default(2),
+  memberships: z.array(ProviderMembershipConfigSchema).min(1),
+  errorRules: ErrorRuleSchema
+});
+export type ProvidersFile = z.infer<typeof ProvidersFileSchema>;
+
+export const ProviderHealthStatusSchema = z.enum([
+  "unknown",
+  "healthy",
+  "cooldown",
+  "unavailable"
+]);
+export type ProviderHealthStatus = z.infer<typeof ProviderHealthStatusSchema>;
+
+export const ProviderStateSchema = z.object({
+  membershipId: z.string().min(1),
+  adapter: z.string().min(1),
+  label: z.string().min(1),
+  priority: z.number().int().positive(),
+  enabled: z.boolean(),
+  healthStatus: ProviderHealthStatusSchema,
+  activeRuns: z.number().int().nonnegative(),
+  concurrencyLimit: z.number().int().positive(),
+  windowCount: z.number().int().nonnegative(),
+  windowLimit: z.number().int().positive(),
+  windowStartedAt: z.string().datetime().nullable(),
+  cooldownUntil: z.string().datetime().nullable(),
+  lastError: z.string().nullable(),
+  lastHealthCheckAt: z.string().datetime().nullable(),
+  manualResetAt: z.string().datetime().nullable()
+});
+export type ProviderState = z.infer<typeof ProviderStateSchema>;
+
+export const DryRunPreviewSchema = z.object({
+  workspaceId: z.string().min(1),
+  profile: TaskProfileIdSchema,
+  selectedMembershipId: z.string().nullable(),
+  adapter: z.string().nullable(),
+  fallbackOrder: z.array(z.string()),
+  branchName: z.string().min(1),
+  dirtyRepo: z.boolean(),
+  capabilities: AdapterCapabilitiesSchema.nullable(),
+  warnings: z.array(z.string())
+});
+export type DryRunPreview = z.infer<typeof DryRunPreviewSchema>;
+
 export const RuntimeInfoSchema = z.object({
   port: z.number().int().min(1).max(65535),
   token: z.string().min(32),
@@ -113,6 +230,8 @@ export type RuntimeInfo = z.infer<typeof RuntimeInfoSchema>;
 export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("event"), event: EventSchema }),
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
+  z.object({ kind: z.literal("provider.updated"), provider: ProviderStateSchema }),
+  z.object({ kind: z.literal("providers.synced"), providers: z.array(ProviderStateSchema) }),
   z.object({
     kind: z.literal("run.chunk"),
     taskId: z.string(),
@@ -120,6 +239,11 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
     stream: z.enum(["stdout", "stderr"]),
     line: z.string(),
     offset: z.number().int().nonnegative()
+  }),
+  z.object({
+    kind: z.literal("resync.required"),
+    taskId: z.string(),
+    runId: z.string()
   })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;

@@ -16,6 +16,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@acp/shared": "workspace:*"
+    "@acp/shared": "workspace:*",
+    "yaml": "^2.7.0"
   }
 }

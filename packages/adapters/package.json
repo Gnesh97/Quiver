@@ -16,6 +16,7 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@acp/core": "workspace:*",
     "@acp/shared": "workspace:*"
   }
 }
