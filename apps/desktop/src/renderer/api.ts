@@ -35,11 +35,14 @@ export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
   createWorkspace: (c: DaemonConnection, body: { name: string; rootPath: string; mainBranch?: string }) =>
     req<Workspace>(c, "/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
-  syncWorkspaceConfig: (c: DaemonConnection, workspaceId: string, opts?: RequestInit) =>
+  syncWorkspaceConfig: (c: DaemonConnection, workspaceId: string, allowBootstrapCommands?: boolean) =>
     req<{ workspace: Workspace; acpConfig: AcpProjectConfig | null }>(
       c,
       `/api/workspaces/${encodeURIComponent(workspaceId)}/sync-config`,
-      { ...opts, method: "POST" }
+      {
+        method: "POST",
+        body: JSON.stringify(allowBootstrapCommands === undefined ? {} : { allowBootstrapCommands })
+      }
     ),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),

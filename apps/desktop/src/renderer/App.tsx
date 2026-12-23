@@ -76,6 +76,7 @@ export function App() {
   const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview; revision: number } | null>(null);
   const previewRevisionRef = useRef(0);
   const [previewing, setPreviewing] = useState(false);
+  const [syncingConfig, setSyncingConfig] = useState(false);
   const [starting, setStarting] = useState(false);
   const [steering, setSteering] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
@@ -303,6 +304,21 @@ export function App() {
     }
   }
 
+  async function handleSyncConfig(allowBootstrapCommands?: boolean) {
+    if (!conn || !selectedWs || syncingConfig) return;
+    setError(null);
+    setSyncingConfig(true);
+    try {
+      const { workspace } = await daemonApi.syncWorkspaceConfig(conn, selectedWs, allowBootstrapCommands);
+      setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
+      invalidatePreview();
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSyncingConfig(false);
+    }
+  }
+
   async function handleCheckHealth() {
     if (!conn) return;
     try {
@@ -480,8 +496,10 @@ export function App() {
         workspaces={workspaces}
         selectedWorkspaceId={selectedWs}
         providers={providers}
+        syncingConfig={syncingConfig}
         onSelectWorkspace={selectWorkspace}
         onAddWorkspace={handleAddWorkspace}
+        onSyncConfig={handleSyncConfig}
         onOpenPalette={() => setPaletteOpen(true)}
         onCheckHealth={handleCheckHealth}
         onResetCooldown={handleResetCooldown}
