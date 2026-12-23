@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TASK_PROFILES, WsServerMessageSchema } from "@acp/shared";
-import type { CreateTaskInput, DryRunPreview, ProviderState, Task, TaskProfileId, TaskStatus, Workspace } from "@acp/shared";
+import type { CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, ProviderState, Task, TaskProfileId, TaskStatus, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -20,6 +20,14 @@ function upsertProvider(providers: ProviderState[], provider: ProviderState): Pr
   return providers.some((p) => p.membershipId === provider.membershipId)
     ? providers.map((p) => p.membershipId === provider.membershipId ? provider : p)
     : [...providers, provider];
+}
+
+function upsertComment(detail: TaskDetail | null, comment: DiffComment): TaskDetail | null {
+  if (!detail || detail.task.id !== comment.taskId) return detail;
+  const comments = detail.comments.some((item) => item.id === comment.id)
+    ? detail.comments.map((item) => item.id === comment.id ? comment : item)
+    : [...detail.comments, comment];
+  return { ...detail, comments };
 }
 
 export function App() {
@@ -44,6 +52,7 @@ export function App() {
   const [previewing, setPreviewing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [steering, setSteering] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -131,6 +140,8 @@ export function App() {
               setProviders((prev) => upsertProvider(prev, msg.provider));
             } else if (msg.kind === "providers.synced") {
               setProviders(msg.providers);
+            } else if (msg.kind === "diff.comment.updated" && msg.comment.taskId === selectedTaskIdRef.current) {
+              setDetail((prev) => upsertComment(prev, msg.comment));
             } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
               rememberRun(msg.taskId, msg.runId);
               setLogsByRun((prev) => mergeRunLogs(prev, msg.runId, [
@@ -305,6 +316,39 @@ export function App() {
     }
   }
 
+  async function handleCreateComment(input: CreateDiffCommentInput) {
+    if (!conn || !selectedTaskId || submittingComment) return;
+    setError(null);
+    setSubmittingComment(true);
+    try {
+      const { comment, run } = await daemonApi.createDiffComment(conn, selectedTaskId, input);
+      if (run) rememberRun(selectedTaskId, run.id);
+      if (selectedTaskIdRef.current === selectedTaskId) {
+        // A WebSocket update may already contain a newer comment status.
+        setDetail((prev) => prev?.comments.some((item) => item.id === comment.id) ? prev : upsertComment(prev, comment));
+      }
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+      throw e;
+    } finally {
+      setSubmittingComment(false);
+    }
+  }
+
+  async function handleResolveComment(commentId: string) {
+    if (!conn || !selectedTaskId || submittingComment) return;
+    setError(null);
+    setSubmittingComment(true);
+    try {
+      const { comment } = await daemonApi.updateDiffComment(conn, selectedTaskId, commentId, "resolved");
+      if (selectedTaskIdRef.current === selectedTaskId) setDetail((prev) => upsertComment(prev, comment));
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSubmittingComment(false);
+    }
+  }
+
   async function handleOpenVsCode() {
     if (!worktreePath) return;
     try {
@@ -430,11 +474,17 @@ export function App() {
         </main>
         <aside className="flex min-h-0 min-w-0 flex-col gap-3 p-3" aria-label="Worktree">
           <DiffViewer
+            key={selectedTaskId}
             diff={activeDetail?.diff ?? ""}
             canOpenWorktree={canOpenWorktree}
             terminalOpen={terminalOpen && canOpenWorktree}
+            comments={activeDetail?.comments ?? []}
+            canComment={Boolean(canOpenWorktree && activeTask && activeTask.status !== "running")}
+            submittingComment={submittingComment}
             onOpenVsCode={handleOpenVsCode}
             onToggleTerminal={toggleTerminal}
+            onCreateComment={handleCreateComment}
+            onResolveComment={handleResolveComment}
           />
           {terminalOpen && conn && selectedTaskId && canOpenWorktree && (
             <div className="flex h-2/5 min-h-0 shrink-0">

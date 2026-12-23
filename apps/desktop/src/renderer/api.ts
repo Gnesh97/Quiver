@@ -1,4 +1,4 @@
-import type { CreateTaskInput, DryRunPreview, Event, ProviderState, Task, TaskRun, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, Event, ProviderState, Task, TaskRun, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -35,6 +35,12 @@ export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
   createWorkspace: (c: DaemonConnection, body: { name: string; rootPath: string; mainBranch?: string }) =>
     req<Workspace>(c, "/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
+  syncWorkspaceConfig: (c: DaemonConnection, workspaceId: string, opts?: RequestInit) =>
+    req<{ workspace: Workspace; acpConfig: AcpProjectConfig | null }>(
+      c,
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sync-config`,
+      { ...opts, method: "POST" }
+    ),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),
   runHealthCheck: (c: DaemonConnection) =>
@@ -46,7 +52,18 @@ export const daemonApi = {
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
     req<{ task: Task; run: TaskRun }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
-    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+  createDiffComment: (c: DaemonConnection, taskId: string, body: CreateDiffCommentInput) =>
+    req<{ comment: DiffComment; run: TaskRun | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}/comments`, {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  updateDiffComment: (c: DaemonConnection, taskId: string, commentId: string, status: "open" | "resolved") =>
+    req<{ comment: DiffComment }>(
+      c,
+      `/api/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "PATCH", body: JSON.stringify({ status }) }
+    ),
   stopTask: (c: DaemonConnection, taskId: string) =>
     req<{ ok: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST" }),
   steerTask: (c: DaemonConnection, taskId: string, instruction: string) =>
