@@ -1,21 +1,87 @@
-import { useEffect, useRef, useState } from "react";
-import type { Task, Workspace, WsServerMessage } from "@acp/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { TASK_PROFILES, WsServerMessageSchema } from "@acp/shared";
+import type { CreateTaskInput, DryRunPreview, ProviderState, Task, TaskProfileId, TaskStatus, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
+import { DiffViewer } from "./components/DiffViewer";
+import { DryRunCard } from "./components/DryRunCard";
+import { TaskSidebar } from "./components/TaskSidebar";
+import { TopBar } from "./components/TopBar";
+import { WorktreeTerminal } from "./components/WorktreeTerminal";
+import { mergeRunLogs, type LogLine } from "./lib/log-merge";
+
+type TaskDetail = Awaited<ReturnType<typeof daemonApi.getTaskDetail>>;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function upsertProvider(providers: ProviderState[], provider: ProviderState): ProviderState[] {
+  return providers.some((p) => p.membershipId === provider.membershipId)
+    ? providers.map((p) => p.membershipId === provider.membershipId ? provider : p)
+    : [...providers, provider];
+}
 
 export function App() {
   const [conn, setConn] = useState<DaemonConnection | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [providers, setProviders] = useState<ProviderState[]>([]);
   const [selectedWs, setSelectedWs] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const selectedTaskIdRef = useRef<string | null>(null);
+  const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
+  const nextOffsetByRunRef = useRef<Record<string, number>>({});
+  const [profile, setProfile] = useState<TaskProfileId>("quick_fix");
   const [prompt, setPrompt] = useState("");
-  const [logs, setLogs] = useState<string[]>([]);
-  const [diff, setDiff] = useState("");
+  const [logsByRun, setLogsByRun] = useState<Record<string, LogLine[]>>({});
+  const [observedRunsByTask, setObservedRunsByTask] = useState<Record<string, string[]>>({});
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview } | null>(null);
+  const previewRevisionRef = useRef(0);
+  const [previewing, setPreviewing] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [steering, setSteering] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  selectedTaskIdRef.current = selectedTaskId;
-  const activeTask = tasks.find((t) => t.id === selectedTaskId);
+  const activeTask = tasks.find((task) => task.id === selectedTaskId);
+  const activeDetail = detail?.task.id === selectedTaskId ? detail : null;
+  const detailRuns = activeDetail?.runs;
+  const observedRunIds = selectedTaskId ? observedRunsByTask[selectedTaskId] : undefined;
+  const runIds = [...new Set([...(detailRuns?.map((run) => run.id) ?? []), ...(observedRunIds ?? [])])];
+  const worktreePath = activeTask ? activeTask.worktreePath : activeDetail?.task.worktreePath;
+  const canOpenWorktree = Boolean(worktreePath);
+
+  const selectTask = useCallback((taskId: string) => {
+    if (selectedTaskIdRef.current !== taskId) {
+      setTerminalOpen(false);
+      setInstruction("");
+    }
+    selectedTaskIdRef.current = taskId;
+    setSelectedTaskId(taskId);
+  }, []);
+
+  const rememberRun = useCallback((taskId: string, runId: string) => {
+    setObservedRunsByTask((prev) => {
+      const ids = prev[taskId] ?? [];
+      return ids.includes(runId) ? prev : { ...prev, [taskId]: [...ids, runId] };
+    });
+  }, []);
+
+  const hydrateRun = useCallback(async (c: DaemonConnection, runId: string, isCancelled: () => boolean) => {
+    while (!isCancelled()) {
+      const offset = nextOffsetByRunRef.current[runId] ?? 0;
+      const { entries, nextOffset } = await daemonApi.getRunLogs(c, runId, offset);
+      if (isCancelled()) return;
+      // Only a contiguous HTTP log response can advance the hydration watermark.
+      nextOffsetByRunRef.current[runId] = Math.max(nextOffsetByRunRef.current[runId] ?? 0, nextOffset);
+      if (entries.length > 0) setLogsByRun((prev) => mergeRunLogs(prev, runId, entries));
+      if (nextOffset <= offset) return;
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -25,172 +91,355 @@ export function App() {
       .then(async (c) => {
         if (cancelled) return;
         setConn(c);
-        const [{ workspaces: wsList }, { tasks: taskList }] = await Promise.all([
+        const [{ workspaces: wsList }, { tasks: taskList }, { providers: providerList }] = await Promise.all([
           daemonApi.listWorkspaces(c),
-          daemonApi.listTasks(c)
+          daemonApi.listTasks(c),
+          daemonApi.listProviders(c)
         ]);
         if (cancelled) return;
         setWorkspaces(wsList);
         setTasks(taskList);
+        setProviders(providerList);
+        taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
-        if (taskList[0]) setSelectedTaskId(taskList[0].id);
+        if (taskList[0]) selectTask(taskList[0].id);
 
         ws = new WebSocket(c.wsUrl);
         ws.onerror = () => {
           if (!cancelled) setError("WebSocket connection to daemon failed");
         };
         ws.onmessage = (evt) => {
-          const msg = JSON.parse(String(evt.data)) as WsServerMessage;
-          if (msg.kind === "task.updated") {
-            setTasks((prev) => [msg.task, ...prev.filter((t) => t.id !== msg.task.id)]);
-          } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
-            setLogs((prev) => [...prev, `[${msg.stream}] ${msg.line}`]);
+          if (cancelled) return;
+          try {
+            const msg = WsServerMessageSchema.parse(JSON.parse(String(evt.data)));
+            if (msg.kind === "task.updated") {
+              const previousStatus = taskStatusesRef.current[msg.task.id];
+              taskStatusesRef.current[msg.task.id] = msg.task.status;
+              setTasks((prev) => [msg.task, ...prev.filter((task) => task.id !== msg.task.id)]);
+              if (previousStatus !== msg.task.status && (msg.task.status === "done" || msg.task.status === "failed")) {
+                void window.acpBridge.notify({
+                  title: msg.task.status === "done" ? "Task completed" : "Task failed",
+                  body: msg.task.prompt
+                }).catch((e: unknown) => {
+                  if (!cancelled) setError(errorMessage(e));
+                });
+              }
+            } else if (msg.kind === "provider.updated") {
+              setProviders((prev) => upsertProvider(prev, msg.provider));
+            } else if (msg.kind === "providers.synced") {
+              setProviders(msg.providers);
+            } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
+              rememberRun(msg.taskId, msg.runId);
+              setLogsByRun((prev) => mergeRunLogs(prev, msg.runId, [
+                { offset: msg.offset, stream: msg.stream, line: msg.line }
+              ]));
+            } else if (msg.kind === "resync.required") {
+              rememberRun(msg.taskId, msg.runId);
+              void hydrateRun(c, msg.runId, () => cancelled).catch((e: unknown) => {
+                if (!cancelled) setError(errorMessage(e));
+              });
+            } else if (msg.kind === "event" && msg.event.type === "run.started" && msg.event.runId &&
+                       msg.event.taskId === selectedTaskIdRef.current) {
+              rememberRun(msg.event.taskId, msg.event.runId);
+            }
+          } catch (e: unknown) {
+            setError(errorMessage(e));
           }
         };
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        if (!cancelled) setError(errorMessage(e));
       });
     return () => {
       cancelled = true;
       ws?.close();
     };
-  }, []);
+  }, [hydrateRun, rememberRun, selectTask]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
     let cancelled = false;
-    daemonApi
-      .getTaskDetail(conn, selectedTaskId)
-      .then(async (detail) => {
-        if (cancelled) return;
-        setDiff(detail.diff);
-        const latestRun = detail.runs.at(-1);
-        if (latestRun) {
-          const runLogs = await daemonApi.getRunLogs(conn, latestRun.id);
-          if (!cancelled) setLogs(runLogs.entries.map((e) => `[${e.stream}] ${e.line}`));
-        } else {
-          setLogs([]);
-        }
+    daemonApi.getTaskDetail(conn, selectedTaskId)
+      .then((taskDetail) => {
+        if (!cancelled && selectedTaskIdRef.current === selectedTaskId) setDetail(taskDetail);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        if (!cancelled) setError(errorMessage(e));
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [conn, selectedTaskId]);
+    return () => { cancelled = true; };
+  }, [conn, selectedTaskId, activeTask?.status, activeTask?.runCount, activeTask?.handoffCount, observedRunIds]);
 
   useEffect(() => {
-    if (!conn || !selectedTaskId || !activeTask?.status) return;
+    if (!conn || !selectedTaskId) return;
     let cancelled = false;
-    daemonApi
-      .getTaskDetail(conn, selectedTaskId)
-      .then((detail) => {
-        if (!cancelled) setDiff(detail.diff);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+    const ids = new Set([...(detailRuns?.map((run) => run.id) ?? []), ...(observedRunIds ?? [])]);
+    for (const runId of ids) {
+      void hydrateRun(conn, runId, () => cancelled).catch((e: unknown) => {
+        if (!cancelled) setError(errorMessage(e));
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [conn, selectedTaskId, activeTask?.status]);
+    }
+    return () => { cancelled = true; };
+  }, [conn, selectedTaskId, detailRuns, observedRunIds, hydrateRun]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  function invalidatePreview() {
+    previewRevisionRef.current += 1;
+    setPreview(null);
+  }
+
+  function selectWorkspace(id: string) {
+    setSelectedWs(id);
+    invalidatePreview();
+  }
+
+  function selectProfile(id: TaskProfileId) {
+    setProfile(id);
+    invalidatePreview();
+  }
 
   async function handleAddWorkspace() {
     if (!conn) return;
-    const folder = await window.acpBridge.selectFolder();
-    if (!folder) return;
-    const name = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
-    const created = await daemonApi.createWorkspace(conn, { name, rootPath: folder });
-    setWorkspaces((prev) => [created, ...prev]);
-    setSelectedWs(created.id);
+    try {
+      const folder = await window.acpBridge.selectFolder();
+      if (!folder) return;
+      const name = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
+      const created = await daemonApi.createWorkspace(conn, { name, rootPath: folder });
+      setWorkspaces((prev) => [created, ...prev]);
+      selectWorkspace(created.id);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
   }
 
-  async function handleStartTask() {
-    if (!conn || !selectedWs || !prompt.trim()) return;
-    setError(null);
-    setLogs([]);
+  async function handleCheckHealth() {
+    if (!conn) return;
     try {
-      const { task } = await daemonApi.createTask(conn, { workspaceId: selectedWs, prompt: prompt.trim() });
-      selectedTaskIdRef.current = task.id;
-      setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
-      setSelectedTaskId(task.id);
-      setPrompt("");
+      const { providers: updated } = await daemonApi.runHealthCheck(conn);
+      setProviders(updated);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
+    }
+  }
+
+  async function handleResetCooldown(id: string) {
+    if (!conn) return;
+    try {
+      const { provider } = await daemonApi.resetCooldown(conn, id);
+      setProviders((prev) => upsertProvider(prev, provider));
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+  const input = { workspaceId: selectedWs, prompt: prompt.trim(), profile };
+  const canStart = Boolean(conn && selectedWs && input.prompt && !starting && !previewing);
+
+  async function handlePreview() {
+    if (!conn || !canStart) return;
+    setError(null);
+    setPreviewing(true);
+    const revision = ++previewRevisionRef.current;
+    try {
+      const result = await daemonApi.previewDryRun(conn, input);
+      if (revision === previewRevisionRef.current) setPreview({ input, result });
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function handleStartTask(taskInput: CreateTaskInput = input) {
+    if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return;
+    setError(null);
+    setStarting(true);
+    try {
+      const { task, run } = await daemonApi.createTask(conn, taskInput);
+      taskStatusesRef.current[task.id] ??= task.status;
+      // The WebSocket may have already delivered a newer task update.
+      setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
+      selectTask(task.id);
+      if (run) rememberRun(task.id, run.id);
+      setPrompt((current) => current.trim() === taskInput.prompt ? "" : current);
+      invalidatePreview();
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setStarting(false);
     }
   }
 
   async function handleStopTask() {
     if (!conn || !selectedTaskId) return;
-    await daemonApi.stopTask(conn, selectedTaskId);
+    try {
+      await daemonApi.stopTask(conn, selectedTaskId);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
   }
 
+  async function handleSteerTask() {
+    if (!conn || !selectedTaskId || !instruction.trim() || steering) return;
+    setSteering(true);
+    try {
+      const { runId } = await daemonApi.steerTask(conn, selectedTaskId, instruction.trim());
+      rememberRun(selectedTaskId, runId);
+      if (selectedTaskIdRef.current === selectedTaskId) setInstruction("");
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSteering(false);
+    }
+  }
+
+  async function handleOpenVsCode() {
+    if (!worktreePath) return;
+    try {
+      await window.acpBridge.openInVsCode(worktreePath);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+  function toggleTerminal() {
+    if (canOpenWorktree) setTerminalOpen((prev) => !prev);
+  }
+
+  const logText = runIds.map((runId, index) => {
+    const run = detailRuns?.find((entry) => entry.id === runId);
+    const label = run?.membershipId ?? run?.provider ?? runId;
+    const header = `--- ${run?.handoffFromRunId ? "Handoff → " : ""}Run ${index + 1} (${label}) ---`;
+    return [header, ...(logsByRun[runId] ?? []).map((entry) => `[${entry.stream}] ${entry.line}`)].join("\n");
+  }).join("\n\n");
+
   return (
-    <div className="flex h-screen flex-col p-4 gap-3 font-sans text-sm">
-      <header className="flex items-center gap-2 border-b border-zinc-800 pb-3">
-        <select
-          className="rounded bg-zinc-900 px-2 py-1 border border-zinc-700"
-          value={selectedWs}
-          onChange={(e) => setSelectedWs(e.target.value)}
-        >
-          <option value="">Select workspace...</option>
-          {workspaces.map((w) => (
-            <option key={w.id} value={w.id}>{w.name} ({w.rootPath})</option>
-          ))}
-        </select>
-        <button className="rounded bg-zinc-800 px-3 py-1 hover:bg-zinc-700" onClick={handleAddWorkspace}>
-          Add Repo
-        </button>
-        <input
-          className="flex-1 rounded bg-zinc-900 px-3 py-1 border border-zinc-700"
-          placeholder="Prompt for codex-cli in isolated worktree..."
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-        />
-        <button className="rounded bg-emerald-600 px-3 py-1 font-medium hover:bg-emerald-500" onClick={handleStartTask}>
-          Run
-        </button>
-        <button
-          className="rounded bg-rose-700 px-3 py-1 font-medium disabled:opacity-40"
-          disabled={activeTask?.status !== "running"}
-          onClick={handleStopTask}
-        >
-          Stop
-        </button>
-      </header>
-
-      {error && <div className="rounded bg-rose-950 border border-rose-700 px-3 py-2 text-rose-200">{error}</div>}
-
-      <div className="grid flex-1 grid-cols-12 gap-3 min-h-0">
-        <aside className="col-span-3 overflow-y-auto rounded border border-zinc-800 p-2 space-y-1">
-          {tasks.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setSelectedTaskId(t.id)}
-              className={`w-full text-left rounded p-2 ${t.id === selectedTaskId ? "bg-zinc-800" : "hover:bg-zinc-900"}`}
-            >
-              <div className="font-mono text-xs text-zinc-400">{t.status} · {t.id}</div>
-              <div className="truncate">{t.prompt}</div>
+    <div className="flex h-screen flex-col bg-zinc-950 font-sans text-sm text-zinc-200">
+      <TopBar
+        workspaces={workspaces}
+        selectedWorkspaceId={selectedWs}
+        providers={providers}
+        onSelectWorkspace={selectWorkspace}
+        onAddWorkspace={handleAddWorkspace}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onCheckHealth={handleCheckHealth}
+        onResetCooldown={handleResetCooldown}
+      />
+      {error && (
+        <div role="alert" className="mx-3 mt-2 flex items-center gap-2 rounded border border-rose-700 bg-rose-950 px-3 py-2 text-rose-200">
+          <span className="flex-1 break-all">{error}</span>
+          <button onClick={() => setError(null)} aria-label="Dismiss error" className="text-rose-300 hover:text-white">Dismiss</button>
+        </div>
+      )}
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,5fr)_minmax(0,4fr)]">
+        <TaskSidebar tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={selectTask} />
+        <main className="flex min-h-0 min-w-0 flex-col gap-3 border-r border-zinc-800 p-3">
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="Task profile">
+            {Object.values(TASK_PROFILES).map((preset) => (
+              <button
+                key={preset.id}
+                title={preset.description}
+                aria-pressed={profile === preset.id}
+                onClick={() => selectProfile(preset.id)}
+                className={`rounded border px-2 py-1 text-xs ${profile === preset.id ? "border-cyan-700 bg-cyan-950 text-cyan-100" : "border-zinc-700 text-zinc-400 hover:bg-zinc-800"}`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            aria-label="Task prompt"
+            className="min-h-20 resize-y rounded border border-zinc-700 bg-zinc-900 px-3 py-2"
+            placeholder="Describe the task for the isolated worktree..."
+            value={prompt}
+            onChange={(e) => { setPrompt(e.target.value); invalidatePreview(); }}
+          />
+          <div className="flex gap-2">
+            <button disabled={!canStart} onClick={handlePreview}
+              className="rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800 disabled:opacity-40">
+              {previewing ? "Previewing..." : "Preview"}
             </button>
-          ))}
+            <button disabled={!canStart} onClick={() => handleStartTask()}
+              className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40">
+              {starting ? "Starting..." : "Run"}
+            </button>
+            <button disabled={activeTask?.status !== "running"} onClick={handleStopTask}
+              className="ml-auto rounded bg-rose-700 px-3 py-1.5 font-medium hover:bg-rose-600 disabled:opacity-40">
+              Stop
+            </button>
+          </div>
+          {preview && (
+            <div className="max-h-[45%] shrink-0 overflow-auto">
+              <DryRunCard
+                preview={preview.result}
+                starting={starting}
+                onCancel={invalidatePreview}
+                onConfirm={() => handleStartTask({
+                  ...preview.input,
+                  membershipId: preview.result.selectedMembershipId ?? undefined
+                })}
+              />
+            </div>
+          )}
+          <section className="flex min-h-0 flex-1 flex-col rounded border border-zinc-800">
+            <h2 className="border-b border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-400">Live Log</h2>
+            <pre className="flex-1 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs text-zinc-200">
+              {logText || "No logs yet."}
+            </pre>
+          </section>
+          {activeTask?.status === "running" && (
+            <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void handleSteerTask(); }}>
+              <input
+                className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-3 py-2"
+                aria-label="Steering instruction"
+                placeholder="Steer the running task..."
+                value={instruction}
+                maxLength={4000}
+                onChange={(event) => setInstruction(event.target.value)}
+              />
+              <button type="submit" disabled={steering || !instruction.trim()}
+                className="rounded border border-cyan-700 bg-cyan-950 px-3 py-2 font-medium text-cyan-100 disabled:opacity-40">
+                {steering ? "Steering..." : "Steer"}
+              </button>
+            </form>
+          )}
+        </main>
+        <aside className="flex min-h-0 min-w-0 flex-col gap-3 p-3" aria-label="Worktree">
+          <DiffViewer
+            diff={activeDetail?.diff ?? ""}
+            canOpenWorktree={canOpenWorktree}
+            terminalOpen={terminalOpen && canOpenWorktree}
+            onOpenVsCode={handleOpenVsCode}
+            onToggleTerminal={toggleTerminal}
+          />
+          {terminalOpen && conn && selectedTaskId && canOpenWorktree && (
+            <div className="flex h-2/5 min-h-0 shrink-0">
+              <WorktreeTerminal conn={conn} taskId={selectedTaskId} />
+            </div>
+          )}
         </aside>
-
-        <section className="col-span-5 flex flex-col rounded border border-zinc-800 p-2 min-h-0">
-          <div className="mb-1 text-xs uppercase tracking-wide text-zinc-400">Live Log</div>
-          <pre className="flex-1 overflow-auto font-mono text-xs whitespace-pre-wrap text-zinc-200">
-            {logs.join("\n") || "No logs yet."}
-          </pre>
-        </section>
-
-        <section className="col-span-4 flex flex-col rounded border border-zinc-800 p-2 min-h-0">
-          <div className="mb-1 text-xs uppercase tracking-wide text-zinc-400">Raw Git Diff</div>
-          <pre className="flex-1 overflow-auto font-mono text-xs whitespace-pre-wrap text-emerald-300">
-            {diff || "No diff yet."}
-          </pre>
-        </section>
       </div>
+      {paletteOpen && (
+        <CommandPalette
+          workspaces={workspaces}
+          onSelectWorkspace={selectWorkspace}
+          onSelectProfile={selectProfile}
+          onOpenVsCode={handleOpenVsCode}
+          onToggleTerminal={toggleTerminal}
+          onCheckHealth={handleCheckHealth}
+          canOpenWorktree={canOpenWorktree}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
     </div>
   );
 }
