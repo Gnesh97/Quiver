@@ -1,0 +1,5 @@
+{"event":"init","conversation_id":"22222222-2222-4222-8222-222222222222","init":{"cwd":"/workspace","tools":["read_file","write_file","run_command"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-2222-4222-8222-222222222222","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"pnpm test"},"output":"PASS"}}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-2222-4222-8222-222222222222","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Partial "}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-2222-4222-8222-222222222222","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"Updated README.md"}}
+{"event":"result","result":{"conversation_id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","response":"Updated README.md and tests passed.","duration_seconds":2.4,"num_turns":1}}

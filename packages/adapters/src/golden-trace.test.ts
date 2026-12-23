@@ -76,4 +76,81 @@ describe("Golden Trace Replay", () => {
     expect(classifyError("429 rate limit, try again in 1.242s", rules).retryAfterSec).toBe(2);
     expect(classifyError("429 rate limit, try again in 2m", rules).retryAfterSec).toBe(120);
   });
+
+  it("replays agy-success and extracts conversation_id, tool step, and final result", () => {
+    const events = replay("antigravity-cli", "agy-success.jsonl");
+    expect(events[0]?.externalSessionId).toBe("22222222-2222-4222-8222-222222222222");
+    expect(events[1]).toMatchObject({ type: "run.tool", summary: "run_command", highSignal: true });
+    expect(events[2]).toMatchObject({ type: "run.output", summary: "step_update", highSignal: false });
+    expect(events[3]).toMatchObject({ type: "run.output", summary: "Updated README.md", highSignal: true });
+    expect(events[4]).toMatchObject({
+      type: "run.output",
+      summary: "Updated README.md and tests passed.",
+      highSignal: true,
+      externalSessionId: "22222222-2222-4222-8222-222222222222"
+    });
+  });
+
+  it("classifies agy-rate-limit error result deterministically", () => {
+    const events = replay("antigravity-cli", "agy-rate-limit.jsonl");
+    const err = events.find((e) => e.type === "run.error");
+    expect(err).toBeDefined();
+    const classified = getAdapter("antigravity-cli").classifyError(err!.summary, rules);
+    expect(classified.errorClass).toBe("rate_limit");
+    expect(classified.retryAfterSec).toBe(45);
+  });
+
+  it("maps a failed agy tool step to run.error", () => {
+    const line = JSON.stringify({
+      event: "step_update",
+      step_update: { state: "DONE", step_type: "tool", tool_name: "run_command", tool_info: { error: { message: "denied" } } }
+    });
+    expect(getAdapter("antigravity-cli").parseLine(line, "stdout")).toMatchObject({
+      type: "run.error",
+      summary: "denied",
+      highSignal: true
+    });
+  });
+
+  it("builds agy commands and passes --prefixed prompts verbatim", () => {
+    const agy = getAdapter("antigravity-cli");
+    const base = ["--output-format", "stream-json", "--mode", "accept-edits"];
+    expect(agy.buildCommand({ cwd: "/repo", prompt: "--check-this" })).toEqual({
+      command: "agy",
+      args: ["-p", "--check-this", ...base],
+      cwd: "/repo"
+    });
+    expect(agy.buildCommand({ cwd: "/repo", prompt: "hi", settingsFile: "/data/s.json" }).args).toEqual([
+      "-p", "hi", ...base, "--settings", "/data/s.json"
+    ]);
+    expect(agy.buildResumeCommand({ cwd: "/repo", sessionId: "c1", prompt: "more", settingsFile: "/data/s.json" }).args).toEqual([
+      "-p", "more", ...base, "--conversation", "c1", "--settings", "/data/s.json"
+    ]);
+  });
+
+  it("places claude --settings before the -- prompt separator", () => {
+    const claude = getAdapter("claude-code");
+    const input = { cwd: "/repo", prompt: "hi", settingsFile: "/data/s.json" };
+    for (const { args } of [claude.buildCommand(input), claude.buildResumeCommand({ ...input, sessionId: "c1" })]) {
+      expect(args.slice(-4)).toEqual(["--settings", "/data/s.json", "--", "hi"]);
+    }
+    expect(claude.buildCommand({ cwd: "/repo", prompt: "hi" }).args).not.toContain("--settings");
+  });
+
+  it("builds CLI deny-list settings payloads per adapter", async () => {
+    const { buildCliSettingsPayload } = await import("./index.js");
+    const rulesFor = (p: string) => [`Read(${p})`, `Edit(${p})`, `Write(${p})`];
+    const windows = { permissions: { deny: [...rulesFor("//c/repo/.env"), ...rulesFor("/c/repo/.env")] } };
+
+    expect(buildCliSettingsPayload("claude-code", ["C:\\repo\\.env"])).toEqual(windows);
+    expect(buildCliSettingsPayload("claude-code", ["C:\\repo\\.env", "C:/repo/.env"])).toEqual(windows);
+    expect(buildCliSettingsPayload("claude-code", ["/repo/.env"])).toEqual({
+      permissions: { deny: [...rulesFor("//repo/.env"), ...rulesFor("/repo/.env")] }
+    });
+    expect(buildCliSettingsPayload("antigravity-cli", ["C:\\repo\\.env"])).toEqual({
+      permissions: { deny: ["read_file(C:\\repo\\.env)", "write_file(C:\\repo\\.env)"] }
+    });
+    expect(buildCliSettingsPayload("codex-cli", ["C:\\repo\\.env"])).toBeNull();
+    expect(buildCliSettingsPayload("claude-code", [])).toBeNull();
+  });
 });

@@ -20,6 +20,15 @@ memberships:
     windowLimit: 45
     windowDurationSec: 18000
     enabled: true
+  - id: antigravity-primary
+    adapter: antigravity-cli
+    label: Antigravity Primary
+    binary: agy
+    priority: 3
+    concurrencyLimit: 2
+    windowLimit: 50
+    windowDurationSec: 18000
+    enabled: true
 errorRules:
   rate_limit:
     - "rate[ _-]?limit"
