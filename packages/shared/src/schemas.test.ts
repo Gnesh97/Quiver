@@ -10,8 +10,63 @@ import {
   ProvidersFileSchema,
   ProviderStateSchema,
   TASK_PROFILES,
-  WsServerMessageSchema
+  WsServerMessageSchema,
+  AcpProjectConfigSchema,
+  CreateDiffCommentInputSchema,
+  DEFAULT_DENY_PATHS
 } from "./index.js";
+
+describe("@acp/shared Phase 1B schemas", () => {
+  it("validates .acp.yaml defaults and rejects escaping paths", () => {
+    const cfg = AcpProjectConfigSchema.parse({ version: 1 });
+    expect(cfg.bootstrap.link).toEqual([]);
+    expect(cfg.bootstrap.copy).toEqual([]);
+    expect(cfg.env.target).toBe(".env");
+    expect(cfg.env.denyPaths).toEqual(DEFAULT_DENY_PATHS);
+
+    expect(() => AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: ["../outside"] } })).toThrow();
+    expect(() => AcpProjectConfigSchema.parse({ version: 1, bootstrap: { copy: ["/etc/passwd"] } })).toThrow();
+    expect(() => AcpProjectConfigSchema.parse({ version: 1, env: { template: "C:\\secret\\.env" } })).toThrow();
+  });
+
+  it("validates diff comment inputs and WS diff.comment.updated message", () => {
+    const ok = CreateDiffCommentInputSchema.parse({
+      filePath: "src/app.ts",
+      startLine: 10,
+      endLine: 14,
+      codeSnippet: "const x = 1;",
+      body: "Guard null input"
+    });
+    expect(ok.triggerFix).toBe(true);
+
+    expect(() =>
+      CreateDiffCommentInputSchema.parse({ filePath: "src/app.ts", startLine: 15, endLine: 10, body: "bad range" })
+    ).toThrow();
+    expect(() =>
+      CreateDiffCommentInputSchema.parse({ filePath: "../escape.ts", startLine: 1, endLine: 2, body: "nope" })
+    ).toThrow();
+
+    const now = new Date().toISOString();
+    expect(() =>
+      WsServerMessageSchema.parse({
+        kind: "diff.comment.updated",
+        comment: {
+          id: "cmt_1",
+          taskId: "task_1",
+          filePath: "src/app.ts",
+          startLine: 10,
+          endLine: 14,
+          codeSnippet: "const x = 1;",
+          body: "Guard null input",
+          status: "open",
+          triggeredRunId: null,
+          createdAt: now,
+          resolvedAt: null
+        }
+      })
+    ).not.toThrow();
+  });
+});
 
 describe("@acp/shared schemas", () => {
   it("validates workspace, task, run, event, capabilities, and runtime info", () => {

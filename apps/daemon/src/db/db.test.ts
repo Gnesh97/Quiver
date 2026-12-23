@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProviderMembershipConfig } from "@acp/shared";
+import { AcpProjectConfigSchema, type ProviderMembershipConfig } from "@acp/shared";
 import { openDatabase } from "./connection.js";
 import { runMigrations } from "./migrate.js";
 import { DaemonRepository } from "./repository.js";
@@ -33,11 +33,12 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(2);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(3);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
     expect(tables).toEqual([
+      { name: "diff_comments" },
       { name: "events" },
       { name: "provider_state" },
       { name: "task_runs" },
@@ -118,7 +119,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(2);
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
@@ -209,6 +210,74 @@ describe("SQLite WAL connection & repository", () => {
       manualResetAt: "2026-12-23T19:01:00.000Z"
     });
     expect(repo.getProviderState(cfg.id)?.healthStatus).not.toBe("cooldown");
+  });
+
+  it("applies migration 003_phase1b and persists acpConfig, diff_comments, and unavailable health", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-1b-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    expect(db.pragma("user_version", { simple: true })).toBe(3);
+
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
+    expect(ws.acpConfig).toBeNull();
+    expect(ws.allowBootstrapCommands).toBe(false);
+    expect(repo.getWorkspace(ws.id)).toEqual(ws);
+
+    const cfg = AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: ["node_modules"] } });
+    const updatedWs = repo.updateWorkspaceAcpConfig(ws.id, cfg, true);
+    expect(updatedWs?.acpConfig?.bootstrap.link).toEqual(["node_modules"]);
+    expect(updatedWs?.allowBootstrapCommands).toBe(true);
+    expect(repo.updateWorkspaceAcpConfig(ws.id, cfg)?.allowBootstrapCommands).toBe(true);
+
+    db.prepare("UPDATE workspaces SET acp_config_json = ? WHERE id = ?").run("{not json", ws.id);
+    expect(repo.getWorkspace(ws.id)?.acpConfig).toBeNull();
+    db.prepare("UPDATE workspaces SET acp_config_json = ? WHERE id = ?").run('{"version":2}', ws.id);
+    expect(repo.getWorkspace(ws.id)?.acpConfig).toBeNull();
+
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "test comments" });
+    const run = repo.createTaskRun({
+      taskId: task.id,
+      provider: "codex-cli",
+      pid: null,
+      logPath: path.join(dir, "r.jsonl")
+    });
+    const created = repo.createDiffComment({
+      taskId: task.id,
+      filePath: "src/index.ts",
+      startLine: 2,
+      endLine: 5,
+      codeSnippet: "const a = 1;",
+      body: "Use const"
+    });
+    expect(created.status).toBe("open");
+    expect(repo.getDiffComment(created.id)).toEqual(created);
+    repo.setDiffCommentRun(created.id, run.id);
+    expect(repo.findDiffCommentByRunId(run.id)?.id).toBe(created.id);
+
+    const resolved = repo.updateDiffCommentStatus(created.id, "resolved");
+    expect(resolved?.status).toBe("resolved");
+    expect(resolved?.resolvedAt).not.toBeNull();
+    expect(repo.listDiffComments(task.id)).toHaveLength(1);
+
+    repo.upsertProviderState({
+      id: "agy-test",
+      adapter: "antigravity-cli",
+      label: "AGY",
+      binary: "agy",
+      priority: 3,
+      concurrencyLimit: 1,
+      windowLimit: 50,
+      windowDurationSec: 18000,
+      enabled: true
+    });
+    repo.markProviderUnavailable("agy-test", "ENOENT");
+    expect(repo.getProviderState("agy-test")).toMatchObject({
+      healthStatus: "unavailable",
+      lastError: "ENOENT"
+    });
   });
 
   it("stores task profiles, run metadata and per-task run and handoff counts", () => {

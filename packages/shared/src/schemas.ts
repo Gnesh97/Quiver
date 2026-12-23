@@ -1,10 +1,95 @@
 import { z } from "zod";
 
+const SafeRelPathSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((p) => {
+    const norm = p.replace(/\\/g, "/");
+    if (norm.startsWith("/") || /^[a-zA-Z]:/.test(norm)) return false;
+    return !norm.split("/").some((seg) => seg === "..");
+  }, "Path must stay relative inside the repository");
+
+export const DEFAULT_DENY_PATHS = [
+  ".env",
+  ".env.*",
+  "!.env.example",
+  "!.env.test.example",
+  "*.pem",
+  "*.key"
+];
+
+export const AcpCommandSpecSchema = z.object({
+  command: z.string().trim().min(1).max(200),
+  args: z.array(z.string().max(1000)).max(64).default([]),
+  timeoutSec: z.number().int().min(1).max(300).default(60)
+});
+export type AcpCommandSpec = z.infer<typeof AcpCommandSpecSchema>;
+
+export const AcpProjectConfigSchema = z.object({
+  version: z.literal(1),
+  bootstrap: z
+    .object({
+      link: z.array(SafeRelPathSchema).max(32).default([]),
+      copy: z.array(SafeRelPathSchema).max(32).default([]),
+      prepareCommands: z.array(AcpCommandSpecSchema).max(10).default([]),
+      cleanupCommands: z.array(AcpCommandSpecSchema).max(10).default([])
+    })
+    .default({}),
+  env: z
+    .object({
+      template: SafeRelPathSchema.nullable().default(null),
+      target: SafeRelPathSchema.default(".env"),
+      overrides: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2000)).default({}),
+      denyPaths: z.array(z.string().trim().min(1).max(200)).max(64).default(DEFAULT_DENY_PATHS)
+    })
+    .default({})
+});
+export type AcpProjectConfig = z.infer<typeof AcpProjectConfigSchema>;
+
+export const DiffCommentStatusSchema = z.enum(["open", "addressed", "resolved"]);
+export type DiffCommentStatus = z.infer<typeof DiffCommentStatusSchema>;
+
+export const DiffCommentSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().min(1),
+  filePath: SafeRelPathSchema,
+  startLine: z.number().int().positive(),
+  endLine: z.number().int().positive(),
+  codeSnippet: z.string().max(4000).default(""),
+  body: z.string().min(1).max(4000),
+  status: DiffCommentStatusSchema,
+  triggeredRunId: z.string().nullable().default(null),
+  createdAt: z.string().datetime(),
+  resolvedAt: z.string().datetime().nullable().default(null)
+});
+export type DiffComment = z.infer<typeof DiffCommentSchema>;
+
+export const CreateDiffCommentInputSchema = z
+  .object({
+    filePath: SafeRelPathSchema,
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive(),
+    codeSnippet: z.string().max(4000).default(""),
+    body: z.string().trim().min(1).max(4000),
+    triggerFix: z.boolean().default(true)
+  })
+  .refine((v) => v.endLine >= v.startLine, { message: "endLine must be >= startLine", path: ["endLine"] });
+export type CreateDiffCommentInput = z.infer<typeof CreateDiffCommentInputSchema>;
+
+export const UpdateDiffCommentInputSchema = z.object({
+  status: z.enum(["open", "resolved"])
+});
+export type UpdateDiffCommentInput = z.infer<typeof UpdateDiffCommentInputSchema>;
+
 export const WorkspaceSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   rootPath: z.string().min(1),
   mainBranch: z.string().min(1).default("main"),
+  allowBootstrapCommands: z.boolean().default(false),
+  acpConfig: AcpProjectConfigSchema.nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -13,7 +98,8 @@ export type Workspace = z.infer<typeof WorkspaceSchema>;
 export const CreateWorkspaceInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   rootPath: z.string().trim().min(1),
-  mainBranch: z.string().trim().min(1).optional()
+  mainBranch: z.string().trim().min(1).optional(),
+  allowBootstrapCommands: z.boolean().optional()
 });
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 
@@ -113,7 +199,8 @@ export const EventTypeSchema = z.enum([
   "run.steered",
   "run.exited",
   "run.stopped",
-  "run.reconciled"
+  "run.reconciled",
+  "diff.commented"
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 
@@ -244,6 +331,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("resync.required"),
     taskId: z.string(),
     runId: z.string()
-  })
+  }),
+  z.object({ kind: z.literal("diff.comment.updated"), comment: DiffCommentSchema })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;

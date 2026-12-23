@@ -3,12 +3,14 @@ import type { AdapterCapabilities, ClassifiedError, ErrorRules, EventType } from
 export interface AdapterRunInput {
   cwd: string;
   prompt: string;
+  settingsFile?: string;
 }
 
 export interface AdapterResumeInput {
   cwd: string;
   sessionId: string;
   prompt: string;
+  settingsFile?: string;
 }
 
 export interface AdapterCommand {
