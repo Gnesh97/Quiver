@@ -1,14 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProviderMembershipConfig } from "@acp/shared";
 import { openDatabase } from "./connection.js";
 import { runMigrations } from "./migrate.js";
 import { DaemonRepository } from "./repository.js";
 
 const tmpDirs: string[] = [];
+const databases: ReturnType<typeof openDatabase>[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
+  while (databases.length > 0) databases.pop()!.close();
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -20,6 +24,7 @@ describe("SQLite WAL connection & repository", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-"));
     tmpDirs.push(dir);
     const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
 
     expect(String(db.pragma("journal_mode", { simple: true })).toLowerCase()).toBe("wal");
     expect(Number(db.pragma("synchronous", { simple: true }))).toBe(1);
@@ -28,12 +33,13 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(1);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(2);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
     expect(tables).toEqual([
       { name: "events" },
+      { name: "provider_state" },
       { name: "task_runs" },
       { name: "tasks" },
       { name: "workspaces" }
@@ -42,6 +48,9 @@ describe("SQLite WAL connection & repository", () => {
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir, mainBranch: "main" });
     const task = repo.createTask({ workspaceId: ws.id, prompt: "Hello" });
+    expect(task).toMatchObject({ profile: "quick_fix", runCount: 0, handoffCount: 0 });
+    expect(repo.getTask(task.id)).toEqual(task);
+    expect(repo.listTasks()).toEqual([task]);
     const run = repo.createTaskRun({
       taskId: task.id,
       provider: "codex-cli",
@@ -58,8 +67,8 @@ describe("SQLite WAL connection & repository", () => {
 
     expect(repo.getWorkspace(ws.id)).toEqual(ws);
     expect(repo.listWorkspaces()).toEqual([ws]);
-    expect(repo.getTask(task.id)).toEqual(task);
-    expect(repo.listTasks()).toEqual([task]);
+    expect(repo.getTask(task.id)).toEqual({ ...task, runCount: 1 });
+    expect(repo.listTasks()).toEqual([{ ...task, runCount: 1 }]);
     expect(repo.updateTaskStatus(task.id, "running")?.status).toBe("running");
     expect(repo.setTaskWorktree(task.id, dir, "task/demo")).toMatchObject({
       worktreePath: dir,
@@ -90,6 +99,150 @@ describe("SQLite WAL connection & repository", () => {
     expect(repo.getWorkspace("missing")).toBeNull();
     expect(repo.getTask("missing")).toBeNull();
     expect(repo.getTaskRun("missing")).toBeNull();
-    db.close();
+  });
+
+  it("migrates existing version 1 tasks and runs with backward-compatible defaults", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-migrate-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    db.exec(fs.readFileSync(new URL("./migrations/001_init.sql", import.meta.url), "utf8"));
+    db.pragma("user_version = 1");
+    const now = "2026-12-23T19:00:00.000Z";
+    db.prepare("INSERT INTO workspaces (id, name, root_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+      .run("ws-old", "Old workspace", dir, now, now);
+    db.prepare("INSERT INTO tasks (id, workspace_id, prompt, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("task-old", "ws-old", "Old task", "running", now, now);
+    db.prepare("INSERT INTO task_runs (id, task_id, provider, status, log_path, started_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("run-old", "task-old", "codex-cli", "running", "old.jsonl", now);
+
+    runMigrations(db);
+    runMigrations(db);
+    expect(db.pragma("user_version", { simple: true })).toBe(2);
+    const repo = new DaemonRepository(db);
+    expect(repo.getTask("task-old")).toMatchObject({
+      prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
+    });
+    expect(repo.getTaskRun("run-old")).toMatchObject({
+      provider: "codex-cli", membershipId: null, externalSessionId: null, handoffFromRunId: null, errorClass: null, summary: null
+    });
+  });
+
+  it("preserves provider runtime state when membership config changes and renews expired windows", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-provider-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const cfg: ProviderMembershipConfig = {
+      id: "codex-primary",
+      adapter: "codex-cli",
+      label: "Primary",
+      binary: "codex",
+      priority: 1,
+      enabled: true,
+      concurrencyLimit: 2,
+      windowLimit: 50,
+      windowDurationSec: 60
+    };
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-23T19:00:00.000Z"));
+    expect(repo.getProviderState(cfg.id)).toBeNull();
+    repo.upsertProviderState(cfg);
+    expect(repo.getProviderState(cfg.id)).toEqual({
+      membershipId: cfg.id,
+      adapter: cfg.adapter,
+      label: cfg.label,
+      priority: cfg.priority,
+      enabled: true,
+      healthStatus: "unknown",
+      activeRuns: 0,
+      concurrencyLimit: 2,
+      windowCount: 0,
+      windowLimit: 50,
+      windowStartedAt: null,
+      cooldownUntil: null,
+      lastError: null,
+      lastHealthCheckAt: null,
+      manualResetAt: null
+    });
+    repo.resetProviderCooldown(cfg.id);
+    repo.updateProviderHealth(cfg.id, "healthy", null);
+    repo.incrementProviderWindow(cfg.id, cfg.windowDurationSec);
+    vi.setSystemTime(new Date("2026-12-23T19:00:30.000Z"));
+    repo.incrementProviderWindow(cfg.id, cfg.windowDurationSec);
+    const until = "2026-12-23T19:02:00.000Z";
+    repo.markProviderCooldown(cfg.id, until, "429 rate limit");
+
+    const updated = { ...cfg, adapter: "claude-code", label: "Updated", priority: 2, enabled: false, concurrencyLimit: 3, windowLimit: 100 };
+    repo.upsertProviderState(updated);
+    const state = repo.getProviderState(cfg.id);
+    expect(state).toMatchObject({
+      adapter: updated.adapter,
+      label: updated.label,
+      priority: updated.priority,
+      enabled: false,
+      concurrencyLimit: 3,
+      windowLimit: 100,
+      healthStatus: "cooldown",
+      cooldownUntil: until,
+      windowCount: 2,
+      windowStartedAt: "2026-12-23T19:00:00.000Z",
+      lastError: "429 rate limit",
+      lastHealthCheckAt: "2026-12-23T19:00:00.000Z",
+      manualResetAt: "2026-12-23T19:00:00.000Z"
+    });
+    expect(repo.listProviderStates()).toEqual([state]);
+
+    vi.setSystemTime(new Date("2026-12-23T19:01:00.000Z"));
+    repo.incrementProviderWindow(cfg.id, cfg.windowDurationSec);
+    expect(repo.getProviderState(cfg.id)).toMatchObject({
+      windowCount: 1,
+      windowStartedAt: "2026-12-23T19:01:00.000Z",
+      cooldownUntil: until
+    });
+    repo.resetProviderCooldown(cfg.id);
+    expect(repo.getProviderState(cfg.id)).toMatchObject({
+      cooldownUntil: null,
+      manualResetAt: "2026-12-23T19:01:00.000Z"
+    });
+    expect(repo.getProviderState(cfg.id)?.healthStatus).not.toBe("cooldown");
+  });
+
+  it("stores task profiles, run metadata and per-task run and handoff counts", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-runs-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "Debug", profile: "deep_debug" });
+    const emptyTask = repo.createTask({ workspaceId: ws.id, prompt: "Pending" });
+    const firstRun = repo.createTaskRun({
+      taskId: task.id, provider: "codex-cli", pid: null, logPath: "first.jsonl", membershipId: "codex-primary"
+    });
+    expect(firstRun).toMatchObject({
+      membershipId: "codex-primary", externalSessionId: null, handoffFromRunId: null, errorClass: null, summary: null
+    });
+    repo.updateTaskRunSession(firstRun.id, "session-1");
+    repo.finishTaskRun(firstRun.id, "failed", 1, { errorClass: "rate_limit", summary: "429 rate limit" });
+    const handoff = repo.createTaskRun({
+      taskId: task.id, provider: "claude-code", pid: null, logPath: "second.jsonl", membershipId: "claude-backup",
+      handoffFromRunId: firstRun.id
+    });
+    expect(repo.getTaskRun(firstRun.id)).toMatchObject({
+      membershipId: "codex-primary", externalSessionId: "session-1", errorClass: "rate_limit", summary: "429 rate limit"
+    });
+    expect(repo.getTaskRun(handoff.id)).toEqual(handoff);
+    expect(handoff.handoffFromRunId).toBe(firstRun.id);
+    const countedTask = { ...task, runCount: 2, handoffCount: 1 };
+    expect(repo.getTask(task.id)).toEqual(countedTask);
+    expect(repo.getTask(emptyTask.id)).toEqual(emptyTask);
+    expect(emptyTask).toMatchObject({ profile: "quick_fix", runCount: 0, handoffCount: 0 });
+    expect(repo.listTasks()).toHaveLength(2);
+    expect(repo.listTasks()).toEqual(expect.arrayContaining([countedTask, emptyTask]));
   });
 });
