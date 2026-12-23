@@ -18,15 +18,18 @@ export function App() {
   const activeTask = tasks.find((t) => t.id === selectedTaskId);
 
   useEffect(() => {
+    let cancelled = false;
     let ws: WebSocket | null = null;
     window.acpBridge
       .getDaemonConnection()
       .then(async (c) => {
+        if (cancelled) return;
         setConn(c);
         const [{ workspaces: wsList }, { tasks: taskList }] = await Promise.all([
           daemonApi.listWorkspaces(c),
           daemonApi.listTasks(c)
         ]);
+        if (cancelled) return;
         setWorkspaces(wsList);
         setTasks(taskList);
         if (wsList[0]) setSelectedWs(wsList[0].id);
@@ -42,33 +45,53 @@ export function App() {
           }
         };
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-    return () => ws?.close();
+      .catch((e: unknown) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+      ws?.close();
+    };
   }, []);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
+    let cancelled = false;
     daemonApi
       .getTaskDetail(conn, selectedTaskId)
       .then(async (detail) => {
+        if (cancelled) return;
         setDiff(detail.diff);
         const latestRun = detail.runs.at(-1);
         if (latestRun) {
           const runLogs = await daemonApi.getRunLogs(conn, latestRun.id);
-          setLogs(runLogs.entries.map((e) => `[${e.stream}] ${e.line}`));
+          if (!cancelled) setLogs(runLogs.entries.map((e) => `[${e.stream}] ${e.line}`));
         } else {
           setLogs([]);
         }
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [conn, selectedTaskId]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId || !activeTask?.status) return;
+    let cancelled = false;
     daemonApi
       .getTaskDetail(conn, selectedTaskId)
-      .then((detail) => setDiff(detail.diff))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+      .then((detail) => {
+        if (!cancelled) setDiff(detail.diff);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [conn, selectedTaskId, activeTask?.status]);
 
   async function handleAddWorkspace() {
@@ -87,7 +110,7 @@ export function App() {
     setLogs([]);
     try {
       const { task } = await daemonApi.createTask(conn, { workspaceId: selectedWs, prompt: prompt.trim() });
-      setTasks((prev) => [task, ...prev]);
+      setTasks((prev) => (prev.some((t) => t.id === task.id) ? prev : [task, ...prev]));
       setSelectedTaskId(task.id);
       setPrompt("");
     } catch (e: unknown) {

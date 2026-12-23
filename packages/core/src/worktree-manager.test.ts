@@ -104,4 +104,20 @@ describe("WorktreeManager", () => {
     const branches = execFileSync("git", ["branch", "--list", created.branchName], { cwd: repo, encoding: "utf8" });
     expect(branches.trim()).toBe("");
   });
+
+  it("includes staged changes in diff and rejects non-git directories", async () => {
+    const repo = initTempRepo();
+    const mgr = new WorktreeManager();
+    const canonical = await mgr.validateRepo(repo);
+    expect(path.resolve(canonical)).toBe(path.resolve(repo));
+
+    fs.writeFileSync(path.join(repo, "staged.txt"), "staged content\n", "utf8");
+    execFileSync("git", ["add", "staged.txt"], { cwd: repo });
+    const diff = await mgr.getDiff(repo);
+    expect(diff).toContain("+staged content");
+
+    const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "acp-nongit-"));
+    tmpDirs.push(nonGit);
+    await expect(mgr.validateRepo(nonGit)).rejects.toThrow();
+  });
 });

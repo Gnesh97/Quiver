@@ -40,21 +40,45 @@ export class RunOrchestrator {
     const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt });
 
     const wtRoot = path.join(this.deps.dataDir, "worktrees", workspace.id);
-    const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
-      repoPath: workspace.rootPath,
-      baseBranch: workspace.mainBranch,
-      taskId: task.id,
-      worktreeRoot: wtRoot
-    });
+    let worktreePath: string;
+    let branchName: string;
+    try {
+      const created = await this.deps.worktreeManager.createWorktree({
+        repoPath: workspace.rootPath,
+        baseBranch: workspace.mainBranch,
+        taskId: task.id,
+        worktreeRoot: wtRoot
+      });
+      worktreePath = created.worktreePath;
+      branchName = created.branchName;
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      const failedTask = this.deps.repo.runInTransaction(() => {
+        const t = this.deps.repo.updateTaskStatus(task.id, "failed")!;
+        const ev = this.deps.repo.appendEvent({
+          taskId: task.id,
+          runId: null,
+          type: "run.error",
+          payload: { message: error.message, code: "WORKTREE_ERROR" },
+          logOffset: null
+        });
+        this.broadcast({ kind: "event", event: ev });
+        return t;
+      });
+      this.broadcast({ kind: "task.updated", task: failedTask });
+      throw error;
+    }
 
-    this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
-    const updatedTask = this.deps.repo.updateTaskStatus(task.id, "running")!;
-
-    const tempRun = this.deps.repo.createTaskRun({
-      taskId: task.id,
-      provider: adapter.id,
-      pid: null,
-      logPath: path.join(this.deps.dataDir, "runs", `${task.id}-${Date.now()}.jsonl`)
+    const { updatedTask, tempRun } = this.deps.repo.runInTransaction(() => {
+      this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
+      const t = this.deps.repo.updateTaskStatus(task.id, "running")!;
+      const r = this.deps.repo.createTaskRun({
+        taskId: task.id,
+        provider: adapter.id,
+        pid: null,
+        logPath: path.join(this.deps.dataDir, "runs", `${task.id}-${Date.now()}.jsonl`)
+      });
+      return { updatedTask: t, tempRun: r };
     });
     const writer = new JsonlLogWriter(tempRun.logPath);
     let settled = false;
@@ -201,5 +225,10 @@ export class RunOrchestrator {
     active.stopRequested = true;
     await killProcessTree(active.pid, 600);
     return true;
+  }
+
+  async stopAll(): Promise<void> {
+    const ids = Array.from(this.activeByTask.keys());
+    await Promise.all(ids.map((id) => this.stopTask(id)));
   }
 }

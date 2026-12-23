@@ -42,10 +42,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   app.post("/api/workspaces", async (c) => {
     const parsed = CreateWorkspaceInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await deps.worktreeManager.validateRepo(parsed.data.rootPath);
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Invalid git repository" }, 400);
+    }
     try {
       const mainBranch =
-        parsed.data.mainBranch ?? (await deps.worktreeManager.detectDefaultBranch(parsed.data.rootPath));
-      const ws = deps.repo.createWorkspace({ ...parsed.data, mainBranch });
+        parsed.data.mainBranch ?? (await deps.worktreeManager.detectDefaultBranch(canonicalRoot));
+      const ws = deps.repo.createWorkspace({ ...parsed.data, rootPath: canonicalRoot, mainBranch });
       return c.json(ws, 201);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to create workspace" }, 409);

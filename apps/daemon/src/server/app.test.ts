@@ -156,6 +156,15 @@ describe("Daemon HTTP security & task lifecycle", () => {
     });
     expect(malformed.status).toBe(400);
 
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-nongit-api-"));
+    tmpDirs.push(nonGitDir);
+    const badRepo = await app.request("http://127.0.0.1:4000/api/workspaces", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ name: "bad", rootPath: nonGitDir })
+    });
+    expect(badRepo.status).toBe(400);
+
     const wsRes = await app.request("http://127.0.0.1:4000/api/workspaces", {
       method: "POST",
       headers: authHeaders,

@@ -25,6 +25,17 @@ export interface CreatedWorktree {
 }
 
 export class WorktreeManager {
+  async validateRepo(repoPath: string): Promise<string> {
+    if (!fs.existsSync(repoPath)) {
+      throw new Error(`Repository path does not exist: ${repoPath}`);
+    }
+    const topLevel = (await runGit(["rev-parse", "--show-toplevel"], repoPath)).trim();
+    if (!topLevel) {
+      throw new Error(`Not a valid git repository: ${repoPath}`);
+    }
+    return path.resolve(topLevel);
+  }
+
   async detectDefaultBranch(repoPath: string): Promise<string> {
     try {
       const name = (await runGit(["symbolic-ref", "--short", "HEAD"], repoPath)).trim();
@@ -83,7 +94,7 @@ export class WorktreeManager {
   }
 
   async getDiff(worktreePath: string): Promise<string> {
-    const trackedDiff = await runGit(["diff"], worktreePath);
+    const trackedDiff = await runGit(["diff", "HEAD"], worktreePath);
     const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath);
     const untrackedList = untracked.split("\0").filter(Boolean);
     if (untrackedList.length === 0) return trackedDiff;

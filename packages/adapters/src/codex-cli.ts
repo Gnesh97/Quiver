@@ -16,7 +16,7 @@ export class CodexCliAdapter implements AdapterContract {
   buildCommand(input: AdapterRunInput): AdapterCommand {
     return {
       command: this.binary,
-      args: ["exec", "--json", "--color", "never", "-C", input.cwd, input.prompt],
+      args: ["exec", "--json", "--color", "never", "--sandbox", "workspace-write", "-C", input.cwd, "--", input.prompt],
       cwd: input.cwd
     };
   }

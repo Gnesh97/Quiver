@@ -26,7 +26,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
   dataDir: string;
   db: Database.Database;
 }> {
-  const dataDir = path.resolve(options.dataDir ?? process.env.ACP_DATA_DIR ?? path.resolve(process.cwd(), "data"));
+  const defaultDataDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "data");
+  const dataDir = path.resolve(options.dataDir ?? process.env.ACP_DATA_DIR ?? defaultDataDir);
   acquireDaemonLock(dataDir);
 
   let db: Database.Database | undefined;
@@ -58,11 +59,19 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       startedAt: new Date().toISOString()
     });
 
+    let shuttingDown = false;
     const shutdown = () => {
-      server?.close();
-      db?.close();
-      cleanupDaemonFiles(dataDir);
-      process.exit(0);
+      if (shuttingDown) return;
+      shuttingDown = true;
+      void orchestrator
+        .stopAll()
+        .catch(() => {})
+        .finally(() => {
+          server?.close();
+          db?.close();
+          cleanupDaemonFiles(dataDir);
+          process.exit(0);
+        });
     };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);

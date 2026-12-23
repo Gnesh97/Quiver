@@ -8,7 +8,9 @@ async function checkHealth(info: RuntimeInfo): Promise<boolean> {
     const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
       headers: { Authorization: `Bearer ${info.token}` }
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const body = (await res.json()) as { ok?: unknown; pid?: unknown };
+    return body.ok === true && body.pid === info.pid;
   } catch {
     return false;
   }
@@ -38,10 +40,17 @@ export async function ensureDaemonRunning(dataDir: string, daemonEntry: string):
     stdio: "ignore",
     windowsHide: true
   });
+  let spawnErr: Error | null = null;
+  child.once("error", (err) => {
+    spawnErr = err;
+  });
   child.unref();
 
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
+    if (spawnErr) {
+      throw new Error(`Failed to spawn sidecar daemon with ${nodeBin}: ${(spawnErr as Error).message}`);
+    }
     const info = readRuntimeInfo(dataDir);
     if (info && (await checkHealth(info))) return info;
     await new Promise((r) => setTimeout(r, 150));

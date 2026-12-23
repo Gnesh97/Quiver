@@ -4,9 +4,20 @@ import { CodexCliAdapter, getAdapter } from "./index.js";
 describe("CodexCliAdapter", () => {
   it("builds non-interactive codex exec JSONL command without shell interpolation", () => {
     const adapter = new CodexCliAdapter();
-    const cmd = adapter.buildCommand({ cwd: "C:/wt/task_1", prompt: "Fix bug && echo bad" });
+    const cmd = adapter.buildCommand({ cwd: "C:/wt/task_1", prompt: "--help && echo bad" });
     expect(cmd.command).toBe("codex");
-    expect(cmd.args).toEqual(["exec", "--json", "--color", "never", "-C", "C:/wt/task_1", "Fix bug && echo bad"]);
+    expect(cmd.args).toEqual([
+      "exec",
+      "--json",
+      "--color",
+      "never",
+      "--sandbox",
+      "workspace-write",
+      "-C",
+      "C:/wt/task_1",
+      "--",
+      "--help && echo bad"
+    ]);
     expect(adapter.capabilities.supportsJsonStream).toBe(true);
   });
 
