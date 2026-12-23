@@ -9,6 +9,7 @@ export interface CleanHandoffInput {
   recentLines: string[];
   reason: string;
   steeringInstruction?: string;
+  constraints?: string;
 }
 
 export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
@@ -27,14 +28,19 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
     `Reason: ${input.reason}`,
     "",
     "## Original Task",
-    input.originalPrompt,
+    input.originalPrompt
+  ];
+  if (input.constraints) {
+    parts.push("", "## Constraints", input.constraints);
+  }
+  parts.push(
     "",
     "## Current Worktree Diff (against HEAD)",
     diffSnippet,
     "",
     "## Recent CLI Output",
     tail
-  ];
+  );
   if (input.steeringInstruction) {
     parts.push("", "## Updated User Steering Instruction", input.steeringInstruction);
   }

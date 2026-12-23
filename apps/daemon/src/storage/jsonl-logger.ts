@@ -42,38 +42,56 @@ export function readRunLogsWithOffsets(
 ): { entries: OffsetJsonlLogEntry[]; nextOffset: number } {
   if (!fs.existsSync(filePath)) return { entries: [], nextOffset: fromOffset };
   const fd = fs.openSync(filePath, "r");
-  let buf: Buffer;
-  let start = 0;
   try {
     const fileSize = fs.fstatSync(fd).size;
-    start = Math.max(0, Math.min(fromOffset, fileSize));
+    const start = Math.max(0, Math.min(fromOffset, fileSize));
     const remaining = fileSize - start;
     if (remaining <= 0) return { entries: [], nextOffset: start };
     const readLen = Math.min(remaining, MAX_LOG_READ_BYTES);
-    buf = Buffer.allocUnsafe(readLen);
+    let buf = Buffer.allocUnsafe(readLen);
     const bytesRead = fs.readSync(fd, buf, 0, readLen, start);
     buf = buf.subarray(0, bytesRead);
+
+    const entries: OffsetJsonlLogEntry[] = [];
+    let cursor = 0;
+    while (cursor < buf.byteLength) {
+      const nlIndex = buf.indexOf(0x0a, cursor);
+      if (nlIndex === -1) break; // Leave incomplete trailing line for next read
+      const lineBuf = buf.subarray(cursor, nlIndex);
+      const entryOffset = start + cursor;
+      cursor = nlIndex + 1;
+      const text = lineBuf.toString("utf8").trim();
+      if (!text) continue;
+      try {
+        const parsed = JSON.parse(text) as JsonlLogEntry;
+        entries.push({ ...parsed, offset: entryOffset });
+      } catch {
+        // Skip corrupted line without breaking offset cursor
+      }
+    }
+
+    // Advance past a single line exceeding MAX_LOG_READ_BYTES so hydration never stalls.
+    let nextOffset = start + cursor;
+    if (cursor === 0 && bytesRead === MAX_LOG_READ_BYTES) {
+      nextOffset = start + bytesRead;
+      const skipChunk = Buffer.allocUnsafe(64 * 1024);
+      let scanPos = nextOffset;
+      while (scanPos < fileSize) {
+        const n = fs.readSync(fd, skipChunk, 0, skipChunk.byteLength, scanPos);
+        if (n <= 0) break;
+        const nl = skipChunk.subarray(0, n).indexOf(0x0a);
+        if (nl !== -1) {
+          nextOffset = scanPos + nl + 1;
+          break;
+        }
+        scanPos += n;
+        nextOffset = scanPos;
+      }
+    }
+    return { entries, nextOffset };
   } finally {
     fs.closeSync(fd);
   }
-  const entries: OffsetJsonlLogEntry[] = [];
-  let cursor = 0;
-  while (cursor < buf.byteLength) {
-    const nlIndex = buf.indexOf(0x0a, cursor);
-    if (nlIndex === -1) break; // Leave incomplete trailing line for next read
-    const lineBuf = buf.subarray(cursor, nlIndex);
-    const entryOffset = start + cursor;
-    cursor = nlIndex + 1;
-    const text = lineBuf.toString("utf8").trim();
-    if (!text) continue;
-    try {
-      const parsed = JSON.parse(text) as JsonlLogEntry;
-      entries.push({ ...parsed, offset: entryOffset });
-    } catch {
-      // Skip corrupted line without breaking offset cursor
-    }
-  }
-  return { entries, nextOffset: start + cursor };
 }
 
 export function readRunLogs(filePath: string, fromOffset = 0): JsonlLogEntry[] {

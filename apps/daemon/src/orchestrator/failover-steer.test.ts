@@ -262,4 +262,31 @@ describe("RunOrchestrator failover and steering", () => {
     expect(preview.warnings.length).toBeGreaterThan(0);
     expect(h.repo.listTasks()).toEqual([]);
   });
+
+  it("preserves read-only constraint across cross_review handoff", async () => {
+    const first = newCalls();
+    const second = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, first),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, second)
+    });
+
+    const { task } = await h.orchestrator.startTask(h.ws, "review auth", { profile: "cross_review" });
+    await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+
+    expect(second.build[0]).toContain("Do not edit files.");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+  });
+
+  it("rejects startTask when explicit membershipId is unavailable or unknown", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+
+    await expect(h.orchestrator.startTask(h.ws, "fix it", { membershipId: "missing" })).rejects.toThrow(/missing/i);
+    h.pool.markCooldown("m1", 60, "429");
+    await expect(h.orchestrator.startTask(h.ws, "fix it", { membershipId: "m1" })).rejects.toThrow(/m1/i);
+    expect(h.repo.listTasks()).toEqual([]);
+  });
 });

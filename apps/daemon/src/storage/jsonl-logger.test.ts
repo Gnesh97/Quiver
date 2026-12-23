@@ -73,4 +73,22 @@ describe("JsonlLogWriter", () => {
     expect(resumed.nextOffset).toBe(fs.statSync(logPath).size);
     expect(readRunLogsWithOffsets(path.join(dir, "missing.jsonl"), 10)).toEqual({ entries: [], nextOffset: 10 });
   });
+
+  it("skips a single line larger than 4 MB without stalling nextOffset", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-log-big-"));
+    tmpDirs.push(dir);
+    const logPath = path.join(dir, "big.jsonl");
+
+    const huge = JSON.stringify({ ts: "2026-12-23T19:00:00.000Z", stream: "stdout", line: "x".repeat(4 * 1024 * 1024 + 100) });
+    const small = JSON.stringify({ ts: "2026-12-23T19:00:01.000Z", stream: "stdout", line: "after-huge" });
+    fs.writeFileSync(logPath, `${huge}\n${small}\n`, "utf8");
+
+    const first = readRunLogsWithOffsets(logPath, 0);
+    expect(first.entries).toEqual([]);
+    expect(first.nextOffset).toBe(Buffer.byteLength(`${huge}\n`, "utf8"));
+
+    const second = readRunLogsWithOffsets(logPath, first.nextOffset);
+    expect(second.entries.map((e) => e.line)).toEqual(["after-huge"]);
+    expect(second.nextOffset).toBe(fs.statSync(logPath).size);
+  });
 });

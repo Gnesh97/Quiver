@@ -69,4 +69,11 @@ describe("Golden Trace Replay", () => {
     expect(missingHealth.version).toBeNull();
     expect(missingHealth.error).toBeTruthy();
   });
+
+  it("parses millisecond and fractional retry-after durations accurately", async () => {
+    const { classifyError } = await import("./error-classifier.js");
+    expect(classifyError("429 rate limit, try again in 20ms", rules).retryAfterSec).toBe(1);
+    expect(classifyError("429 rate limit, try again in 1.242s", rules).retryAfterSec).toBe(2);
+    expect(classifyError("429 rate limit, try again in 2m", rules).retryAfterSec).toBe(120);
+  });
 });

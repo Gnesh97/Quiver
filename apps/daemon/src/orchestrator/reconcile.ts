@@ -23,6 +23,21 @@ export async function reconcileOnStartup(
     });
   }
 
+  // Catch tasks stuck in running/queued after a crash between handoff/steer runs.
+  const stuckTasks = repo.listTasks().filter((t) => t.status === "running" || t.status === "queued");
+  for (const task of stuckTasks) {
+    repo.runInTransaction(() => {
+      repo.updateTaskStatus(task.id, "failed");
+      repo.appendEvent({
+        taskId: task.id,
+        runId: null,
+        type: "run.reconciled",
+        payload: { reason: "daemon_restarted_without_active_run" },
+        logOffset: null
+      });
+    });
+  }
+
   for (const ws of repo.listWorkspaces()) {
     try {
       await worktreeManager.pruneWorktrees(ws.rootPath);
@@ -30,5 +45,5 @@ export async function reconcileOnStartup(
       // Workspace path may have been moved or deleted externally
     }
   }
-  return orphanRuns.length;
+  return orphanRuns.length + stuckTasks.length;
 }

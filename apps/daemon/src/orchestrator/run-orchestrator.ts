@@ -45,6 +45,7 @@ export interface StartTaskOptions {
 interface RunContext {
   taskId: string;
   rawPrompt: string;
+  profile: TaskProfileId;
   workspace: Workspace;
   worktreePath: string;
   branchName: string;
@@ -144,6 +145,9 @@ export class RunOrchestrator {
     if (pool) {
       membership = pool.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider });
       if (!membership) throw new Error("No eligible provider membership is available");
+      if (options.membershipId && membership.id !== options.membershipId) {
+        throw new Error(`Requested membership ${options.membershipId} is unavailable`);
+      }
     }
     const adapter = this.resolveAdapter(membership?.adapter ?? options.provider ?? DEFAULT_ADAPTER_ID);
     // Reserve the slot before any await so concurrent starts cannot exceed the limit.
@@ -207,7 +211,7 @@ export class RunOrchestrator {
     if (this.transitioning.has(taskId)) {
       this.stopRequested.add(taskId);
       await this.transitions.get(taskId)?.catch(() => {});
-      return true;
+      return this.activeByTask.has(taskId) ? this.killActive(taskId) : true;
     }
     return this.killActive(taskId);
   }
@@ -256,6 +260,7 @@ export class RunOrchestrator {
       return {
         taskId: task.id,
         rawPrompt: prompt,
+        profile,
         workspace,
         worktreePath,
         branchName,
@@ -531,7 +536,11 @@ export class RunOrchestrator {
       diff,
       recentLines,
       reason,
-      steeringInstruction: context.steering.join("\n") || undefined
+      steeringInstruction: context.steering.join("\n") || undefined,
+      constraints:
+        context.profile === "cross_review"
+          ? "Do not edit files. This task is a read-only cross-review."
+          : undefined
     });
   }
 

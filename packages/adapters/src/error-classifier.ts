@@ -9,13 +9,14 @@ function parseRetryAfterSec(text: string): number | null {
   const retryHeader = /retry-after\s*[:=]\s*(\d+)/i.exec(text);
   if (retryHeader?.[1]) return Math.max(1, Number(retryHeader[1]));
 
-  const tryAgain = /try again in\s+(\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hours?)/i.exec(text);
+  const tryAgain = /try again in\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?|m|min|minutes?|h|hours?)\b/i.exec(text);
   if (tryAgain?.[1] && tryAgain[2]) {
     const val = Number(tryAgain[1]);
     const unit = tryAgain[2].toLowerCase();
-    if (unit.startsWith("h")) return val * 3600;
-    if (unit.startsWith("m")) return val * 60;
-    return val;
+    if (unit.startsWith("ms") || unit.startsWith("milli")) return Math.max(1, Math.ceil(val / 1000));
+    if (unit.startsWith("h")) return Math.max(1, Math.ceil(val * 3600));
+    if (unit.startsWith("m")) return Math.max(1, Math.ceil(val * 60));
+    return Math.max(1, Math.ceil(val));
   }
 
   const resetIso = /resets?\s+at\s+(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i.exec(text);
