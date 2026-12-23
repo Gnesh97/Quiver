@@ -11,6 +11,7 @@
 3. **BYO-Subscription Odağı:** İlk sürümlerde `openai-compat` / ham HTTP API veya `apps/cli` kapsam dışıdır. Tüm orkestrasyon mevcut abonelik CLI'ları (`codex-cli`, `claude-code`, `antigravity-cli`) üzerinden yürütülür; `AdapterContract` ileride genişletilebilir biçimde soyut tutulur.
 4. **Deterministik Test + Golden Trace:** `packages/core` mantığı ve `packages/adapters` parser/hata sınıflandırıcıları harici LLM çağrısı gerektirmeden `vitest` ve maskelenmiş kayıtlı akış fikstürleriyle doğrulanmalıdır.
 5. **Temiz Teslimat:** Her görev sonunda `tsc --noEmit`, ilgili `vitest` paketi ve build kontrolünü çalıştır; kırık derleme bırakma.
+6. **Kodlama Modu (`ponytail` + `caveman`):** Kod yazarken, düzeltirken veya incelerken aşırı mühendisliği önlemek için **`ponytail`** skill'ini (görevi tam çözen en küçük değişiklik), iletişimde gereksiz dolguyu kesip teknik gerçekleri koruyarak kısa/net yanıt vermek için **`caveman`** skill'ini kullan.
 
 ---
 
@@ -47,6 +48,8 @@ Global olarak kurulu skill'leri **yalnızca ilgili olduğu katman ve fazda** kul
 | **`playwright-best-practices`** | Electron (`_electron.launch`) uçtan uca kokpit testleri (3 panel akışı, diff yorumu, inbox onayı). | **Faz 1A sonu – 4** |
 | **`systematic-debugging`** | Süreç zombileri, WebSocket kopmaları, Windows ConPTY / Job Object veya SQLite kilitlenme hatalarının kök neden analizi. | İhtiyaç halinde |
 | **`verification-before-completion`** | Her görev ve faz kapanışında DoD maddelerinin, tip kontrolünün ve testlerin fiilen çalıştırılıp doğrulanması. | Her görev sonu |
+| **`ponytail`** | Kod yazma, hata düzeltme ve refactor sırasında YAGNI / en küçük yeterli değişiklik disiplini (gereksiz soyutlama ve şişkinlikten kaçınma). | Kod yazarken (Faz 0 – 4) |
+| **`caveman`** | Teknik gerçekleri eksiksiz koruyarak dolgusuz, doğrudan ve düşük token tüketimli özet/yanıt dili. | Kod yazarken (Faz 0 – 4) |
 
 ### D. Açık Kaynak ve Sürüm Süreci (Faz 4)
 | Skill | Kullanım Alanı | Aktif Fazlar |
