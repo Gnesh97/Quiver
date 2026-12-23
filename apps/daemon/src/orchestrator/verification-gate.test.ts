@@ -1,0 +1,59 @@
+import { describe, expect, it, vi } from "vitest";
+import { AcpProjectConfigSchema, type AdapterContract, type AdapterRunInput, type ProviderMembershipConfig, type Task, type Workspace } from "@acp/shared";
+import { clampCliPrompt, VerificationGate } from "./verification-gate.js";
+import type { ProviderPool } from "./provider-pool.js";
+
+const task = { id: "task_1", workspaceId: "ws_1", prompt: "Fix it", profile: "quick_fix", status: "running", worktreePath: null, branchName: null, runCount: 1, handoffCount: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as Task;
+const workspace = { id: "ws_1", name: "repo", rootPath: process.cwd(), mainBranch: "main", allowBootstrapCommands: true, acpConfig: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as Workspace;
+const membership: ProviderMembershipConfig = { id: "reviewer", adapter: "fake", label: "Reviewer", binary: process.execPath, priority: 1, concurrencyLimit: 1, windowLimit: 10, windowDurationSec: 60, enabled: true };
+
+describe("VerificationGate", () => {
+  it("clamps prompts to 24000 characters without splitting a surrogate", () => {
+    const result = clampCliPrompt("a".repeat(23_999) + "😀" + "b".repeat(100));
+    expect(result.length).toBeLessThanOrEqual(24_000);
+    expect(result).toContain("[prompt truncated]");
+    expect(/^[\s\S]*(?:[\uD800-\uDBFF])$/.test(result)).toBe(false);
+  });
+
+  it("skips the audit when the diff is empty", async () => {
+    const pool = { selectMembership: vi.fn(), acquireSlot: vi.fn(), releaseSlot: vi.fn() };
+    const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool });
+    const result = await gate.run({ task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "\n", primaryMembershipId: "primary" });
+    expect(result.audit).toBeNull();
+    expect(pool.selectMembership).not.toHaveBeenCalled();
+  });
+
+  it("runs approved checks and sends read-only audit to a different membership", async () => {
+    const calls: AdapterRunInput[] = [];
+    const fake: AdapterContract = {
+      id: "fake", binary: process.execPath,
+      capabilities: { supportsJsonStream: false, supportsMidFlightSteering: false, supportsSessionResume: false, supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
+      buildCommand: (input) => { calls.push(input); return { command: process.execPath, args: ["-e", "console.log(JSON.stringify({summary:'ok',findings:[]}))", "--", input.prompt], cwd: input.cwd }; },
+      buildResumeCommand: () => { throw new Error("unused"); },
+      parseLine: (line) => ({ type: "run.output", summary: line, data: {}, highSignal: false }),
+      healthCheck: async () => ({ ok: true, version: null, error: null }),
+      classifyError: () => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: "" })
+    };
+    const pool = { selectMembership: vi.fn().mockReturnValue(membership), acquireSlot: vi.fn(), releaseSlot: vi.fn() };
+    const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool, resolveAdapter: () => fake });
+    const acpConfig = AcpProjectConfigSchema.parse({ version: 1, verify: { build: [{ command: process.execPath, args: ["-e", "console.log('built')"] }] } });
+    const opts = { task, workspace, worktreePath: process.cwd(), acpConfig, commandsApproved: true, diff: "diff --git a/src/auth.ts b/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-old\n+new", primaryMembershipId: "primary" };
+    const result = await gate.run(opts);
+    expect(calls[0]?.readOnly).toBe(true);
+    expect(result.audit?.reviewerMembershipId).toBe("reviewer");
+    expect(result.audit?.findings).toEqual([]);
+    expect(result.riskyFiles).toContain("src/auth.ts");
+    expect(result.diffLineCount).toBe(2);
+    expect(result.checks).toMatchObject([{ name: "build", ok: true, outputTail: expect.stringContaining("built") }]);
+    expect(pool.acquireSlot).toHaveBeenCalledWith("reviewer");
+    expect(pool.releaseSlot).toHaveBeenCalledWith("reviewer");
+    const skipped = await gate.run({ ...opts, diff: "", skipVerification: true });
+    expect(skipped.checks).toEqual([]);
+    const unapproved = await gate.run({ ...opts, diff: "", commandsApproved: false });
+    expect(unapproved.checks).toEqual([]);
+    pool.selectMembership.mockReset().mockReturnValueOnce(null).mockReturnValueOnce(membership);
+    const fallback = await gate.run({ ...opts, primaryMembershipId: membership.id, skipVerification: true });
+    expect(fallback.audit?.sameMembershipFallback).toBe(true);
+    expect(calls.at(-1)).toMatchObject({ readOnly: true, effort: "low" });
+  });
+});

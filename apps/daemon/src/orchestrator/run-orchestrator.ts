@@ -6,23 +6,39 @@ import {
   TASK_PROFILES,
   type AcpProjectConfig,
   type AdapterContract,
+  type Artifact,
+  type ContextSummary,
   type DiffComment,
   type DryRunPreview,
+  type EffortLevel,
   type ErrorRules,
+  type EvidenceBundlePayload,
   type EventType,
+  type InboxItem,
+  type ModelTier,
+  type ParsedAdapterEvent,
   type ProviderMembershipConfig,
+  type ResolveInboxInput,
+  type RoutingDecision,
+  type RoutingOverride,
   type Task,
   type TaskProfileId,
   type TaskRun,
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
-import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
+import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter } from "@acp/adapters";
 import {
+  classifyEscalation,
+  compileContext,
+  computeRoutingSignals,
   killProcessTree,
   loadAcpConfig,
+  routeTask2D,
+  scrubSecretsAndPii,
   spawnProcess,
   WorktreeBootstrapManager,
+  type RoutingConfigLoader,
   type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
@@ -30,6 +46,10 @@ import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
 import type { ProviderPool } from "./provider-pool.js";
+import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
+import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
+
+export { clampCliPrompt } from "./verification-gate.js";
 
 const MAX_RECENT_LINES = 25;
 const MAX_RECENT_ERROR_LINES = 10;
@@ -44,12 +64,18 @@ export interface RunOrchestratorDeps {
   getMaxHandoffs?: () => number;
   resolveAdapter?: (id: string) => AdapterContract;
   onBroadcast?: (msg: WsServerMessage) => void;
+  routingConfigLoader?: RoutingConfigLoader;
+  verificationGate?: VerificationGate;
+  tokenBudget?: number;
 }
 
 export interface StartTaskOptions {
   profile?: TaskProfileId;
   membershipId?: string;
   provider?: string;
+  prompt?: string;
+  override?: RoutingOverride;
+  skipVerification?: boolean;
 }
 
 interface RunContext {
@@ -67,6 +93,13 @@ interface RunContext {
   acpConfig: AcpProjectConfig | null;
   deniedAbsPaths: string[];
   diffCommentId: string | null;
+  model: string | null;
+  effort: EffortLevel | null;
+  tier: ModelTier;
+  approvedActions: Set<string>;
+  circuitBreaker: CircuitBreaker | null;
+  skipVerification: boolean;
+  pauseReason?: { kind: "permission" | "doom_loop"; title: string; detail: string; fingerprint: string };
 }
 
 interface LaunchRequest {
@@ -74,13 +107,16 @@ interface LaunchRequest {
   resumeSessionId?: string | null;
   handoffFromRunId?: string;
   isInitial?: boolean;
+  routing?: RoutingDecision;
+  contextSummary?: ContextSummary;
 }
 
 interface ActiveRun {
   runId: string;
   pid: number;
-  stopMode: "none" | "user" | "steer";
+  stopMode: "none" | "user" | "steer" | "pause_inbox";
   closedPromise: Promise<void>;
+  pauseKill?: Promise<void>;
   externalSessionId: string | null;
   recentLines: string[];
   recentErrorLines: string[];
@@ -109,11 +145,36 @@ function commandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | n
   );
 }
 
+function verificationCommandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | null): boolean {
+  return commandsApproved(workspace, liveConfig) &&
+    JSON.stringify(liveConfig?.verify) === JSON.stringify(workspace.acpConfig?.verify);
+}
+
+function inboxConflict(): Error {
+  return Object.assign(new Error("Inbox item is already resolved"), { code: "CONFLICT" });
+}
+
+// Recognize tool completions carried by the adapters as generic output. The
+// original payload remains intact for permission and error fingerprint checks.
+function normalizeToolEvent(event: ParsedAdapterEvent): ParsedAdapterEvent {
+  if (event.type !== "run.output") return event;
+  const item = event.data.item as { type?: unknown; command?: unknown } | undefined;
+  if (item?.type === "command_execution") {
+    return { ...event, type: "run.tool", summary: String(item.command ?? event.summary), highSignal: true };
+  }
+  const message = event.data.message as { content?: Array<{ type?: unknown }> } | undefined;
+  if (Array.isArray(message?.content) && message.content.some((block) => block?.type === "tool_result")) {
+    return { ...event, type: "run.tool", highSignal: true };
+  }
+  return event;
+}
+
 export class RunOrchestrator {
   private readonly activeByTask = new Map<string, ActiveRun>();
   private readonly transitioning = new Set<string>();
   private readonly transitions = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
+  private readonly pausedByTask = new Map<string, ActiveRun>();
   private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
   private broadcast: (msg: WsServerMessage) => void;
@@ -127,12 +188,35 @@ export class RunOrchestrator {
     this.broadcast = fn;
   }
 
+  private get tokenBudget(): number {
+    return this.deps.tokenBudget ?? this.deps.routingConfigLoader?.getConfig().contextTokenBudget ?? 6000;
+  }
+
+  private newCircuitBreaker(): CircuitBreaker {
+    return new CircuitBreaker(this.deps.routingConfigLoader?.getConfig().circuitBreaker ?? {
+      maxRepeatedErrors: 3, maxConsecutiveToolErrors: 4, maxDiffLines: 1500
+    });
+  }
+
+  private async compileRouting(workspace: Workspace, prompt: string, profile: TaskProfileId, adapterId: string, override?: RoutingOverride) {
+    const config = this.deps.routingConfigLoader?.getConfig();
+    if (!config) return null;
+    const acpConfig = loadAcpConfig(workspace.rootPath);
+    const compiled = await compileContext({ repoPath: workspace.rootPath, prompt, tokenBudget: this.tokenBudget, denyPaths: acpConfig?.env.denyPaths });
+    const signals = computeRoutingSignals({
+      prompt, profile, hasOracle: Boolean(acpConfig?.verify.build.length || acpConfig?.verify.test.length),
+      matchedFileCount: compiled.files.length, estimatedTokens: compiled.summary.totalTokensEstimate
+    });
+    return { ...compiled, routing: routeTask2D({ config, adapterId, signals, override }) };
+  }
+
   async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}): Promise<DryRunPreview> {
     const pool = this.deps.providerPool;
     const membership = pool?.selectMembership({ preferredId: input.membershipId, adapterFilter: input.provider }) ?? null;
     const adapterId = membership?.adapter ?? (pool ? null : (input.provider ?? DEFAULT_ADAPTER_ID));
     const capabilities = adapterId ? this.resolveAdapter(adapterId).capabilities : null;
     const dirtyRepo = await this.deps.worktreeManager.isDirty(workspace.rootPath);
+    const compiled = await this.compileRouting(workspace, input.prompt ?? "", input.profile ?? "quick_fix", adapterId ?? DEFAULT_ADAPTER_ID, input.override);
 
     const warnings: string[] = [];
     if (dirtyRepo) warnings.push("Repository has uncommitted changes; commit or stash before starting.");
@@ -162,7 +246,9 @@ export class RunOrchestrator {
       branchName: "acp/<task-id>",
       dirtyRepo,
       capabilities,
-      warnings
+      warnings,
+      routing: compiled?.routing ?? null,
+      contextSummary: compiled?.summary ?? null
     };
   }
 
@@ -188,8 +274,12 @@ export class RunOrchestrator {
     if (membership) pool!.acquireSlot(membership.id);
 
     let context: RunContext;
+    let compiled: Awaited<ReturnType<RunOrchestrator["compileRouting"]>>;
     try {
+      compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
       context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership);
+      context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
+        tier: compiled?.routing.tier ?? "balanced", skipVerification: options.skipVerification ?? false };
     } catch (err: unknown) {
       if (membership) pool!.releaseSlot(membership.id);
       throw err;
@@ -198,8 +288,10 @@ export class RunOrchestrator {
     for (;;) {
       try {
         const run = await this.launchRun(context, {
-          promptText: TASK_PROFILES[profile].promptPrefix + prompt,
-          isInitial: true
+          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (compiled?.compiledText ? `\n\n# Repository Context\n${compiled.compiledText}` : ""),
+          isInitial: true,
+          routing: compiled ? { ...compiled.routing, model: context.model } : undefined,
+          contextSummary: compiled?.summary
         });
         return { task: this.deps.repo.getTask(context.taskId)!, run };
       } catch (err: unknown) {
@@ -221,7 +313,7 @@ export class RunOrchestrator {
     const task = this.deps.repo.getTask(taskId);
     if (!task) throw new Error(`Task ${taskId} not found`);
     // startTask is still bootstrapping while the task is queued or running without an active process.
-    if (task.status === "queued" || task.status === "running") throw new Error(`Task ${taskId} is busy`);
+    if (["queued", "running", "verifying", "needs_approval"].includes(task.status)) throw new Error(`Task ${taskId} is busy`);
     const comment = this.deps.repo.getDiffComment(commentId);
     if (!comment || comment.taskId !== taskId) throw new Error(`Comment ${commentId} not found`);
     const { worktreePath, branchName } = task;
@@ -261,7 +353,13 @@ export class RunOrchestrator {
         steering: [],
         acpConfig,
         deniedAbsPaths,
-        diffCommentId: comment.id
+        diffCommentId: comment.id,
+        model: lastRun?.model ?? null,
+        effort: lastRun?.effort ?? null,
+        tier: "balanced",
+        approvedActions: this.approvedActions(taskId),
+        circuitBreaker: null,
+        skipVerification: false
       };
 
       if (membership) pool!.acquireSlot(membership.id);
@@ -283,7 +381,7 @@ export class RunOrchestrator {
   async steerTask(taskId: string, instruction: string): Promise<{ runId: string }> {
     if (this.transitioning.has(taskId)) throw new Error(`Task ${taskId} is already in transition`);
     const active = this.activeByTask.get(taskId);
-    if (!active) throw new Error(`Task ${taskId} has no active run to steer`);
+    if (!active || active.stopMode !== "none") throw new Error(`Task ${taskId} has no active run to steer`);
 
     return this.withTransition(taskId, async () => {
       active.stopMode = "steer";
@@ -343,7 +441,7 @@ export class RunOrchestrator {
   private async killActive(taskId: string): Promise<boolean> {
     const active = this.activeByTask.get(taskId);
     if (!active) return false;
-    active.stopMode = "user";
+    if (active.stopMode !== "pause_inbox") active.stopMode = "user";
     await killProcessTree(active.pid, 600);
     await active.closedPromise;
     return true;
@@ -400,7 +498,13 @@ export class RunOrchestrator {
         steering: [],
         acpConfig,
         deniedAbsPaths: boot.deniedAbsPaths,
-        diffCommentId: null
+        diffCommentId: null,
+        model: null,
+        effort: null,
+        tier: "balanced",
+        approvedActions: new Set<string>(),
+        circuitBreaker: null,
+        skipVerification: false
       };
     } catch (err: unknown) {
       const error = toError(err);
@@ -447,6 +551,7 @@ export class RunOrchestrator {
       ...context,
       adapter: this.resolveAdapter(next.adapter),
       membership: next,
+      model: next.adapter === context.adapter.id ? context.model : this.deps.routingConfigLoader?.getConfig().tierModels[next.adapter]?.[context.tier] ?? null,
       attemptHandoffs: context.attemptHandoffs + 1,
       triedMemberships: new Set([...context.triedMemberships, next.id])
     };
@@ -454,23 +559,34 @@ export class RunOrchestrator {
 
   /** The caller acquires the membership slot; this method releases it on every exit path. */
   private async launchRun(context: RunContext, request: LaunchRequest): Promise<TaskRun> {
+    context = { ...context, circuitBreaker: this.newCircuitBreaker(), pauseReason: undefined };
     const { taskId, adapter, membership, worktreePath, branchName, workspace } = context;
     const releaseSlot = () => {
       if (membership) this.deps.providerPool!.releaseSlot(membership.id);
     };
 
-    const { updatedTask, tempRun } = this.deps.repo.runInTransaction(() => {
+    const createRun = () => this.deps.repo.runInTransaction(() => {
       const r = this.deps.repo.createTaskRun({
         taskId,
         provider: adapter.id,
         pid: null,
         logPath: path.join(this.deps.dataDir, "runs", `${taskId}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.jsonl`),
         membershipId: membership?.id ?? null,
-        handoffFromRunId: request.handoffFromRunId ?? null
+        handoffFromRunId: request.handoffFromRunId ?? null,
+        model: context.model,
+        effort: context.effort
       });
       const t = this.deps.repo.updateTaskStatus(taskId, "running")!;
       return { updatedTask: t, tempRun: r };
     });
+    let created: ReturnType<typeof createRun>;
+    try {
+      created = createRun();
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    const { updatedTask, tempRun } = created;
 
     if (context.diffCommentId) {
       const comment = this.deps.repo.setDiffCommentRun(context.diffCommentId, tempRun.id);
@@ -523,15 +639,17 @@ export class RunOrchestrator {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         fs.writeFileSync(settingsFile, JSON.stringify(settings), "utf8");
       }
+      const input = {
+        cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
+        model: context.model ?? undefined, effort: context.effort ?? undefined,
+        readOnly: context.profile === "cross_review"
+      };
       cmd =
         request.resumeSessionId && adapter.capabilities.supportsSessionResume
           ? adapter.buildResumeCommand({
-              cwd: worktreePath,
-              sessionId: request.resumeSessionId,
-              prompt: request.promptText,
-              settingsFile
+              ...input, sessionId: request.resumeSessionId
             })
-          : adapter.buildCommand({ cwd: worktreePath, prompt: request.promptText, settingsFile });
+          : adapter.buildCommand(input);
       const childEnv = { ...process.env };
       delete childEnv.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
@@ -554,6 +672,7 @@ export class RunOrchestrator {
         } else {
           void (async () => {
             if (settled) return;
+            if (this.activeByTask.get(taskId)?.stopMode === "pause_inbox") return;
             await failRun(err);
             this.setTaskStatus(taskId, "failed");
             if (request.isInitial) await this.rollbackWorktree(taskId, context);
@@ -588,7 +707,9 @@ export class RunOrchestrator {
     this.activeByTask.set(taskId, active);
 
     this.broadcast({ kind: "task.updated", task: updatedTask });
-    this.emitEvent(taskId, run.id, "run.started", { provider: adapter.id, pid: child.pid, branchName }, 0);
+    this.emitEvent(taskId, run.id, "run.started", { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification }, 0);
+    if (request.routing) this.emitEvent(taskId, run.id, "routing.selected", request.routing);
+    if (request.contextSummary) this.emitEvent(taskId, run.id, "context.compiled", request.contextSummary);
 
     const wireStream = (stream: "stdout" | "stderr", readable: NodeJS.ReadableStream | null) => {
       if (!readable) return;
@@ -597,7 +718,7 @@ export class RunOrchestrator {
         if (settled) return;
         const { offset } = log.append({ ts: new Date().toISOString(), stream, line });
         this.broadcast({ kind: "run.chunk", taskId, runId: run.id, stream, line, offset });
-        const parsed = adapter.parseLine(line, stream);
+        const parsed = normalizeToolEvent(adapter.parseLine(line, stream));
         if (parsed.externalSessionId && !active.externalSessionId) {
           active.externalSessionId = parsed.externalSessionId;
           this.deps.repo.updateTaskRunSession(run.id, parsed.externalSessionId);
@@ -608,8 +729,8 @@ export class RunOrchestrator {
         } else if (stream === "stderr") {
           pushBounded(active.recentErrorLines, line, MAX_RECENT_ERROR_LINES);
         }
-        if (!parsed.highSignal) return;
-        this.emitEvent(taskId, run.id, parsed.type, { summary: parsed.summary, stream }, offset);
+        if (parsed.highSignal) this.emitEvent(taskId, run.id, parsed.type, { summary: parsed.summary, stream }, offset);
+        if (active.stopMode === "none") this.checkEvent(active, parsed);
       });
     };
 
@@ -652,7 +773,14 @@ export class RunOrchestrator {
       this.deps.repo.finishTaskRun(runId, "completed", code);
       this.emitEvent(taskId, runId, "run.exited", { exitCode: code });
       this.markCommentAddressed(context.diffCommentId ?? this.deps.repo.findDiffCommentByRunId(runId)?.id);
-      this.setTaskStatus(taskId, "done");
+      if (this.deps.verificationGate) {
+        void this.withTransition(taskId, () => this.verifyCompletedRun(active)).catch((err: unknown) => {
+          console.error("[acp-daemon] verification failed:", err);
+          this.setTaskStatus(taskId, "failed");
+        });
+      } else {
+        this.setTaskStatus(taskId, "done");
+      }
       return;
     }
 
@@ -681,6 +809,245 @@ export class RunOrchestrator {
     pool!.acquireSlot(next.id);
     void this.withTransition(taskId, () => this.handoff(active, next)).catch((err: unknown) => {
       console.error("[acp-daemon] clean handoff failed:", err);
+    });
+  }
+
+  private approvedActions(taskId: string): Set<string> {
+    return new Set(this.deps.repo.listInboxItems({ taskId, status: "approved" })
+      .filter((item) => item.kind === "permission" && typeof item.payload.fingerprint === "string")
+      .map((item) => item.payload.fingerprint as string));
+  }
+
+  private checkEvent(active: ActiveRun, parsed: ParsedAdapterEvent): void {
+    const hit = detectCriticalAction(parsed);
+    if (hit && !active.context.approvedActions.has(hit.fingerprint)) {
+      this.pauseRun(active, { kind: "permission", title: `Permission required: ${hit.kind}`,
+        detail: hit.detail, fingerprint: hit.fingerprint }, { fingerprint: hit.fingerprint, kind: hit.kind });
+      return;
+    }
+    const trip = active.context.circuitBreaker?.recordEvent(parsed);
+    if (trip?.tripped) {
+      this.pauseRun(active, { kind: "doom_loop", title: "Circuit breaker tripped",
+        detail: `${trip.reason}: ${parsed.summary}\n${JSON.stringify(parsed.data)}`, fingerprint: trip.fingerprint },
+      { fingerprint: trip.fingerprint, reason: trip.reason });
+    }
+  }
+
+  private pauseRun(active: ActiveRun, reason: NonNullable<RunContext["pauseReason"]>, payload: Record<string, unknown>): void {
+    active.stopMode = "pause_inbox";
+    active.context = { ...active.context, pauseReason: reason };
+    this.pausedByTask.set(active.context.taskId, active);
+    this.openInbox(active.context.taskId, active.runId, reason.kind, reason.title, reason.detail, payload);
+    active.pauseKill = killProcessTree(active.pid, 600).catch((err: unknown) => {
+      if (this.activeByTask.get(active.context.taskId) === active) {
+        this.emitEvent(active.context.taskId, active.runId, "run.error", { summary: `Unable to stop paused process: ${toError(err).message}` });
+      }
+    });
+  }
+
+  private openInbox(taskId: string, runId: string | null, kind: InboxItem["kind"], title: string, detail: string, payload: Record<string, unknown>): InboxItem {
+    const { item, task } = this.deps.repo.runInTransaction(() => ({
+      item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: scrubSecretsAndPii(detail).text.slice(0, 4000), payload }),
+      task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
+    }));
+    if (kind === "doom_loop") this.emitEvent(taskId, runId, "circuit.tripped", { ...payload, summary: item.detail });
+    this.emitEvent(taskId, runId, "inbox.created", { inboxId: item.id, kind, summary: item.detail });
+    this.broadcast({ kind: "task.updated", task });
+    this.broadcast({ kind: "inbox.updated", item });
+    return item;
+  }
+
+  async resolveInboxItem(inboxId: string, decision: ResolveInboxInput["decision"], note?: string): Promise<{ item: InboxItem; task: Task }> {
+    const repo = this.deps.repo;
+    const initial = repo.getInboxItem(inboxId);
+    if (!initial) throw new Error(`Inbox item ${inboxId} not found`);
+    if (initial.status !== "pending") throw inboxConflict();
+    const taskId = initial.taskId;
+    if (decision === "approved" && initial.kind !== "verification_failed") {
+      // Keep the item pending if the paused process cannot be stopped or no
+      // membership is available yet. A later resolve request can safely retry.
+      await this.waitForPausedRun(taskId);
+      if (repo.getInboxItem(inboxId)?.status !== "pending") throw inboxConflict();
+      const task = repo.getTask(taskId)!;
+      if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) throw new Error(`Task ${taskId} is busy`);
+      if (!task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
+      if (this.deps.providerPool && !this.deps.providerPool.selectMembership()) throw new Error("No eligible provider membership is available");
+    }
+    const item = repo.runInTransaction(() => {
+      if (repo.getInboxItem(inboxId)?.status !== "pending") throw inboxConflict();
+      return repo.resolveInboxItem(inboxId, decision, note)!;
+    });
+    this.emitEvent(taskId, item.runId, "inbox.resolved", { inboxId, decision, kind: item.kind });
+    this.broadcast({ kind: "inbox.updated", item });
+
+    if (decision !== "approved") {
+      this.pausedByTask.delete(taskId);
+      const task = repo.getTask(taskId)!;
+      if (task.status !== "done" && task.status !== "ready_to_merge") this.setTaskStatus(taskId, "failed");
+    } else if (item.kind === "verification_failed") {
+      this.setTaskStatus(taskId, "ready_to_merge");
+    } else {
+      await this.withTransition(taskId, () => this.continueInboxRun(item)).catch((err: unknown) => {
+        this.setTaskStatus(taskId, "failed");
+        throw err;
+      });
+    }
+    return { item, task: repo.getTask(taskId)! };
+  }
+
+  private async waitForPausedRun(taskId: string): Promise<void> {
+    await this.transitions.get(taskId);
+    const paused = this.pausedByTask.get(taskId);
+    if (paused && this.activeByTask.get(taskId) === paused) {
+      await paused.pauseKill;
+      if (this.activeByTask.get(taskId) === paused) await killProcessTree(paused.pid, 600);
+      await paused.closedPromise;
+    }
+  }
+
+  private async continueInboxRun(item: InboxItem): Promise<void> {
+    const { taskId } = item;
+    const paused = this.pausedByTask.get(taskId);
+    this.pausedByTask.delete(taskId);
+    const task = this.deps.repo.getTask(taskId)!;
+    const previous = this.deps.repo.listTaskRuns(taskId).find((run) => run.id === item.runId);
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
+    if (this.activeByTask.has(taskId)) throw new Error(`Task ${taskId} is busy`);
+    const pool = this.deps.providerPool;
+    const membership = pool?.selectMembership({ preferredId: previous?.membershipId ?? undefined }) ?? null;
+    if (pool && !membership) throw new Error("No eligible provider membership is available");
+    const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
+    const acpConfig = loadAcpConfig(workspace.rootPath);
+    const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
+    const storedTier = started?.payload.tier;
+    let context: RunContext = {
+      taskId, rawPrompt: task.prompt, profile: task.profile, workspace, worktreePath: task.worktreePath,
+      branchName: task.branchName ?? "", attemptHandoffs: 0, triedMemberships: new Set(), steering: [],
+      diffCommentId: previous ? this.deps.repo.findDiffCommentByRunId(previous.id)?.id ?? null : null,
+      tier: storedTier === "fast" || storedTier === "frontier" ? storedTier : "balanced",
+      skipVerification: started?.payload.skipVerification === true,
+      model: previous?.model ?? null, effort: previous?.effort ?? null,
+      ...paused?.context,
+      adapter, membership, acpConfig,
+      deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),
+      approvedActions: this.approvedActions(taskId), circuitBreaker: null, pauseReason: undefined
+    };
+    if (previous?.provider !== adapter.id) {
+      context = { ...context, model: this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[context.tier] ?? null };
+    }
+    if (membership) pool!.acquireSlot(membership.id);
+    let slotOwnedHere = membership !== null;
+    try {
+      const continuation = await this.prepareInboxContinuation(context, item, previous, paused?.recentLines ?? []);
+      if (this.stopRequested.has(taskId)) throw new Error(`Task ${taskId} was stopped during continuation`);
+      slotOwnedHere = false;
+      await this.launchRun(continuation.context, continuation.request);
+      if (this.stopRequested.has(taskId)) await this.killActive(taskId);
+    } catch (err) {
+      if (slotOwnedHere) pool!.releaseSlot(membership!.id);
+      throw err;
+    }
+  }
+
+  private async prepareInboxContinuation(
+    context: RunContext,
+    item: InboxItem,
+    previous: TaskRun | undefined,
+    recentLines: string[]
+  ): Promise<{ context: RunContext; request: LaunchRequest }> {
+    const { adapter, membership, acpConfig } = context;
+    let resumeSessionId: string | null = null;
+    let promptText: string;
+    let contextSummary: ContextSummary | undefined;
+    if (item.kind === "permission") {
+      if (adapter.capabilities.supportsSessionResume && previous?.provider === adapter.id && previous.membershipId === (membership?.id ?? null)) {
+        resumeSessionId = previous.externalSessionId;
+      }
+      const reason = `User approved the requested action: ${item.detail}`;
+      promptText = resumeSessionId ? `${reason}\nContinue the original task.` : await this.handoffPrompt(context, recentLines, reason);
+    } else {
+      const escalation = classifyEscalation(item.detail);
+      if (escalation === "logic_error") {
+        const tiers: ModelTier[] = ["fast", "balanced", "frontier"];
+        const tier = tiers[Math.min(tiers.indexOf(context.tier) + 1, tiers.length - 1)]!;
+        const effort = EFFORT_ORDER[Math.min(EFFORT_ORDER.indexOf(context.effort ?? "medium") + 1, EFFORT_ORDER.length - 1)]!;
+        context = { ...context, tier, effort, model: this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[tier] ?? null };
+      }
+      promptText = await this.handoffPrompt(context, recentLines, `Circuit breaker approved: ${item.detail}`);
+      if (escalation === "context_error") {
+        const compiled = await compileContext({ repoPath: context.worktreePath, prompt: context.rawPrompt,
+          tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths });
+        // Reserve space for expanded context while retaining the reason, original
+        // task and current diff at the beginning of the Clean Handoff.
+        promptText = `${clampCliPrompt(promptText, 8000)}\n\n# Repository Context\n${compiled.compiledText}`;
+        contextSummary = compiled.summary;
+      }
+    }
+    return { context, request: {
+      promptText, resumeSessionId, contextSummary,
+      handoffFromRunId: item.kind === "doom_loop" ? item.runId ?? undefined : undefined
+    } };
+  }
+
+  private async collectEvidence(task: Task, workspace: Workspace, runId: string | null, membershipId: string | null, skipVerification: boolean, diff: string): Promise<{ artifact: Artifact; evidence: EvidenceBundlePayload }> {
+    if (!this.deps.verificationGate || !task.worktreePath) throw new Error("Verification is unavailable for this task");
+    const acpConfig = loadAcpConfig(workspace.rootPath);
+    const evidence = await this.deps.verificationGate.run({
+      task, workspace, worktreePath: task.worktreePath, acpConfig,
+      commandsApproved: verificationCommandsApproved(workspace, acpConfig), diff,
+      primaryMembershipId: membershipId, skipVerification
+    });
+    return { artifact: this.persistEvidence(task.id, runId, evidence), evidence };
+  }
+
+  private persistEvidence(taskId: string, runId: string | null, evidence: EvidenceBundlePayload): Artifact {
+    const artifact = this.deps.repo.createArtifact({ taskId, runId, kind: "evidence_bundle", title: "Evidence bundle", payload: evidence });
+    this.broadcast({ kind: "artifact.created", artifact });
+    this.emitEvent(taskId, runId, "verification.completed", { artifactId: artifact.id, checks: evidence.checks.length,
+      highFindings: evidence.audit?.findings.filter((finding) => finding.severity === "high").length ?? 0 });
+    return artifact;
+  }
+
+  private async verifyCompletedRun(active: ActiveRun): Promise<void> {
+    await null;
+    const { context, runId } = active;
+    const { taskId, worktreePath } = context;
+    this.setTaskStatus(taskId, "verifying");
+    try {
+      const task = this.deps.repo.getTask(taskId)!;
+      const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+      const diff = await this.deps.worktreeManager.getDiff(worktreePath);
+      const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
+      const trip = context.circuitBreaker?.checkDiffLines(evidence.diffLineCount);
+      if (trip?.tripped) {
+        this.pausedByTask.set(taskId, active);
+        this.openInbox(taskId, runId, "doom_loop", "Diff limit exceeded", `${trip.reason}: ${evidence.diffLineCount} changed lines`, { fingerprint: trip.fingerprint, reason: trip.reason });
+      } else if (evidence.checks.every((check) => check.ok) && !evidence.audit?.findings.some((finding) => finding.severity === "high")) {
+        this.setTaskStatus(taskId, "ready_to_merge");
+      } else {
+        this.openInbox(taskId, runId, "verification_failed", "Verification requires approval", "One or more verification checks or high-severity audit findings require review.", { artifactId: artifact.id });
+      }
+    } catch (err: unknown) {
+      const summary = scrubSecretsAndPii(toError(err).message).text.slice(0, 4000);
+      const artifact = this.persistEvidence(taskId, runId, { checks: [], riskyFiles: [], diffLineCount: 0,
+        audit: { reviewerMembershipId: null, reviewerAdapter: null, sameMembershipFallback: false, summary,
+          findings: [{ severity: "high", summary }] } });
+      this.openInbox(taskId, runId, "verification_failed", "Verification failed", summary, { artifactId: artifact.id });
+    }
+  }
+
+  async runManualVerify(taskId: string): Promise<Artifact> {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw new Error(`Task ${taskId} not found`);
+    if (this.activeByTask.has(taskId) || this.transitioning.has(taskId) || task.status === "queued" || task.status === "running") throw new Error(`Task ${taskId} is busy`);
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
+    return this.withTransition(taskId, async () => {
+      const last = this.deps.repo.listTaskRuns(taskId).at(-1);
+      const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!);
+      const { artifact } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff);
+      return artifact;
     });
   }
 
@@ -740,8 +1107,8 @@ export class RunOrchestrator {
     }
     return buildCleanHandoffPrompt({
       originalPrompt: context.rawPrompt,
-      diff,
-      recentLines,
+      diff: scrubSecretsAndPii(diff).text,
+      recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
       reason,
       steeringInstruction: context.steering.join("\n") || undefined,
       constraints:

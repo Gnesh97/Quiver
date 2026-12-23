@@ -5,13 +5,14 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
-import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
+import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
+import { VerificationGate } from "./orchestrator/verification-gate.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
@@ -35,6 +36,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
   let db: Database.Database | undefined;
   let server: ReturnType<typeof serve> | undefined;
   let configLoader: ProvidersConfigLoader | undefined;
+  let routingConfigLoader: RoutingConfigLoader | undefined;
   try {
     db = openDatabase(path.join(dataDir, "acp.sqlite"));
     runMigrations(db);
@@ -49,7 +51,19 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     configLoader = loader;
     const providerPool = new ProviderPool(repo, loader);
     const ptyManager = new PtyTerminalManager();
-    const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir, providerPool });
+    const routingLoader = new RoutingConfigLoader(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "routing.yaml")
+    );
+    routingConfigLoader = routingLoader;
+    const verificationGate = new VerificationGate({ providerPool });
+    const orchestrator = new RunOrchestrator({
+      repo,
+      worktreeManager,
+      dataDir,
+      providerPool,
+      routingConfigLoader: routingLoader,
+      verificationGate
+    });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
       orchestrator,
@@ -64,6 +78,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       providerPool.syncConfig();
       broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
     });
+    routingLoader.startWatching();
 
     server = serve({
       fetch: app.fetch,
@@ -86,6 +101,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       if (shuttingDown) return;
       shuttingDown = true;
       loader.close();
+      routingLoader.close();
       ptyManager.killAll();
       void orchestrator
         .stopAll()
@@ -103,6 +119,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     return { server, port: address.port, token, dataDir, db };
   } catch (err) {
     configLoader?.close();
+    routingConfigLoader?.close();
     server?.close();
     db?.close();
     cleanupDaemonFiles(dataDir);

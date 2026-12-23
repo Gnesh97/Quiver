@@ -6,8 +6,10 @@ import {
   CreateDiffCommentInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
+  ResolveInboxInputSchema,
   SteerTaskInputSchema,
   UpdateDiffCommentInputSchema,
+  type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
 import { loadAcpConfig, type WorktreeManager } from "@acp/core";
@@ -167,6 +169,33 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   app.get("/api/tasks", (c) => c.json({ tasks: deps.repo.listTasks() }));
 
+  app.get("/api/inbox", (c) => {
+    const status = c.req.query("status");
+    if (status && status !== "pending" && status !== "approved" && status !== "rejected" && status !== "dismissed") {
+      return c.json({ error: "Invalid inbox status" }, 400);
+    }
+    return c.json({ items: deps.repo.listInboxItems(status ? { status: status as InboxItemStatus } : undefined) });
+  });
+
+  app.post("/api/inbox/:id/resolve", async (c) => {
+    const parsed = ResolveInboxInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const item = deps.repo.getInboxItem(c.req.param("id"));
+    if (!item) return c.json({ error: "Inbox item not found" }, 404);
+    if (item.status !== "pending") {
+      return c.json({ error: "Inbox item is already resolved" }, 409);
+    }
+    try {
+      const result = await deps.orchestrator.resolveInboxItem(item.id, parsed.data.decision, parsed.data.note);
+      return c.json(result);
+    } catch (err: unknown) {
+      if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "CONFLICT") {
+        return c.json({ error: err instanceof Error ? err.message : "Inbox item is already resolved" }, 409);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "Failed to resolve inbox item" }, 400);
+    }
+  });
+
   app.post("/api/tasks/dry-run", async (c) => {
     const parsed = CreateTaskInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
@@ -174,7 +203,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
     const { profile, membershipId, provider } = parsed.data;
     try {
-      return c.json(await deps.orchestrator.previewDryRun(workspace, { profile, membershipId, provider }));
+      return c.json(await deps.orchestrator.previewDryRun(workspace, {
+        prompt: parsed.data.prompt,
+        profile,
+        membershipId,
+        provider,
+        override: parsed.data.override,
+        skipVerification: parsed.data.skipVerification
+      }));
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
     }
@@ -200,7 +236,13 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
     try {
       const { prompt, profile, membershipId, provider } = parsed.data;
-      const result = await deps.orchestrator.startTask(workspace, prompt, { profile, membershipId, provider });
+      const result = await deps.orchestrator.startTask(workspace, prompt, {
+        profile,
+        membershipId,
+        provider,
+        override: parsed.data.override,
+        skipVerification: parsed.data.skipVerification
+      });
       return c.json(result, 201);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to start task" }, 400);
@@ -220,7 +262,32 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         diff = "";
       }
     }
-    return c.json({ task, runs, events, diff, comments: deps.repo.listDiffComments(task.id) });
+    return c.json({
+      task,
+      runs,
+      events,
+      diff,
+      comments: deps.repo.listDiffComments(task.id),
+      artifacts: deps.repo.listArtifactsByTask(task.id),
+      inboxItems: deps.repo.listInboxItems({ taskId: task.id })
+    });
+  });
+
+  app.get("/api/tasks/:id/artifacts", (c) => {
+    const task = deps.repo.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    return c.json({ artifacts: deps.repo.listArtifactsByTask(task.id) });
+  });
+
+  app.post("/api/tasks/:id/verify", async (c) => {
+    const task = deps.repo.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    try {
+      const artifact = await deps.orchestrator.runManualVerify(task.id);
+      return c.json({ artifact });
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Verification failed" }, 400);
+    }
   });
 
   app.post("/api/tasks/:id/comments", async (c) => {
