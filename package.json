@@ -20,5 +20,6 @@
       "esbuild",
       "node-pty"
     ]
-  }
+  },
+  "license": "AGPL-3.0-only"
 }
