@@ -1,0 +1,43 @@
+const MAX_DIFF_BYTES = 12 * 1024;
+const MAX_TAIL_LINES = 25;
+// The prompt travels as a CLI argument; Windows caps the whole command line near 32k characters.
+const MAX_TAIL_LINE_CHARS = 400;
+
+export interface CleanHandoffInput {
+  originalPrompt: string;
+  diff: string;
+  recentLines: string[];
+  reason: string;
+  steeringInstruction?: string;
+}
+
+export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
+  const diffSnippet =
+    input.diff.length > MAX_DIFF_BYTES
+      ? `${input.diff.slice(0, MAX_DIFF_BYTES)}\n... [diff truncated]`
+      : input.diff || "(no changes yet)";
+  const tail =
+    input.recentLines
+      .slice(-MAX_TAIL_LINES)
+      .map((line) => line.slice(0, MAX_TAIL_LINE_CHARS))
+      .join("\n") || "(no recent output)";
+
+  const parts = [
+    "# Clean Handoff Context",
+    `Reason: ${input.reason}`,
+    "",
+    "## Original Task",
+    input.originalPrompt,
+    "",
+    "## Current Worktree Diff (against HEAD)",
+    diffSnippet,
+    "",
+    "## Recent CLI Output",
+    tail
+  ];
+  if (input.steeringInstruction) {
+    parts.push("", "## Updated User Steering Instruction", input.steeringInstruction);
+  }
+  parts.push("", "Continue cleanly from the current worktree state without repeating completed work.");
+  return parts.join("\n");
+}
