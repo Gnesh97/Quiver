@@ -234,7 +234,10 @@ export function App() {
         setInboxItems(pendingInbox);
         taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
-        else setWizardOpen(true);
+        else {
+          setPaletteOpen(false);
+          setWizardOpen(true);
+        }
         if (taskList[0]) selectTask(taskList[0].id);
 
         ws = new WebSocket(c.wsUrl);
@@ -396,12 +399,12 @@ export function App() {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!wizardOpen) setPaletteOpen((prev) => !prev);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [wizardOpen]);
 
   function invalidatePreview() {
     previewRevisionRef.current += 1;
@@ -472,8 +475,10 @@ export function App() {
       const folder = await window.acpBridge.selectFolder();
       if (!folder) return;
       const name = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
-      const created = await daemonApi.createWorkspace(conn, { name, rootPath: folder });
-      setWorkspaces((prev) => [created, ...prev]);
+      const samePath = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+      const known = workspaces.find((workspace) => samePath(workspace.rootPath) === samePath(folder));
+      const created = known ?? await daemonApi.createWorkspace(conn, { name, rootPath: folder });
+      if (!known) setWorkspaces((prev) => [created, ...prev]);
       selectWorkspace(created.id);
     } catch (e: unknown) {
       setError(errorMessage(e));
@@ -497,6 +502,7 @@ export function App() {
 
   async function handleCheckHealth() {
     if (!conn) return;
+    setError(null);
     try {
       const { providers: updated } = await daemonApi.runHealthCheck(conn);
       setProviders(updated);
@@ -920,6 +926,7 @@ export function App() {
           detail={activeDetail}
           error={error}
           starting={starting}
+          onClearError={() => setError(null)}
           onCheckHealth={handleCheckHealth}
           onAddWorkspace={handleAddWorkspace}
           onPreview={handleWizardPreview}
@@ -927,7 +934,7 @@ export function App() {
           onClose={() => setWizardOpen(false)}
         />
       )}
-      {paletteOpen && !wizardOpen && (
+      {paletteOpen && (
         <CommandPalette
           workspaces={workspaces}
           onSelectWorkspace={selectWorkspace}

@@ -14,6 +14,7 @@ export interface SetupWizardProps {
   detail: { task: Task; runs: TaskRun[] } | null;
   error: string | null;
   starting: boolean;
+  onClearError: () => void;
   onCheckHealth: () => Promise<void>;
   onAddWorkspace: () => Promise<void>;
   onPreview: (input: CreateTaskInput) => Promise<DryRunPreview | null>;
@@ -24,8 +25,11 @@ export interface SetupWizardProps {
 
 const button = "rounded border border-zinc-700 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40";
 
+const STEP_HEADING = { detect: "setup-clis", workspace: "setup-workspace", task: "setup-task", done: "setup-task" } as const;
+
 export function SetupWizard(props: SetupWizardProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
   const [prompt, setPrompt] = useState(FIRST_PROMPT);
   const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview } | null>(null);
   const [startedId, setStartedId] = useState<string | null>(null);
@@ -48,7 +52,19 @@ export function SetupWizard(props: SetupWizardProps) {
   const run = props.detail?.task.id === startedId ? props.detail?.runs.at(-1) : undefined;
   const login = run?.errorClass === "auth" ? CLI_HELP[run.provider]?.login : undefined;
 
+  // A control that is disabled or removed drops the focus out of the dialog.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const focused = document.activeElement;
+    if (!dialog || busy || props.starting || (focused !== dialog && dialog.contains(focused))) return;
+    const trigger = triggerRef.current;
+    triggerRef.current = null;
+    if (trigger?.isConnected && !trigger.matches(":disabled")) trigger.focus();
+    else dialog.querySelector<HTMLElement>(`#${STEP_HEADING[step]}`)?.focus();
+  }, [step, busy, current, props.starting]);
+
   async function during(kind: NonNullable<typeof busy>, action: () => Promise<void>) {
+    triggerRef.current = document.activeElement as HTMLElement | null;
     setBusy(kind);
     try {
       await action();
@@ -80,7 +96,7 @@ export function SetupWizard(props: SetupWizardProps) {
 
       <section className="mt-4" aria-labelledby="setup-clis">
         <div className="flex items-center justify-between gap-2">
-          <h3 id="setup-clis" className="font-medium text-zinc-100">1. Coding CLIs</h3>
+          <h3 id="setup-clis" tabIndex={-1} className="font-medium text-zinc-100">1. Coding CLIs</h3>
           <button className={button} disabled={busy !== null} onClick={() => during("health", props.onCheckHealth)}>
             {busy === "health" ? "Checking..." : "Check again"}
           </button>
@@ -110,22 +126,20 @@ export function SetupWizard(props: SetupWizardProps) {
       </section>
 
       <section className="mt-4 border-t border-zinc-800 pt-4" aria-labelledby="setup-workspace">
-        <h3 id="setup-workspace" className="font-medium text-zinc-100">2. Repository</h3>
-        {workspace ? (
-          <p className="mt-2 break-all text-zinc-400">{workspace.name} ({workspace.rootPath})</p>
-        ) : (
-          <>
-            <p className="mt-2 text-zinc-400">Choose a local git repository. Tasks run in separate worktrees of it.</p>
-            <button className={`mt-2 ${button}`} disabled={step !== "workspace" || busy !== null}
-              onClick={() => during("workspace", props.onAddWorkspace)}>
-              {busy === "workspace" ? "Adding..." : "Choose folder..."}
-            </button>
-          </>
+        <h3 id="setup-workspace" tabIndex={-1} className="font-medium text-zinc-100">2. Repository</h3>
+        <p className="mt-2 break-all text-zinc-400">
+          {workspace ? `${workspace.name} (${workspace.rootPath})` : "Choose a local git repository. Tasks run in separate worktrees of it."}
+        </p>
+        {step !== "done" && (
+          <button className={`mt-2 ${button}`} disabled={step === "detect" || busy !== null || props.starting}
+            onClick={() => during("workspace", props.onAddWorkspace)}>
+            {busy === "workspace" ? "Adding..." : workspace ? "Choose another folder..." : "Choose folder..."}
+          </button>
         )}
       </section>
 
       <section className="mt-4 border-t border-zinc-800 pt-4" aria-labelledby="setup-task">
-        <h3 id="setup-task" className="font-medium text-zinc-100">3. First task (read-only)</h3>
+        <h3 id="setup-task" tabIndex={-1} className="font-medium text-zinc-100">3. First task (read-only)</h3>
         {(step === "detect" || step === "workspace") && <p className="mt-2 text-zinc-400">Available after steps 1 and 2.</p>}
         {step === "task" && (
           <div className="mt-2 space-y-2">
@@ -134,7 +148,7 @@ export function SetupWizard(props: SetupWizardProps) {
               className="min-h-20 w-full resize-y rounded border border-zinc-700 bg-zinc-900 px-3 py-2"
               value={prompt}
               disabled={busy !== null || props.starting}
-              onChange={(event) => setPrompt(event.target.value)}
+              onChange={(event) => { setPrompt(event.target.value); props.onClearError(); }}
             />
             {blocker && <p role="status" className="text-amber-300">{blocker}</p>}
             {(!current || blocker) && (
@@ -146,7 +160,7 @@ export function SetupWizard(props: SetupWizardProps) {
               <DryRunCard
                 preview={current.result}
                 starting={props.starting}
-                onCancel={() => setPreview(null)}
+                onCancel={() => { setPreview(null); props.onClearError(); }}
                 onConfirm={async (override) => setStartedId(await props.onStart({
                   ...current.input,
                   membershipId: current.result.selectedMembershipId ?? undefined,
@@ -163,7 +177,7 @@ export function SetupWizard(props: SetupWizardProps) {
                 <p className="text-rose-300">
                   The CLI is not logged in. Run <code className="select-all text-rose-100">{login}</code> in a terminal, then try again.
                 </p>
-                <button className={button} onClick={() => { setStartedId(null); setPreview(null); }}>Try again</button>
+                <button className={button} onClick={() => { setStartedId(null); setPreview(null); props.onClearError(); }}>Try again</button>
               </>
             ) : task?.status === "failed" ? (
               <p className="text-rose-300">The task failed. Finish to read its live log.</p>
