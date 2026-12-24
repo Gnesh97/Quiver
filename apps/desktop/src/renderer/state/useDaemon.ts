@@ -6,6 +6,7 @@ import type { MemoryFilter } from "../components/MemoryPanel";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
 import { upsertSpec } from "../lib/spec";
+import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
 import { mergeMessages, upsertById, upsertComment, upsertInboxItem, upsertNewest, upsertProvider, type TaskDetail } from "./upsert";
 
@@ -87,7 +88,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     !["queued", "running", "verifying"].includes(activeTask.status) && !verifyingTaskId &&
     !inboxItems.some((item) => item.taskId === selectedTaskId && item.status === "pending" && item.kind !== "verification_failed"));
 
-  const selectTask = useCallback((taskId: string) => {
+  const selectTask = useCallback((taskId: string | null) => {
     if (selectedTaskIdRef.current !== taskId) {
       onTaskChangeRef.current();
       setInstruction("");
@@ -168,7 +169,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
         else onNoWorkspaceRef.current();
-        if (taskList[0]) selectTask(taskList[0].id);
+        const first = taskList.find((task) => task.workspaceId === wsList[0]?.id);
+        if (first) selectTask(first.id);
 
         ws = new WebSocket(c.wsUrl);
         // A health check that finished before the socket opened was not broadcast to it.
@@ -332,6 +334,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   function selectWorkspace(id: string) {
     setSelectedWs(id);
+    if (selectedTaskIdRef.current && !taskInWorkspace(tasks, selectedTaskIdRef.current, id)) selectTask(null);
     setMemoryFilter(emptyMemoryFilter);
     invalidatePreview();
   }

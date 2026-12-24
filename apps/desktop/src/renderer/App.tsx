@@ -82,9 +82,9 @@ export function App() {
     } else setTerminalOpen((prev) => !prev);
   }
 
-  // The setup dialog shows its own error.
+  // The setup and settings dialogs show their own errors: a toast is out of their keyboard reach.
   useEffect(() => {
-    if (!error || wizardOpen) return;
+    if (!error || wizardOpen || settingsOpen) return;
     const { id, title, description, details } = toastFor(error);
     toast.error(title, {
       id, duration: Infinity, closeButton: true,
@@ -94,7 +94,7 @@ export function App() {
       </>)
     });
     setError(null);
-  }, [error, wizardOpen, setError]);
+  }, [error, wizardOpen, settingsOpen, setError]);
 
   function showChat(id: string) {
     setSelectedChatId(id);
@@ -108,6 +108,9 @@ export function App() {
   }
 
   function openTask(id: string) {
+    // The inbox lists every project: show the task's own one.
+    const task = tasks.find((entry) => entry.id === id);
+    if (task && task.workspaceId !== selectedWs) selectWorkspace(task.workspaceId);
     selectTask(id);
     dispatchInspector("userSelectsTask");
   }
@@ -341,8 +344,9 @@ export function App() {
           )}
         />
       </div>
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} workspace={workspaces.find((entry) => entry.id === selectedWs)}
-        syncing={syncingConfig} onSync={handleSyncConfig} />
+      <SettingsDialog open={settingsOpen} workspace={workspaces.find((entry) => entry.id === selectedWs)}
+        onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
+        error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
       <Toaster position="bottom-right" />
       {wizardOpen && (
         <SetupWizard

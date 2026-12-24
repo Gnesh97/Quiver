@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatSession, Task } from "@acp/shared";
-import { clampPanelWidth, inspectorReducer, isOverlayWindow, sidebarRows, toastFor } from "./view";
+import { clampPanelWidth, inspectorReducer, isOverlayWindow, sidebarRows, toastFor , taskInWorkspace } from "./view";
 
 const chat = (id: string, createdAt: string, workspaceId = "w") => ({ id, createdAt, workspaceId }) as ChatSession;
 const task = (id: string, createdAt: string, chatSessionId: string | null = null, workspaceId = "w") =>
@@ -46,4 +46,11 @@ describe("toastFor", () => {
     expect(toastFor("boom")).toEqual(toastFor("boom"));
     expect(toastFor("boom")).toMatchObject({ id: "boom", title: "Something went wrong", details: "boom" });
   });
+});
+
+describe("taskInWorkspace", () => {
+  const tasks = [{ id: "a", workspaceId: "one" }, { id: "b", workspaceId: "two" }];
+  it("keeps a task of the shown project", () => expect(taskInWorkspace(tasks, "a", "one")).toBe("a"));
+  it("drops a task of another project, so Stop cannot reach it", () => expect(taskInWorkspace(tasks, "a", "two")).toBeNull());
+  it("has nothing to keep without a selection", () => expect(taskInWorkspace(tasks, null, "one")).toBeNull());
 });

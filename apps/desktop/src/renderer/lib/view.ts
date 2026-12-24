@@ -15,6 +15,11 @@ export function sidebarRows(chats: ChatSession[], tasks: Task[], workspaceId: st
   return { chats: rows, quickTasks: own.filter((task) => !task.chatSessionId || !known.has(task.chatSessionId)) };
 }
 
+/** A selected task must be one the sidebar shows: Stop and the Changes panel act on it. */
+export function taskInWorkspace(tasks: Pick<Task, "id" | "workspaceId">[], taskId: string | null, workspaceId: string): string | null {
+  return tasks.some((task) => task.id === taskId && task.workspaceId === workspaceId) ? taskId : null;
+}
+
 export type InspectorAction = "appStart" | "userSelectsTask" | "toggle" | "newChat";
 
 export function inspectorReducer(state: { open: boolean }, action: InspectorAction): { open: boolean } {

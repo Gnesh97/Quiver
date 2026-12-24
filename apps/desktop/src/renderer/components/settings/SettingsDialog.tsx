@@ -2,14 +2,17 @@ import type { Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
+import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, workspace, syncing, onSync }: {
+export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspace: Workspace | undefined;
+  error: string | null;
   syncing: boolean;
   onSync: (allowBootstrapCommands?: boolean) => void;
 }) {
+  const failure = error ? toastFor(error) : null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
@@ -17,6 +20,13 @@ export function SettingsDialog({ open, onOpenChange, workspace, syncing, onSync 
           <DialogTitle>Settings</DialogTitle>
           <DialogDescription>Project settings and the background service.</DialogDescription>
         </DialogHeader>
+        {failure && (
+          <div role="alert" className="rounded-md border border-destructive/40 p-2 text-xs">
+            <p className="font-medium">{failure.title}</p>
+            <p>{failure.description}</p>
+            <details><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{failure.details}</p></details>
+          </div>
+        )}
         {workspace && (
           <section className="flex flex-col gap-3">
             <h3 className="font-medium">Project: {workspace.name}</h3>
