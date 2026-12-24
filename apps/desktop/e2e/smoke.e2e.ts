@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, "..");
@@ -72,12 +72,17 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.evaluate(({ app }) => app.exit()).catch(() => {});
+  let service: number | undefined;
   try {
-    process.kill((JSON.parse(fs.readFileSync(path.join(dirs.data, "runtime.json"), "utf8")) as { pid: number }).pid);
+    service = (JSON.parse(fs.readFileSync(path.join(dirs.data, "runtime.json"), "utf8")) as { pid: number }).pid;
+    process.kill(service);
   } catch {
     // The service never started or has already stopped.
   }
-  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // Windows does not delete the working folder of a running process, and the service works in `temp`.
+  if (service) await vi.waitFor(() => expect(() => process.kill(service, 0), "the service is still running").toThrow(), { timeout: 10_000 });
+  // Chromium's helper processes let go of the profile a moment after the app has exited.
+  await vi.waitFor(() => fs.rmSync(temp, { recursive: true, force: true }), { timeout: 20_000, interval: 250 });
 });
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
