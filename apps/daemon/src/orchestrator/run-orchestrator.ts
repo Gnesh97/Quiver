@@ -39,6 +39,7 @@ import {
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
+  killLeftovers,
   killProcessTree,
   loadAcpConfig,
   loadSkillRegistry,
@@ -929,6 +930,7 @@ export class RunOrchestrator {
 
     let cmd;
     let child;
+    let spawnedAt = 0;
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
       const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
@@ -962,6 +964,7 @@ export class RunOrchestrator {
       const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env });
       delete env.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
+      spawnedAt = Date.now();
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
     } catch (err: unknown) {
       const error = toError(err);
@@ -1049,6 +1052,8 @@ export class RunOrchestrator {
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
+      // Not awaited: the run's result does not depend on it, and it only ever touches this run's own processes.
+      void killLeftovers(child.pid ?? 0, spawnedAt).catch((err: unknown) => console.error("[acp-daemon] leftover cleanup failed:", err));
       this.activeByTask.delete(taskId);
       try {
         log.close();

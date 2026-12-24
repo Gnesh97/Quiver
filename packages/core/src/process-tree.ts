@@ -231,6 +231,17 @@ async function killOrphans(parentPid: number, from: number, until: number): Prom
   }
 }
 
+/**
+ * Ends what a finished run left behind. A leftover working in the worktree keeps Windows from deleting it.
+ * ponytail: on Windows only direct children are found; a Job Object would be needed for orphans of orphans.
+ */
+export async function killLeftovers(pid: number, startedAt: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === "win32") return killOrphans(pid, startedAt, Date.now());
+  // Only the group: the leader has exited, so its bare PID may already belong to someone else.
+  if (canSignal(-pid)) await killProcessTree(pid);
+}
+
 // shortcut: Windows uses taskkill /PID /T /F for <2s tree kill instead of a native Win32 Job Object addon;
 // upgrade to JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if hard-crashed daemons ever leak orphan grandchildren before startup reconciliation.
 export async function killProcessTree(pid: number, graceMs = 600): Promise<void> {
