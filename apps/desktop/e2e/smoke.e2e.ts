@@ -52,6 +52,8 @@ beforeAll(async () => {
 
   app = await _electron.launch({
     executablePath: electron,
+    // Test only: Chromium's sandbox does not start as root or where Linux restricts user namespaces. The app
+    // under test is our own build with a stand-in tool; the shipped app never gets this flag.
     args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), `--user-data-dir=${dirs.home}`, desktop],
     env: { ...process.env, ACP_DATA_DIR: dirs.data, ACP_CONFIG_DIR: dirs.config } as Record<string, string>
   });
