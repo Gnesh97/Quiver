@@ -26,6 +26,7 @@ describe("killLeftovers", () => {
     await killLeftovers(child.pid!, startedAt);
 
     await vi.waitFor(() => expect(isProcessAlive(left)).toBe(false), { timeout: 10_000 });
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    // Windows frees the folder a moment after the process ends, and rmSync does not retry "permission denied" itself.
+    await vi.waitFor(() => fs.rmSync(dir, { recursive: true, force: true }), { timeout: 10_000, interval: 100 });
   }, 40_000);
 });
