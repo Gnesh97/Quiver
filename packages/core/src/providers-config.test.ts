@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProvidersConfigLoader } from "./providers-config.js";
 import { RoutingConfigLoader } from "./routing-config.js";
 
@@ -55,11 +55,13 @@ describe("ProvidersConfigLoader", () => {
       reloadedLabel = cfg.memberships[0]?.label ?? "";
     });
 
-    fs.writeFileSync(filePath, validYaml("Updated Label"), "utf8");
-    const deadline = Date.now() + 2000;
-    while (reloadedLabel !== "Updated Label" && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    // Written again until seen: macOS can drop a change made right after the watch starts. The pause between writes
+    // is longer than the loader's 150 ms debounce, which each write restarts.
+    await vi.waitFor(async () => {
+      fs.writeFileSync(filePath, validYaml("Updated Label"), "utf8");
+      await new Promise((r) => setTimeout(r, 400));
+      expect(reloadedLabel).toBe("Updated Label");
+    }, { timeout: 10_000 });
     expect(loader.getMembership("codex-primary")?.label).toBe("Updated Label");
 
     // Malformed YAML must not clobber last known-good config

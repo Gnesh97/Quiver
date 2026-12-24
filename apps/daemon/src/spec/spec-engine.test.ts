@@ -71,9 +71,10 @@ beforeEach(() => {
   exitCode = 0;
 });
 
-afterEach(() => {
+afterEach(async () => {
   db.close();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  // Windows can hold the folder for a moment after a killed CLI is gone, and rmSync does not retry "permission denied".
+  await vi.waitFor(() => fs.rmSync(dir, { recursive: true, force: true }), { timeout: 10_000, interval: 100 });
 });
 
 describe("SpecEngine", () => {

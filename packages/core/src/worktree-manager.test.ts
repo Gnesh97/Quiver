@@ -274,7 +274,8 @@ describe("WorktreeManager merge operations", () => {
     expect(git(wt, "status", "--porcelain")).toBe("");
     await new Promise((resolve) => setTimeout(resolve, 6000));
     expect(fs.existsSync(survived)).toBe(false);
-  }, 40_000);
+  // About 22 s on a Windows runner, and twice that when the other test files keep it busy.
+  }, 120_000);
 
   it("leaves work that was staged before a failing merge alone", async () => {
     const { repo, wt } = await repoWithWorktree();
