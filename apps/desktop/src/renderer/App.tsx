@@ -8,7 +8,9 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { DryRunCard } from "./components/DryRunCard";
 import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
-import { InboxPanel } from "./components/InboxPanel";
+import { ApprovalBar } from "./components/composer/ApprovalBar";
+import { Composer, ComposerSelect } from "./components/composer/Composer";
+import { Empty } from "./components/Empty";
 import { LeadChatPanel } from "./components/LeadChatPanel";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { SetupWizard } from "./components/SetupWizard";
@@ -20,8 +22,12 @@ import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
+import { StatusDot } from "./components/shell/StatusDot";
 import { Button } from "./components/ui/button";
+import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
+import { composerMode } from "./lib/composer";
+import { taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
@@ -31,7 +37,7 @@ import { useUi } from "./state/useUi";
 const noMessages: ChatMessage[] = [];
 
 export function App() {
-    const logPreRef = useRef<HTMLPreElement | null>(null);
+  const logPreRef = useRef<HTMLPreElement | null>(null);
   const stickToBottomRef = useRef(true);
   const ui = useUi();
   const {
@@ -49,7 +55,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   // A ref keeps one listener while the handlers change every render.
@@ -136,6 +142,35 @@ export function App() {
     if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [logText, selectedTaskId, view]);
 
+  const project = workspaces.find((entry) => entry.id === selectedWs);
+  const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
+  const draftKey = activeChat?.id ?? `new:${selectedWs}`;
+  const composerText = view === "chat" ? draftByChat[draftKey] ?? "" : mode === "guide" ? instruction : prompt;
+  const canSubmit = Boolean(composerText.trim()) && (
+    mode === "newTask" ? canStart : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
+
+  function writeComposer(text: string) {
+    if (view === "chat") setDraftByChat((prev) => ({ ...prev, [draftKey]: text }));
+    else if (mode === "guide") setInstruction(text);
+    else {
+      setPrompt(text);
+      invalidatePreview();
+    }
+  }
+
+  async function submitComposer() {
+    if (mode === "newTask") return void handleStartTask();
+    if (mode === "guide") return handleSteerTask();
+    const content = composerText.trim();
+    const key = draftKey;
+    writeComposer("");
+    const sent = await (activeChat && conn
+      ? handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content))
+      : handleStartChat(content));
+    // A failed send gives the text back.
+    if (!sent) setDraftByChat((prev) => ({ ...prev, [key]: prev[key] || content }));
+  }
+
   return (
     <div className="flex h-screen flex-col bg-background font-sans text-sm text-foreground">
       <TitleBar onOpenPalette={() => setPaletteOpen(true)}>
@@ -154,21 +189,16 @@ export function App() {
             workspaces={workspaces} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
             selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
             onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace}
-            onNewChat={newChat} onNewTask={() => setView("task")} onSelectChat={showChat}
+            onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }} onSelectChat={showChat}
             onSelectTask={(task) => {
               if (!task.chatSessionId || view !== "chat") setView("task");
               openTask(task.id);
             }}
             onOpenSpecs={() => setView("specs")} onOpenSettings={() => setSettingsOpen(true)}
-            inbox={inboxItems.length > 0 && (
-              <div className="flex max-h-[45%] min-h-0 shrink-0 flex-col [&>section]:max-h-full [&>section]:border-r-0 [&>section]:p-0">
-                <InboxPanel items={inboxItems} resolvingId={resolvingInboxId} onResolve={handleResolveInbox} onSelectTask={openTask} />
-              </div>
-            )}
             accounts={<AccountsStrip providers={providers} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
         )}
-        <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 p-3">
+        <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 px-4 pt-3 pb-4">
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
             <SpecPanel key={selectedWs} specs={specs.filter((spec) => spec.workspaceId === selectedWs)}
@@ -176,70 +206,60 @@ export function App() {
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
-          {view === "specs" ? null : view === "chat" ? (
-            activeChat && conn ? (
+          {view === "chat" && (activeChat && conn ? (
+            <>
+              <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
               <LeadChatPanel
                 key={activeChat.id}
-                session={activeChat}
-                draft={draftByChat[activeChat.id] ?? ""}
-                onDraftChange={(update) => setDraftByChat((prev) => ({ ...prev, [activeChat.id]: update(prev[activeChat.id] ?? "") }))}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 tasks={tasks}
-                providers={providers}
                 streamingText={streamingByChat[activeChat.id] ?? ""}
                 selectedTaskId={selectedTaskId}
-                onSend={(content) => handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content))}
-                onStop={() => handleStopChat(activeChat.id)}
-                onUpdateSession={(patch) => handleUpdateChat(activeChat.id, patch)}
+                running={activeChat.status === "running"}
                 onSelectTask={openTask}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
               />
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded border border-dashed border-zinc-800 text-zinc-400">
-                <p>Select a chat or start a new one.</p>
-                <button disabled={!conn || !selectedWs} onClick={newChat}
-                  className="rounded border border-cyan-700 bg-cyan-950 px-3 py-1.5 text-cyan-100 hover:bg-cyan-900 disabled:opacity-40">
-                  + New Chat
-                </button>
-              </div>
-            )
-          ) : (<>
-          <div className="flex flex-wrap items-center gap-1.5" aria-label="Task profile">
-            {Object.values(TASK_PROFILES).map((preset) => (
-              <button
-                key={preset.id}
-                title={preset.description}
-                aria-pressed={profile === preset.id}
-                onClick={() => selectProfile(preset.id)}
-                className={`rounded border px-2 py-1 text-xs ${profile === preset.id ? "border-cyan-700 bg-cyan-950 text-cyan-100" : "border-zinc-700 text-zinc-400 hover:bg-zinc-800"}`}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-          <textarea
-            aria-label="Task prompt"
-            className="min-h-20 resize-y rounded border border-zinc-700 bg-zinc-900 px-3 py-2"
-            placeholder="Describe the task for the isolated worktree..."
-            value={prompt}
-            onChange={(e) => { setPrompt(e.target.value); invalidatePreview(); }}
-          />
-          <div className="flex gap-2">
-            <button disabled={!canStart} onClick={handlePreview}
-              className="rounded border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800 disabled:opacity-40">
-              {previewing ? "Previewing..." : "Preview"}
-            </button>
-            <button disabled={!canStart} onClick={() => handleStartTask()}
-              className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40">
-              {starting ? "Starting..." : "Run"}
-            </button>
-            <button disabled={activeTask?.status !== "running" && activeTask?.status !== "queued" && !activeTask?.mergeQueuedAt} onClick={handleStopTask}
-              className="ml-auto rounded bg-rose-700 px-3 py-1.5 font-medium hover:bg-rose-600 disabled:opacity-40">
-              Stop
-            </button>
-          </div>
-          {preview && (
-            <div className="max-h-[45%] shrink-0 overflow-auto">
+            </>
+          ) : (
+            <Empty title={project ? `Ask about ${project.name}` : "Add a project to start"}>
+              {project
+                ? "The lead reads your repository, plans the work and starts tasks in separate copies of it."
+                : "Choose a local git repository from the project menu."}
+            </Empty>
+          ))}
+          {view === "task" && (activeTask ? (
+            <>
+              <header className="flex items-start gap-2 px-1">
+                <h1 className="line-clamp-2 min-w-0 flex-1 text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
+                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  <StatusDot tone={taskStatusLabel(activeTask.status).tone} label={taskStatusLabel(activeTask.status).label} />
+                  {taskStatusLabel(activeTask.status).label}
+                </span>
+              </header>
+              <section aria-label="Activity log" className="flex min-h-0 flex-1 flex-col gap-1 border-t pt-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 px-1 text-xs text-subtle-foreground">
+                  <h2 className="font-medium">Activity log</h2>
+                  {latestRun && <span>{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</span>}
+                </div>
+                <pre
+                  ref={logPreRef}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                  }}
+                  className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words px-1 font-mono text-xs leading-5 text-muted-foreground"
+                >
+                  {logText || "Nothing has happened yet."}
+                </pre>
+              </section>
+            </>
+          ) : preview ? <div className="flex-1" /> : (
+            <Empty title="Run a quick task">
+              One agent works on it in a separate copy of {project?.name ?? "your repository"}. You review the changes before they are merged.
+            </Empty>
+          ))}
+          {view === "task" && preview && (
+            <div className="min-h-0 overflow-auto">
               <DryRunCard
                 key={preview.revision}
                 preview={preview.result}
@@ -253,42 +273,51 @@ export function App() {
               />
             </div>
           )}
-          <section className="flex min-h-0 flex-1 flex-col rounded border border-zinc-800">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2 text-xs">
-              <h2 className="font-medium text-zinc-400">Live Log</h2>
-              {latestRun && (
-                <span className="font-mono text-zinc-300">
-                  {[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default", latestRun.effort].filter(Boolean).join(" · ")}
-                </span>
-              )}
-            </div>
-            <pre
-              ref={logPreRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-              }}
-              className="flex-1 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs text-zinc-200"
-            >
-              {logText || "No logs yet."}
-            </pre>
-          </section>
-          {activeTask?.status === "running" && (
-            <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void handleSteerTask(); }}>
-              <input
-                className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-3 py-2"
-                aria-label="Steering instruction"
-                placeholder="Steer the running task..."
-                value={instruction}
-                maxLength={4000}
-                onChange={(event) => setInstruction(event.target.value)}
-              />
-              <button type="submit" disabled={steering || !instruction.trim()}
-                className="rounded border border-cyan-700 bg-cyan-950 px-3 py-2 font-medium text-cyan-100 disabled:opacity-40">
-                {steering ? "Steering..." : "Steer"}
-              </button>
-            </form>
-          )}
+          <ApprovalBar items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
+            onResolve={handleResolveInbox}
+            onInspect={(item) => {
+              setView("task");
+              openTask(item.taskId);
+              ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
+            }} />
+          {view !== "specs" && (<>
+            {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
+              <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate">Unsent note: {instruction}</span>
+                <Button size="xs" variant="outline" onClick={() => { setPrompt(instruction); setInstruction(""); invalidatePreview(); }}>Use as a new task</Button>
+              </p>
+            )}
+            <Composer
+              view={view}
+              onView={setView}
+              mode={mode}
+              value={composerText}
+              onChange={writeComposer}
+              onSubmit={() => void submitComposer()}
+              canSubmit={canSubmit}
+              busyLabel={mode === "newTask" && starting ? "Starting..." : mode === "guide" && steering ? "Sending..." : null}
+              onStop={view === "chat"
+                ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
+                : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
+              controls={view === "chat" ? activeChat && (<>
+                <ComposerSelect label="Account that answers" value={activeChat.membershipId ?? ""} disabled={activeChat.status === "running"}
+                  onChange={(membershipId) => handleUpdateChat(activeChat.id, { membershipId })}>
+                  {!activeChat.membershipId && <option value="" disabled>Automatic account</option>}
+                  {providers.map((p) => <option key={p.membershipId} value={p.membershipId}>{p.label}</option>)}
+                </ComposerSelect>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
+                  <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
+                  Reply when finished
+                </label>
+              </>) : mode === "newTask" && (<>
+                <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
+                  {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+                </ComposerSelect>
+                <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={handlePreview}>
+                  {previewing ? "Previewing..." : "Preview plan"}
+                </Button>
+              </>)}
+            />
           </>)}
         </main>
         <Inspector

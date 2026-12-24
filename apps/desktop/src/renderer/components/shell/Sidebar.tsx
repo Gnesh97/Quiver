@@ -28,7 +28,6 @@ interface SidebarProps {
   onSelectTask: (task: Task) => void;
   onOpenSpecs: () => void;
   onOpenSettings: () => void;
-  inbox: ReactNode;
   accounts: ReactNode;
 }
 
@@ -85,8 +84,6 @@ export function Sidebar(props: SidebarProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-
-      {props.inbox}
 
       <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
         <h2 className="px-2 pt-2 text-xs font-medium text-subtle-foreground">Chats</h2>

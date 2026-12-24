@@ -1,5 +1,6 @@
 import { EvidenceBundlePayloadSchema } from "@acp/shared";
 import type { Artifact, EvidenceBundlePayload } from "@acp/shared";
+import { Button } from "@/components/ui/button";
 
 interface EvidenceBundlePanelProps {
   artifacts: Artifact[];
@@ -14,67 +15,67 @@ interface EvidenceBundlePanelProps {
 }
 
 const severityClasses = {
-  high: "border-rose-700 bg-rose-950 text-rose-200",
-  medium: "border-amber-700 bg-amber-950 text-amber-200",
-  low: "border-zinc-700 bg-zinc-800 text-zinc-300"
+  high: "border-failed/40 bg-failed/10 text-failed",
+  medium: "border-attention/40 bg-attention/10 text-attention",
+  low: "border-border bg-secondary text-foreground"
 };
 
 function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   return (
     <div className="space-y-3 text-xs">
-      <div className="flex flex-wrap gap-x-3 text-zinc-400">
+      <div className="flex flex-wrap gap-x-3 text-muted-foreground">
         <span>{bundle.diffLineCount} diff lines</span>
         <span>{bundle.riskyFiles.length} risky files</span>
       </div>
       <div className="space-y-1">
-        <h3 className="font-medium text-zinc-300">Checks</h3>
-        {bundle.checks.length === 0 && <p className="text-zinc-500">No checks configured.</p>}
+        <h3 className="font-medium text-foreground">Checks</h3>
+        {bundle.checks.length === 0 && <p className="text-subtle-foreground">No checks configured.</p>}
         {bundle.checks.map((check, index) => (
-          <details key={index} className="rounded border border-zinc-800 p-2">
-            <summary className="cursor-pointer break-words text-zinc-300">
-              <span className={`mr-2 rounded px-1.5 py-0.5 ${check.ok ? "bg-emerald-950 text-emerald-200" : "bg-rose-950 text-rose-200"}`}>
+          <details key={index} className="rounded-md border border-border p-2">
+            <summary className="cursor-pointer break-words text-foreground">
+              <span className={`mr-2 rounded-md px-1.5 py-0.5 ${check.ok ? "bg-ready/10 text-ready" : "bg-failed/10 text-failed"}`}>
                 {check.name} · {check.ok ? "Pass" : "Fail"}
               </span>
               {check.command}
             </summary>
-            <p className="mt-2 text-zinc-400">Exit: {check.exitCode ?? "—"} · {check.durationMs} ms</p>
-            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-900 p-2 font-mono text-zinc-300">
+            <p className="mt-2 text-muted-foreground">Exit: {check.exitCode ?? "—"} · {check.durationMs} ms</p>
+            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-card p-2 font-mono text-foreground">
               {check.outputTail || "No output."}
             </pre>
           </details>
         ))}
       </div>
       <div className="space-y-1">
-        <h3 className="font-medium text-zinc-300">Audit</h3>
+        <h3 className="font-medium text-foreground">Audit</h3>
         {bundle.audit ? (
           <>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="break-all rounded border border-cyan-800 bg-cyan-950 px-1.5 py-0.5 text-cyan-200">
+              <span className="break-all rounded-md border border-border bg-secondary px-1.5 py-0.5 text-foreground">
                 {bundle.audit.reviewerMembershipId ?? bundle.audit.reviewerAdapter ?? "Reviewer unavailable"}
               </span>
               {bundle.audit.sameMembershipFallback && (
-                <span className="rounded border border-amber-700 bg-amber-950 px-1.5 py-0.5 text-amber-200">Same membership fallback</span>
+                <span className="rounded-md border border-attention/40 bg-attention/10 px-1.5 py-0.5 text-attention">Reviewed by the same account</span>
               )}
             </div>
-            <p className="whitespace-pre-wrap break-words text-zinc-400">{bundle.audit.summary}</p>
+            <p className="whitespace-pre-wrap break-words text-muted-foreground">{bundle.audit.summary}</p>
             {bundle.audit.findings.length > 0 ? (
               <ul className="space-y-1">
                 {bundle.audit.findings.map((finding, index) => (
-                  <li key={index} className="rounded border border-zinc-800 p-2">
-                    <span className={`rounded border px-1.5 py-0.5 ${severityClasses[finding.severity]}`}>{finding.severity}</span>
-                    {finding.filePath && <p className="mt-1 break-all font-mono text-zinc-400">{finding.filePath}</p>}
-                    <p className="mt-1 whitespace-pre-wrap break-words text-zinc-300">{finding.summary}</p>
+                  <li key={index} className="rounded-md border border-border p-2">
+                    <span className={`rounded-md border px-1.5 py-0.5 ${severityClasses[finding.severity]}`}>{finding.severity}</span>
+                    {finding.filePath && <p className="mt-1 break-all font-mono text-muted-foreground">{finding.filePath}</p>}
+                    <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{finding.summary}</p>
                   </li>
                 ))}
               </ul>
-            ) : <p className="text-zinc-500">No findings.</p>}
+            ) : <p className="text-subtle-foreground">No findings.</p>}
           </>
-        ) : <p className="text-zinc-500">No audit available.</p>}
+        ) : <p className="text-subtle-foreground">No audit available.</p>}
       </div>
       {bundle.riskyFiles.length > 0 && (
         <div>
-          <h3 className="mb-1 font-medium text-zinc-300">Risky files</h3>
-          <ul className="space-y-1 break-all font-mono text-amber-200">
+          <h3 className="mb-1 font-medium text-foreground">Risky files</h3>
+          <ul className="space-y-1 break-all font-mono text-attention">
             {bundle.riskyFiles.map((file, index) => <li key={index}>{file}</li>)}
           </ul>
         </div>
@@ -90,28 +91,26 @@ export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify,
   const parsed = latest ? EvidenceBundlePayloadSchema.safeParse(latest.payload) : null;
 
   return (
-    <section aria-label="Evidence bundle" className="flex max-h-[40%] shrink-0 flex-col overflow-hidden rounded border border-zinc-800">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
-        <h2 className="text-xs font-medium text-zinc-400">Evidence bundle</h2>
+    <section aria-label="Evidence bundle" className="flex max-h-[40%] shrink-0 flex-col overflow-hidden ">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <h2 className="text-xs font-medium text-muted-foreground">Checks and review</h2>
         {canEnqueueMerge && (
-          <button type="button" disabled={enqueuing} onClick={() => void onEnqueueMerge()}
-            className="ml-auto rounded border border-blue-700 bg-blue-950 px-2 py-1 text-xs text-blue-100 hover:bg-blue-900 disabled:opacity-40">
+          <Button size="sm" type="button" disabled={enqueuing} onClick={() => void onEnqueueMerge()} className="ml-auto">
             Add to merge queue
-          </button>
+          </Button>
         )}
-        <button type="button" disabled={!canVerify || verifying} onClick={() => void onVerify()}
-          className="rounded border border-cyan-700 bg-cyan-950 px-2 py-1 text-xs text-cyan-100 hover:bg-cyan-900 disabled:opacity-40">
-          {verifying ? "Verifying..." : "Verify Now"}
-        </button>
+        <Button size="sm" variant="secondary" type="button" disabled={!canVerify || verifying} onClick={() => void onVerify()}>
+          {verifying ? "Verifying..." : "Run checks"}
+        </Button>
         {canEnqueueMerge && mergeBlocker && (
-          <p role="status" className="max-h-24 w-full overflow-auto whitespace-pre-wrap break-words text-xs text-amber-200">{mergeBlocker}</p>
+          <p role="status" className="max-h-24 w-full overflow-auto whitespace-pre-wrap break-words text-xs text-attention">{mergeBlocker}</p>
         )}
       </div>
       <div className="min-h-0 overflow-auto p-3">
         {latest && parsed?.success ? (
           <EvidenceContent key={latest.id} bundle={parsed.data} />
         ) : (
-          <p className="text-xs text-zinc-400">{latest ? "Evidence bundle payload is invalid." : "No evidence bundle yet."}</p>
+          <p className="text-xs text-muted-foreground">{latest ? "The check results could not be read." : "No checks have run yet."}</p>
         )}
       </div>
     </section>

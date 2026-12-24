@@ -64,7 +64,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [starting, setStarting] = useState(false);
   const [steering, setSteering] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [instruction, setInstruction] = useState("");
+  // Notes are kept per task, so one typed for a finished task is not lost.
+  const [noteByTask, setNoteByTask] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
@@ -75,6 +76,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   const prompt = promptByWs[selectedWs] ?? "";
   const setPrompt = (text: string) => setPromptByWs((prev) => ({ ...prev, [selectedWs]: text }));
+  const instruction = selectedTaskId ? noteByTask[selectedTaskId] ?? "" : "";
+  const setInstruction = (text: string) => {
+    if (selectedTaskId) setNoteByTask((prev) => ({ ...prev, [selectedTaskId]: text }));
+  };
   const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeChat = workspaceChats.find((chat) => chat.id === selectedChatId);
@@ -94,7 +99,6 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const selectTask = useCallback((taskId: string | null) => {
     if (selectedTaskIdRef.current !== taskId) {
       onTaskChangeRef.current();
-      setInstruction("");
       detailUpdatesRef.current = { inboxItems: [], artifacts: [], events: [] };
     }
     selectedTaskIdRef.current = taskId;
@@ -367,6 +371,19 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     });
   }
 
+  /** The first message of a new chat. */
+  async function handleStartChat(content: string): Promise<boolean> {
+    if (!conn || !selectedWs) return false;
+    return runAction(async () => {
+      const { session } = await daemonApi.createChat(conn, selectedWs, { title: content.slice(0, 60), autoWake: false });
+      updateChatSession(session);
+      setSelectedChatId(session.id);
+      const sent = await daemonApi.sendChatMessage(conn, session.id, content);
+      addChatMessage(sent.message);
+      updateChatSession(sent.session);
+    });
+  }
+
   function handleChatTurn(turn: () => ReturnType<typeof daemonApi.sendChatMessage>): Promise<boolean> {
     return runAction(async () => {
       const { session, message } = await turn();
@@ -510,7 +527,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     try {
       const { runId } = await daemonApi.steerTask(conn, selectedTaskId, instruction.trim());
       rememberRun(selectedTaskId, runId);
-      if (selectedTaskIdRef.current === selectedTaskId) setInstruction("");
+      setNoteByTask((prev) => ({ ...prev, [selectedTaskId]: "" }));
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
@@ -632,7 +649,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
-    handleNewChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
+    handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun

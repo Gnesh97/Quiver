@@ -3,6 +3,8 @@ import { EditorState } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CreateDiffCommentInput, DiffComment } from "@acp/shared";
 import { parseDiffSelection, type DiffSelection } from "../lib/diff-parse";
+import { Button } from "@/components/ui/button";
+import { field } from "@/lib/field";
 
 export interface DiffViewerProps {
   diff: string;
@@ -18,9 +20,9 @@ export interface DiffViewerProps {
 }
 
 const commentStatusClasses: Record<DiffComment["status"], string> = {
-  open: "border-amber-700 bg-amber-950 text-amber-200",
-  addressed: "border-cyan-700 bg-cyan-950 text-cyan-200",
-  resolved: "border-emerald-700 bg-emerald-950 text-emerald-200"
+  open: "border-attention/40 bg-attention/10 text-attention",
+  addressed: "border-border bg-secondary text-foreground",
+  resolved: "border-ready/40 bg-ready/10 text-ready"
 };
 
 const diffLines = ViewPlugin.fromClass(
@@ -93,14 +95,14 @@ export function DiffViewer({
           setSelection(parseDiffSelection(diffRef.current, fromDocLine, toDocLine));
         }),
         EditorView.theme({
-          "&": { backgroundColor: "#09090b", color: "#d4d4d8", height: "100%" },
-          ".cm-scroller": { overflow: "auto", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "12px" },
-          ".cm-content": { padding: "12px 0" },
+          "&": { backgroundColor: "var(--sidebar)", color: "var(--muted-foreground)", height: "100%" },
+          ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono)", fontSize: "12px", lineHeight: "1.6" },
+          ".cm-content": { padding: "8px 0" },
           ".cm-line": { padding: "0 12px" },
-          ".cm-diff-add": { backgroundColor: "rgba(16,185,129,.14)", color: "#a7f3d0" },
-          ".cm-diff-remove": { backgroundColor: "rgba(244,63,94,.14)", color: "#fecdd3" },
-          ".cm-diff-hunk": { backgroundColor: "rgba(59,130,246,.14)", color: "#bfdbfe" },
-          ".cm-diff-file": { backgroundColor: "rgba(168,85,247,.16)", color: "#e9d5ff" }
+          ".cm-diff-add": { backgroundColor: "color-mix(in srgb, var(--ready) 12%, transparent)", color: "var(--foreground)" },
+          ".cm-diff-remove": { backgroundColor: "color-mix(in srgb, var(--failed) 12%, transparent)", color: "var(--foreground)" },
+          ".cm-diff-hunk": { color: "var(--working)" },
+          ".cm-diff-file": { color: "var(--foreground)", fontWeight: "600" }
         })
       ]
     });
@@ -137,72 +139,67 @@ export function DiffViewer({
   const commentSelection = draftSelection ?? selection;
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded border border-zinc-800 bg-zinc-950">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-        <span className="text-xs font-medium text-zinc-400">Git diff</span>
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background">
+      <div className="flex items-center justify-between border-b border-border px-3 py-2">
+        <span className="text-xs font-medium text-muted-foreground">Changed lines</span>
         <div className="flex gap-2">
-          <button className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 disabled:opacity-40" disabled={!canOpenWorktree} onClick={onOpenVsCode}>
+          <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onOpenVsCode}>
             Open in VS Code
-          </button>
-          <button className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 disabled:opacity-40" disabled={!canOpenWorktree} onClick={onToggleTerminal}>
+          </Button>
+          <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onToggleTerminal}>
             {terminalOpen ? "Hide Terminal" : "Terminal"}
-          </button>
+          </Button>
         </div>
       </div>
       <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" aria-label="Read-only unified diff" />
       {canComment && commentSelection && (
-        <div className="shrink-0 border-t border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
+        <div className="shrink-0 border-t border-border bg-card px-3 py-2 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 break-all text-zinc-300">
+            <span className="min-w-0 break-all text-foreground">
               Comment on {commentSelection.filePath}:L{commentSelection.startLine}-L{commentSelection.endLine}
             </span>
             {!draftSelection && (
-              <button type="button" disabled={submittingComment} onClick={() => setDraftSelection(commentSelection)}
-                className="shrink-0 rounded border border-zinc-700 px-2 py-1 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40">
+              <Button size="sm" variant="outline" type="button" disabled={submittingComment} onClick={() => setDraftSelection(commentSelection)} className="shrink-0">
                 Add Comment
-              </button>
+              </Button>
             )}
           </div>
           {draftSelection && (
             <div className="mt-2 flex flex-col gap-2">
               <textarea aria-label="Diff comment" placeholder="Describe the requested change..." rows={3} maxLength={4000}
                 value={body} disabled={submittingComment} onChange={(event) => setBody(event.target.value)}
-                className="w-full resize-y rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200" />
+                className={field} />
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={submittingComment || !body.trim()} onClick={() => void submitComment(true)}
-                  className="rounded bg-emerald-600 px-2 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-40">
+                <Button size="sm" type="button" disabled={submittingComment || !body.trim()} onClick={() => void submitComment(true)}>
                   Fix with Agent
-                </button>
-                <button type="button" disabled={submittingComment || !body.trim()} onClick={() => void submitComment(false)}
-                  className="rounded border border-zinc-700 px-2 py-1 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40">
+                </Button>
+                <Button size="sm" variant="outline" type="button" disabled={submittingComment || !body.trim()} onClick={() => void submitComment(false)}>
                   Save Only
-                </button>
-                <button type="button" disabled={submittingComment} onClick={closeComment}
-                  className="rounded px-2 py-1 text-zinc-400 hover:text-zinc-200 disabled:opacity-40">
+                </Button>
+                <Button size="sm" variant="ghost" type="button" disabled={submittingComment} onClick={closeComment}>
                   Cancel
-                </button>
+                </Button>
               </div>
             </div>
           )}
         </div>
       )}
       {comments.length > 0 && (
-        <div aria-label="Diff comments" className="max-h-[35%] shrink-0 overflow-auto border-t border-zinc-800 text-xs">
+        <div aria-label="Diff comments" className="max-h-[35%] shrink-0 overflow-auto border-t border-border text-xs">
           {comments.map((comment) => (
-            <div key={comment.id} className="border-b border-zinc-800 px-3 py-2 last:border-b-0">
+            <div key={comment.id} className="border-b border-border px-3 py-2 last:border-b-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="min-w-0 flex-1 break-all font-mono text-zinc-300">
+                <span className="min-w-0 flex-1 break-all font-mono text-foreground">
                   {comment.filePath}:L{comment.startLine}-L{comment.endLine}
                 </span>
-                <span className={`rounded border px-1.5 py-0.5 ${commentStatusClasses[comment.status]}`}>{comment.status}</span>
+                <span className={`rounded-md border px-1.5 py-0.5 ${commentStatusClasses[comment.status]}`}>{comment.status}</span>
                 {comment.status !== "resolved" && (
-                  <button type="button" disabled={submittingComment} onClick={() => void onResolveComment(comment.id)}
-                    className="rounded border border-zinc-700 px-2 py-1 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40">
+                  <Button size="sm" variant="outline" type="button" disabled={submittingComment} onClick={() => void onResolveComment(comment.id)}>
                     Resolve
-                  </button>
+                  </Button>
                 )}
               </div>
-              <p className="mt-1 whitespace-pre-wrap break-words text-zinc-300">{comment.body}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{comment.body}</p>
             </div>
           ))}
         </div>
