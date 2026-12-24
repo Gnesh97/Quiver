@@ -9,8 +9,22 @@ import { openDirectoryInVsCode } from "./vscode.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../..");
-const dataDir = process.env.ACP_DATA_DIR ?? path.join(repoRoot, "data");
-const daemonEntry = path.join(repoRoot, "apps/daemon/dist/index.js");
+// A packaged app carries the daemon, its Node runtime and the default config in resources/sidecar.
+const sidecarDir = path.join(process.resourcesPath, "sidecar");
+const dataDir = app.isPackaged
+  ? path.join(app.getPath("userData"), "data")
+  : (process.env.ACP_DATA_DIR ?? path.join(repoRoot, "data"));
+const daemonEntry = app.isPackaged
+  ? path.join(sidecarDir, "daemon/dist/index.js")
+  : path.join(repoRoot, "apps/daemon/dist/index.js");
+if (app.isPackaged) {
+  // The daemon inherits these.
+  process.env.ACP_NODE_BIN = path.join(sidecarDir, process.platform === "win32" ? "node.exe" : "node");
+  process.env.ACP_DEFAULTS_DIR = path.join(sidecarDir, "config");
+  process.env.ACP_CONFIG_DIR = path.join(app.getPath("userData"), "config");
+  // The daemon is started from the parent of the data directory, which must exist by then.
+  fs.mkdirSync(dataDir, { recursive: true });
+}
 
 // The daemon outlives this app, so its token must survive a restart. Encrypted by the OS for this user.
 const connectionFile = path.join(dataDir, "desktop-connection.bin");

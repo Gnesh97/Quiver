@@ -16,6 +16,7 @@ import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
+import { resolveConfigDir, seedConfig } from "./paths.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
 import { SpecEngine } from "./spec/spec-engine.js";
@@ -66,15 +67,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       worker: crypto.randomBytes(32).toString("hex"),
       lead: crypto.randomBytes(32).toString("hex")
     };
-    const loader = new ProvidersConfigLoader(
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "providers.yaml")
-    );
+    const defaultsDir = process.env.ACP_DEFAULTS_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config");
+    const configDir = resolveConfigDir(process.env, defaultsDir);
+    seedConfig(configDir, defaultsDir);
+    const loader = new ProvidersConfigLoader(path.join(configDir, "providers.yaml"));
     configLoader = loader;
     const providerPool = new ProviderPool(repo, loader);
     const ptyManager = new PtyTerminalManager();
-    const routingLoader = new RoutingConfigLoader(
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "routing.yaml")
-    );
+    const routingLoader = new RoutingConfigLoader(path.join(configDir, "routing.yaml"));
     routingConfigLoader = routingLoader;
     const verificationGate = new VerificationGate({ providerPool });
     let mcpBaseUrl: string | null = null;
@@ -97,7 +97,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       providerPool,
       routingConfigLoader: routingLoader,
       verificationGate,
-      skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
+      skillsFile: path.join(configDir, "skills.yaml")
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
