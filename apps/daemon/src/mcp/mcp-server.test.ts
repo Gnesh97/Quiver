@@ -98,6 +98,9 @@ describe("MCP HTTP server", () => {
     };
     expect(await list("memory_search")).toEqual(["memory_search"]);
     expect((await list("memory_add,memory_search")).sort()).toEqual(["memory_add", "memory_search"]);
+    // Empty is a limit too, not a missing one: the server then has no tools at all.
+    const none = await post("worker", { workspaceId: wsA, tools: "" }, "tools/call", { name: "memory_search", arguments: { query: "x" } });
+    expect(await none.json()).toMatchObject({ error: { code: -32601 } });
   });
 
   it("exposes memory and control plane tools to the lead", async () => {

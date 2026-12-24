@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile);
 const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
 const MAX_SCAN_DEPTH = 6;
 const MAX_SCAN_ENTRIES = 500;
+const MAX_LINK_SCAN_ENTRIES = 20_000;
 
 function globToRegExp(glob: string): RegExp {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -28,47 +29,54 @@ export function effectiveDenyPaths(config: AcpProjectConfig | null): string[] {
   return Array.from(new Set(merged));
 }
 
-function hasDeniedDescendant(
-  rootDir: string,
-  baseRel: string,
-  denyPaths: string[],
-  budget: { count: number } = { count: 0 },
-  depth = 0
-): string | null {
-  if (depth > MAX_SCAN_DEPTH || budget.count >= MAX_SCAN_ENTRIES) return null;
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(rootDir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  for (const entry of entries) {
-    if (budget.count >= MAX_SCAN_ENTRIES) return null;
-    budget.count += 1;
-    const rel = `${baseRel}/${entry.name}`;
-    if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) {
-      if (SKIP_SCAN_DIRS.has(entry.name)) continue;
-      const nested = hasDeniedDescendant(path.join(rootDir, entry.name), rel, denyPaths, budget, depth + 1);
-      if (nested) return nested;
-    } else if (entry.isFile() && matchDenyPath(rel, denyPaths)) {
-      return rel;
+/**
+ * Why a directory must not be linked, or null. A link exposes the whole directory, so one that is too large to check
+ * is refused. Dependency directories always are, and hold test keys, so only their upper levels are checked.
+ */
+function linkBlocker(rootDir: string, baseRel: string, denyPaths: string[]): string | null {
+  const base = path.posix.normalize(baseRel.replace(/\\/g, "/")).replace(/\/$/, "");
+  const isDependencyDir = SKIP_SCAN_DIRS.has(path.posix.basename(base));
+  const dirs = [""];
+  let entryCount = 0;
+  // Breadth first; grows while it runs.
+  for (const dir of dirs) {
+    if (entryCount > (isDependencyDir ? MAX_SCAN_ENTRIES : MAX_LINK_SCAN_ENTRIES)) {
+      return isDependencyDir ? null : `more than ${MAX_LINK_SCAN_ENTRIES} entries to check`;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(rootDir, dir), { withFileTypes: true });
+    } catch {
+      return `cannot read ${base}/${dir}`;
+    }
+    entryCount += entries.length;
+    for (const entry of entries) {
+      if (isDeniedEntry(`${base}/${dir}${entry.name}`, denyPaths)) return `${base}/${dir}${entry.name}`;
+      if (entry.isDirectory() && !SKIP_SCAN_DIRS.has(entry.name)) dirs.push(`${dir}${entry.name}/`);
     }
   }
   return null;
 }
 
-export function matchDenyPath(relPath: string, patterns: string[]): boolean {
-  const norm = path.posix.normalize(relPath.replace(/\\/g, "/")).replace(/\/$/, "");
+/** Whether a pattern names this very path. The last matching pattern wins. */
+function isDeniedEntry(norm: string, patterns: string[]): boolean {
   const base = path.posix.basename(norm);
   let denied = false;
   for (const raw of patterns) {
     const isNegated = raw.startsWith("!");
-    const pat = (isNegated ? raw.slice(1) : raw).replace(/\\/g, "/").replace(/^(?:\.\/)+|\/+$/g, "");
-    const re = globToRegExp(pat);
-    if (re.test(norm) || re.test(base)) denied = !isNegated;
+    const pat = (isNegated ? raw.slice(1) : raw).replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+    // As in .gitignore, a leading slash anchors the pattern to the repository root.
+    const isAnchored = pat.startsWith("/");
+    const re = globToRegExp(pat.replace(/^\/+|\/+$/g, ""));
+    if (re.test(norm) || (!isAnchored && re.test(base))) denied = !isNegated;
   }
   return denied;
+}
+
+/** A denied directory covers everything below it, even what a negated pattern names. */
+export function matchDenyPath(relPath: string, patterns: string[]): boolean {
+  const parts = path.posix.normalize(relPath.replace(/\\/g, "/")).replace(/\/$/, "").split("/");
+  return parts.some((_, i) => isDeniedEntry(parts.slice(0, i + 1).join("/"), patterns));
 }
 
 function resolveContained(baseDir: string, relPath: string): string {
@@ -183,9 +191,9 @@ export class WorktreeBootstrapManager {
       if (lstatIfExists(dst)) continue;
       const isDir = fs.statSync(src).isDirectory();
       if (isDir) {
-        const deniedInner = hasDeniedDescendant(src, rel.replace(/\\/g, "/"), denyPaths);
-        if (deniedInner) {
-          warnings.push(`Blocked linking directory containing denied path: ${rel} (${deniedInner})`);
+        const blocker = linkBlocker(src, rel, denyPaths);
+        if (blocker) {
+          warnings.push(`Blocked linking directory that may expose denied paths: ${rel} (${blocker})`);
           continue;
         }
       }
@@ -324,7 +332,8 @@ export class WorktreeBootstrapManager {
         const fullPath = path.resolve(base, rel);
         if (entry.isSymbolicLink()) continue;
         if (allowEnvTarget && !path.relative(fullPath, allowEnvTarget)) continue;
-        if (matchDenyPath(rel, denyPaths)) found.add(fullPath);
+        // Not matchDenyPath: listing all contents of a denied directory would use up the cap.
+        if (isDeniedEntry(rel, denyPaths)) found.add(fullPath);
         if (entry.isDirectory() && !SKIP_SCAN_DIRS.has(entry.name)) {
           scanDir(base, rel, depth + 1, allowEnvTarget);
         }

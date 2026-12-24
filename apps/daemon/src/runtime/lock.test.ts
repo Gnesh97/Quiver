@@ -21,7 +21,6 @@ describe("Daemon lockfile & runtime.json", () => {
 
     writeRuntimeInfo(dir, {
       port: 45123,
-      token: "b".repeat(64),
       pid: process.pid,
       startedAt: new Date().toISOString()
     });

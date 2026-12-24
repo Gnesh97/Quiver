@@ -561,13 +561,16 @@ export const DryRunPreviewSchema = z.object({
 });
 export type DryRunPreview = z.infer<typeof DryRunPreviewSchema>;
 
+/** Written to runtime.json, which workers can read, so it must not hold the API token. */
 export const RuntimeInfoSchema = z.object({
   port: z.number().int().min(1).max(65535),
-  token: z.string().min(32),
   pid: z.number().int().positive(),
   startedAt: z.string().datetime()
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfoSchema>;
+
+export const DaemonConnectionInfoSchema = RuntimeInfoSchema.extend({ token: z.string().min(32) });
+export type DaemonConnectionInfo = z.infer<typeof DaemonConnectionInfoSchema>;
 
 export const MemoryKindSchema = z.enum(["decision", "error_fix", "rule", "note"]);
 export type MemoryKind = z.infer<typeof MemoryKindSchema>;

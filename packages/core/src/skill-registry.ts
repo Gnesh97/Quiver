@@ -13,7 +13,11 @@ export function loadSkillRegistry(file: string): SkillRegistry {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return SkillRegistrySchema.parse({ version: 1, skills: [], mcpTools: {} });
   }
-  return SkillRegistrySchema.parse(parse(raw) as unknown);
+  try {
+    return SkillRegistrySchema.parse(parse(raw) as unknown);
+  } catch (err: unknown) {
+    throw new Error(`Invalid skills file ${file}: ${(err as Error).message}`, { cause: err });
+  }
 }
 
 export function selectSkills(registry: SkillRegistry, profile: TaskProfileId, prompt: string): Skill[] {

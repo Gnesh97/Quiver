@@ -7,6 +7,8 @@ interface EvidenceBundlePanelProps {
   verifying: boolean;
   onVerify: () => Promise<void>;
   canEnqueueMerge: boolean;
+  /** Why a merge would be refused, and how to fix it. */
+  mergeBlocker: string | null;
   enqueuing: boolean;
   onEnqueueMerge: () => Promise<void>;
 }
@@ -81,7 +83,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, enqueuing, onEnqueueMerge }: EvidenceBundlePanelProps) {
+export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge }: EvidenceBundlePanelProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
@@ -101,6 +103,9 @@ export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify,
           className="rounded border border-cyan-700 bg-cyan-950 px-2 py-1 text-xs text-cyan-100 hover:bg-cyan-900 disabled:opacity-40">
           {verifying ? "Verifying..." : "Verify Now"}
         </button>
+        {canEnqueueMerge && mergeBlocker && (
+          <p role="status" className="max-h-24 w-full overflow-auto whitespace-pre-wrap break-words text-xs text-amber-200">{mergeBlocker}</p>
+        )}
       </div>
       <div className="min-h-0 overflow-auto p-3">
         {latest && parsed?.success ? (

@@ -18,7 +18,7 @@ import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import { killProcessTree, loadAcpConfig, planDag, scrubSecretsAndPii, spawnProcess, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
-import { writePrivateJson } from "../orchestrator/run-orchestrator.js";
+import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
 
 // stream-json output includes every file the CLI read, so it is far larger than the answer.
@@ -156,7 +156,10 @@ export class SpecEngine {
     if (!artifact || artifact.kind !== "spec") throw codedError("NOT_FOUND", "Spec not found");
     const payload = artifact.payload as SpecPayload;
     if (payload.status !== "awaiting_approval") throw codedError("CONFLICT", "Spec is not awaiting approval");
-    const open = (payload.review?.assumptions ?? []).filter((a) => a.redFlag && !input.resolutions[a.id]?.trim());
+    const assumptions = payload.review?.assumptions ?? [];
+    const ids = new Set(assumptions.map((a) => a.id));
+    if (Object.keys(input.resolutions).some((id) => !ids.has(id))) throw codedError("CONFLICT", "Resolutions name an unknown assumption");
+    const open = assumptions.filter((a) => a.redFlag && !input.resolutions[a.id]?.trim());
     if (open.length) throw codedError("CONFLICT", `Unresolved red flag assumptions: ${open.map((a) => a.id).join(", ")}`);
     return this.save(specId, { ...payload, status: "approved", resolutions: scrubDeep(input.resolutions) });
   }
@@ -211,7 +214,7 @@ export class SpecEngine {
     let settingsFile: string | undefined;
     try {
       const denied = this.bootstrapManager.collectDeniedAbsPaths(cwd, cwd, loadAcpConfig(cwd));
-      const settings = buildCliSettingsPayload(adapter.id, denied);
+      const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...denied]);
       if (settings) {
         // The suffix lets startup reconciliation remove the file if the daemon crashes.
         settingsFile = path.join(this.deps.dataDir, "runs", `spec-${crypto.randomUUID().slice(0, 8)}-settings.json`);

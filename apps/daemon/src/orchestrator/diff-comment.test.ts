@@ -133,7 +133,7 @@ function setup(adapters: Record<string, AdapterContract>) {
       codeSnippet: "export const x = 1;",
       body: "Rename x to answer"
     });
-  return { repo, repoDir, pool, orchestrator, ws, messages, comment };
+  return { repo, repoDir, dataDir, pool, orchestrator, ws, messages, comment };
 }
 
 describe("RunOrchestrator diff comments and worktree bootstrap", () => {
@@ -151,6 +151,10 @@ describe("RunOrchestrator diff comments and worktree bootstrap", () => {
     expect(wtEnv).toContain("NODE_ENV=test");
     expect(wtEnv).not.toContain("prod-secret");
     expect(captured[0]?.settingsContent).toContain(path.resolve(h.repoDir, ".env").replace(/\\/g, "\\\\"));
+    const { deny } = (JSON.parse(captured[0]!.settingsContent!) as { permissions: { deny: string[] } }).permissions;
+    for (const name of ["acp.sqlite", "acp.sqlite-wal", "runtime.json", "desktop-connection.bin", "runs"]) {
+      expect(deny).toEqual(expect.arrayContaining([`read_file(${path.join(h.dataDir, name)})`, `write_file(${path.join(h.dataDir, name)})`]));
+    }
     expect(path.relative(wt, captured[0]!.settingsFile!).startsWith("..")).toBe(true);
     expect(fs.existsSync(captured[0]!.settingsFile!)).toBe(false);
 

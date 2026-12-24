@@ -83,6 +83,10 @@ describe("SpecEngine", () => {
     expect(payload.status).toBe("awaiting_approval");
     expect(() => engine.approve(spec.id, { resolutions: {} })).toThrow(/red flag/i);
     expect(() => engine.approve(spec.id, { resolutions: { a1: "  " } })).toThrow(/red flag/i);
+    // An answer to nothing would be stored unmasked, as keys are not scrubbed.
+    expect(() => engine.approve(spec.id, { resolutions: { a1: "x", [SECRET]: "y" } })).toThrow(/unknown assumption/i);
+    expect(() => engine.approve(spec.id, { resolutions: { a1: "x", constructor: "y" } })).toThrow(/unknown assumption/i);
+    expect(JSON.stringify(repo.getArtifact(spec.id))).not.toContain(SECRET);
     expect(engine.approve(spec.id, { resolutions: { a1: "CSV only" } }).payload.status).toBe("approved");
     expect(() => engine.approve(spec.id, { resolutions: { a1: "x" } })).toThrow(/awaiting approval/i);
     expect(() => engine.approve("art_missing", { resolutions: {} })).toThrow(/not found/i);
@@ -190,12 +194,20 @@ describe("SpecEngine", () => {
     expect(seen).toHaveLength(2);
     for (const { file, body } of seen) {
       expect(body).toMatch(/Read\([^)]*private\.txt\)/);
+      expect(body).toMatch(/Read\([^)]*acp\.sqlite\)/);
       expect(fs.existsSync(file)).toBe(false);
     }
   });
 
   it("rejects duplicate assumption ids", async () => {
     replies = [fenced(draft), fenced({ ...review, assumptions: [review.assumptions[0], review.assumptions[0]] })];
+    const { payload } = await run(engineWith([member("m1", 1)]));
+    expect(payload).toMatchObject({ status: "failed", error: expect.stringMatching(/duplicate assumption/i) });
+  });
+
+  it("rejects assumption ids that only become equal once they are masked", async () => {
+    const [flag] = review.assumptions;
+    replies = [fenced(draft), fenced({ ...review, assumptions: [{ ...flag, id: SECRET }, { ...flag, id: `${SECRET}x` }] })];
     const { payload } = await run(engineWith([member("m1", 1)]));
     expect(payload).toMatchObject({ status: "failed", error: expect.stringMatching(/duplicate assumption/i) });
   });

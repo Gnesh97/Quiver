@@ -90,7 +90,7 @@ function missingBinaryAdapter(id: string, cwds: string[]): AdapterContract {
   };
 }
 
-function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extraMemberships = "") {
+function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extraMemberships = "", skills?: string) {
   const repoDir = tmpDir("acp-fs-repo-");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir });
   git("init", "-b", "main");
@@ -118,12 +118,15 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extra
   const pool = new ProviderPool(repo, loader);
   const messages: WsServerMessage[] = [];
   const worktrees = new WorktreeManager();
+  const skillsFile = path.join(dataDir, "skills.yaml");
+  if (skills) fs.writeFileSync(skillsFile, skills);
   const orchestrator = new RunOrchestrator({
     repo,
     worktreeManager: worktrees,
     dataDir,
     providerPool: pool,
     resolveAdapter: (id) => adapters[id]!,
+    skillsFile,
     onBroadcast: (m) => messages.push(m)
   });
   const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
@@ -133,7 +136,7 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extra
     loader.close();
   });
   const failedUpdates = () => messages.filter((m) => m.kind === "task.updated" && m.task.status === "failed");
-  return { repo, pool, orchestrator, ws, messages, failedUpdates, worktrees };
+  return { repo, pool, orchestrator, ws, messages, failedUpdates, worktrees, skillsFile };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -273,6 +276,26 @@ describe("RunOrchestrator failover and steering", () => {
     });
     expect(preview.warnings.length).toBeGreaterThan(0);
     expect(h.repo.listTasks()).toEqual([]);
+  });
+
+  it("masks secrets in skill texts", async () => {
+    const calls = newCalls();
+    const h = setup({ "codex-cli": mockAdapter("codex-cli", SUCCEEDS, calls) }, 2, "", "version: 1\nmcpTools: {}\nskills:\n" +
+      "  - { id: s, profiles: [quick_fix], keywords: [], instructions: Use sk-1234567890abcdef123456 to deploy }\n");
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it");
+    await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+    expect(calls.build[0]).toContain("Use [REDACTED_SECRET] to deploy");
+  });
+
+  it("refuses to start with an invalid skills file, naming it, and warns in the preview", async () => {
+    const calls = newCalls();
+    const h = setup({ "codex-cli": mockAdapter("codex-cli", SUCCEEDS, calls) }, 2, "", "version: [\n");
+    await expect(h.orchestrator.startTask(h.ws, "fix it")).rejects.toThrow(h.skillsFile);
+    expect(h.repo.listTasks()).toEqual([]);
+    expect(h.pool.listStates().map((s) => s.activeRuns)).toEqual([0, 0]);
+    expect(calls.build).toEqual([]);
+    const { warnings } = await h.orchestrator.previewDryRun(h.ws, {});
+    expect(warnings).toContainEqual(expect.stringContaining(h.skillsFile));
   });
 
   it("preserves read-only constraint across cross_review handoff", async () => {

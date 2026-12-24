@@ -30,14 +30,10 @@ function pathRules(config: AcpProjectConfig): PathRules {
   const { link, copy } = config.bootstrap;
   const envTarget = config.env.template ? normalize(config.env.target) : null;
   const targets = [...link, ...copy, ...(envTarget ? [envTarget] : [])].map(normalize);
-  // The path and every directory above it: a denied directory covers its contents.
-  const under = (matches: (prefix: string) => boolean) => (rel: string) => {
-    const parts = normalize(rel).split("/");
-    return parts.some((_, i) => matches(parts.slice(0, i + 1).join("/")));
-  };
+  const bootstrapped = (rel: string) => targets.some((target) => `${normalize(rel)}/`.startsWith(`${target}/`));
   return {
-    blocked: under((prefix) => matchDenyPath(prefix, denyPaths) || targets.includes(prefix)),
-    bootstrapped: under((prefix) => targets.includes(prefix)),
+    blocked: (rel) => matchDenyPath(rel, denyPaths) || bootstrapped(rel),
+    bootstrapped,
     isEnvTarget: (rel) => normalize(rel) === envTarget
   };
 }
@@ -76,6 +72,28 @@ async function gitStep<T>(worktreePath: string, step: Promise<T>): Promise<T> {
   }
 }
 
+/** The config to test a merge with. Throws what the user has to fix first; the buttons it names are in the desktop top bar. */
+function approvedConfig(workspace: Workspace): AcpProjectConfig {
+  const { name, rootPath } = workspace;
+  let config: AcpProjectConfig | null;
+  try {
+    config = loadAcpConfig(rootPath);
+  } catch (err: unknown) {
+    throw retryError(`The .acp.yaml in ${rootPath} cannot be read. Fix it, then click "Sync .acp.yaml" for workspace ${name}:\n${describeError(err)}`);
+  }
+  if (!config || !Object.values(config.verify).some((commands) => commands.length > 0)) {
+    throw retryError(`Workspace ${name} has no verify commands, so a merge cannot be tested. Add one under verify.test, verify.build or ` +
+      `verify.lint in ${path.join(rootPath, ".acp.yaml")}, then click "Sync .acp.yaml" and set "Cmds" to On.`);
+  }
+  if (!workspace.allowBootstrapCommands) {
+    throw retryError(`The .acp.yaml commands of workspace ${name} are not approved, so a merge cannot be tested. Review them, then set "Cmds" to On.`);
+  }
+  if (!verificationCommandsApproved(workspace, config)) {
+    throw retryError(`The .acp.yaml commands of workspace ${name} have changed since they were approved. Review them, then click "Sync .acp.yaml".`);
+  }
+  return config;
+}
+
 interface Landed {
   /** The config it landed with. */
   config: AcpProjectConfig;
@@ -90,6 +108,16 @@ export class MergeQueue {
 
   constructor(private readonly deps: MergeQueueDeps) {}
 
+  /** Why no task of the workspace can be merged at the moment, or null. */
+  blocker(workspaceId: string): string | null {
+    try {
+      approvedConfig(this.deps.repo.getWorkspace(workspaceId)!);
+      return null;
+    } catch (err: unknown) {
+      return scrubSecretsAndPii((err as Error).message).text;
+    }
+  }
+
   enqueue(taskId: string): Task {
     const { repo, orchestrator } = this.deps;
     const task = repo.getTask(taskId);
@@ -97,6 +125,9 @@ export class MergeQueue {
     if (task.status !== "ready_to_merge" || !task.worktreePath || task.mergeQueuedAt) {
       throw Object.assign(new Error(`Task ${taskId} is not ready to merge or already queued`), { code: "CONFLICT" });
     }
+    // Refused here, not in the queue: an inbox item would come back on every approval until the config is fixed.
+    const blocker = this.blocker(task.workspaceId);
+    if (blocker) throw Object.assign(new Error(blocker), { code: "CONFLICT" });
     repo.setMergeQueuedAt(taskId, new Date().toISOString());
     orchestrator.emitEvent(taskId, null, "merge.queued", {});
     // Same status: only broadcasts the queued flag.
@@ -180,19 +211,7 @@ export class MergeQueue {
     const taskEnv = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
     let dropped: string[] = [];
     for (let attempt = 0; ; attempt++) {
-      let config: AcpProjectConfig | null;
-      try {
-        config = loadAcpConfig(rootPath);
-      } catch (err: unknown) {
-        throw retryError(`The .acp.yaml in ${rootPath} cannot be read:\n${describeError(err)}`);
-      }
-      if (!config || !Object.values(config.verify).some((commands) => commands.length > 0)) {
-        throw retryError("The workspace has no verify commands in .acp.yaml, so the merge cannot be tested. Add them, sync the workspace config and allow its commands.");
-      }
-      if (!verificationCommandsApproved(workspace, config)) {
-        throw retryError("The commands in .acp.yaml are not approved. Sync the workspace config and allow its commands.");
-      }
-
+      const config = approvedConfig(workspace);
       const rules = pathRules(config);
       // Once: on a retry the worktree also holds whatever the test commands left behind.
       if (attempt === 0) {

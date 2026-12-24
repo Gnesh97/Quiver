@@ -176,17 +176,55 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ["the commands are not approved", { approved: false }, /not approved/],
-    ["there are no verify commands", { verify: null }, /no verify commands/i]
-  ] as const)("fails closed when %s", async (_name, options, reason) => {
-    const { repo, task, mainHead, land } = await setup(options);
+    ["the commands are not approved", { approved: false }, /not approved.*"Cmds"/],
+    ["there are no verify commands", { verify: null }, /no verify commands.*"Sync \.acp\.yaml"/i]
+  ] as const)("refuses to queue a task when %s, and says how to fix it", async (_name, options, reason) => {
+    const { repo, queue, workspace, task, mainHead } = await setup(options);
     const before = mainHead();
     const a = await task({ "a.txt": "a\n" });
-    await land(a);
+    expect(queue.blocker(workspace.id)).toMatch(reason);
+    expect(() => queue.enqueue(a.id)).toThrow(reason);
+    await queue.whenIdle(workspace.id);
     expect(mainHead()).toBe(before);
-    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({
-      kind: "merge_conflict", detail: expect.stringMatching(reason), payload: { retry: true }
-    });
+    expect(repo.getTask(a.id)).toMatchObject({ status: "ready_to_merge", mergeQueuedAt: null });
+    expect(repo.listInboxItems({ taskId: a.id })).toEqual([]);
+  });
+
+  it("does not loop through the inbox when the config stops being approved while a task is queued", async () => {
+    const { repo, queue, workspace, orchestrator, root, task, mainHead, land } = await setup();
+    const before = mainHead();
+    const a = await task({ "a.txt": "a\n" });
+    const original = fs.readFileSync(path.join(root, ".acp.yaml"), "utf8");
+    queue.enqueue(a.id);
+    // The queue has not started yet.
+    fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, verify: { test: [{ command: "other" }] } }));
+    await queue.whenIdle(workspace.id);
+    const [item] = repo.listInboxItems({ taskId: a.id });
+    expect(item).toMatchObject({ kind: "merge_conflict", detail: expect.stringMatching(/changed.*"Sync \.acp\.yaml"/), payload: { retry: true } });
+    await orchestrator.resolveInboxItem(item!.id, "approved");
+    expect(() => queue.enqueue(a.id)).toThrow(/"Sync \.acp\.yaml"/);
+    expect(repo.listInboxItems({ taskId: a.id })).toHaveLength(1);
+    expect(mainHead()).toBe(before);
+
+    fs.writeFileSync(path.join(root, ".acp.yaml"), original);
+    expect(queue.blocker(workspace.id)).toBeNull();
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+  });
+
+  it("reports the blocker with the task detail and refuses the enqueue route", async () => {
+    const { repo, queue, orchestrator, worktreeManager, dataDir, task } = await setup({ approved: false });
+    const a = await task({ "a.txt": "a\n" });
+    const token = "c".repeat(64);
+    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager, token, dataDir, mergeQueue: queue });
+    const send = async (method: string, url: string) => {
+      const res = await app.request(`http://127.0.0.1:4000${url}`, { method, headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}` } });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    expect((await send("GET", `/api/tasks/${a.id}`)).body.mergeBlocker).toMatch(/not approved/);
+    expect(await send("POST", `/api/tasks/${a.id}/enqueue-merge`)).toMatchObject({ status: 409, body: { error: expect.stringMatching(/not approved/) } });
+    repo.updateTaskStatus(a.id, "done");
+    expect((await send("GET", `/api/tasks/${a.id}`)).body.mergeBlocker).toBeNull();
   });
 
   it("merges and tests again when main moves during verification", async () => {
@@ -243,7 +281,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(repo.getTask(b.id)!.status).toBe("needs_approval");
   });
 
-  it.each(["secrets", "secrets/", "./secrets"])("neither commits nor lands anything below a denied directory (%s)", async (denied) => {
+  it.each(["secrets", "secrets/", "./secrets", "/secrets"])("neither commits nor lands anything below a denied directory (%s)", async (denied) => {
     const { repo, root, orchestrator, task, mainFiles, mainHead, land } = await setup({ denyPaths: [denied] });
     const start = mainHead();
     const a = await task({ "a.txt": "a\n" });

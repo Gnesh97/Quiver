@@ -48,11 +48,8 @@ function isAllowedPath(rel: string, denyPaths: string[]): boolean {
   const parts = rel.split("/");
   if (path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return false;
   if (parts.some((part) => !part || part === ".." || part === "." || SKIP_DIRS.has(part.toLowerCase()))) return false;
-  return parts.every((_, index) => {
-    const prefix = parts.slice(0, index + 1).join("/");
-    // Custom negations must not re-enable the default secret paths.
-    return !matchDenyPath(prefix, DEFAULT_DENY_PATHS) && !matchDenyPath(prefix, denyPaths);
-  });
+  // Custom negations must not re-enable the default secret paths.
+  return !matchDenyPath(rel, DEFAULT_DENY_PATHS) && !matchDenyPath(rel, denyPaths);
 }
 
 async function readTextFile(root: string, rel: string, denyPaths: string[]): Promise<string | null> {

@@ -67,7 +67,7 @@ export const daemonApi = {
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
     req<{ task: Task; run: TaskRun }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
-    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[]; mergeBlocker: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
   listInbox: (c: DaemonConnection, status?: InboxItemStatus) =>
     req<{ items: InboxItem[] }>(c, `/api/inbox${status ? `?status=${encodeURIComponent(status)}` : ""}`),
   resolveInboxItem: (c: DaemonConnection, id: string, decision: ResolveInboxInput["decision"], note?: string) =>

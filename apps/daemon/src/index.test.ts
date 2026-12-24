@@ -1,13 +1,24 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startDaemon } from "./index.js";
+import { readApiToken, startDaemon } from "./index.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("readApiToken", () => {
+  it("takes the token from stdin and refuses to start without one", async () => {
+    const token = "a1".repeat(32);
+    expect(await readApiToken(Readable.from([token.slice(0, 10), `${token.slice(10)}\n`]))).toBe(token);
+    await expect(readApiToken(Readable.from(["short"]))).rejects.toThrow(/stdin/);
+    await expect(readApiToken(Readable.from([]))).rejects.toThrow(/stdin/);
+    await expect(readApiToken(Object.assign(Readable.from([token]), { isTTY: true }))).rejects.toThrow(/stdin/);
+  });
 });
 
 describe("startDaemon", () => {
@@ -19,7 +30,15 @@ describe("startDaemon", () => {
     const signals = ["SIGINT", "SIGTERM"] as const;
     const before = signals.map((signal) => process.listeners(signal));
 
-    await startDaemon({ dataDir, port: 0 });
+    const token = "d".repeat(64);
+    const { port } = await startDaemon({ dataDir, port: 0, token });
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` } });
+    expect(health.status).toBe(200);
+    // Workers run below this directory and could read the token from any file in it.
+    for (const entry of fs.readdirSync(dataDir, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) expect(fs.readFileSync(path.join(entry.parentPath, entry.name)).includes(token), entry.name).toBe(false);
+    }
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, "runtime.json"), "utf8"))).toMatchObject({ port, pid: process.pid });
     const startup = tickAll.mock.calls.length;
     vi.advanceTimersByTime(30_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);

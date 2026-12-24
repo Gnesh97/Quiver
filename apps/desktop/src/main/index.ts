@@ -1,8 +1,10 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Notification, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, session } from "electron";
+import { DaemonConnectionInfoSchema } from "@acp/shared";
 import { buildDynamicCsp } from "./csp.js";
-import { ensureDaemonRunning } from "./daemon-launcher.js";
+import { ensureDaemonRunning, type ConnectionStore } from "./daemon-launcher.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -10,8 +12,29 @@ const repoRoot = path.resolve(__dirname, "../../../..");
 const dataDir = process.env.ACP_DATA_DIR ?? path.join(repoRoot, "data");
 const daemonEntry = path.join(repoRoot, "apps/daemon/dist/index.js");
 
+// The daemon outlives this app, so its token must survive a restart. Encrypted by the OS for this user.
+const connectionFile = path.join(dataDir, "desktop-connection.bin");
+const connectionStore: ConnectionStore = {
+  load() {
+    try {
+      return DaemonConnectionInfoSchema.parse(JSON.parse(safeStorage.decryptString(fs.readFileSync(connectionFile))));
+    } catch {
+      return null;
+    }
+  },
+  save(info) {
+    // Without a keyring, Linux "encrypts" with a fixed password.
+    const isPlain = process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text";
+    if (isPlain || !safeStorage.isEncryptionAvailable()) {
+      console.warn("[acp-desktop] no OS encryption: stop the daemon before starting this app again");
+      return;
+    }
+    fs.writeFileSync(connectionFile, safeStorage.encryptString(JSON.stringify(info)), { mode: 0o600 });
+  }
+};
+
 async function boot() {
-  const runtime = await ensureDaemonRunning(dataDir, daemonEntry);
+  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore);
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const csp = buildDynamicCsp(runtime.port, devUrl);
 
@@ -64,7 +87,10 @@ async function boot() {
   }
 }
 
-app.whenReady().then(boot);
+app.whenReady().then(boot).catch((err: unknown) => {
+  dialog.showErrorBox("gnsh-orchestrator cannot start", err instanceof Error ? err.message : String(err));
+  app.quit();
+});
 app.on("window-all-closed", () => {
   // Closing desktop window leaves detached sidecar daemon running on purpose
   app.quit();

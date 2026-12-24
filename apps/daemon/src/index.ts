@@ -24,6 +24,19 @@ import { PtyTerminalManager } from "./terminal/pty-manager.js";
 export interface StartDaemonOptions {
   dataDir?: string;
   port?: number;
+  /** The API token. It gives full control, so it must never be written to disk or passed on to a child process. */
+  token?: string;
+}
+
+/** Stdin, because arguments and the environment are visible to other processes and inherited by the CLIs. */
+export async function readApiToken(stdin: AsyncIterable<unknown> & { isTTY?: boolean }): Promise<string> {
+  let input = "";
+  if (!stdin.isTTY) for await (const chunk of stdin) input += String(chunk);
+  const token = input.trim();
+  if (!/^[0-9a-f]{64}$/.test(token)) {
+    throw new Error("The daemon reads its API token (64 hex characters) from stdin. The desktop app starts it that way.");
+  }
+  return token;
 }
 
 export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
@@ -48,7 +61,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const worktreeManager = new WorktreeManager();
     await reconcileOnStartup(repo, worktreeManager, dataDir);
 
-    const token = crypto.randomBytes(32).toString("hex");
+    const token = options.token ?? crypto.randomBytes(32).toString("hex");
     const mcpTokens = {
       worker: crypto.randomBytes(32).toString("hex"),
       lead: crypto.randomBytes(32).toString("hex")
@@ -127,7 +140,6 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     mcpBaseUrl = `http://127.0.0.1:${address.port}`;
     writeRuntimeInfo(dataDir, {
       port: address.port,
-      token,
       pid: process.pid,
       startedAt: new Date().toISOString()
     });
@@ -170,7 +182,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
-  startDaemon().catch((err) => {
+  readApiToken(process.stdin).then((token) => startDaemon({ token })).catch((err) => {
     console.error("[acp-daemon] fatal startup error:", err);
     process.exit(1);
   });

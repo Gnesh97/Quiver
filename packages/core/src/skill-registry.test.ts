@@ -27,7 +27,9 @@ describe("skill registry", () => {
       expect(selectMcpTools(loadSkillRegistry(file), "cross_review")).toEqual(["memory_search"]);
       expect(selectMcpTools(loadSkillRegistry(file), "quick_fix")).toBeNull();
       fs.writeFileSync(file, "version: 2\n");
-      expect(() => loadSkillRegistry(file)).toThrow();
+      expect(() => loadSkillRegistry(file)).toThrow(file);
+      fs.writeFileSync(file, "version: [\n");
+      expect(() => loadSkillRegistry(file)).toThrow(file);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -72,6 +72,20 @@ describe("loadAcpConfig & matchDenyPath", () => {
     expect(matchDenyPath("secrets", ["secrets", `!${pattern}`])).toBe(false);
   });
 
+  it.each(["/secrets", "/secrets/", "\\secrets"])("anchors the pattern %s to the repository root", (pattern) => {
+    expect(matchDenyPath("secrets", [pattern])).toBe(true);
+    expect(matchDenyPath("Secrets/deep/k.txt", [pattern])).toBe(true);
+    expect(matchDenyPath("app/secrets", [pattern])).toBe(false);
+    expect(matchDenyPath("secrets2", [pattern])).toBe(false);
+    expect(matchDenyPath("secrets", ["secrets", `!${pattern}`])).toBe(false);
+  });
+
+  it("covers everything below a denied directory", () => {
+    expect(matchDenyPath("vendor/secrets/a/b.txt", ["vendor/secrets"])).toBe(true);
+    expect(matchDenyPath("vendor/secrets/a/b.txt", ["vendor/secrets", "!vendor/secrets/a"])).toBe(true);
+    expect(matchDenyPath("vendor/other/b.txt", ["vendor/secrets"])).toBe(false);
+  });
+
   it("copies nothing from a directory denied with a trailing slash and reports it as denied", async () => {
     const repoPath = tempDir("acp-deny-repo-");
     const worktreePath = tempDir("acp-deny-wt-");
@@ -184,6 +198,39 @@ describe("WorktreeBootstrapManager", () => {
       env: { template: ".env", target: ".env" }
     });
     await expect(boot.apply({ repoPath, worktreePath, config: tplCfg })).rejects.toThrow(/env\.template/i);
+  });
+
+  it.each([
+    ["vendor", ["vendor/secrets"]],
+    ["vendor", ["/vendor/secrets/"]],
+    ["vendor", ["secrets"]],
+    ["vendor/", ["vendor/secrets"]],
+    ["vendor/secrets/deep", ["vendor/secrets"]],
+    ["node_modules", ["node_modules/zz-private"]]
+  ])("neither links nor copies its way into a denied directory (link %s, deny %j)", async (link, denyPaths) => {
+    const repoPath = tempDir("acp-boot-repo-");
+    const worktreePath = tempDir("acp-boot-wt-");
+    // More entries than the scan of a dependency directory reads below its top level.
+    for (let i = 0; i < 600; i++) writeFile(repoPath, `${link.split("/")[0]}/a/${i}.txt`, "");
+    writeFile(repoPath, "vendor/secrets/deep/k.txt", "S");
+    writeFile(repoPath, "node_modules/zz-private/k.txt", "S");
+    const boot = new WorktreeBootstrapManager();
+    const parse = (bootstrap: object) => AcpProjectConfigSchema.parse({ version: 1, bootstrap, env: { denyPaths } });
+    const linked = await boot.apply({ repoPath, worktreePath, config: parse({ link: [link] }) });
+    expect(linked.linkedPaths).toEqual([]);
+    expect(linked.warnings).toEqual([expect.stringMatching(/^Blocked linking/)]);
+    expect(fs.readdirSync(worktreePath)).toEqual([]);
+    await boot.apply({ repoPath, worktreePath, config: parse({ copy: [link] }) });
+    expect(fs.existsSync(path.join(worktreePath, "vendor/secrets"))).toBe(false);
+    expect(fs.existsSync(path.join(worktreePath, "node_modules/zz-private"))).toBe(false);
+  });
+
+  it("refuses an env.template below a denied directory", async () => {
+    const repoPath = tempDir("acp-boot-repo-");
+    writeFile(repoPath, "secrets/env.txt", "S=1\n");
+    const config = AcpProjectConfigSchema.parse({ version: 1, env: { template: "secrets/env.txt", denyPaths: ["/secrets"] } });
+    await expect(new WorktreeBootstrapManager().apply({ repoPath, worktreePath: tempDir("acp-boot-wt-"), config }))
+      .rejects.toThrow(/env\.template/);
   });
 
   it("copies allowed files while filtering nested denied files and reports missing sources", async () => {

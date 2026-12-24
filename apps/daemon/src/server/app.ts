@@ -297,7 +297,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       diff,
       comments: deps.repo.listDiffComments(task.id),
       artifacts: deps.repo.listArtifactsByTask(task.id),
-      inboxItems: deps.repo.listInboxItems({ taskId: task.id })
+      inboxItems: deps.repo.listInboxItems({ taskId: task.id }),
+      mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
   });
 

@@ -126,6 +126,8 @@ export function App() {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeChat = workspaceChats.find((chat) => chat.id === selectedChatId);
   const activeTask = tasks.find((task) => task.id === selectedTaskId);
+  // A new object after every config sync.
+  const activeTaskWorkspace = workspaces.find((workspace) => workspace.id === activeTask?.workspaceId);
   const activeDetail = detail?.task.id === selectedTaskId ? detail : null;
   const detailRuns = activeDetail?.runs;
   const observedRunIds = selectedTaskId ? observedRunsByTask[selectedTaskId] : undefined;
@@ -315,7 +317,7 @@ export function App() {
         if (!cancelled) setError(errorMessage(e));
       });
     return () => { cancelled = true; };
-  }, [conn, selectedTaskId, activeTask?.status, activeTask?.runCount, activeTask?.handoffCount, observedRunIds]);
+  }, [conn, selectedTaskId, activeTask?.status, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
@@ -846,6 +848,7 @@ export function App() {
               verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
               onVerify={handleVerifyTask}
               canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
+              mergeBlocker={activeDetail?.mergeBlocker ?? null}
               enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
           )}
           {selectedWs && (

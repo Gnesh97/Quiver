@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AdapterCapabilitiesSchema,
   EventSchema,
+  DaemonConnectionInfoSchema,
   RuntimeInfoSchema,
   TaskRunSchema,
   TaskSchema,
@@ -153,13 +154,15 @@ describe("@acp/shared schemas", () => {
     });
     expect(caps.supportsJsonStream).toBe(true);
 
-    const runtime = RuntimeInfoSchema.parse({
+    const runtime = DaemonConnectionInfoSchema.parse({
       port: 43120,
       token: "a".repeat(64),
       pid: 9001,
       startedAt: "2026-12-23T19:00:00.000Z"
     });
     expect(runtime.port).toBe(43120);
+    // runtime.json is readable by workers, so the token is not part of it.
+    expect(RuntimeInfoSchema.parse(runtime)).not.toHaveProperty("token");
   });
 
   it("rejects invalid task status and short runtime token", () => {
@@ -177,7 +180,7 @@ describe("@acp/shared schemas", () => {
     ).toThrow();
 
     expect(() =>
-      RuntimeInfoSchema.parse({
+      DaemonConnectionInfoSchema.parse({
         port: 43120,
         token: "short",
         pid: 1,

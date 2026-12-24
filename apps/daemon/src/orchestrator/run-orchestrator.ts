@@ -105,6 +105,12 @@ export function writePrivateJson(file: string, data: unknown): void {
   fs.writeFileSync(file, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
 }
 
+/** Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions. */
+export function daemonPrivatePaths(dataDir: string): string[] {
+  return ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "desktop-connection.bin", "runs"]
+    .map((name) => path.resolve(dataDir, name));
+}
+
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
   return { mcpServers: { [serverName]: { command, args, env } } };
 }
@@ -320,6 +326,11 @@ export class RunOrchestrator {
           : "Steering stops the run and starts a Clean Handoff."
       );
     }
+    try {
+      this.skillRegistry();
+    } catch (err: unknown) {
+      warnings.push(`The task will not start. ${toError(err).message}`);
+    }
     if (adapterId === "codex-cli" && fs.existsSync(path.join(workspace.rootPath, ".env"))) {
       warnings.push(
         "codex-cli does not support CLI --settings file deny rules; worktree isolation still avoids copying .env."
@@ -393,7 +404,7 @@ export class RunOrchestrator {
     try {
       // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
       const registry = this.skillRegistry();
-      skills = registry ? selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n") : "";
+      skills = registry ? scrubSecretsAndPii(selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n")).text : "";
       compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
       context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
       context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
@@ -649,6 +660,7 @@ export class RunOrchestrator {
         allowCommands: commandsApproved(workspace, acpConfig),
         taskEnv: this.taskEnv(task.id)
       });
+      for (const warning of boot.warnings) console.warn(`[acp-daemon] bootstrap of ${task.id}: ${warning}`);
       return {
         taskId: task.id,
         rawPrompt: prompt,
@@ -866,7 +878,7 @@ export class RunOrchestrator {
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined) : undefined;
       const readOnly = context.profile === "cross_review";
-      const settings = buildCliSettingsPayload(adapter.id, context.deniedAbsPaths,
+      const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
         mcpBridge && { serverName: mcpBridge.serverName, readOnly });
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);

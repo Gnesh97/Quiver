@@ -50,14 +50,14 @@ describe("ContextCompiler", () => {
   }
 
   it("excludes denied files and scrubs the included snippets", async () => {
-    for (const file of [".env", "src/.env.local", "certs/test.pem", "nested/prod.KEY", "private.txt"]) {
+    for (const file of [".env", "src/.env.local", "certs/test.pem", "nested/prod.KEY", "private.txt", "hidden/deep/a.txt"]) {
       await writeFile(file, "router denied-only-value");
     }
     await writeFile("src/router.ts", "router sk-abcdefghijklmnop name@example.com");
 
     const result = await compileContext({
       repoPath, prompt: "Inspect router", tokenBudget: 1000,
-      denyPaths: ["private.txt", "!*.pem", "!.env"], forceFallback: true
+      denyPaths: ["private.txt", "/hidden", "!*.pem", "!.env"], forceFallback: true
     });
     expect(result.files).toEqual(["src/router.ts"]);
     expect(result.compiledText).toContain("router [REDACTED_SECRET] [REDACTED_EMAIL]");
