@@ -182,16 +182,14 @@ function parseAuditBlock(output: string): { summary: string; findings: AuditFind
   const rawFindings = Array.isArray(candidate?.findings) ? candidate.findings : Array.isArray(parsed) ? parsed : [];
   if (!Array.isArray(candidate?.findings) && !Array.isArray(parsed)) return null;
   for (const item of rawFindings) {
-    if (!item || typeof item !== "object") continue;
-    const value = item as Record<string, unknown>;
-    const severity = typeof value.severity === "string" ? value.severity.toLowerCase() : null;
-    if (severity === "high" || severity === "medium" || severity === "low") {
-      findings.push({
-        severity,
-        summary: scrubSecretsAndPii(String(value.summary ?? value.detail ?? "Audit finding")).text.slice(0, MAX_OUTPUT_TAIL),
-        ...(typeof value.filePath === "string" ? { filePath: scrubSecretsAndPii(value.filePath).text } : {})
-      });
-    }
+    const value = (item && typeof item === "object" ? item : { summary: item ?? undefined }) as Record<string, unknown>;
+    const grade = typeof value.severity === "string" ? value.severity.trim().toLowerCase() : null;
+    findings.push({
+      // Fail closed: a grade we cannot read (e.g. "critical") blocks like "high".
+      severity: grade === "medium" || grade === "low" ? grade : "high",
+      summary: scrubSecretsAndPii(String(value.summary ?? value.detail ?? "Audit finding")).text.slice(0, MAX_OUTPUT_TAIL),
+      ...(typeof value.filePath === "string" ? { filePath: scrubSecretsAndPii(value.filePath).text } : {})
+    });
   }
   const summary = candidate && typeof candidate.summary === "string" ? candidate.summary : output.trim().slice(0, 1000);
   return { summary: scrubSecretsAndPii(summary || (findings.length ? `${findings.length} finding(s)` : "No findings reported")).text.slice(0, MAX_OUTPUT_TAIL), findings };
@@ -202,8 +200,11 @@ function parseAuditOutput(adapter: AdapterContract, output: string): { summary: 
   if (direct) return direct;
   const messages = highSignalMessages(adapter, output);
   const summary = scrubSecretsAndPii(messages.join("\n") || output).text.trim().slice(0, MAX_OUTPUT_TAIL);
-  const findings = Array.from(summary.matchAll(/^\s*(?:[-*]\s*)?(?:\[|\*\*)?(high|medium|low)(?:\s+severity)?(?:\]|\*\*)?\s*[:\-]\s*(.+)$/gim),
-    (match): AuditFinding => ({ severity: match[1]!.toLowerCase() as AuditFinding["severity"], summary: match[2]! }));
+  const findings = Array.from(summary.matchAll(/^\s*(?:[-*]\s*)?(?:\[|\*\*)?(critical|blocker|high|medium|low)(?:\s+severity)?(?:\]|\*\*)?\s*[:\-]\s*(.+)$/gim),
+    (match): AuditFinding => {
+      const grade = match[1]!.toLowerCase();
+      return { severity: grade === "medium" || grade === "low" ? grade : "high", summary: match[2]! };
+    });
   // No verdict means nothing was reviewed, which must not pass as a clean audit.
   if (findings.length === 0) findings.push({ severity: "high", summary: "Audit returned no parseable verdict" });
   return { summary: summary || "Audit produced no output", findings };

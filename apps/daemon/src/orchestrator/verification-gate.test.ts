@@ -41,8 +41,14 @@ describe("VerificationGate", () => {
     ["an empty agy result", "antigravity-cli", '{"event":"result","result":{"status":"SUCCESS","response":""}}', false],
     ["no output", "antigravity-cli", "", false],
     ["prose without a verdict", "codex-cli", "I could not read the repository.", false],
-    ["a clean JSON verdict", "codex-cli", '{"summary":"ok","findings":[]}', true]
-  ])("requires a verdict for a clean audit: %s", async (_name, adapterId, output, clean) => {
+    ["a clean JSON verdict", "codex-cli", '{"summary":"ok","findings":[]}', true],
+    ["medium and low findings", "codex-cli", '{"findings":[{"severity":"medium","summary":"m"},{"severity":"low","summary":"l"}]}',
+      [{ severity: "medium", summary: "m" }, { severity: "low", summary: "l" }]],
+    ["unreadable severities", "codex-cli", '{"findings":[{"severity":"Critical","summary":"RCE"},{"summary":"no grade"},"leak"]}',
+      [{ severity: "high", summary: "RCE" }, { severity: "high", summary: "no grade" }, { severity: "high", summary: "leak" }]],
+    ["a critical line beside a medium one", "codex-cli", "- medium: style\n- critical: RCE",
+      [{ severity: "medium", summary: "style" }, { severity: "high", summary: "RCE" }]]
+  ] as const)("reads the audit verdict: %s", async (_name, adapterId, output, expected) => {
     const real = getAdapter(adapterId);
     const fake = {
       id: adapterId, binary: process.execPath,
@@ -52,7 +58,7 @@ describe("VerificationGate", () => {
     const pool = { selectMembership: vi.fn().mockReturnValue(membership), acquireSlot: vi.fn(), releaseSlot: vi.fn() };
     const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool, resolveAdapter: () => fake });
     const result = await gate.run({ task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b", primaryMembershipId: "primary" });
-    expect(result.audit?.findings).toEqual(clean ? [] : [{ severity: "high", summary: "Audit returned no parseable verdict" }]);
+    expect(result.audit?.findings).toEqual(expected === true ? [] : expected === false ? [{ severity: "high", summary: "Audit returned no parseable verdict" }] : expected);
   });
 
   it("flags a change to .acp.yaml as risky", async () => {
