@@ -67,7 +67,7 @@ Aşağıdaki alanlarda dış skill yerine doğrudan bu teknik kurallar bağlayı
 ### Electron Mimari Sınırı (`apps/desktop`)
 * **İnce İstemci Kuralı:** İş mantığı, SQLite erişimi, `git worktree`, CLI süreçleri ve `node-pty` **asla** Electron `main` veya `renderer` sürecine konmaz; tamamı bağımsız `apps/daemon` sidecar Node sürecinde çalışır.
 * **Güvenlik Varsayılanları:** `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false` zorunludur.
-* **Dar IPC Yüzeyi:** `main` ↔ `preload` ↔ `renderer` IPC hattı yalnızca yerel masaüstü işleri içindir (sidecar daemon başlatma/durum, `runtime.json` + Bearer Token okuma, klasör seçici, OS bildirimi, VS Code'da açma).
+* **Dar IPC Yüzeyi:** `main` ↔ `preload` ↔ `renderer` IPC hattı yalnızca yerel masaüstü işleri içindir (sidecar daemon başlatma/durum, klasör seçici, OS bildirimi, VS Code'da açma). Bearer Token'ı `main` üretir, daemon'a stdin ile verir ve `safeStorage` ile şifreli saklar; `runtime.json` yalnız port/PID taşır, token diske düz yazılmaz.
 * **Dinamik CSP:** Renderer, `127.0.0.1` üzerindeki daemon HTTP/WS uçlarına bağlanır; CSP `connect-src` başlığı `onHeadersReceived` ile `runtime.json`'daki aktif daemon portuna dinamik izin vermelidir.
 
 ### SQLite (`better-sqlite3`) ve Depolama Kuralları (`apps/daemon`)
