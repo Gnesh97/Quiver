@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, WsServerMessage } from "@acp/shared";
 import { WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
@@ -63,6 +63,12 @@ describe("RunOrchestrator", () => {
       dataDir,
       resolveAdapter: () => missingAdapter
     });
+    // A locked test database must not keep the port reserved.
+    const rmSync = fs.rmSync.bind(fs);
+    const locked = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (String(target).startsWith(path.join(dataDir, "tmp"))) throw new Error("EBUSY");
+      rmSync(target, options);
+    });
 
     await expect(orchestrator.startTask(ws, "will fail", "codex-cli")).rejects.toThrow();
     const tasks = repo.listTasks();
@@ -76,7 +82,8 @@ describe("RunOrchestrator", () => {
     const wtDir = path.join(dataDir, "worktrees", ws.id, failedTask.id);
     expect(fs.existsSync(wtDir)).toBe(false);
     expect(failedTask.portBase).toBeNull();
-    expect(fs.existsSync(path.join(dataDir, "tmp", failedTask.id))).toBe(false);
+    expect(locked).toHaveBeenCalled();
+    locked.mockRestore();
     expect(execFileSync("git", ["branch", "--list", `acp/${failedTask.id}`], { cwd: repoDir, encoding: "utf8" }).trim()).toBe("");
     db.close();
   });
@@ -158,11 +165,15 @@ describe("RunOrchestrator", () => {
     runMigrations(db);
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+    const launched: string[] = [];
     const adapter = {
       id: "codex-cli",
       binary: process.execPath,
       capabilities: { supportsMcpInjection: false, supportsSessionResume: false },
-      buildCommand: ({ cwd }: { cwd: string }) => ({ command: process.execPath, args: ["-e", "setTimeout(() => {}, 20000)"], cwd }),
+      buildCommand: ({ cwd }: { cwd: string }) => {
+        launched.push(path.basename(cwd));
+        return { command: process.execPath, args: ["-e", "setTimeout(() => {}, 20000)"], cwd };
+      },
       parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
     } as unknown as AdapterContract;
     const orchestrator = new RunOrchestrator({ repo, worktreeManager: new WorktreeManager(), dataDir, resolveAdapter: () => adapter });
@@ -178,14 +189,25 @@ describe("RunOrchestrator", () => {
 
       const second = row();
       const starting = orchestrator.startTask(ws, "p", { taskId: second.id });
+      const stoppedStart = expect(starting).rejects.toThrow(/stopped/);
       expect(await orchestrator.stopTask(second.id)).toBe(true);
-      await starting;
-      expect(repo.getTask(second.id)!.status).toBe("failed");
+      await stoppedStart;
+      expect(repo.getTask(second.id)).toMatchObject({ status: "failed", worktreePath: null, portBase: null });
+      expect(repo.listTaskRuns(second.id)).toEqual([]);
+      expect(launched).not.toContain(second.id);
 
       const third = row();
       expect(await orchestrator.stopTask(third.id)).toBe(true);
       expect(repo.getTask(third.id)!.status).toBe("failed");
       await expect(orchestrator.startTask(ws, "p", { taskId: third.id })).rejects.toThrow(/busy/);
+
+      // A daemon shutdown is not a user decision: the row waits for the next daemon.
+      const fourth = row();
+      const interrupted = expect(orchestrator.startTask(ws, "p", { taskId: fourth.id })).rejects.toThrow(/stopped/);
+      await orchestrator.stopAll();
+      await interrupted;
+      expect(repo.getTask(fourth.id)).toMatchObject({ status: "queued", worktreePath: null, portBase: null });
+      expect(repo.listTaskRuns(fourth.id)).toEqual([]);
     } finally {
       await orchestrator.stopAll();
       db.close();

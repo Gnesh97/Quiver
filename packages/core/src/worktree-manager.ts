@@ -55,7 +55,8 @@ export class WorktreeManager {
       throw new Error(`Invalid taskId for worktree: ${input.taskId}`);
     }
     if (!input.allowDirty && (await this.isDirty(input.repoPath))) {
-      throw new Error("Repository has uncommitted changes (dirty working tree). Commit or stash first.");
+      throw Object.assign(new Error("Repository has uncommitted changes (dirty working tree). Commit or stash first."),
+        { code: "REPO_DIRTY" });
     }
 
     const resolvedRoot = path.resolve(input.worktreeRoot);

@@ -167,6 +167,27 @@ describe("DagScheduler", { timeout: 30_000 }, () => {
     expect(statuses(tasks)).toEqual(["queued", "queued", "queued"]);
   });
 
+  it("keeps a node queued when the repo turns dirty while it is starting", async () => {
+    const { repo, scheduler, workspace, spec, repoDir, worktreeManager, statuses } = await setup();
+    const tasks = scheduler.materialize(spec);
+    const untracked = path.join(repoDir, "untracked.txt");
+    const create = worktreeManager.createWorktree.bind(worktreeManager);
+    const spy = vi.spyOn(worktreeManager, "createWorktree").mockImplementation((input) => {
+      fs.writeFileSync(untracked, "x");
+      return create(input);
+    });
+    await scheduler.tick(workspace.id);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(statuses(tasks)).toEqual(["queued", "queued", "queued"]);
+    expect(repo.listEventsByTask(tasks[0]!.id)).toEqual([]);
+    expect(repo.getTask(tasks[0]!.id)).toMatchObject({ worktreePath: null, portBase: null });
+
+    spy.mockRestore();
+    fs.rmSync(untracked);
+    await scheduler.tick(workspace.id);
+    expect(statuses(tasks)).toEqual(["running", "running", "queued"]);
+  });
+
   it("starts nothing after stop", async () => {
     const { scheduler, workspace, spec, statuses } = await setup();
     const tasks = scheduler.materialize(spec);

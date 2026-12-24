@@ -95,7 +95,8 @@ export class DagScheduler {
           taskId: task.id, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined
         });
       } catch (err: unknown) {
-        if ((err as { code?: string }).code !== "NO_MEMBERSHIP") console.error(`[acp-daemon] DAG task ${task.id} failed to start:`, err);
+        const { code } = err as { code?: string };
+        if (code !== "NO_MEMBERSHIP" && code !== "REPO_DIRTY" && code !== "STOPPED") console.error(`[acp-daemon] DAG task ${task.id} failed to start:`, err);
       }
     }
   }

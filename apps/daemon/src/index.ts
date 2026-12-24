@@ -130,11 +130,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     // Queued DAG tasks survive a restart; started only now that the MCP endpoint is known.
     scheduler.tickAll();
+    // A repo turning clean or a cooldown expiring emits no event.
+    const wake = setInterval(() => scheduler.tickAll(), 30_000);
+    wake.unref();
 
     let shuttingDown = false;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
+      clearInterval(wake);
       loader.close();
       routingLoader.close();
       ptyManager.killAll();

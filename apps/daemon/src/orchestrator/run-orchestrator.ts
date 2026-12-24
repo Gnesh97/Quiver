@@ -258,6 +258,7 @@ export class RunOrchestrator {
   private readonly stopRequested = new Set<string>();
   private readonly pausedByTask = new Map<string, ActiveRun>();
   private portAllocation: Promise<unknown> = Promise.resolve();
+  private stoppingAll = false;
   private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
   private broadcast: (msg: WsServerMessage) => void;
@@ -353,9 +354,12 @@ export class RunOrchestrator {
     }
     // Registered as a transition so stopTask and stopAll also reach a task that is still bootstrapping.
     return this.withTransition(taskId, () => this.startRun(workspace, prompt, options).catch((err: unknown) => {
-      // Without a membership the row stays queued for a later attempt.
-      if ((err as { code?: string }).code !== "NO_MEMBERSHIP" && this.deps.repo.getTask(taskId)?.status !== "failed") {
-        this.emitEvent(taskId, null, "run.error", { message: toError(err).message, code: "START_ERROR" });
+      const { code } = err as { code?: string };
+      // A stop by the user always fails the row. Otherwise these codes leave it queued for a later attempt.
+      const stopped = this.stopRequested.has(taskId) && !this.stoppingAll;
+      const retryable = code === "NO_MEMBERSHIP" || code === "REPO_DIRTY" || code === "STOPPED";
+      if ((stopped || !retryable) && this.deps.repo.getTask(taskId)?.status !== "failed") {
+        if (!stopped) this.emitEvent(taskId, null, "run.error", { message: toError(err).message, code: "START_ERROR" });
         this.setTaskStatus(taskId, "failed");
       }
       throw err;
@@ -393,6 +397,11 @@ export class RunOrchestrator {
       context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
       context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
         tier: compiled?.routing.tier ?? "balanced", skipVerification: options.skipVerification ?? false };
+      // Stopped while bootstrapping: nothing may be spawned for it.
+      if (this.stopRequested.has(context.taskId)) {
+        await this.rollbackWorktree(context.taskId, context);
+        throw Object.assign(new Error(`Task ${context.taskId} was stopped while starting`), { code: "STOPPED" });
+      }
     } catch (err: unknown) {
       if (membership) pool!.releaseSlot(membership.id);
       throw err;
@@ -555,7 +564,12 @@ export class RunOrchestrator {
 
   async stopAll(): Promise<void> {
     const ids = new Set([...this.activeByTask.keys(), ...this.transitioning]);
-    await Promise.all(Array.from(ids, (id) => this.stopTask(id)));
+    this.stoppingAll = true;
+    try {
+      await Promise.all(Array.from(ids, (id) => this.stopTask(id)));
+    } finally {
+      this.stoppingAll = false;
+    }
   }
 
   private async killActive(taskId: string): Promise<boolean> {
@@ -639,8 +653,11 @@ export class RunOrchestrator {
       };
     } catch (err: unknown) {
       const error = toError(err);
-      this.emitEvent(task.id, null, "run.error", { message: error.message, code: "WORKTREE_ERROR" });
-      this.setTaskStatus(task.id, "failed");
+      // A queued DAG row waits out a dirty repo instead of failing.
+      if (!(taskId && (err as { code?: string }).code === "REPO_DIRTY")) {
+        this.emitEvent(task.id, null, "run.error", { message: error.message, code: "WORKTREE_ERROR" });
+        this.setTaskStatus(task.id, "failed");
+      }
       if (created) await this.rollbackWorktree(task.id, { ...created, workspace });
       throw error;
     }
@@ -675,8 +692,9 @@ export class RunOrchestrator {
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
       this.deps.repo.clearTaskWorktree(taskId);
-      fs.rmSync(path.join(this.deps.dataDir, "tmp", taskId), { recursive: true, force: true });
+      // Port first: a locked test database must not keep it reserved.
       this.deps.repo.setTaskPortBase(taskId, null);
+      fs.rmSync(path.join(this.deps.dataDir, "tmp", taskId), { recursive: true, force: true });
     } catch (err: unknown) {
       console.error("[acp-daemon] worktree rollback failed:", err);
     }
