@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   SpecDraftSchema,
   SpecReviewSchema,
@@ -13,19 +14,20 @@ import {
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
-import { getAdapter } from "@acp/adapters";
-import { planDag, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
+import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
+import { killProcessTree, loadAcpConfig, planDag, scrubSecretsAndPii, spawnProcess, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
+import { writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
 
-const execFileAsync = promisify(execFile);
 // stream-json output includes every file the CLI read, so it is far larger than the answer.
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export interface SpecEngineDeps {
   repo: DaemonRepository;
   providerPool: ProviderPool;
+  dataDir: string;
   resolveAdapter?: (id: string) => AdapterContract;
   onBroadcast?: (msg: WsServerMessage) => void;
   timeoutMs?: number;
@@ -64,9 +66,59 @@ const REVIEW_PROMPT = [
   `"profile":${TaskProfileIdSchema.options.map((id) => `"${id}"`).join("|")}}]}`
 ].join("\n");
 
+// Resolves with the CLI's output. Abort, timeout and overflow kill the whole process tree,
+// which execFile's own `signal`/`timeout` would not (they end only the direct child).
+function runCli(
+  command: string,
+  args: string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal: AbortSignal }
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (opts.signal.aborted) return reject(new Error("Spec run stopped: the daemon is shutting down"));
+    const child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env });
+    let stdout = "";
+    let stderr = "";
+    let failure: string | null = null;
+
+    const kill = (reason: string) => {
+      if (failure) return;
+      failure = reason;
+      const release = () => {
+        // A grandchild that outlived its parent can still hold the pipes open.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      };
+      killProcessTree(child.pid ?? 0).then(release, (err: unknown) => {
+        console.error("[acp-daemon] spec CLI kill failed:", err);
+        release();
+      });
+    };
+    const onAbort = () => kill("stopped: the daemon is shutting down");
+    const timer = setTimeout(() => kill("timeout"), opts.timeoutMs);
+    opts.signal.addEventListener("abort", onAbort, { once: true });
+
+    const collect = (append: (text: string) => void) => (text: string) => {
+      append(text);
+      if (stdout.length + stderr.length > MAX_OUTPUT_BYTES) kill("output too large");
+    };
+    child.stdout?.setEncoding("utf8").on("data", collect((text) => (stdout += text)));
+    child.stderr?.setEncoding("utf8").on("data", collect((text) => (stderr += text)));
+    child.on("error", (err: NodeJS.ErrnoException) => (failure ??= err.code ?? err.message));
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      opts.signal.removeEventListener("abort", onAbort);
+      if (!failure && code === 0) return resolve([stdout, stderr].filter(Boolean).join("\n"));
+      // Scrub before slicing, or a secret cut in half would no longer match.
+      reject(new Error(`CLI execution error (${failure ?? code}): ${scrub(stderr).slice(-500)}`));
+    });
+  });
+}
+
 export class SpecEngine {
   private readonly resolveAdapter: (id: string) => AdapterContract;
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly shutdown = new AbortController();
+  private readonly bootstrapManager = new WorktreeBootstrapManager();
 
   constructor(private readonly deps: SpecEngineDeps) {
     this.resolveAdapter = deps.resolveAdapter ?? getAdapter;
@@ -92,6 +144,11 @@ export class SpecEngine {
 
   async whenSettled(specId: string): Promise<void> {
     await this.pending.get(specId);
+  }
+
+  async stop(): Promise<void> {
+    this.shutdown.abort();
+    await Promise.allSettled([...this.pending.values()]);
   }
 
   approve(specId: string, input: ApproveSpecInput): Artifact {
@@ -130,6 +187,10 @@ export class SpecEngine {
       payload.skepticMembershipId = skeptic.id;
       const review = await this.runPass(skeptic, workspace.rootPath,
         [REVIEW_PROMPT, "Request:", payload.request, "Draft:", JSON.stringify(payload.draft)].join("\n"), SpecReviewSchema);
+      // One resolution must not unlock two red flags.
+      if (new Set(review.assumptions.map((a) => a.id)).size !== review.assumptions.length) {
+        throw new Error("Review has duplicate assumption ids");
+      }
       payload.review = review;
       payload.plan = planDag(review.tasks);
       this.save(specId, { ...payload, status: "awaiting_approval" });
@@ -147,30 +208,26 @@ export class SpecEngine {
   ): Promise<T> {
     const adapter = this.resolveAdapter(membership.adapter);
     this.deps.providerPool.acquireSlot(membership.id);
+    let settingsFile: string | undefined;
     try {
-      const command = adapter.buildCommand({ cwd, prompt: clampCliPrompt(prompt), readOnly: true });
-      const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args);
+      const denied = this.bootstrapManager.collectDeniedAbsPaths(cwd, cwd, loadAcpConfig(cwd));
+      const settings = buildCliSettingsPayload(adapter.id, denied);
+      if (settings) {
+        // The suffix lets startup reconciliation remove the file if the daemon crashes.
+        settingsFile = path.join(this.deps.dataDir, "runs", `spec-${crypto.randomUUID().slice(0, 8)}-settings.json`);
+        writePrivateJson(settingsFile, settings);
+      }
+      const command = adapter.buildCommand({ cwd, prompt: clampCliPrompt(prompt), readOnly: true, settingsFile });
       const env = { ...process.env };
       delete env.CLAUDECODE;
-      let output: string;
-      try {
-        const running = execFileAsync(resolved.command, resolved.args, {
-          cwd: command.cwd, env, shell: false, windowsHide: true,
-          timeout: this.deps.timeoutMs ?? 300_000, maxBuffer: MAX_OUTPUT_BYTES, encoding: "utf8"
-        });
-        // Some CLIs wait for stdin to close before they start.
-        running.child.stdin?.end();
-        const result = await running;
-        output = [result.stdout, result.stderr].filter(Boolean).join("\n");
-      } catch (err: unknown) {
-        // The default message repeats the whole command line, prompt included.
-        const failure = err as { code?: number | string; stderr?: string };
-        throw new Error(`CLI execution error (${failure.code ?? "timeout"}): ${(failure.stderr ?? "").slice(-500)}`);
-      }
+      const output = await runCli(command.command === adapter.binary ? membership.binary : command.command, command.args, {
+        cwd: command.cwd, env, timeoutMs: this.deps.timeoutMs ?? 300_000, signal: this.shutdown.signal
+      });
       const parsed = parseCliJson(adapter, output, schema);
       if (!parsed) throw new Error(`${membership.id} returned no JSON matching the spec schema`);
       return scrubDeep(parsed);
     } finally {
+      if (settingsFile) fs.rmSync(settingsFile, { force: true });
       this.deps.providerPool.releaseSlot(membership.id);
     }
   }

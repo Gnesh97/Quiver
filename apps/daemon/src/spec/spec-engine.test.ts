@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AdapterContract, AdapterRunInput, ProviderMembershipConfig, Workspace, WsServerMessage } from "@acp/shared";
-import type { ProvidersConfigLoader } from "@acp/core";
+import { isProcessAlive, type ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -44,10 +44,10 @@ const fake = {
   parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
 } as unknown as AdapterContract;
 
-function engineWith(memberships: ProviderMembershipConfig[]) {
+function engineWith(memberships: ProviderMembershipConfig[], adapter: AdapterContract = fake, timeoutMs?: number) {
   const loader = { getConfig: () => ({ memberships }), getMembership: (id: string) => memberships.find((m) => m.id === id) };
   pool = new ProviderPool(repo, loader as unknown as ProvidersConfigLoader);
-  return new SpecEngine({ repo, providerPool: pool, resolveAdapter: () => fake, onBroadcast: (msg) => broadcasts.push(msg) });
+  return new SpecEngine({ repo, providerPool: pool, dataDir: dir, timeoutMs, resolveAdapter: () => adapter, onBroadcast: (msg) => broadcasts.push(msg) });
 }
 
 async function run(engine: SpecEngine) {
@@ -118,6 +118,86 @@ describe("SpecEngine", () => {
     expect(payload.error).toBeTruthy();
     expect(JSON.stringify(payload)).not.toContain(SECRET);
     expect(slots()).toEqual([0, 0]);
+  });
+
+  // A CLI that starts its own child, like the real shims do, and never answers.
+  const hanging = (pidFile: string) => ({
+    ...fake,
+    buildCommand: (input: AdapterRunInput) => ({
+      command: process.execPath,
+      args: ["-e", `const c=require("child_process").spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"inherit",detached:process.platform==="win32"});require("fs").writeFileSync(${JSON.stringify(pidFile)},process.pid+" "+c.pid);setInterval(()=>{},1000)`],
+      cwd: input.cwd
+    })
+  }) as AdapterContract;
+
+  async function readPids(pidFile: string): Promise<number[]> {
+    for (let i = 0; i < 200; i++) {
+      const pids = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : [];
+      if (pids.length === 2) return pids;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error("CLI never started");
+  }
+
+  it("stop() kills the whole CLI tree, fails the run and frees the slot", async () => {
+    const pidFile = path.join(dir, "pids");
+    const engine = engineWith([member("m1", 1)], hanging(pidFile));
+    const spec = engine.start(workspace, { request: "add export" });
+    const pids = await readPids(pidFile);
+    await engine.stop();
+    expect(pids.map(isProcessAlive)).toEqual([false, false]);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/stopped/) });
+    expect(slots()).toEqual([0]);
+  }, 20_000);
+
+  it("kills the whole CLI tree on timeout", async () => {
+    const pidFile = path.join(dir, "pids");
+    const engine = engineWith([member("m1", 1)], hanging(pidFile), 3_000);
+    const spec = engine.start(workspace, { request: "add export" });
+    const pids = await readPids(pidFile);
+    await engine.whenSettled(spec.id);
+    expect(pids.map(isProcessAlive)).toEqual([false, false]);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/timeout/) });
+  }, 20_000);
+
+  it("masks a stderr secret that straddles the truncation point", async () => {
+    const noisy = {
+      ...fake,
+      buildCommand: (input: AdapterRunInput) => ({
+        command: process.execPath,
+        args: ["-e", `process.stderr.write(${JSON.stringify(`${SECRET} ${"x".repeat(489)}`)});process.exitCode=1`],
+        cwd: input.cwd
+      })
+    } as AdapterContract;
+    const { payload } = await run(engineWith([member("m1", 1)], noisy));
+    expect(payload.status).toBe("failed");
+    expect(payload.error).not.toContain(SECRET.slice(-9));
+  });
+
+  it("applies the project's deny paths to both passes and removes the settings files", async () => {
+    fs.writeFileSync(path.join(dir, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [private.txt]\n");
+    fs.writeFileSync(path.join(dir, "private.txt"), "x");
+    const seen: { file: string; body: string }[] = [];
+    const claude = {
+      ...fake, id: "claude-code",
+      buildCommand: (input: AdapterRunInput) => {
+        seen.push({ file: input.settingsFile!, body: fs.readFileSync(input.settingsFile!, "utf8") });
+        return fake.buildCommand(input);
+      }
+    } as AdapterContract;
+    const { payload } = await run(engineWith([member("m1", 1), member("m2", 2)], claude));
+    expect(payload.status).toBe("awaiting_approval");
+    expect(seen).toHaveLength(2);
+    for (const { file, body } of seen) {
+      expect(body).toMatch(/Read\([^)]*private\.txt\)/);
+      expect(fs.existsSync(file)).toBe(false);
+    }
+  });
+
+  it("rejects duplicate assumption ids", async () => {
+    replies = [fenced(draft), fenced({ ...review, assumptions: [review.assumptions[0], review.assumptions[0]] })];
+    const { payload } = await run(engineWith([member("m1", 1)]));
+    expect(payload).toMatchObject({ status: "failed", error: expect.stringMatching(/duplicate assumption/i) });
   });
 
   it("fails when no membership is eligible", async () => {

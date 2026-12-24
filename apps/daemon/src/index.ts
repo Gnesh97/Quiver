@@ -81,7 +81,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       verificationGate,
       skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
     });
-    const specEngine = new SpecEngine({ repo, providerPool, onBroadcast: (msg) => broadcast(msg) });
+    const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
       orchestrator,
@@ -126,7 +126,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
-      void Promise.allSettled([leadChat.stopAll(), orchestrator.stopAll()])
+      void Promise.allSettled([leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
         .finally(() => {
           server?.close();
           db?.close();
