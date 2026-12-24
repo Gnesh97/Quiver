@@ -23,7 +23,18 @@ import {
   ResolveInboxInputSchema,
   RoutingDecisionSchema,
   RoutingFileSchema,
-  RoutingSignalsSchema
+  RoutingSignalsSchema,
+  ChatMessageSchema,
+  ChatSessionSchema,
+  CreateChatSessionInputSchema,
+  CreateMemoryInputSchema,
+  MemoryItemSchema,
+  SendChatMessageInputSchema,
+  SupersedeMemoryInputSchema,
+  UpdateChatSessionInputSchema,
+  type AdapterMcpBridgeConfig,
+  type AdapterResumeInput,
+  type AdapterRunInput
 } from "./index.js";
 
 describe("@acp/shared Phase 1B schemas", () => {
@@ -401,5 +412,93 @@ describe("@acp/shared Phase 2 schemas", () => {
     for (const type of ["routing.selected", "context.compiled", "inbox.created", "inbox.resolved", "circuit.tripped", "verification.completed"]) {
       expect(EventTypeSchema.parse(type)).toBe(type);
     }
+  });
+});
+
+describe("@acp/shared Phase 3A schemas", () => {
+  const now = "2026-12-24T06:00:00.000Z";
+  const item = {
+    id: "mem_1", workspaceId: "ws_1", kind: "decision", title: "Use WAL mode",
+    content: "Single sync SQLite connection with WAL mode.", tags: ["sqlite"],
+    status: "active", createdAt: now, updatedAt: now
+  };
+  const session = {
+    id: "chat_1", workspaceId: "ws_1", title: "Auth refactor", status: "idle", createdAt: now, updatedAt: now
+  };
+
+  it("validates memory items and applies defaults", () => {
+    expect(MemoryItemSchema.parse(item)).toEqual({ ...item, supersededBy: null, sourceTaskId: null });
+    expect(MemoryItemSchema.safeParse({ ...item, kind: "todo" }).success).toBe(false);
+    expect(MemoryItemSchema.safeParse({ ...item, status: "deleted" }).success).toBe(false);
+  });
+
+  it("trims and bounds memory create and supersede inputs", () => {
+    const input = { kind: "rule", title: "  T  ", content: "  C  " };
+    expect(CreateMemoryInputSchema.parse(input)).toEqual({ kind: "rule", title: "T", content: "C", tags: [] });
+    expect(SupersedeMemoryInputSchema.parse({ title: "T", content: "C" })).toEqual({ title: "T", content: "C", tags: [] });
+    for (const bad of [
+      { title: "   " }, { title: "x".repeat(201) }, { content: "x".repeat(8001) },
+      { tags: Array(21).fill("t") }, { tags: ["x".repeat(41)] }
+    ]) {
+      expect(CreateMemoryInputSchema.safeParse({ ...input, ...bad }).success).toBe(false);
+      expect(SupersedeMemoryInputSchema.safeParse({ ...input, ...bad }).success).toBe(false);
+    }
+  });
+
+  it("validates chat sessions, messages, and chat inputs", () => {
+    expect(ChatSessionSchema.parse(session)).toEqual({
+      ...session, membershipId: null, adapter: null, model: null, effort: null,
+      externalSessionId: null, autoWake: false
+    });
+    expect(ChatSessionSchema.safeParse({ ...session, status: "done" }).success).toBe(false);
+    const message = { id: "msg_1", chatSessionId: "chat_1", role: "assistant", content: "", createdAt: now };
+    expect(ChatMessageSchema.parse(message)).toEqual({ ...message, linkedTaskIds: [], membershipId: null });
+    expect(ChatMessageSchema.safeParse({ ...message, role: "tool" }).success).toBe(false);
+    expect(CreateChatSessionInputSchema.parse({})).toEqual({ title: "New Chat", autoWake: false });
+    expect(UpdateChatSessionInputSchema.parse({})).toEqual({});
+    expect(UpdateChatSessionInputSchema.safeParse({ title: "  " }).success).toBe(false);
+    expect(SendChatMessageInputSchema.safeParse({ content: "   " }).success).toBe(false);
+    expect(SendChatMessageInputSchema.safeParse({ content: "x".repeat(8001) }).success).toBe(false);
+  });
+
+  it("carries chatSessionId on tasks", () => {
+    const task = {
+      id: "task_1", workspaceId: "ws_1", prompt: "x", status: "queued",
+      worktreePath: null, branchName: null, createdAt: now, updatedAt: now
+    };
+    expect(TaskSchema.parse(task).chatSessionId).toBeNull();
+    expect(TaskSchema.parse({ ...task, chatSessionId: "chat_1" }).chatSessionId).toBe("chat_1");
+    const input = { workspaceId: "ws_1", prompt: "x" };
+    expect(CreateTaskInputSchema.parse(input).chatSessionId).toBeUndefined();
+    expect(CreateTaskInputSchema.parse({ ...input, chatSessionId: "chat_1" }).chatSessionId).toBe("chat_1");
+    expect(CreateTaskInputSchema.safeParse({ ...input, chatSessionId: " " }).success).toBe(false);
+  });
+
+  it("accepts new event types and WS message variants", () => {
+    for (const type of [
+      "memory.added", "memory.superseded", "chat.turn.started",
+      "chat.turn.completed", "chat.handoff", "chat.autowake"
+    ]) {
+      expect(EventTypeSchema.parse(type)).toBe(type);
+    }
+    const messages = [
+      { kind: "memory.updated", item: MemoryItemSchema.parse(item) },
+      { kind: "chat.session.updated", session: ChatSessionSchema.parse(session) },
+      {
+        kind: "chat.message.created",
+        message: ChatMessageSchema.parse({ id: "m", chatSessionId: "chat_1", role: "user", content: "hi", createdAt: now })
+      },
+      { kind: "chat.chunk", chatSessionId: "chat_1", text: "hi" }
+    ];
+    for (const message of messages) {
+      expect(WsServerMessageSchema.parse(message)).toEqual(message);
+    }
+  });
+
+  it("types MCP bridge injection on adapter run and resume inputs", () => {
+    const mcpBridge: AdapterMcpBridgeConfig = { serverName: "acp", command: "node", args: [], env: {} };
+    const run: AdapterRunInput = { cwd: ".", prompt: "p", mcpConfigFile: "mcp.json", mcpBridge };
+    const resume: AdapterResumeInput = { ...run, sessionId: "s" };
+    expect(resume.mcpBridge).toBe(mcpBridge);
   });
 });

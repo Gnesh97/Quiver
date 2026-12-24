@@ -1,9 +1,18 @@
 import type { AdapterCapabilities, ClassifiedError, EffortLevel, ErrorRules, EventType } from "./schemas.js";
 
+export interface AdapterMcpBridgeConfig {
+  serverName: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
 export interface AdapterRunInput {
   cwd: string;
   prompt: string;
   settingsFile?: string;
+  mcpConfigFile?: string;
+  mcpBridge?: AdapterMcpBridgeConfig;
   model?: string;
   effort?: EffortLevel;
   readOnly?: boolean;
@@ -14,6 +23,8 @@ export interface AdapterResumeInput {
   sessionId: string;
   prompt: string;
   settingsFile?: string;
+  mcpConfigFile?: string;
+  mcpBridge?: AdapterMcpBridgeConfig;
   model?: string;
   effort?: EffortLevel;
   readOnly?: boolean;

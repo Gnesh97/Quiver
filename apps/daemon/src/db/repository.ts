@@ -5,6 +5,15 @@ import {
   type AcpProjectConfig,
   type Artifact,
   type ArtifactKind,
+  type ChatMessage,
+  type ChatMessageRole,
+  type ChatSession,
+  type ChatSessionStatus,
+  type CreateMemoryInput,
+  type MemoryItem,
+  type MemoryKind,
+  type MemoryStatus,
+  type SupersedeMemoryInput,
   type DiffComment,
   type DiffCommentStatus,
   type EffortLevel,
@@ -61,8 +70,86 @@ interface TaskRow {
   branch_name: string | null;
   run_count: number;
   handoff_count: number;
+  chat_session_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface MemoryItemRow {
+  id: string;
+  workspace_id: string;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  tags_json: string;
+  status: MemoryStatus;
+  superseded_by: string | null;
+  source_task_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ChatSessionRow {
+  id: string;
+  workspace_id: string;
+  title: string;
+  membership_id: string | null;
+  adapter: string | null;
+  model: string | null;
+  effort: EffortLevel | null;
+  external_session_id: string | null;
+  auto_wake: number;
+  status: ChatSessionStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ChatMessageRow {
+  id: string;
+  chat_session_id: string;
+  role: ChatMessageRole;
+  content: string;
+  linked_task_ids_json: string;
+  membership_id: string | null;
+  created_at: string;
+}
+
+interface MemoryQueryOptions {
+  kind?: MemoryKind;
+  includeSuperseded?: boolean;
+  limit?: number;
+}
+
+type ChatSessionPatch = Partial<
+  Pick<
+    ChatSession,
+    "title" | "membershipId" | "adapter" | "model" | "effort" | "externalSessionId" | "autoWake" | "status"
+  >
+>;
+
+const CHAT_SESSION_COLUMNS: Record<keyof ChatSessionPatch, string> = {
+  title: "title",
+  membershipId: "membership_id",
+  adapter: "adapter",
+  model: "model",
+  effort: "effort",
+  externalSessionId: "external_session_id",
+  autoWake: "auto_wake",
+  status: "status"
+};
+
+const FTS_OPERATORS = new Set(["AND", "OR", "NOT", "NEAR"]);
+
+export function escapeFtsQuery(raw: string): string {
+  return (
+    raw
+      .replace(/["*^:(){}[\]\\\-\0]/g, " ")
+      .split(/\s+/)
+      // A punctuation-only token becomes an empty phrase that would make the whole AND match nothing.
+      .filter((t) => /[\p{L}\p{N}]/u.test(t) && !FTS_OPERATORS.has(t.toUpperCase()))
+      .map((t) => `"${t}"`)
+      .join(" AND ")
+  );
 }
 
 interface TaskRunRow {
@@ -177,12 +264,52 @@ const mapTask = (r: TaskRow): Task => ({
   prompt: r.prompt,
   profile: r.profile,
   status: r.status,
+  chatSessionId: r.chat_session_id ?? null,
   worktreePath: r.worktree_path,
   branchName: r.branch_name,
   runCount: r.run_count,
   handoffCount: r.handoff_count,
   createdAt: r.created_at,
   updatedAt: r.updated_at
+});
+
+const mapMemoryItem = (r: MemoryItemRow): MemoryItem => ({
+  id: r.id,
+  workspaceId: r.workspace_id,
+  kind: r.kind,
+  title: r.title,
+  content: r.content,
+  tags: JSON.parse(r.tags_json) as string[],
+  status: r.status,
+  supersededBy: r.superseded_by,
+  sourceTaskId: r.source_task_id,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at
+});
+
+const mapChatSession = (r: ChatSessionRow): ChatSession => ({
+  id: r.id,
+  workspaceId: r.workspace_id,
+  title: r.title,
+  membershipId: r.membership_id,
+  adapter: r.adapter,
+  model: r.model,
+  effort: r.effort,
+  externalSessionId: r.external_session_id,
+  autoWake: Boolean(r.auto_wake),
+  status: r.status,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at
+});
+
+const mapChatMessage = (r: ChatMessageRow): ChatMessage => ({
+  id: r.id,
+  chatSessionId: r.chat_session_id,
+  role: r.role,
+  content: r.content,
+  linkedTaskIds: JSON.parse(r.linked_task_ids_json) as string[],
+  membershipId: r.membership_id,
+  createdAt: r.created_at
 });
 
 const mapRun = (r: TaskRunRow): TaskRun => ({
@@ -390,21 +517,28 @@ export class DaemonRepository {
     return row ? mapWorkspace(row) : null;
   }
 
-  createTask(input: { workspaceId: string; prompt: string; profile?: TaskProfileId }): Task {
+  createTask(input: {
+    workspaceId: string;
+    prompt: string;
+    profile?: TaskProfileId;
+    chatSessionId?: string | null;
+  }): Task {
     const now = new Date().toISOString();
     const id = `task_${crypto.randomUUID().slice(0, 8)}`;
     const profile = input.profile ?? "quick_fix";
+    const chatSessionId = input.chatSessionId ?? null;
     this.db
       .prepare(
-        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)"
+        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)"
       )
-      .run(id, input.workspaceId, input.prompt, profile, "queued", now, now);
+      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, now, now);
     return {
       id,
       workspaceId: input.workspaceId,
       prompt: input.prompt,
       profile,
       status: "queued",
+      chatSessionId,
       worktreePath: null,
       branchName: null,
       runCount: 0,
@@ -711,6 +845,217 @@ export class DaemonRepository {
       .prepare("SELECT * FROM events WHERE task_id = ? ORDER BY id ASC")
       .all(taskId) as EventRow[];
     return rows.map(mapEvent);
+  }
+
+  createMemoryItem(input: Omit<CreateMemoryInput, "tags"> & { workspaceId: string; tags?: string[] }): MemoryItem {
+    const id = `mem_${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const tags = input.tags ?? [];
+    const sourceTaskId = input.sourceTaskId ?? null;
+    this.db
+      .prepare(
+        `INSERT INTO memory_items (id, workspace_id, kind, title, content, tags_json, status, superseded_by, source_task_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?)`
+      )
+      .run(id, input.workspaceId, input.kind, input.title, input.content, JSON.stringify(tags), sourceTaskId, now, now);
+    return {
+      id,
+      workspaceId: input.workspaceId,
+      kind: input.kind,
+      title: input.title,
+      content: input.content,
+      tags,
+      status: "active",
+      supersededBy: null,
+      sourceTaskId,
+      createdAt: now,
+      updatedAt: now
+    };
+  }
+
+  getMemoryItem(id: string): MemoryItem | null {
+    const row = this.db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id) as MemoryItemRow | undefined;
+    return row ? mapMemoryItem(row) : null;
+  }
+
+  listMemoryItems(workspaceId: string, opts: MemoryQueryOptions = {}): MemoryItem[] {
+    const kind = opts.kind ?? null;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_items
+         WHERE workspace_id = ? AND (? = 1 OR status = 'active') AND (? IS NULL OR kind = ?)
+         ORDER BY updated_at DESC, rowid DESC LIMIT ?`
+      )
+      .all(workspaceId, Number(opts.includeSuperseded ?? false), kind, kind, opts.limit ?? 50) as MemoryItemRow[];
+    return rows.map(mapMemoryItem);
+  }
+
+  searchMemoryItems(workspaceId: string, query: string, opts: MemoryQueryOptions = {}): MemoryItem[] {
+    const match = escapeFtsQuery(query);
+    const limit = opts.limit ?? 20;
+    if (!match) return this.listMemoryItems(workspaceId, { ...opts, limit });
+    const kind = opts.kind ?? null;
+    const rows = this.db
+      .prepare(
+        `SELECT m.*
+         FROM memory_items_fts
+         JOIN memory_items m ON m.rowid = memory_items_fts.rowid
+         WHERE memory_items_fts MATCH ?
+           AND m.workspace_id = ?
+           AND (? = 1 OR m.status = 'active')
+           AND (? IS NULL OR m.kind = ?)
+         ORDER BY bm25(memory_items_fts), m.updated_at DESC
+         LIMIT ?`
+      )
+      .all(match, workspaceId, Number(opts.includeSuperseded ?? false), kind, kind, limit) as MemoryItemRow[];
+    return rows.map(mapMemoryItem);
+  }
+
+  supersedeMemoryItem(
+    oldId: string,
+    input: Omit<SupersedeMemoryInput, "tags"> & { tags?: string[] }
+  ): { superseded: MemoryItem; replacement: MemoryItem } {
+    return this.runInTransaction(() => {
+      const old = this.getMemoryItem(oldId);
+      if (!old) throw new Error(`Memory item not found: ${oldId}`);
+      if (old.status === "superseded") throw new Error(`Memory item already superseded: ${oldId}`);
+      const replacement = this.createMemoryItem({
+        ...input,
+        workspaceId: old.workspaceId,
+        kind: input.kind ?? old.kind
+      });
+      const updatedAt = replacement.createdAt;
+      this.db
+        .prepare("UPDATE memory_items SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?")
+        .run(replacement.id, updatedAt, oldId);
+      const superseded: MemoryItem = { ...old, status: "superseded", supersededBy: replacement.id, updatedAt };
+      return { superseded, replacement };
+    });
+  }
+
+  createChatSession(input: {
+    workspaceId: string;
+    title?: string;
+    membershipId?: string | null;
+    adapter?: string | null;
+    model?: string | null;
+    effort?: EffortLevel | null;
+    autoWake?: boolean;
+  }): ChatSession {
+    const now = new Date().toISOString();
+    const session: ChatSession = {
+      id: `chat_${crypto.randomUUID().slice(0, 8)}`,
+      workspaceId: input.workspaceId,
+      title: input.title ?? "New Chat",
+      membershipId: input.membershipId ?? null,
+      adapter: input.adapter ?? null,
+      model: input.model ?? null,
+      effort: input.effort ?? null,
+      externalSessionId: null,
+      autoWake: input.autoWake ?? false,
+      status: "idle",
+      createdAt: now,
+      updatedAt: now
+    };
+    this.db
+      .prepare(
+        `INSERT INTO chat_sessions (id, workspace_id, title, membership_id, adapter, model, effort, external_session_id, auto_wake, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'idle', ?, ?)`
+      )
+      .run(
+        session.id,
+        session.workspaceId,
+        session.title,
+        session.membershipId,
+        session.adapter,
+        session.model,
+        session.effort,
+        Number(session.autoWake),
+        now,
+        now
+      );
+    return session;
+  }
+
+  getChatSession(id: string): ChatSession | null {
+    const row = this.db.prepare("SELECT * FROM chat_sessions WHERE id = ?").get(id) as ChatSessionRow | undefined;
+    return row ? mapChatSession(row) : null;
+  }
+
+  listChatSessions(workspaceId: string): ChatSession[] {
+    const rows = this.db
+      .prepare("SELECT * FROM chat_sessions WHERE workspace_id = ? ORDER BY updated_at DESC, rowid DESC")
+      .all(workspaceId) as ChatSessionRow[];
+    return rows.map(mapChatSession);
+  }
+
+  // `undefined` leaves a column untouched; `null` clears it.
+  updateChatSession(id: string, patch: ChatSessionPatch): ChatSession | null {
+    const sets = ["updated_at = ?"];
+    const params: (string | number | null)[] = [new Date().toISOString()];
+    for (const key of Object.keys(CHAT_SESSION_COLUMNS) as (keyof ChatSessionPatch)[]) {
+      const value = patch[key];
+      if (value === undefined) continue;
+      sets.push(`${CHAT_SESSION_COLUMNS[key]} = ?`);
+      params.push(typeof value === "boolean" ? Number(value) : value);
+    }
+    this.db.prepare(`UPDATE chat_sessions SET ${sets.join(", ")} WHERE id = ?`).run(...params, id);
+    return this.getChatSession(id);
+  }
+
+  getRunningChatSessions(): ChatSession[] {
+    const rows = this.db.prepare("SELECT * FROM chat_sessions WHERE status = 'running'").all() as ChatSessionRow[];
+    return rows.map(mapChatSession);
+  }
+
+  createChatMessage(input: {
+    chatSessionId: string;
+    role: ChatMessageRole;
+    content: string;
+    linkedTaskIds?: string[];
+    membershipId?: string | null;
+  }): ChatMessage {
+    const message: ChatMessage = {
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      chatSessionId: input.chatSessionId,
+      role: input.role,
+      content: input.content,
+      linkedTaskIds: input.linkedTaskIds ?? [],
+      membershipId: input.membershipId ?? null,
+      createdAt: new Date().toISOString()
+    };
+    this.db
+      .prepare(
+        "INSERT INTO chat_messages (id, chat_session_id, role, content, linked_task_ids_json, membership_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+      .run(
+        message.id,
+        message.chatSessionId,
+        message.role,
+        message.content,
+        JSON.stringify(message.linkedTaskIds),
+        message.membershipId,
+        message.createdAt
+      );
+    return message;
+  }
+
+  listChatMessages(chatSessionId: string): ChatMessage[] {
+    // Ids are random, so rowid breaks same-millisecond ties in insertion order.
+    const rows = this.db
+      .prepare("SELECT * FROM chat_messages WHERE chat_session_id = ? ORDER BY created_at ASC, rowid ASC")
+      .all(chatSessionId) as ChatMessageRow[];
+    return rows.map(mapChatMessage);
+  }
+
+  listTasksByChatSession(chatSessionId: string): Task[] {
+    const rows = this.db.prepare(`
+      SELECT t.*, COUNT(r.id) AS run_count,
+        COALESCE(SUM(CASE WHEN r.handoff_from_run_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS handoff_count
+      FROM tasks t LEFT JOIN task_runs r ON r.task_id = t.id
+      WHERE t.chat_session_id = ? GROUP BY t.id ORDER BY t.created_at ASC, t.rowid ASC
+    `).all(chatSessionId) as TaskRow[];
+    return rows.map(mapTask);
   }
 
   runInTransaction<T>(fn: () => T): T {

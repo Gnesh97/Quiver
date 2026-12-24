@@ -270,6 +270,7 @@ export const TaskSchema = z.object({
   prompt: z.string().min(1),
   profile: TaskProfileIdSchema.default("quick_fix"),
   status: TaskStatusSchema,
+  chatSessionId: z.string().nullable().default(null),
   worktreePath: z.string().nullable(),
   branchName: z.string().nullable(),
   runCount: z.number().int().nonnegative().default(0),
@@ -286,7 +287,8 @@ export const CreateTaskInputSchema = z.object({
   membershipId: z.string().trim().min(1).optional(),
   provider: z.string().trim().min(1).optional(),
   override: RoutingOverrideSchema.optional(),
-  skipVerification: z.boolean().optional()
+  skipVerification: z.boolean().optional(),
+  chatSessionId: z.string().trim().min(1).optional()
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 
@@ -352,7 +354,13 @@ export const EventTypeSchema = z.enum([
   "inbox.created",
   "inbox.resolved",
   "circuit.tripped",
-  "verification.completed"
+  "verification.completed",
+  "memory.added",
+  "memory.superseded",
+  "chat.turn.started",
+  "chat.turn.completed",
+  "chat.handoff",
+  "chat.autowake"
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 
@@ -468,6 +476,91 @@ export const RuntimeInfoSchema = z.object({
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfoSchema>;
 
+export const MemoryKindSchema = z.enum(["decision", "error_fix", "rule", "note"]);
+export type MemoryKind = z.infer<typeof MemoryKindSchema>;
+
+export const MemoryStatusSchema = z.enum(["active", "superseded"]);
+export type MemoryStatus = z.infer<typeof MemoryStatusSchema>;
+
+export const MemoryItemSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  kind: MemoryKindSchema,
+  title: z.string().min(1),
+  content: z.string().min(1),
+  tags: z.array(z.string()).default([]),
+  status: MemoryStatusSchema,
+  supersededBy: z.string().nullable().default(null),
+  sourceTaskId: z.string().nullable().default(null),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime()
+});
+export type MemoryItem = z.infer<typeof MemoryItemSchema>;
+
+export const CreateMemoryInputSchema = z.object({
+  kind: MemoryKindSchema,
+  title: z.string().trim().min(1).max(200),
+  content: z.string().trim().min(1).max(8000),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  sourceTaskId: z.string().trim().min(1).nullable().optional()
+});
+export type CreateMemoryInput = z.infer<typeof CreateMemoryInputSchema>;
+
+export const SupersedeMemoryInputSchema = CreateMemoryInputSchema.partial({ kind: true });
+export type SupersedeMemoryInput = z.infer<typeof SupersedeMemoryInputSchema>;
+
+export const ChatSessionStatusSchema = z.enum(["idle", "running", "failed"]);
+export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
+
+export const ChatSessionSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  title: z.string().min(1),
+  membershipId: z.string().nullable().default(null),
+  adapter: z.string().nullable().default(null),
+  model: z.string().nullable().default(null),
+  effort: EffortLevelSchema.nullable().default(null),
+  externalSessionId: z.string().nullable().default(null),
+  autoWake: z.boolean().default(false),
+  status: ChatSessionStatusSchema,
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime()
+});
+export type ChatSession = z.infer<typeof ChatSessionSchema>;
+
+export const ChatMessageRoleSchema = z.enum(["user", "assistant", "system"]);
+export type ChatMessageRole = z.infer<typeof ChatMessageRoleSchema>;
+
+export const ChatMessageSchema = z.object({
+  id: z.string().min(1),
+  chatSessionId: z.string().min(1),
+  role: ChatMessageRoleSchema,
+  content: z.string(),
+  linkedTaskIds: z.array(z.string()).default([]),
+  membershipId: z.string().nullable().default(null),
+  createdAt: z.string().datetime()
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+export const CreateChatSessionInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).default("New Chat"),
+  membershipId: z.string().trim().min(1).optional(),
+  autoWake: z.boolean().default(false)
+});
+export type CreateChatSessionInput = z.infer<typeof CreateChatSessionInputSchema>;
+
+export const UpdateChatSessionInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  autoWake: z.boolean().optional(),
+  membershipId: z.string().trim().min(1).optional()
+});
+export type UpdateChatSessionInput = z.infer<typeof UpdateChatSessionInputSchema>;
+
+export const SendChatMessageInputSchema = z.object({
+  content: z.string().trim().min(1).max(8000)
+});
+export type SendChatMessageInput = z.infer<typeof SendChatMessageInputSchema>;
+
 export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("event"), event: EventSchema }),
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
@@ -488,6 +581,10 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("diff.comment.updated"), comment: DiffCommentSchema }),
   z.object({ kind: z.literal("inbox.updated"), item: InboxItemSchema }),
-  z.object({ kind: z.literal("artifact.created"), artifact: ArtifactSchema })
+  z.object({ kind: z.literal("artifact.created"), artifact: ArtifactSchema }),
+  z.object({ kind: z.literal("memory.updated"), item: MemoryItemSchema }),
+  z.object({ kind: z.literal("chat.session.updated"), session: ChatSessionSchema }),
+  z.object({ kind: z.literal("chat.message.created"), message: ChatMessageSchema }),
+  z.object({ kind: z.literal("chat.chunk"), chatSessionId: z.string(), text: z.string() })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AcpProjectConfigSchema, type ProviderMembershipConfig } from "@acp/shared";
 import { openDatabase } from "./connection.js";
 import { runMigrations } from "./migrate.js";
-import { DaemonRepository } from "./repository.js";
+import { DaemonRepository, escapeFtsQuery } from "./repository.js";
 
 const tmpDirs: string[] = [];
 const databases: ReturnType<typeof openDatabase>[] = [];
@@ -33,15 +33,23 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(4);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(5);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
     expect(tables).toEqual([
       { name: "artifacts" },
+      { name: "chat_messages" },
+      { name: "chat_sessions" },
       { name: "diff_comments" },
       { name: "events" },
       { name: "inbox_items" },
+      { name: "memory_items" },
+      { name: "memory_items_fts" },
+      { name: "memory_items_fts_config" },
+      { name: "memory_items_fts_data" },
+      { name: "memory_items_fts_docsize" },
+      { name: "memory_items_fts_idx" },
       { name: "provider_state" },
       { name: "task_runs" },
       { name: "tasks" },
@@ -195,7 +203,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(4);
+    expect(db.pragma("user_version", { simple: true })).toBe(5);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
@@ -204,6 +212,7 @@ describe("SQLite WAL connection & repository", () => {
       provider: "codex-cli", membershipId: null, externalSessionId: null, handoffFromRunId: null,
       errorClass: null, summary: null, model: null, effort: null
     });
+    expect(repo.getTask("task-old")?.chatSessionId).toBeNull();
   });
 
   it("preserves provider runtime state when membership config changes and renews expired windows", () => {
@@ -295,7 +304,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(4);
+    expect(db.pragma("user_version", { simple: true })).toBe(5);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -390,5 +399,192 @@ describe("SQLite WAL connection & repository", () => {
     expect(emptyTask).toMatchObject({ profile: "quick_fix", runCount: 0, handoffCount: 0 });
     expect(repo.listTasks()).toHaveLength(2);
     expect(repo.listTasks()).toEqual(expect.arrayContaining([countedTask, emptyTask]));
+  });
+});
+
+function openRepo(prefix: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  const db = openDatabase(path.join(dir, "acp.sqlite"));
+  databases.push(db);
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
+  const otherWs = repo.createWorkspace({ name: "other", rootPath: path.join(dir, "other") });
+  const assertFtsIntegrity = () =>
+    db.exec("INSERT INTO memory_items_fts(memory_items_fts, rank) VALUES ('integrity-check', 1)");
+  return { db, repo, ws, otherWs, assertFtsIntegrity };
+}
+
+describe("escapeFtsQuery", () => {
+  it("strips FTS5 syntax characters and quotes each remaining token", () => {
+    expect(escapeFtsQuery('foo" OR bar* -baz:qux')).toBe('"foo" AND "bar" AND "baz" AND "qux"');
+    expect(escapeFtsQuery("^a (b) {c} [d] e\\f g-h")).toBe(
+      '"a" AND "b" AND "c" AND "d" AND "e" AND "f" AND "g" AND "h"'
+    );
+  });
+
+  it("drops operators in any case but keeps words that merely contain them", () => {
+    expect(escapeFtsQuery("x and y Or z NOT w near v")).toBe('"x" AND "y" AND "z" AND "w" AND "v"');
+    expect(escapeFtsQuery("android order nothing nearby")).toBe('"android" AND "order" AND "nothing" AND "nearby"');
+  });
+
+  it("returns an empty string when nothing searchable remains", () => {
+    for (const raw of ["", "   ", '"""', "AND OR NOT NEAR", "*-:()", ". , ; ' !"]) {
+      expect(escapeFtsQuery(raw)).toBe("");
+    }
+  });
+
+  it("drops punctuation-only tokens and NUL bytes", () => {
+    expect(escapeFtsQuery("foo . bar")).toBe('"foo" AND "bar"');
+    expect(escapeFtsQuery("foo\u0000bar")).toBe('"foo" AND "bar"');
+  });
+});
+
+describe("Phase 3A memory repository", () => {
+  it("round-trips items and searches title, content, and tags within one workspace", () => {
+    const { repo, ws, otherWs } = openRepo("acp-db-mem-");
+    const item = repo.createMemoryItem({
+      workspaceId: ws.id, kind: "decision", title: "Journal setting",
+      content: "Readers never block the writer.", tags: ["sqlite"]
+    });
+    const rule = repo.createMemoryItem({ workspaceId: ws.id, kind: "rule", title: "Journal rule", content: "c" });
+    const foreign = repo.createMemoryItem({
+      workspaceId: otherWs.id, kind: "decision", title: "Journal setting", content: "c", tags: ["sqlite"]
+    });
+
+    expect(item).toMatchObject({ status: "active", supersededBy: null, sourceTaskId: null, tags: ["sqlite"] });
+    expect(repo.getMemoryItem(item.id)).toEqual(item);
+    expect(repo.getMemoryItem("missing")).toBeNull();
+    for (const query of ["setting", "writer", "sqlite"]) {
+      expect(repo.searchMemoryItems(ws.id, query)).toEqual([item]);
+    }
+    expect(repo.searchMemoryItems(otherWs.id, "setting")).toEqual([foreign]);
+    expect(repo.searchMemoryItems(ws.id, "journal", { kind: "rule" })).toEqual([rule]);
+    expect(repo.searchMemoryItems(ws.id, "journal", { limit: 1 })).toHaveLength(1);
+    expect(repo.searchMemoryItems(ws.id, "absent")).toEqual([]);
+    expect(() => repo.searchMemoryItems(ws.id, 'writer" OR (NEAR* . \u0000')).not.toThrow();
+    expect(repo.searchMemoryItems(ws.id, "***")).toEqual(repo.listMemoryItems(ws.id));
+    expect(repo.listMemoryItems(ws.id)).toHaveLength(2);
+    expect(repo.listMemoryItems(ws.id, { kind: "rule" })).toEqual([rule]);
+    expect(repo.listMemoryItems(ws.id, { limit: 1 })).toHaveLength(1);
+  });
+
+  it("breaks equal relevance by most recently updated", () => {
+    const { repo, ws } = openRepo("acp-db-mem-order-");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
+    const older = repo.createMemoryItem({ workspaceId: ws.id, kind: "note", title: "same", content: "text" });
+    vi.setSystemTime(new Date("2026-12-24T06:00:01.000Z"));
+    const newer = repo.createMemoryItem({ workspaceId: ws.id, kind: "note", title: "same", content: "text" });
+    expect(repo.searchMemoryItems(ws.id, "same")).toEqual([newer, older]);
+    expect(repo.listMemoryItems(ws.id)).toEqual([newer, older]);
+  });
+
+  it("keeps the FTS index in sync on update, delete, and workspace cascade", () => {
+    const { db, repo, ws, assertFtsIntegrity } = openRepo("acp-db-mem-sync-");
+    const item = repo.createMemoryItem({ workspaceId: ws.id, kind: "note", title: "alpha", content: "c" });
+
+    db.prepare("UPDATE memory_items SET title = ? WHERE id = ?").run("bravo", item.id);
+    expect(repo.searchMemoryItems(ws.id, "alpha")).toEqual([]);
+    expect(repo.searchMemoryItems(ws.id, "bravo").map((m) => m.id)).toEqual([item.id]);
+    assertFtsIntegrity();
+
+    const matches = db.prepare("SELECT COUNT(*) AS n FROM memory_items_fts WHERE memory_items_fts MATCH 'bravo'");
+    db.prepare("DELETE FROM memory_items WHERE id = ?").run(item.id);
+    expect(matches.get()).toEqual({ n: 0 });
+    assertFtsIntegrity();
+
+    repo.createMemoryItem({ workspaceId: ws.id, kind: "note", title: "bravo", content: "c" });
+    db.prepare("DELETE FROM workspaces WHERE id = ?").run(ws.id);
+    expect(matches.get()).toEqual({ n: 0 });
+    assertFtsIntegrity();
+  });
+
+  it("supersedes once, hides the old item by default, and keeps history on request", () => {
+    const { repo, ws, assertFtsIntegrity } = openRepo("acp-db-mem-super-");
+    const old = repo.createMemoryItem({ workspaceId: ws.id, kind: "error_fix", title: "lock fix", content: "v1" });
+    const { superseded, replacement } = repo.supersedeMemoryItem(old.id, { title: "lock fix", content: "v2" });
+
+    expect(superseded).toMatchObject({ id: old.id, status: "superseded", supersededBy: replacement.id });
+    expect(replacement).toMatchObject({ workspaceId: ws.id, kind: "error_fix", status: "active", content: "v2" });
+    expect(repo.listMemoryItems(ws.id)).toEqual([replacement]);
+    expect(repo.searchMemoryItems(ws.id, "lock")).toEqual([replacement]);
+    expect(repo.listMemoryItems(ws.id, { includeSuperseded: true })).toHaveLength(2);
+    expect(repo.searchMemoryItems(ws.id, "lock", { includeSuperseded: true })).toHaveLength(2);
+
+    expect(() => repo.supersedeMemoryItem(old.id, { title: "t", content: "c" })).toThrow(/already superseded/);
+    expect(() => repo.supersedeMemoryItem("missing", { title: "t", content: "c" })).toThrow(/not found/);
+    expect(repo.listMemoryItems(ws.id, { includeSuperseded: true })).toHaveLength(2);
+    assertFtsIntegrity();
+  });
+
+  it("rolls back the replacement when marking the old item fails", () => {
+    const { db, repo, ws } = openRepo("acp-db-mem-rollback-");
+    const old = repo.createMemoryItem({ workspaceId: ws.id, kind: "note", title: "keep", content: "v1" });
+    db.exec("CREATE TRIGGER block_update BEFORE UPDATE ON memory_items BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+    expect(() => repo.supersedeMemoryItem(old.id, { title: "new", content: "v2" })).toThrow("blocked");
+    expect(repo.listMemoryItems(ws.id, { includeSuperseded: true })).toEqual([old]);
+  });
+});
+
+describe("Phase 3A chat repository", () => {
+  it("round-trips sessions and applies partial updates including explicit nulls", () => {
+    const { repo, ws, otherWs } = openRepo("acp-db-chat-");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
+    const session = repo.createChatSession({ workspaceId: ws.id });
+    expect(session).toMatchObject({
+      title: "New Chat", status: "idle", autoWake: false, membershipId: null, externalSessionId: null
+    });
+    expect(repo.getChatSession(session.id)).toEqual(session);
+    expect(repo.getChatSession("missing")).toBeNull();
+    expect(repo.listChatSessions(ws.id)).toEqual([session]);
+    expect(repo.listChatSessions(otherWs.id)).toEqual([]);
+    expect(repo.getRunningChatSessions()).toEqual([]);
+
+    vi.setSystemTime(new Date("2026-12-24T06:00:01.000Z"));
+    const patch = {
+      title: "Renamed", membershipId: "claude-primary", adapter: "claude-code", model: "claude-sonnet-5-6",
+      effort: "high" as const, externalSessionId: "ext-1", autoWake: true, status: "running" as const
+    };
+    const running = repo.updateChatSession(session.id, patch);
+    expect(running).toEqual({ ...session, ...patch, updatedAt: "2026-12-24T06:00:01.000Z" });
+    expect(repo.getRunningChatSessions()).toEqual([running]);
+
+    expect(repo.updateChatSession(session.id, { title: undefined, status: "idle" })).toEqual({
+      ...running, status: "idle"
+    });
+    expect(repo.updateChatSession(session.id, { externalSessionId: null })).toMatchObject({
+      externalSessionId: null, membershipId: "claude-primary", title: "Renamed"
+    });
+    expect(repo.updateChatSession("missing", { title: "x" })).toBeNull();
+  });
+
+  it("orders messages by insertion and links tasks, detaching them when the session is deleted", () => {
+    const { db, repo, ws } = openRepo("acp-db-chat-link-");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
+    const session = repo.createChatSession({ workspaceId: ws.id, title: "Lead", autoWake: true });
+    const messages = ["one", "two", "three", "four", "five"].map((content) =>
+      repo.createChatMessage({ chatSessionId: session.id, role: "user", content })
+    );
+    expect(repo.listChatMessages(session.id)).toEqual(messages);
+    const linked = repo.createChatMessage({
+      chatSessionId: session.id, role: "assistant", content: "done",
+      linkedTaskIds: ["task_1"], membershipId: "claude-primary"
+    });
+    expect(repo.listChatMessages(session.id).at(-1)).toEqual(linked);
+
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "child", chatSessionId: session.id });
+    repo.createTask({ workspaceId: ws.id, prompt: "direct" });
+    repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "r.jsonl" });
+    expect(task.chatSessionId).toBe(session.id);
+    expect(repo.listTasksByChatSession(session.id)).toEqual([{ ...task, runCount: 1 }]);
+    expect(() => repo.createTask({ workspaceId: ws.id, prompt: "bad", chatSessionId: "missing" })).toThrow();
+
+    db.prepare("DELETE FROM chat_sessions WHERE id = ?").run(session.id);
+    expect(repo.getTask(task.id)?.chatSessionId).toBeNull();
+    expect(repo.listChatMessages(session.id)).toEqual([]);
   });
 });
