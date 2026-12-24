@@ -26,8 +26,9 @@ export async function reconcileOnStartup(
     });
   }
 
-  // Catch tasks stuck in running/queued/verifying after a crash.
-  const stuckTasks = repo.listTasks().filter((t) => t.status === "running" || t.status === "queued" || t.status === "verifying");
+  // Catch tasks stuck in running/queued/verifying after a crash. A never-run DAG task is only waiting for the scheduler.
+  const stuckTasks = repo.listTasks().filter((t) =>
+    t.status === "running" || t.status === "verifying" || (t.status === "queued" && !(t.specArtifactId && t.runCount === 0)));
   for (const task of stuckTasks) {
     repo.runInTransaction(() => {
       repo.updateTaskStatus(task.id, "failed");

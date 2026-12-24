@@ -57,6 +57,7 @@ type VerificationOptions = {
   diff: string;
   primaryMembershipId: string | null;
   skipVerification?: boolean;
+  taskEnv?: Record<string, string>;
 };
 
 function diffLines(diff: string): number {
@@ -81,13 +82,14 @@ function riskyFiles(diff: string): string[] {
   return [...found];
 }
 
-async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "lint" | "test") {
+async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "lint" | "test", taskEnv?: Record<string, string>) {
   const started = Date.now();
   const command = scrubSecretsAndPii([spec.command, ...spec.args].join(" ")).text;
   try {
     const resolved = resolveExecutable(spec.command, spec.args);
     const result = await execFileAsync(resolved.command, resolved.args, {
       cwd,
+      env: { ...process.env, ...taskEnv },
       shell: false,
       windowsHide: true,
       timeout: spec.timeoutSec * 1000,
@@ -207,7 +209,7 @@ export class VerificationGate {
     const config = opts.acpConfig;
     if (config && opts.commandsApproved && !opts.skipVerification) {
       for (const name of ["build", "lint", "test"] as const) {
-        for (const command of config.verify[name]) checks.push(await runCommand(command, opts.worktreePath, name));
+        for (const command of config.verify[name]) checks.push(await runCommand(command, opts.worktreePath, name, opts.taskEnv));
       }
     }
 

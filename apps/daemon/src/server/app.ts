@@ -26,6 +26,7 @@ import type { DaemonRepository } from "../db/repository.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
+import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
@@ -99,6 +100,7 @@ export interface DaemonAppDeps {
   ptyManager?: PtyTerminalManager;
   leadChat?: LeadChatOrchestrator;
   specEngine?: SpecEngine;
+  scheduler?: DagScheduler;
 }
 
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
@@ -492,7 +494,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const parsed = ApproveSpecInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       try {
-        return c.json({ spec: specEngine.approve(c.req.param("id"), parsed.data) });
+        let spec = specEngine.approve(c.req.param("id"), parsed.data);
+        if (deps.scheduler) {
+          deps.scheduler.materialize(spec);
+          spec = deps.repo.getArtifact(spec.id)!;
+          // Not awaited: bootstrapping worktrees can take minutes.
+          void deps.scheduler.tick(spec.workspaceId);
+        }
+        return c.json({ spec });
       } catch (err: unknown) {
         return chatError(c, err);
       }

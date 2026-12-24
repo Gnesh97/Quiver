@@ -1,0 +1,210 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { planDag, WorktreeManager, type ProvidersConfigLoader } from "@acp/core";
+import type { AdapterContract, ProviderMembershipConfig, SpecPayload, Task } from "@acp/shared";
+import { openDatabase } from "../db/connection.js";
+import { runMigrations } from "../db/migrate.js";
+import { DaemonRepository } from "../db/repository.js";
+import { createDaemonApp } from "../server/app.js";
+import type { SpecEngine } from "../spec/spec-engine.js";
+import { readRunLogs } from "../storage/jsonl-logger.js";
+import { DagScheduler } from "./dag-scheduler.js";
+import { ProviderPool } from "./provider-pool.js";
+import { reconcileOnStartup } from "./reconcile.js";
+import { RunOrchestrator } from "./run-orchestrator.js";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()!();
+});
+
+function tmpDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
+async function setup(opts: { concurrencyLimit?: number } = {}) {
+  const repoDir = tmpDir("acp-dag-");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir });
+  git("init", "-b", "main");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "T");
+  fs.writeFileSync(path.join(repoDir, "README.md"), "init\n");
+  git("add", "README.md");
+  git("commit", "-m", "init");
+  const dataDir = tmpDir("acp-dag-data-");
+  const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+  cleanups.push(() => void db.close());
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const workspace = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+
+  // Each agent stays alive until the test creates its release file.
+  const releaseFile = (taskId: string) => path.join(dataDir, `release-${taskId}`);
+  const adapter = {
+    id: "codex-cli",
+    binary: process.execPath,
+    capabilities: { supportsJsonStream: false, supportsMidFlightSteering: false, supportsSessionResume: false,
+      supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
+    buildCommand: ({ cwd }: { cwd: string }) => ({
+      command: process.execPath,
+      args: ["-e", `console.log(process.env.ACP_PORT); console.log(process.env.ACP_TEST_DB);
+        setInterval(() => require("fs").existsSync(${JSON.stringify(releaseFile(path.basename(cwd)))}) && process.exit(0), 20);`],
+      cwd
+    }),
+    classifyError: (text: string) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text }),
+    parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
+  } as unknown as AdapterContract;
+
+  let providerPool: ProviderPool | undefined;
+  if (opts.concurrencyLimit) {
+    const member: ProviderMembershipConfig = { id: "m1", adapter: "codex-cli", label: "m1", binary: process.execPath,
+      priority: 1, concurrencyLimit: opts.concurrencyLimit, windowLimit: 100, windowDurationSec: 60, enabled: true };
+    const loader = { getConfig: () => ({ memberships: [member], maxHandoffs: 0, errorRules: {} }), getMembership: () => member };
+    providerPool = new ProviderPool(repo, loader as unknown as ProvidersConfigLoader);
+  }
+  const worktreeManager = new WorktreeManager();
+  const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir, providerPool, resolveAdapter: () => adapter });
+  const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager });
+  cleanups.push(async () => { await scheduler.stop(); await orchestrator.stopAll(); });
+
+  const nodes = [
+    { key: "a", title: "a", prompt: "do a", files: ["a.ts"], dependsOn: [], profile: "spec_feature" as const },
+    { key: "b", title: "b", prompt: "do b", files: ["b.ts"], dependsOn: [], profile: "spec_feature" as const },
+    { key: "c", title: "c", prompt: "do c", files: ["c.ts"], dependsOn: ["a", "b"], profile: "spec_feature" as const }
+  ];
+  const payload: SpecPayload = {
+    status: "approved", request: "add export", chatSessionId: null,
+    draft: { summary: "s", design: "d", acceptanceCriteria: ["exports CSV"], affectedModules: [] },
+    review: { edgeCases: [], costRisks: [], finalSpec: "THE FINAL SPEC",
+      assumptions: [{ id: "a1", kind: "objection", statement: "format?", severity: "high", redFlag: true, rationale: "r" }], tasks: nodes },
+    plan: planDag(nodes), resolutions: { a1: "CSV only" }, taskIds: {},
+    architectMembershipId: null, skepticMembershipId: null, sameMembershipFallback: false, error: null
+  };
+  const spec = repo.createArtifact({ taskId: null, workspaceId: workspace.id, kind: "spec", title: "spec", payload });
+
+  const release = async (task: Task) => {
+    fs.writeFileSync(releaseFile(task.id), "");
+    await vi.waitFor(() => expect(repo.getTask(task.id)!.status).toBe("done"), { timeout: 10_000, interval: 20 });
+  };
+  const statuses = (tasks: Task[]) => tasks.map((t) => repo.getTask(t.id)!.status);
+  return { repo, scheduler, orchestrator, workspace, spec, repoDir, dataDir, worktreeManager, release, statuses };
+}
+
+describe("DagScheduler", { timeout: 30_000 }, () => {
+  it("materializes each node once, with mapped dependencies and a self-contained prompt", async () => {
+    const { repo, scheduler, spec } = await setup();
+    const [a, b, c] = scheduler.materialize(spec);
+    expect(c!.dependsOn).toEqual([a!.id, b!.id]);
+    for (const part of ["do c", "THE FINAL SPEC", "exports CSV", "format?", "CSV only"]) expect(c!.prompt).toContain(part);
+    expect(c).toMatchObject({ status: "queued", specArtifactId: spec.id, profile: "spec_feature" });
+    expect(repo.getArtifact(spec.id)!.payload.taskIds).toEqual({ a: a!.id, b: b!.id, c: c!.id });
+    // `spec` is now stale; the stored payload decides.
+    expect(scheduler.materialize(spec).map((t) => t.id)).toEqual([a!.id, b!.id, c!.id]);
+    expect(repo.listTasks()).toHaveLength(3);
+  });
+
+  it("starts independent nodes in parallel and holds the dependent one", async () => {
+    const { repo, scheduler, workspace, spec } = await setup();
+    const [a, b, c] = scheduler.materialize(spec);
+    await scheduler.tick(workspace.id);
+    const [ta, tb, tc] = [a!, b!, c!].map((t) => repo.getTask(t.id)!);
+    expect([ta!.status, tb!.status, tc!.status]).toEqual(["running", "running", "queued"]);
+    expect(ta!.worktreePath).not.toBe(tb!.worktreePath);
+    expect(ta!.portBase).not.toBe(tb!.portBase);
+  });
+
+  it("needs done parents, not ready_to_merge", async () => {
+    const { repo, scheduler, workspace, spec } = await setup();
+    const [a, b, c] = scheduler.materialize(spec);
+    repo.updateTaskStatus(a!.id, "done");
+    repo.updateTaskStatus(b!.id, "ready_to_merge");
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(c!.id)!.status).toBe("queued");
+    repo.updateTaskStatus(b!.id, "done");
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(c!.id)!.status).toBe("running");
+  });
+
+  it("holds the child of a failed parent", async () => {
+    const { repo, scheduler, workspace, spec } = await setup();
+    const [a, b, c] = scheduler.materialize(spec);
+    repo.updateTaskStatus(a!.id, "failed");
+    repo.updateTaskStatus(b!.id, "done");
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(c!.id)!.status).toBe("queued");
+  });
+
+  it("leaves tasks queued while no membership is free", async () => {
+    const { scheduler, workspace, spec, release, statuses } = await setup({ concurrencyLimit: 1 });
+    const [a, b] = scheduler.materialize(spec);
+    await scheduler.tick(workspace.id);
+    expect(statuses([a!, b!])).toEqual(["running", "queued"]);
+    await release(a!);
+    await scheduler.tick(workspace.id);
+    expect(statuses([b!])).toEqual(["running"]);
+  });
+
+  it("never starts a task twice under concurrent ticks", async () => {
+    const { repo, scheduler, orchestrator, workspace, spec } = await setup();
+    const start = vi.spyOn(orchestrator, "startTask");
+    const [a, b] = scheduler.materialize(spec);
+    await Promise.all([scheduler.tick(workspace.id), scheduler.tick(workspace.id), scheduler.tick(workspace.id)]);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect([repo.listTaskRuns(a!.id).length, repo.listTaskRuns(b!.id).length]).toEqual([1, 1]);
+  });
+
+  it("skips a dirty root repository", async () => {
+    const { scheduler, workspace, spec, repoDir, statuses } = await setup();
+    const tasks = scheduler.materialize(spec);
+    fs.writeFileSync(path.join(repoDir, "untracked.txt"), "x");
+    await scheduler.tick(workspace.id);
+    expect(statuses(tasks)).toEqual(["queued", "queued", "queued"]);
+  });
+
+  it("starts nothing after stop", async () => {
+    const { scheduler, workspace, spec, statuses } = await setup();
+    const tasks = scheduler.materialize(spec);
+    await scheduler.stop();
+    await scheduler.tick(workspace.id);
+    expect(statuses(tasks)).toEqual(["queued", "queued", "queued"]);
+  });
+
+  it("survives a daemon restart with tasks still queued", async () => {
+    const { repo, scheduler, spec, worktreeManager, statuses } = await setup();
+    const tasks = scheduler.materialize(spec);
+    expect(await reconcileOnStartup(repo, worktreeManager)).toBe(0);
+    expect(statuses(tasks)).toEqual(["queued", "queued", "queued"]);
+  });
+
+  it("passes the task port and test database to the agent", async () => {
+    const { repo, scheduler, workspace, spec, release } = await setup();
+    const [a] = scheduler.materialize(spec);
+    await scheduler.tick(workspace.id);
+    await release(a!);
+    const log = readRunLogs(repo.listTaskRuns(a!.id)[0]!.logPath).map((e) => e.line);
+    expect(log[0]).toBe(String(repo.getTask(a!.id)!.portBase));
+    expect(log[1]!.endsWith("test.db")).toBe(true);
+  });
+
+  it("materializes and starts tasks when a spec is approved over HTTP", async () => {
+    const { repo, scheduler, orchestrator, workspace, spec, dataDir, worktreeManager } = await setup();
+    const specEngine = { approve: () => repo.getArtifact(spec.id)! } as unknown as SpecEngine;
+    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager, token: "t", dataDir, specEngine, scheduler });
+    const res = await app.request(`http://127.0.0.1:4000/api/specs/${spec.id}/approve`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:4000", authorization: "Bearer t", "content-type": "application/json" },
+      body: JSON.stringify({ resolutions: {} })
+    });
+    expect(res.status).toBe(200);
+    const { taskIds } = ((await res.json()) as { spec: { payload: SpecPayload } }).spec.payload;
+    expect(Object.keys(taskIds)).toEqual(["a", "b", "c"]);
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(taskIds.a!)!.status).toBe("running");
+  });
+});

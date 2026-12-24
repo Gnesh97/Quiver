@@ -10,6 +10,7 @@ import { LeadChatOrchestrator } from "./chat/lead-chat-orchestrator.js";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
+import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
@@ -72,7 +73,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     const orchestrator = new RunOrchestrator({
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),
-      onTaskSettled: (task) => leadChat.handleWorkerSettled(task),
+      onTaskSettled: (task) => {
+        void scheduler.tick(task.workspaceId);
+        leadChat.handleWorkerSettled(task);
+      },
       repo,
       worktreeManager,
       dataDir,
@@ -81,6 +85,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       verificationGate,
       skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
     });
+    const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
@@ -92,13 +97,18 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       providerPool,
       ptyManager,
       leadChat,
-      specEngine
+      specEngine,
+      scheduler
     });
     leadChat.setOnBroadcast(broadcast);
-    providerPool.setOnUpdated((state) => broadcast({ kind: "provider.updated", provider: state }));
+    providerPool.setOnUpdated((state) => {
+      broadcast({ kind: "provider.updated", provider: state });
+      scheduler.tickAll();
+    });
     loader.startWatching(() => {
       providerPool.syncConfig();
       broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
+      scheduler.tickAll();
     });
     routingLoader.startWatching();
 
@@ -118,6 +128,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       pid: process.pid,
       startedAt: new Date().toISOString()
     });
+    // Queued DAG tasks survive a restart; started only now that the MCP endpoint is known.
+    scheduler.tickAll();
 
     let shuttingDown = false;
     const shutdown = () => {
@@ -126,7 +138,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
-      void Promise.allSettled([leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
+      // scheduler.stop() goes first: it must block new starts before the running ones are stopped.
+      void Promise.allSettled([scheduler.stop(), leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
         .finally(() => {
           server?.close();
           db?.close();

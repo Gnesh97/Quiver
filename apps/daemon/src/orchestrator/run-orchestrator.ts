@@ -32,6 +32,8 @@ import {
 } from "@acp/shared";
 import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter } from "@acp/adapters";
 import {
+  allocatePortBlock,
+  buildTaskEnv,
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
@@ -150,6 +152,8 @@ export interface StartTaskOptions {
   override?: RoutingOverride;
   skipVerification?: boolean;
   chatSessionId?: string;
+  /** Start this existing queued task instead of creating one. */
+  taskId?: string;
   /** Called once the task row exists, before the worktree is prepared. */
   onCreated?: (task: Task) => void;
 }
@@ -204,6 +208,8 @@ function pushBounded(buffer: string[], line: string, max: number): void {
   if (buffer.length > max) buffer.shift();
 }
 
+const noMembership = (message: string): Error => Object.assign(new Error(message), { code: "NO_MEMBERSHIP" });
+
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
 
 // A missing cwd or log directory also raises ENOENT; only a spawn failure inside an existing worktree means a missing CLI.
@@ -251,6 +257,7 @@ export class RunOrchestrator {
   private readonly transitions = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
   private readonly pausedByTask = new Map<string, ActiveRun>();
+  private portAllocation: Promise<unknown> = Promise.resolve();
   private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
   private broadcast: (msg: WsServerMessage) => void;
@@ -338,15 +345,37 @@ export class RunOrchestrator {
     opts?: string | StartTaskOptions
   ): Promise<{ task: Task; run: TaskRun }> {
     const options: StartTaskOptions = typeof opts === "string" ? { provider: opts } : (opts ?? {});
+    const { taskId } = options;
+    if (!taskId) return this.startRun(workspace, prompt, options);
+    // Checked and registered without an await in between, so a queued row is only ever started once.
+    if (this.transitioning.has(taskId) || this.activeByTask.has(taskId) || this.deps.repo.getTask(taskId)?.status !== "queued") {
+      throw new Error(`Task ${taskId} is busy`);
+    }
+    // Registered as a transition so stopTask and stopAll also reach a task that is still bootstrapping.
+    return this.withTransition(taskId, () => this.startRun(workspace, prompt, options).catch((err: unknown) => {
+      // Without a membership the row stays queued for a later attempt.
+      if ((err as { code?: string }).code !== "NO_MEMBERSHIP" && this.deps.repo.getTask(taskId)?.status !== "failed") {
+        this.emitEvent(taskId, null, "run.error", { message: toError(err).message, code: "START_ERROR" });
+        this.setTaskStatus(taskId, "failed");
+      }
+      throw err;
+    }));
+  }
+
+  private async startRun(
+    workspace: Workspace,
+    prompt: string,
+    options: StartTaskOptions
+  ): Promise<{ task: Task; run: TaskRun }> {
     const profile = options.profile ?? "quick_fix";
     const pool = this.deps.providerPool;
 
     let membership: ProviderMembershipConfig | null = null;
     if (pool) {
       membership = pool.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider });
-      if (!membership) throw new Error("No eligible provider membership is available");
+      if (!membership) throw noMembership("No eligible provider membership is available");
       if (options.membershipId && membership.id !== options.membershipId) {
-        throw new Error(`Requested membership ${options.membershipId} is unavailable`);
+        throw noMembership(`Requested membership ${options.membershipId} is unavailable`);
       }
     }
     const adapter = this.resolveAdapter(membership?.adapter ?? options.provider ?? DEFAULT_ADAPTER_ID);
@@ -515,6 +544,12 @@ export class RunOrchestrator {
       await this.transitions.get(taskId)?.catch(() => {});
       return this.activeByTask.has(taskId) ? this.killActive(taskId) : true;
     }
+    const task = this.deps.repo.getTask(taskId);
+    // A DAG task waiting for its turn has no process; failing it keeps the scheduler away.
+    if (task?.status === "queued" && task.specArtifactId && !this.activeByTask.has(taskId)) {
+      this.setTaskStatus(taskId, "failed");
+      return true;
+    }
     return this.killActive(taskId);
   }
 
@@ -549,9 +584,16 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId }: StartTaskOptions = {}
   ): Promise<RunContext> {
-    const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
+    const task = taskId
+      ? this.deps.repo.getTask(taskId)!
+      : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
+    // A crash during an earlier start leaves a worktree and branch that would block this one.
+    if (task.worktreePath) {
+      await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,
+        branchName: task.branchName ?? "", acpConfig: loadAcpConfig(workspace.rootPath) });
+    }
     onCreated?.(task);
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
@@ -565,11 +607,13 @@ export class RunOrchestrator {
       created = { worktreePath, branchName, acpConfig: null };
       const acpConfig = loadAcpConfig(workspace.rootPath);
       created.acpConfig = acpConfig;
+      await this.allocatePort(task.id);
       const boot = await this.bootstrapManager.apply({
         repoPath: workspace.rootPath,
         worktreePath,
         config: acpConfig,
-        allowCommands: commandsApproved(workspace, acpConfig)
+        allowCommands: commandsApproved(workspace, acpConfig),
+        taskEnv: this.taskEnv(task.id)
       });
       return {
         taskId: task.id,
@@ -602,6 +646,20 @@ export class RunOrchestrator {
     }
   }
 
+  // The ports are not bound yet, so choosing and recording a block must not interleave with another start.
+  private allocatePort(taskId: string): Promise<void> {
+    const next = this.portAllocation.then(async () => {
+      this.deps.repo.setTaskPortBase(taskId, await allocatePortBlock(this.deps.repo.listPortBases()));
+    });
+    this.portAllocation = next.catch(() => {});
+    return next;
+  }
+
+  private taskEnv(taskId: string): Record<string, string> {
+    const portBase = this.deps.repo.getTask(taskId)?.portBase;
+    return portBase ? buildTaskEnv({ taskId, portBase, dataDir: this.deps.dataDir }) : {};
+  }
+
   /** Links are removed before the worktree so removal can never follow one into the parent repo. */
   private async rollbackWorktree(
     taskId: string,
@@ -612,10 +670,13 @@ export class RunOrchestrator {
       await this.bootstrapManager.cleanup({
         worktreePath,
         config: acpConfig,
-        allowCommands: commandsApproved(workspace, acpConfig)
+        allowCommands: commandsApproved(workspace, acpConfig),
+        taskEnv: this.taskEnv(taskId)
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
       this.deps.repo.clearTaskWorktree(taskId);
+      fs.rmSync(path.join(this.deps.dataDir, "tmp", taskId), { recursive: true, force: true });
+      this.deps.repo.setTaskPortBase(taskId, null);
     } catch (err: unknown) {
       console.error("[acp-daemon] worktree rollback failed:", err);
     }
@@ -759,7 +820,7 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...mcpBridge?.env };
+      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...this.taskEnv(taskId), ...mcpBridge?.env };
       delete childEnv.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env: childEnv });
@@ -1106,7 +1167,7 @@ export class RunOrchestrator {
     const evidence = await this.deps.verificationGate.run({
       task, workspace, worktreePath: task.worktreePath, acpConfig,
       commandsApproved: verificationCommandsApproved(workspace, acpConfig), diff,
-      primaryMembershipId: membershipId, skipVerification
+      primaryMembershipId: membershipId, skipVerification, taskEnv: this.taskEnv(task.id)
     });
     return { artifact: this.persistEvidence(task.id, runId, evidence), evidence };
   }

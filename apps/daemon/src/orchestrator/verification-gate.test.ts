@@ -69,4 +69,10 @@ describe("VerificationGate", () => {
     expect(fallback.audit?.sameMembershipFallback).toBe(true);
     expect(calls.at(-1)).toMatchObject({ readOnly: true, effort: "low" });
   });
+
+  it("gives check commands the task environment", async () => {
+    const acpConfig = AcpProjectConfigSchema.parse({ version: 1, verify: { test: [{ command: process.execPath, args: ["-e", "console.log(process.env.ACP_PORT)"] }] } });
+    const result = await new VerificationGate().run({ task, workspace, worktreePath: process.cwd(), acpConfig, commandsApproved: true, diff: "", primaryMembershipId: null, taskEnv: { ACP_PORT: "42420" } });
+    expect(result.checks[0]?.outputTail).toContain("42420");
+  });
 });

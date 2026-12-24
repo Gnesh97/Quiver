@@ -75,6 +75,8 @@ describe("RunOrchestrator", () => {
     expect(repo.listEventsByTask(failedTask.id).some((e) => e.type === "run.error")).toBe(true);
     const wtDir = path.join(dataDir, "worktrees", ws.id, failedTask.id);
     expect(fs.existsSync(wtDir)).toBe(false);
+    expect(failedTask.portBase).toBeNull();
+    expect(fs.existsSync(path.join(dataDir, "tmp", failedTask.id))).toBe(false);
     expect(execFileSync("git", ["branch", "--list", `acp/${failedTask.id}`], { cwd: repoDir, encoding: "utf8" }).trim()).toBe("");
     db.close();
   });
@@ -147,4 +149,46 @@ describe("RunOrchestrator", () => {
       .toEqual(["AGENT: summary"]);
     db.close();
   });
+
+  it("starts a queued row once, gives parallel starts distinct ports and can stop a start in progress", async () => {
+    const repoDir = createMockRepo();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-row-"));
+    tmpDirs.push(dataDir);
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+    const adapter = {
+      id: "codex-cli",
+      binary: process.execPath,
+      capabilities: { supportsMcpInjection: false, supportsSessionResume: false },
+      buildCommand: ({ cwd }: { cwd: string }) => ({ command: process.execPath, args: ["-e", "setTimeout(() => {}, 20000)"], cwd }),
+      parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
+    } as unknown as AdapterContract;
+    const orchestrator = new RunOrchestrator({ repo, worktreeManager: new WorktreeManager(), dataDir, resolveAdapter: () => adapter });
+    const row = () => repo.createTask({ workspaceId: ws.id, prompt: "p", specArtifactId: "art_x" });
+    try {
+      const first = row();
+      const started = orchestrator.startTask(ws, "p", { taskId: first.id });
+      await expect(orchestrator.startTask(ws, "p", { taskId: first.id })).rejects.toThrow(/busy/);
+      const [one, other] = await Promise.all([started, orchestrator.startTask(ws, "p")]);
+      expect(one.task.id).toBe(first.id);
+      expect(one.task.portBase).not.toBe(other.task.portBase);
+      expect(repo.listTasks()).toHaveLength(2);
+
+      const second = row();
+      const starting = orchestrator.startTask(ws, "p", { taskId: second.id });
+      expect(await orchestrator.stopTask(second.id)).toBe(true);
+      await starting;
+      expect(repo.getTask(second.id)!.status).toBe("failed");
+
+      const third = row();
+      expect(await orchestrator.stopTask(third.id)).toBe(true);
+      expect(repo.getTask(third.id)!.status).toBe("failed");
+      await expect(orchestrator.startTask(ws, "p", { taskId: third.id })).rejects.toThrow(/busy/);
+    } finally {
+      await orchestrator.stopAll();
+      db.close();
+    }
+  }, 30_000);
 });
