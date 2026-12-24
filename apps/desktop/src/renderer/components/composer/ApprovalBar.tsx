@@ -44,6 +44,8 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, onResolve, 
           {resolvingId === item.id ? "Working..." : view.approve}
         </Button>
         <Button size="sm" variant="destructive" disabled={resolvingId !== null}
+          // A held Enter repeats the click, which must not count as the second one.
+          onKeyDown={(event) => { if (event.key === "Enter" && event.repeat) event.preventDefault(); }}
           onClick={() => {
             if (rejecting !== item.id) return setRejecting(item.id);
             setRejecting(null);
