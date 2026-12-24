@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
+import { taskInput, type Pill } from "../lib/plan";
 import { upsertSpec } from "../lib/spec";
 import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
@@ -65,6 +66,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const detailUpdatesRef = useRef<{ inboxItems: InboxItem[]; artifacts: Artifact[]; events: Event[] }>({ inboxItems: [], artifacts: [], events: [] });
   const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview; revision: number } | null>(null);
   const previewRevisionRef = useRef(0);
+  const [pill, setPill] = useState<Pill>({});
   const [previewing, setPreviewing] = useState(false);
   const [syncingConfig, setSyncingConfig] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -488,7 +490,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
-  const input = { workspaceId: selectedWs, prompt: prompt.trim(), profile };
+  const input: CreateTaskInput = { workspaceId: selectedWs, ...taskInput(prompt, profile, pill) };
+  // A preview describes one request: it closes when the request changes, however that happens.
+  const inputKey = JSON.stringify(input);
+  useEffect(() => invalidatePreview(), [inputKey]);
   const canStart = Boolean(conn && selectedWs && input.prompt && !starting && !previewing);
 
   async function handlePreview() {
@@ -675,7 +680,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
-    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
+    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
