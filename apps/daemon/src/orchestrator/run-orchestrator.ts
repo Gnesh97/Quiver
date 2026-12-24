@@ -1188,7 +1188,9 @@ export class RunOrchestrator {
       // Resolving a conflict edits files and is not the previous run's comment fix.
       context = { ...context, profile: "quick_fix", diffCommentId: null };
       promptText = await this.handoffPrompt(context, recentLines, `The branch could not be merged into ${context.workspace.mainBranch}. ` +
-        `Fix the cause; where the worktree has conflict markers, resolve them keeping the intent of both sides.\n${item.detail}`);
+        `Fix the cause; where the worktree has conflict markers, resolve them keeping the intent of both sides. ` +
+        `Listed files without conflict markers (binary files, or modified on one side and deleted on the other) also need an explicit decision: ` +
+        `keep, replace or delete each one.\n${item.detail}`);
     } else {
       const escalation = classifyEscalation(item.detail);
       if (escalation === "logic_error") {

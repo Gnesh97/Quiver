@@ -134,6 +134,8 @@ describe("WorktreeManager merge operations", () => {
   async function repoWithWorktree() {
     const repo = initTempRepo();
     git(repo, "config", "core.autocrlf", "false");
+    // A global hooksPath of the developer must not replace the hooks under test.
+    git(repo, "config", "core.hooksPath", path.join(repo, ".git", "hooks"));
     git(repo, "reset", "--hard");
     const wtRoot = `${repo}-wt`;
     tmpDirs.push(wtRoot);
@@ -217,6 +219,103 @@ describe("WorktreeManager merge operations", () => {
     commitMain(repo, "README.md", "main\n");
     expect(await manager.mergeBase(wt, "main")).toEqual({ ok: false, conflicts: ["README.md"] });
     expect(git(wt, "status", "--porcelain")).toBe("");
+  });
+
+  const hook = (repo: string, name: string, script: string) =>
+    fs.writeFileSync(path.join(repo, ".git", "hooks", name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+
+  it("refuses a nested repository instead of committing a bare link to it", async () => {
+    const { wt } = await repoWithWorktree();
+    const before = head(wt);
+    execFileSync("git", ["clone", "-q", wt, path.join(wt, "nested")], { stdio: "pipe" });
+    write(wt, "a.txt", "x\n");
+    await expect(manager.commitAll(wt, "task", () => false)).rejects.toThrow(/nested git repositor.*nested\//s);
+    expect(head(wt)).toBe(before);
+  });
+
+  it("marks links to other repositories among the changed files", async () => {
+    const { wt } = await repoWithWorktree();
+    git(wt, "update-index", "--add", "--cacheinfo", `160000,${head(wt)},sub`);
+    git(wt, "commit", "-m", "link");
+    write(wt, "a.txt", "x\n"); git(wt, "add", "a.txt"); git(wt, "commit", "-m", "file");
+    expect(await manager.listChangedFiles(wt, "main")).toEqual({ files: expect.arrayContaining(["a.txt", "sub"]), gitlinks: ["sub"] });
+    git(wt, "rm", "--cached", "sub"); git(wt, "commit", "-m", "unlink");
+    expect((await manager.listChangedFiles(wt, "main")).gitlinks).toEqual(["sub"]);
+  });
+
+  it("kills a hanging hook of a commit or merge in the worktree", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const impatient = new WorktreeManager(2000);
+    const survived = `${repo}-wt/survived`;
+    const hang = `sleep 6; touch "${survived.replace(/\\/g, "/")}"`;
+    write(wt, "a.txt", "x\n");
+    hook(repo, "pre-commit", hang);
+    await expect(impatient.commitAll(wt, "task", () => false)).rejects.toThrow(/timed out/);
+    fs.rmSync(path.join(repo, ".git", "hooks", "pre-commit"));
+    // The kill leaves nothing behind that would block the next attempt.
+    expect(await manager.commitAll(wt, "task", () => false)).toBe(true);
+    commitMain(repo, "b.txt", "b\n");
+    hook(repo, "pre-merge-commit", hang);
+    await expect(impatient.mergeBase(wt, "main")).rejects.toThrow(/timed out/);
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    expect(fs.existsSync(survived)).toBe(false);
+  }, 40_000);
+
+  it("carries a hook's output in the error", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(wt, "a.txt", "x\n");
+    hook(repo, "pre-commit", "echo LINT-7; exit 1");
+    await expect(manager.commitAll(wt, "task", () => false)).rejects.toThrow(/LINT-7/);
+  });
+
+  it("aborts an interrupted merge only while conflict markers remain", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(wt, "README.md", "task\n");
+    await manager.commitAll(wt, "task", () => false);
+    commitMain(repo, "README.md", "main\n");
+    await manager.startConflictMerge(wt, "main");
+    write(wt, "README.md", "resolved\n");
+    await manager.abortUnresolvedMerge(wt);
+    expect(read(wt, "README.md")).toBe("resolved\n");
+    expect(await manager.commitAll(wt, "merge", () => false)).toBe(true);
+    expect(head(wt, "HEAD^2")).toBe(head(repo, "main"));
+  });
+
+  it("detects commits that main does not contain, on HEAD or on the task branch", async () => {
+    const { repo, wt, branch } = await repoWithWorktree();
+    expect(await manager.hasUnlandedCommits(wt, "main", branch)).toBe(false);
+    git(wt, "commit", "--allow-empty", "-m", "late");
+    expect(await manager.hasUnlandedCommits(wt, "main", branch)).toBe(true);
+    git(wt, "checkout", "--detach", "main");
+    expect(await manager.hasUnlandedCommits(wt, "main", branch)).toBe(true);
+    await manager.land(repo, "main", branch);
+    expect(await manager.hasUnlandedCommits(wt, "main", branch)).toBe(false);
+  });
+
+  it("diffs against the branch, not a tag of the same name", async () => {
+    const { wt } = await repoWithWorktree();
+    write(wt, "a.txt", "x\n");
+    await manager.commitAll(wt, "task", () => false);
+    git(wt, "tag", "main", "HEAD");
+    expect(await manager.getDiff(wt, "main")).toContain("a.txt");
+  });
+
+  it("moves main although the user configured squash merges", async () => {
+    const { repo, wt, branch } = await repoWithWorktree();
+    git(repo, "config", "branch.main.mergeOptions", "--squash");
+    write(wt, "a.txt", "x\n");
+    await manager.commitAll(wt, "task", () => false);
+    await manager.land(repo, "main", branch);
+    expect(head(repo, "refs/heads/main")).toBe(head(wt));
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("fails when main does not end up at the landed commit", async () => {
+    const { repo, wt, branch } = await repoWithWorktree();
+    write(wt, "a.txt", "x\n");
+    await manager.commitAll(wt, "task", () => false);
+    hook(repo, "post-merge", "git update-ref refs/heads/main HEAD~1");
+    await expect(manager.land(repo, "main", branch)).rejects.toThrow(/did not move/);
   });
 
   it("lands on a checked-out main and updates its files", async () => {

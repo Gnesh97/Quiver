@@ -22,8 +22,10 @@ function blockedPathMatcher(config: AcpProjectConfig): (rel: string) => boolean 
   const { link, copy } = config.bootstrap;
   const targets = [...link, ...copy, ...(config.env.template ? [config.env.target] : [])].map(normalize);
   return (rel) => {
-    const file = normalize(rel);
-    return matchDenyPath(rel, denyPaths) || targets.some((target) => file === target || file.startsWith(`${target}/`));
+    // The path and every directory above it: a denied directory covers its contents.
+    const parts = normalize(rel).split("/");
+    return parts.map((_, i) => parts.slice(0, i + 1).join("/"))
+      .some((prefix) => matchDenyPath(prefix, denyPaths) || targets.includes(prefix));
   };
 }
 
@@ -144,13 +146,16 @@ export class MergeQueue {
       if (!merge.ok) throw new Error(`Merging ${mainBranch} conflicts in:\n${merge.conflicts.join("\n")}`);
 
       // The worker may have committed these itself.
-      const changed = await worktreeManager.listChangedFiles(worktreePath, mainBranch);
-      const denied = changed.filter(blocked);
+      const { files, gitlinks } = await worktreeManager.listChangedFiles(worktreePath, mainBranch);
+      if (gitlinks.length > 0) {
+        throw new Error(`Commits on this branch link to other git repositories, whose contents would be lost:\n${gitlinks.join("\n")}`);
+      }
+      const denied = files.filter(blocked);
       if (denied.length > 0) {
         throw new Error("Commits on this branch touch paths that must not be merged. Rewrite the branch so that no commit " +
           `contains them (git reset --soft ${mainBranch}, unstage them, commit again):\n${denied.join("\n")}`);
       }
-      const unresolved = worktreeManager.findConflictMarkers(worktreePath, changed);
+      const unresolved = worktreeManager.findConflictMarkers(worktreePath, files);
       if (unresolved.length > 0) throw new Error(`Files still contain conflict markers:\n${unresolved.join("\n")}`);
 
       // Exactly the tested commit lands, whatever happens to the branch meanwhile.
@@ -160,10 +165,16 @@ export class MergeQueue {
       if (failed) throw new Error(`${failed.name} failed: ${failed.command}\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
       try {
         await worktreeManager.land(rootPath, mainBranch, tested);
-        return config;
       } catch (err: unknown) {
         if ((err as { code?: unknown }).code !== "MAIN_MOVED" || attempt > 0) throw err;
+        continue;
       }
+      // The caller deletes the worktree and its branch next.
+      if (await worktreeManager.hasUnlandedCommits(worktreePath, mainBranch, task.branchName!)) {
+        throw new Error(`The tested commit ${tested} is on ${mainBranch}, but the task has commits that were added while it was tested ` +
+          "or are on another branch. The worktree and branch are kept; enqueue the task again to land the rest.");
+      }
+      return config;
     }
   }
 }

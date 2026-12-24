@@ -34,8 +34,8 @@ export async function reconcileOnStartup(
       if (interrupted) repo.updateTaskStatus(task.id, "ready_to_merge");
       repo.appendEvent({ taskId: task.id, runId: null, type: "run.reconciled", payload: { reason: "daemon_restarted_while_merging" }, logOffset: null });
     });
-    // Best effort: usually no merge is in progress.
-    if (interrupted && task.worktreePath) await worktreeManager.abortMerge(task.worktreePath).catch(() => {});
+    // Best effort: usually no merge is in progress. An agent's finished resolution is kept.
+    if (interrupted && task.worktreePath) await worktreeManager.abortUnresolvedMerge(task.worktreePath).catch(() => {});
   }
 
   // Catch tasks stuck in running/queued/verifying after a crash. A never-run DAG task is only waiting for the scheduler.
