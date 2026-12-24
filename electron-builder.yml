@@ -25,6 +25,8 @@ win:
   target: nsis
 nsis:
   perMachine: false
+  # No spaces: GitHub renames release files that have them.
+  artifactName: ${productName}-Setup-${version}.${ext}
   include: installer/check-daemon.nsh
 mac:
   # Also the default. The bundled Node needs the JIT entitlements of electron-builder's default plist, so keep those.
