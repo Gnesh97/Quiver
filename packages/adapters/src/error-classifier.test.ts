@@ -1,0 +1,25 @@
+import { fileURLToPath } from "node:url";
+import { ProvidersConfigLoader } from "@acp/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { classifyError } from "./error-classifier.js";
+
+const rules = new ProvidersConfigLoader(fileURLToPath(new URL("../../../config/providers.yaml", import.meta.url))).getConfig().errorRules;
+// What Codex really printed when a Plus account ran out, after the line it always writes to stderr.
+const codex = "Reading additional input from stdin. Close stdin to start the turn.\n" +
+  "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit " +
+  "https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 27th, 2026 1:06 AM.";
+
+describe("classifyError with the shipped rules", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("treats the Codex usage limit as a rate limit that lasts until the time it names", () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 27, 0, 6) });
+    const classified = classifyError(codex, rules);
+    expect(classified.errorClass).toBe("rate_limit");
+    expect(classified.retryAfterSec).toBe(3600);
+  });
+
+  it("starts the summary at the line that matched, not at the noise before it", () => {
+    expect(classifyError(codex, rules).summary.startsWith("You’ve hit your usage limit.")).toBe(true);
+  });
+});
