@@ -4,7 +4,7 @@ import type { Artifact, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInp
 import { daemonApi, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
-import { clearSent, draftKey } from "../lib/composer";
+import { clearSent, draftKey, moveDraft } from "../lib/composer";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
 import { taskInput, type Pill } from "../lib/plan";
@@ -54,6 +54,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [verifyingTaskId, setVerifyingTaskId] = useState<string | null>(null);
   const [selectedWs, setSelectedWs] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const selectedWsRef = useRef("");
   const selectedTaskIdRef = useRef<string | null>(null);
   const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
   const nextOffsetByRunRef = useRef<Record<string, number>>({});
@@ -83,6 +84,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
+  selectedWsRef.current = selectedWs;
   const promptKey = draftKey({ mode: "newTask", workspaceId: selectedWs });
   const noteKey = selectedTaskId ? draftKey({ mode: "guide", taskId: selectedTaskId, workspaceId: selectedWs }) : null;
   const prompt = drafts[promptKey] ?? "";
@@ -390,6 +392,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       const { session } = await daemonApi.createChat(conn, selectedWs, { title: "New Chat", autoWake: false });
       updateChatSession(session);
       setSelectedChatId(session.id);
+      setDrafts((prev) => moveDraft(prev, draftKey({ mode: "chat", workspaceId: selectedWs }), draftKey({ mode: "chat", chatId: session.id, workspaceId: selectedWs })));
     });
   }
 
@@ -491,7 +494,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
-  const input: CreateTaskInput = { workspaceId: selectedWs, ...taskInput(prompt, profile, pill) };
+  // A picked account that was since disabled or removed is Auto again, not sent unseen.
+  const usablePill = providers.some((p) => p.enabled && p.membershipId === pill.membershipId) ? pill : { ...pill, membershipId: undefined };
+  const input: CreateTaskInput = { workspaceId: selectedWs, ...taskInput(prompt, profile, usablePill) };
   // A preview describes one request: it closes when the request changes, however that happens.
   const inputKey = JSON.stringify(input);
   useEffect(() => invalidatePreview(), [inputKey]);
@@ -516,12 +521,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return null;
     setError(null);
     setStarting(true);
+    const startedIn = selectedWsRef.current;
     try {
       const { task, run } = await daemonApi.createTask(conn, taskInput);
       taskStatusesRef.current[task.id] ??= task.status;
       // The WebSocket may have already delivered a newer task update.
       setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
-      selectTask(task.id);
+      // Someone who moved to another project meanwhile stays there.
+      if (selectedWsRef.current === startedIn) selectTask(task.id);
       if (run) rememberRun(task.id, run.id);
       setDrafts((prev) => clearSent(prev, draftKey({ mode: "newTask", workspaceId: taskInput.workspaceId }), taskInput.prompt));
       invalidatePreview();
@@ -679,7 +686,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
-    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile,
+    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, pill: usablePill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,

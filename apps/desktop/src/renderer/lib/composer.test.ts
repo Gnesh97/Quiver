@@ -54,6 +54,10 @@ describe("boxSwapped", () => {
     expect(boxSwapped({ taskId: "t", mode: "newTask", value: "next" }, { taskId: "t", mode: "guide", value: "" })).toBe(true);
   });
 
+  it("notices a new task taking over the box the user is still typing in", () => {
+    expect(boxSwapped({ taskId: null, mode: "newTask", value: "next" }, { taskId: "new", mode: "guide", value: "" })).toBe(true);
+  });
+
   it("leaves the cursor alone when the user chose the change or had typed nothing", () => {
     expect(boxSwapped(writing, { taskId: null, mode: "newTask", value: "" })).toBe(false);
     expect(boxSwapped(writing, { taskId: "t", mode: "chat", value: "" })).toBe(false);

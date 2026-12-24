@@ -34,10 +34,10 @@ export function moveDraft(drafts: Drafts, from: string, to: string): Drafts {
   return { ...drafts, [from]: "", [to]: there.trim() ? join(there, text) : text };
 }
 
-/** The task changed state under a user who was writing: the box now means something else. */
+/** The box changed meaning under a user who was writing: same task changed state, or a task started. */
 export function boxSwapped(before: BoxState, after: BoxState): boolean {
   const kinds: ComposerMode[] = ["guide", "newTask"];
-  return before.taskId === after.taskId && before.mode !== after.mode && kinds.includes(before.mode) &&
+  return (before.taskId === after.taskId || after.mode === "guide") && before.mode !== after.mode && kinds.includes(before.mode) &&
     kinds.includes(after.mode) && before.value.trim() !== "";
 }
 
