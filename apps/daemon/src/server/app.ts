@@ -27,6 +27,7 @@ import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
+import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
@@ -101,6 +102,7 @@ export interface DaemonAppDeps {
   leadChat?: LeadChatOrchestrator;
   specEngine?: SpecEngine;
   scheduler?: DagScheduler;
+  mergeQueue?: MergeQueue;
 }
 
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
@@ -283,7 +285,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     let diff = "";
     if (task.worktreePath) {
       try {
-        diff = await deps.worktreeManager.getDiff(task.worktreePath);
+        diff = await deps.worktreeManager.getDiff(task.worktreePath, deps.repo.getWorkspace(task.workspaceId)?.mainBranch);
       } catch {
         diff = "";
       }
@@ -315,6 +317,17 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ error: err instanceof Error ? err.message : "Verification failed" }, 400);
     }
   });
+
+  const { mergeQueue } = deps;
+  if (mergeQueue) {
+    app.post("/api/tasks/:id/enqueue-merge", (c) => {
+      try {
+        return c.json({ task: mergeQueue.enqueue(c.req.param("id")) }, 202);
+      } catch (err: unknown) {
+        return chatError(c, err);
+      }
+    });
+  }
 
   app.post("/api/tasks/:id/comments", async (c) => {
     const parsed = CreateDiffCommentInputSchema.safeParse(await c.req.json().catch(() => undefined));

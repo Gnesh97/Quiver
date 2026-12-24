@@ -23,7 +23,7 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${pattern}$`, "i");
 }
 
-function effectiveDenyPaths(config: AcpProjectConfig | null): string[] {
+export function effectiveDenyPaths(config: AcpProjectConfig | null): string[] {
   const merged = [...DEFAULT_DENY_PATHS, ...(config?.env.denyPaths ?? [])];
   return Array.from(new Set(merged));
 }

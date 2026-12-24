@@ -1,0 +1,169 @@
+import path from "node:path";
+import type { AcpProjectConfig, Task, Workspace } from "@acp/shared";
+import { buildTaskEnv, effectiveDenyPaths, loadAcpConfig, matchDenyPath, scrubSecretsAndPii, type WorktreeManager } from "@acp/core";
+import type { DaemonRepository } from "../db/repository.js";
+import { verificationCommandsApproved, type RunOrchestrator } from "./run-orchestrator.js";
+import { runVerifyCommands } from "./verification-gate.js";
+
+// Inbox details are cut at 4000 characters; the end of the output is the part that explains a failure.
+const MAX_REPORT_TAIL = 3000;
+
+export interface MergeQueueDeps {
+  repo: DaemonRepository;
+  orchestrator: RunOrchestrator;
+  worktreeManager: WorktreeManager;
+  dataDir: string;
+}
+
+/** Paths that must never reach main: denied ones and those the bootstrap put into the worktree. */
+function blockedPathMatcher(config: AcpProjectConfig): (rel: string) => boolean {
+  const denyPaths = effectiveDenyPaths(config);
+  const normalize = (rel: string) => path.posix.normalize(rel.replace(/\\/g, "/")).replace(/\/$/, "").toLowerCase();
+  const { link, copy } = config.bootstrap;
+  const targets = [...link, ...copy, ...(config.env.template ? [config.env.target] : [])].map(normalize);
+  return (rel) => {
+    const file = normalize(rel);
+    return matchDenyPath(rel, denyPaths) || targets.some((target) => file === target || file.startsWith(`${target}/`));
+  };
+}
+
+function commitMessage(task: Task): string {
+  const subject = scrubSecretsAndPii(task.prompt).text.trim().split(/\r?\n/)[0]!.slice(0, 72);
+  return `acp: ${subject}\n\nTask: ${task.id}`;
+}
+
+/** Hooks and git explain themselves on stdout or stderr; the error message only carries stderr. */
+function describeError(err: unknown): string {
+  const { message, stdout } = err as { message?: string; stdout?: string };
+  return [message ?? String(err), stdout].filter(Boolean).join("\n");
+}
+
+/** Lands finished task branches on the main branch, one at a time per workspace. */
+export class MergeQueue {
+  private readonly draining = new Map<string, Promise<void>>();
+  private stopped = false;
+
+  constructor(private readonly deps: MergeQueueDeps) {}
+
+  enqueue(taskId: string): Task {
+    const { repo, orchestrator } = this.deps;
+    const task = repo.getTask(taskId);
+    if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
+    if (task.status !== "ready_to_merge" || !task.worktreePath || task.mergeQueuedAt) {
+      throw Object.assign(new Error(`Task ${taskId} is not ready to merge or already queued`), { code: "CONFLICT" });
+    }
+    repo.setMergeQueuedAt(taskId, new Date().toISOString());
+    orchestrator.emitEvent(taskId, null, "merge.queued", {});
+    // Same status: only broadcasts the queued flag.
+    orchestrator.setTaskStatus(taskId, "ready_to_merge");
+    const { workspaceId } = task;
+    if (!this.draining.has(workspaceId)) {
+      this.draining.set(workspaceId, Promise.resolve().then(() => this.drain(workspaceId))
+        .catch((err: unknown) => console.error("[acp-daemon] merge queue failed:", err)));
+    }
+    return repo.getTask(taskId)!;
+  }
+
+  async whenIdle(workspaceId: string): Promise<void> {
+    await this.draining.get(workspaceId);
+  }
+
+  /** Takes no further item and waits for the current one. Reconcile releases the rest on the next start. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await Promise.all(this.draining.values());
+  }
+
+  private async drain(workspaceId: string): Promise<void> {
+    try {
+      while (!this.stopped) {
+        const [next] = this.deps.repo.listMergeQueued(workspaceId);
+        if (!next) return;
+        await this.process(next.id);
+      }
+    } finally {
+      // Synchronous with the empty check above, so an enqueue can never miss a queue that is about to end.
+      this.draining.delete(workspaceId);
+    }
+  }
+
+  private process(taskId: string): Promise<void> {
+    const { repo, orchestrator } = this.deps;
+    return orchestrator.runExclusive(taskId, async (stopRequested) => {
+      const task = repo.getTask(taskId)!;
+      // Every path below ends with the flag cleared; it stays set while testing so reconcile can recognize a crash.
+      if (task.status !== "ready_to_merge" || !task.mergeQueuedAt) {
+        repo.setMergeQueuedAt(taskId, null);
+        return;
+      }
+      orchestrator.setTaskStatus(taskId, "verifying");
+      let landed: AcpProjectConfig | null;
+      try {
+        landed = await this.mergeAndLand(task, repo.getWorkspace(task.workspaceId)!, stopRequested);
+      } catch (err: unknown) {
+        repo.setMergeQueuedAt(taskId, null);
+        const runId = repo.listTaskRuns(taskId).at(-1)?.id ?? null;
+        const item = orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge failed", describeError(err), {});
+        orchestrator.emitEvent(taskId, null, "merge.failed", { inboxId: item.id, summary: item.detail });
+        return;
+      }
+      repo.setMergeQueuedAt(taskId, null);
+      if (!landed) {
+        orchestrator.setTaskStatus(taskId, "ready_to_merge");
+        orchestrator.emitEvent(taskId, null, "merge.failed", { summary: "Stopped before landing" });
+        return;
+      }
+      orchestrator.setTaskStatus(taskId, "done");
+      await orchestrator.removeTaskWorktree(taskId, landed);
+      orchestrator.emitEvent(taskId, null, "merge.completed", {});
+    });
+  }
+
+  /**
+   * Returns the config it landed with, or null when the task was stopped before main was touched.
+   * Any failure is thrown with the report for the inbox as its message.
+   */
+  private async mergeAndLand(task: Task, workspace: Workspace, stopRequested: () => boolean): Promise<AcpProjectConfig | null> {
+    const { worktreeManager, dataDir } = this.deps;
+    const { rootPath, mainBranch } = workspace;
+    const worktreePath = task.worktreePath!;
+    const taskEnv = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
+    for (let attempt = 0; ; attempt++) {
+      const config = loadAcpConfig(rootPath);
+      if (!config || !Object.values(config.verify).some((commands) => commands.length > 0)) {
+        throw new Error("The workspace has no verify commands in .acp.yaml, so the merge cannot be tested.");
+      }
+      if (!verificationCommandsApproved(workspace, config)) {
+        throw new Error("The commands in .acp.yaml are not approved. Sync the workspace config and allow its commands.");
+      }
+
+      const blocked = blockedPathMatcher(config);
+      // Once: on a retry the worktree also holds whatever the test commands left behind.
+      if (attempt === 0) await worktreeManager.commitAll(worktreePath, commitMessage(task), blocked);
+      const merge = await worktreeManager.mergeBase(worktreePath, mainBranch);
+      if (!merge.ok) throw new Error(`Merging ${mainBranch} conflicts in:\n${merge.conflicts.join("\n")}`);
+
+      // The worker may have committed these itself.
+      const changed = await worktreeManager.listChangedFiles(worktreePath, mainBranch);
+      const denied = changed.filter(blocked);
+      if (denied.length > 0) {
+        throw new Error("Commits on this branch touch paths that must not be merged. Rewrite the branch so that no commit " +
+          `contains them (git reset --soft ${mainBranch}, unstage them, commit again):\n${denied.join("\n")}`);
+      }
+      const unresolved = worktreeManager.findConflictMarkers(worktreePath, changed);
+      if (unresolved.length > 0) throw new Error(`Files still contain conflict markers:\n${unresolved.join("\n")}`);
+
+      // Exactly the tested commit lands, whatever happens to the branch meanwhile.
+      const tested = await worktreeManager.headCommit(worktreePath);
+      const failed = (await runVerifyCommands(config, worktreePath, taskEnv)).find((check) => !check.ok);
+      if (stopRequested()) return null;
+      if (failed) throw new Error(`${failed.name} failed: ${failed.command}\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
+      try {
+        await worktreeManager.land(rootPath, mainBranch, tested);
+        return config;
+      } catch (err: unknown) {
+        if ((err as { code?: unknown }).code !== "MAIN_MOVED" || attempt > 0) throw err;
+      }
+    }
+  }
+}

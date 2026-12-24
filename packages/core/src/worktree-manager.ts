@@ -5,10 +5,26 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const CONFLICT_MARKER_RE = /^(?:<{7}|>{7}) /m;
+// User settings that would stash edits or replay recorded resolutions behind our back.
+const MERGE = ["-c", "merge.autoStash=false", "-c", "rerere.enabled=false", "merge", "--no-edit"];
 
-async function runGit(args: string[], cwd: string): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
-  return stdout;
+async function runGit(args: string[], cwd: string, stdin?: string): Promise<string> {
+  const result = execFileAsync("git", args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+  if (stdin !== undefined) {
+    // A git that exits early closes the pipe; its exit code carries the error.
+    result.child.stdin!.on("error", () => {});
+    result.child.stdin!.end(stdin);
+  }
+  return (await result).stdout;
+}
+
+const splitNul = (out: string): string[] => out.split("\0").filter(Boolean);
+
+/** Paths go through stdin, literally: long lists exceed the Windows command line and names may hold glob characters. */
+async function runGitOnPaths(args: string[], paths: string[], cwd: string): Promise<void> {
+  if (paths.length === 0) return;
+  await runGit(["--literal-pathspecs", ...args, "--pathspec-from-file=-", "--pathspec-file-nul"], cwd, paths.join("\0"));
 }
 
 export interface CreateWorktreeInput {
@@ -23,6 +39,8 @@ export interface CreatedWorktree {
   worktreePath: string;
   branchName: string;
 }
+
+export type MergeBaseResult = { ok: true } | { ok: false; conflicts: string[] };
 
 export class WorktreeManager {
   async validateRepo(repoPath: string): Promise<string> {
@@ -94,11 +112,21 @@ export class WorktreeManager {
     return `${header}--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${lines.length} @@\n${body}\n${newlineMarker}`;
   }
 
-  async getDiff(worktreePath: string): Promise<string> {
-    const trackedDiff = await runGit(["-c", "core.quotePath=false", "diff", "HEAD"], worktreePath);
-    const untracked = await runGit(["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z"], worktreePath);
+  /** Changes of the task itself: commits the worker made count, commits that came from the base branch do not. */
+  async getDiff(worktreePath: string, baseBranch?: string): Promise<string> {
+    const base = (await this.mergeInProgress(worktreePath))
+      ? "MERGE_HEAD"
+      : baseBranch ? (await runGit(["merge-base", "HEAD", baseBranch], worktreePath)).trim() : "HEAD";
+    const trackedDiff = await runGit(["-c", "core.quotePath=false", "diff", base], worktreePath);
+    const untrackedList = await this.listUntracked(worktreePath);
+    if (untrackedList.length === 0) return trackedDiff;
+    const untrackedDiffs = untrackedList.map((f) => this.formatUntrackedFileDiff(worktreePath, f)).join("\n");
+    return trackedDiff ? `${trackedDiff}\n${untrackedDiffs}` : untrackedDiffs;
+  }
+
+  private async listUntracked(worktreePath: string): Promise<string[]> {
     const root = path.resolve(worktreePath);
-    const untrackedList = untracked.split("\0").filter(Boolean).filter((f) => {
+    return splitNul(await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath)).filter((f) => {
       try {
         // Git for Windows can enumerate files below an NTFS junction.
         for (let fullPath = path.join(root, f); fullPath !== root; fullPath = path.dirname(fullPath)) {
@@ -109,9 +137,113 @@ export class WorktreeManager {
         return false;
       }
     });
-    if (untrackedList.length === 0) return trackedDiff;
-    const untrackedDiffs = untrackedList.map((f) => this.formatUntrackedFileDiff(worktreePath, f)).join("\n");
-    return trackedDiff ? `${trackedDiff}\n${untrackedDiffs}` : untrackedDiffs;
+  }
+
+  private async mergeInProgress(worktreePath: string): Promise<boolean> {
+    try {
+      await runGit(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], worktreePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Commits the worktree and concludes a merge in progress. Returns false when there was nothing to commit. */
+  async commitAll(worktreePath: string, message: string, exclude: (rel: string) => boolean): Promise<boolean> {
+    const untracked = (await this.listUntracked(worktreePath)).filter((rel) => !exclude(rel));
+    const merging = await this.mergeInProgress(worktreePath);
+    await runGit(["add", "--update"], worktreePath);
+    await runGitOnPaths(["add"], untracked, worktreePath);
+    const listStaged = async () =>
+      splitNul(await runGit(["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD"], worktreePath));
+    // During a merge an excluded path takes the incoming version; HEAD's would revert the other branch.
+    await runGitOnPaths(["reset", "--quiet", merging ? "MERGE_HEAD" : "HEAD"], (await listStaged()).filter(exclude), worktreePath);
+
+    const staged = await listStaged();
+    const unresolved = this.findConflictMarkers(worktreePath, staged);
+    if (unresolved.length > 0) throw new Error(`Files still contain conflict markers:\n${unresolved.join("\n")}`);
+    if (staged.length === 0 && !merging) return false;
+    await runGit(["commit", "--quiet", "-m", message], worktreePath);
+    return true;
+  }
+
+  findConflictMarkers(worktreePath: string, files: string[]): string[] {
+    return files.filter((rel) => {
+      const file = path.join(worktreePath, rel);
+      return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() && CONFLICT_MARKER_RE.test(fs.readFileSync(file, "utf8"));
+    });
+  }
+
+  /** Merges the branch into the worktree. A conflict is reported and the merge undone. */
+  async mergeBase(worktreePath: string, branch: string): Promise<MergeBaseResult> {
+    const conflicts = await this.startConflictMerge(worktreePath, branch);
+    if (conflicts.length === 0) return { ok: true };
+    await this.abortMerge(worktreePath);
+    return { ok: false, conflicts };
+  }
+
+  /** Merges the branch into the worktree. Conflict markers stay in place; returns the conflicting files. */
+  async startConflictMerge(worktreePath: string, branch: string): Promise<string[]> {
+    try {
+      await runGit([...MERGE, "--ff", `refs/heads/${branch}`], worktreePath);
+      return [];
+    } catch (err: unknown) {
+      const conflicts = splitNul(await runGit(["diff", "--name-only", "--diff-filter=U", "-z"], worktreePath));
+      if (conflicts.length === 0) throw err;
+      return conflicts;
+    }
+  }
+
+  async abortMerge(worktreePath: string): Promise<void> {
+    await runGit(["merge", "--abort"], worktreePath);
+  }
+
+  async headCommit(worktreePath: string): Promise<string> {
+    return (await runGit(["rev-parse", "HEAD"], worktreePath)).trim();
+  }
+
+  /** Files that landing the worktree's HEAD would change on the branch, plus those only its commits touch. */
+  async listChangedFiles(worktreePath: string, branch: string): Promise<string[]> {
+    const names = ["--name-only", "--no-renames", "-z"];
+    const net = await runGit(["diff", ...names, `refs/heads/${branch}...HEAD`], worktreePath);
+    const history = await runGit(["log", "-c", "--format=", ...names, `refs/heads/${branch}..HEAD`], worktreePath);
+    return [...new Set([...splitNul(net), ...splitNul(history)])];
+  }
+
+  /**
+   * Fast-forwards mainBranch to branchName (any commit-ish) in the user's repository. Everything that could
+   * overwrite their files makes git refuse. Rejects with code MAIN_MOVED when main is not an ancestor.
+   */
+  async land(repoPath: string, mainBranch: string, branchName: string): Promise<void> {
+    const mainRef = `refs/heads/${mainBranch}`;
+    const [current, checkedOutAt] = (await runGit(
+      ["for-each-ref", "--format=%(objectname)%00%(worktreepath)", mainRef], repoPath)).trim().split("\0");
+    if (!current) throw new Error(`Branch ${mainBranch} does not exist`);
+    const next = (await runGit(["rev-parse", "--verify", "--end-of-options", `${branchName}^{commit}`], repoPath)).trim();
+    try {
+      await runGit(["merge-base", "--is-ancestor", current, next], repoPath);
+    } catch (err: unknown) {
+      if ((err as { code?: unknown }).code !== 1) throw err;
+      throw Object.assign(new Error(`${mainBranch} has moved since it was merged`), { code: "MAIN_MOVED" });
+    }
+
+    const head = (await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], repoPath)).trim();
+    if (head === mainRef) {
+      await runGit([...MERGE, "--ff-only", "--no-overwrite-ignore", next], repoPath);
+      return;
+    }
+    // On a case-insensitive disk HEAD may name the same branch in another case, which git does not report as checked out.
+    if (checkedOutAt || head.toLowerCase() === mainRef.toLowerCase()) {
+      throw new Error(`${mainBranch} is checked out in another worktree: ${checkedOutAt || repoPath}`);
+    }
+    // A rebase of main detaches HEAD, so git no longer reports the branch as checked out.
+    for (const dir of ["rebase-merge", "rebase-apply"]) {
+      const file = path.resolve(repoPath, (await runGit(["rev-parse", "--git-path", `${dir}/head-name`], repoPath)).trim());
+      if (fs.existsSync(file) && fs.readFileSync(file, "utf8").trim() === mainRef) {
+        throw new Error(`${mainBranch} is being rebased`);
+      }
+    }
+    await runGit(["update-ref", "-m", "acp: land task", mainRef, next, current], repoPath);
   }
 
   async removeWorktree(repoPath: string, worktreePath: string, branchName?: string): Promise<void> {

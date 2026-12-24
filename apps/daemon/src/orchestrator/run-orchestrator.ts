@@ -227,7 +227,7 @@ function commandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | n
   );
 }
 
-function verificationCommandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | null): boolean {
+export function verificationCommandsApproved(workspace: Workspace, liveConfig: AcpProjectConfig | null): boolean {
   return commandsApproved(workspace, liveConfig) &&
     JSON.stringify(liveConfig?.verify) === JSON.stringify(workspace.acpConfig?.verify);
 }
@@ -592,6 +592,12 @@ export class RunOrchestrator {
     return transition;
   }
 
+  /** Waits for the task's current transition, then runs fn as one: other actions on the task are refused or wait. */
+  async runExclusive<T>(taskId: string, fn: (stopRequested: () => boolean) => Promise<T>): Promise<T> {
+    while (this.transitions.has(taskId)) await this.transitions.get(taskId)!.catch(() => {});
+    return this.withTransition(taskId, () => fn(() => this.stopRequested.has(taskId)));
+  }
+
   private async prepareWorktree(
     workspace: Workspace,
     prompt: string,
@@ -677,6 +683,16 @@ export class RunOrchestrator {
     return portBase ? buildTaskEnv({ taskId, portBase, dataDir: this.deps.dataDir }) : {};
   }
 
+  /** For a landed task: its worktree, branch, port and temp files are no longer needed. */
+  async removeTaskWorktree(taskId: string, acpConfig: AcpProjectConfig): Promise<void> {
+    const task = this.deps.repo.getTask(taskId)!;
+    if (!task.worktreePath) return;
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+    await this.rollbackWorktree(taskId, { workspace, worktreePath: task.worktreePath,
+      branchName: task.branchName ?? "", acpConfig });
+    this.broadcast({ kind: "task.updated", task: this.deps.repo.getTask(taskId)! });
+  }
+
   /** Links are removed before the worktree so removal can never follow one into the parent repo. */
   private async rollbackWorktree(
     taskId: string,
@@ -692,11 +708,15 @@ export class RunOrchestrator {
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
       this.deps.repo.clearTaskWorktree(taskId);
-      // Port first: a locked test database must not keep it reserved.
+    } catch (err: unknown) {
+      console.error("[acp-daemon] worktree rollback failed:", err);
+    }
+    try {
+      // Released even when the worktree is still held open. Port first: a locked test database must not keep it reserved.
       this.deps.repo.setTaskPortBase(taskId, null);
       fs.rmSync(path.join(this.deps.dataDir, "tmp", taskId), { recursive: true, force: true });
     } catch (err: unknown) {
-      console.error("[acp-daemon] worktree rollback failed:", err);
+      console.error("[acp-daemon] task temp cleanup failed:", err);
     }
   }
 
@@ -742,6 +762,7 @@ export class RunOrchestrator {
         model: context.model,
         effort: context.effort
       });
+      this.deps.repo.setMergeQueuedAt(taskId, null);
       const t = this.deps.repo.updateTaskStatus(taskId, "running")!;
       return { updatedTask: t, tempRun: r };
     });
@@ -1033,7 +1054,7 @@ export class RunOrchestrator {
     });
   }
 
-  private openInbox(taskId: string, runId: string | null, kind: InboxItem["kind"], title: string, detail: string, payload: Record<string, unknown>): InboxItem {
+  openInbox(taskId: string, runId: string | null, kind: InboxItem["kind"], title: string, detail: string, payload: Record<string, unknown>): InboxItem {
     const { item, task } = this.deps.repo.runInTransaction(() => ({
       item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: scrubSecretsAndPii(detail).text.slice(0, 4000), payload }),
       task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
@@ -1128,6 +1149,14 @@ export class RunOrchestrator {
     if (membership) pool!.acquireSlot(membership.id);
     let slotOwnedHere = membership !== null;
     try {
+      if (item.kind === "merge_conflict") {
+        try {
+          await this.deps.worktreeManager.startConflictMerge(task.worktreePath, workspace.mainBranch);
+        } catch (err) {
+          // Uncommitted work blocks the merge, e.g. after a failed commit hook. The agent fixes that first.
+          console.error("[acp-daemon] conflict merge did not start:", err);
+        }
+      }
       const continuation = await this.prepareInboxContinuation(context, item, previous, paused?.recentLines ?? []);
       if (this.stopRequested.has(taskId)) throw new Error(`Task ${taskId} was stopped during continuation`);
       slotOwnedHere = false;
@@ -1155,6 +1184,11 @@ export class RunOrchestrator {
       }
       const reason = `User approved the requested action: ${item.detail}`;
       promptText = resumeSessionId ? `${reason}\nContinue the original task.` : await this.handoffPrompt(context, recentLines, reason);
+    } else if (item.kind === "merge_conflict") {
+      // Resolving a conflict edits files and is not the previous run's comment fix.
+      context = { ...context, profile: "quick_fix", diffCommentId: null };
+      promptText = await this.handoffPrompt(context, recentLines, `The branch could not be merged into ${context.workspace.mainBranch}. ` +
+        `Fix the cause; where the worktree has conflict markers, resolve them keeping the intent of both sides.\n${item.detail}`);
     } else {
       const escalation = classifyEscalation(item.detail);
       if (escalation === "logic_error") {
@@ -1206,7 +1240,7 @@ export class RunOrchestrator {
     try {
       const task = this.deps.repo.getTask(taskId)!;
       const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
-      const diff = await this.deps.worktreeManager.getDiff(worktreePath);
+      const diff = await this.deps.worktreeManager.getDiff(worktreePath, workspace.mainBranch);
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
       const trip = context.circuitBreaker?.checkDiffLines(evidence.diffLineCount);
       if (trip?.tripped) {
@@ -1234,7 +1268,7 @@ export class RunOrchestrator {
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     return this.withTransition(taskId, async () => {
       const last = this.deps.repo.listTaskRuns(taskId).at(-1);
-      const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!);
+      const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!, workspace.mainBranch);
       const { artifact } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff);
       return artifact;
     });
@@ -1290,7 +1324,7 @@ export class RunOrchestrator {
   private async handoffPrompt(context: RunContext, recentLines: string[], reason: string): Promise<string> {
     let diff: string;
     try {
-      diff = await this.deps.worktreeManager.getDiff(context.worktreePath);
+      diff = await this.deps.worktreeManager.getDiff(context.worktreePath, context.workspace.mainBranch);
     } catch {
       diff = "(diff unavailable; inspect the worktree directly)";
     }
@@ -1307,7 +1341,7 @@ export class RunOrchestrator {
     });
   }
 
-  private setTaskStatus(taskId: string, status: Task["status"]): void {
+  setTaskStatus(taskId: string, status: Task["status"]): void {
     const previous = this.deps.repo.getTask(taskId)?.status;
     const task = this.deps.repo.updateTaskStatus(taskId, status)!;
     this.broadcast({ kind: "task.updated", task });
@@ -1323,7 +1357,7 @@ export class RunOrchestrator {
     }
   }
 
-  private emitEvent(
+  emitEvent(
     taskId: string,
     runId: string | null,
     type: EventType,

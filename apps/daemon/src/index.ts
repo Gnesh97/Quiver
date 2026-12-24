@@ -11,6 +11,7 @@ import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
+import { MergeQueue } from "./orchestrator/merge-queue.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
@@ -86,6 +87,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
+    const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
     const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
@@ -98,7 +100,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       ptyManager,
       leadChat,
       specEngine,
-      scheduler
+      scheduler,
+      mergeQueue
     });
     leadChat.setOnBroadcast(broadcast);
     providerPool.setOnUpdated((state) => {
@@ -142,8 +145,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
-      // scheduler.stop() goes first: it must block new starts before the running ones are stopped.
-      void Promise.allSettled([scheduler.stop(), leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
+      // scheduler and mergeQueue go first: they must block new work before the running work is stopped.
+      void Promise.allSettled([scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
         .finally(() => {
           server?.close();
           db?.close();

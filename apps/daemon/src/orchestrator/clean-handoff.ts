@@ -35,7 +35,7 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
   }
   parts.push(
     "",
-    "## Current Worktree Diff (against HEAD)",
+    "## Current Worktree Diff (against the base branch)",
     diffSnippet,
     "",
     "## Recent CLI Output",

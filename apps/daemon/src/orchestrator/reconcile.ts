@@ -26,6 +26,18 @@ export async function reconcileOnStartup(
     });
   }
 
+  // Nothing drains the merge queue after a restart: hand its tasks back, the user enqueues them again.
+  for (const task of repo.listTasks().filter((t) => t.mergeQueuedAt)) {
+    const interrupted = task.status === "verifying";
+    repo.runInTransaction(() => {
+      repo.setMergeQueuedAt(task.id, null);
+      if (interrupted) repo.updateTaskStatus(task.id, "ready_to_merge");
+      repo.appendEvent({ taskId: task.id, runId: null, type: "run.reconciled", payload: { reason: "daemon_restarted_while_merging" }, logOffset: null });
+    });
+    // Best effort: usually no merge is in progress.
+    if (interrupted && task.worktreePath) await worktreeManager.abortMerge(task.worktreePath).catch(() => {});
+  }
+
   // Catch tasks stuck in running/queued/verifying after a crash. A never-run DAG task is only waiting for the scheduler.
   const stuckTasks = repo.listTasks().filter((t) =>
     t.status === "running" || t.status === "verifying" || (t.status === "queued" && !(t.specArtifactId && t.runCount === 0)));

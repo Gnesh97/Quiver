@@ -7,6 +7,7 @@ import type {
   AuditFinding,
   EvidenceBundlePayload,
   Task,
+  VerifyCheckResult,
   Workspace
 } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
@@ -114,6 +115,15 @@ async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "li
   }
 }
 
+/** Runs the project's build, lint and test commands in order. The caller checks that they are approved. */
+export async function runVerifyCommands(acpConfig: AcpProjectConfig, cwd: string, env?: Record<string, string>): Promise<VerifyCheckResult[]> {
+  const checks: VerifyCheckResult[] = [];
+  for (const name of ["build", "lint", "test"] as const) {
+    for (const command of acpConfig.verify[name]) checks.push(await runCommand(command, cwd, name, env));
+  }
+  return checks;
+}
+
 /** Reviewers often wrap the JSON in prose, so fenced blocks are tried (last first) before the whole text. */
 function findInText<T>(text: string, parse: (block: string) => T | null): T | null {
   const fenced = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map((match) => match[1]!);
@@ -205,13 +215,9 @@ export class VerificationGate {
   }
 
   async run(opts: VerificationOptions): Promise<EvidenceBundlePayload> {
-    const checks: EvidenceBundlePayload["checks"] = [];
-    const config = opts.acpConfig;
-    if (config && opts.commandsApproved && !opts.skipVerification) {
-      for (const name of ["build", "lint", "test"] as const) {
-        for (const command of config.verify[name]) checks.push(await runCommand(command, opts.worktreePath, name, opts.taskEnv));
-      }
-    }
+    const checks = opts.acpConfig && opts.commandsApproved && !opts.skipVerification
+      ? await runVerifyCommands(opts.acpConfig, opts.worktreePath, opts.taskEnv)
+      : [];
 
     const lineCount = diffLines(opts.diff);
     let audit: EvidenceBundlePayload["audit"] = null;
