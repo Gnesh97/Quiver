@@ -126,6 +126,7 @@ export function App() {
 
   function pickProfile(id: TaskProfileId) {
     setView("task");
+    selectTask(null);
     selectProfile(id);
   }
 
@@ -142,7 +143,8 @@ export function App() {
   const draftKey = activeChat?.id ?? `new:${selectedWs}`;
   const composerText = view === "chat" ? draftByChat[draftKey] ?? "" : mode === "guide" ? instruction : prompt;
   const canSubmit = Boolean(composerText.trim()) && (
-    mode === "newTask" ? canStart : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
+    // An open plan carries the chosen account and effort, so its Run is the only one.
+    mode === "newTask" ? canStart && !preview : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
     if (view === "chat") setDraftByChat((prev) => ({ ...prev, [draftKey]: text }));
@@ -274,7 +276,12 @@ export function App() {
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate">Unsent note: {instruction}</span>
-                <Button size="xs" variant="outline" onClick={() => { setPrompt(instruction); setInstruction(""); invalidatePreview(); }}>Use as a new task</Button>
+                <Button size="xs" variant="outline" onClick={() => {
+                  // A draft already there is kept, with the note after it.
+                  setPrompt(prompt.trim() ? `${prompt}\n\n${instruction}` : instruction);
+                  setInstruction("");
+                  invalidatePreview();
+                }}>Use as a new task</Button>
               </p>
             )}
             <Composer

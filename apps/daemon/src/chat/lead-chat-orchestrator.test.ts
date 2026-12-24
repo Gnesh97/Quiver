@@ -203,6 +203,11 @@ describe("LeadChatOrchestrator", () => {
     expect(result.message.linkedTaskIds).toEqual([dispatched]);
   });
 
+  it("keeps secrets out of a title taken from the first message", () => {
+    const session = lead.createSession(workspace, { title: "deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789", autoWake: false });
+    expect(session.title).not.toContain("ghp_abcdefghij");
+  });
+
   it("validates membership changes and restarts with a handoff after one", async () => {
     expect(() => lead.createSession(workspace, { title: "x", autoWake: false, membershipId: "nope" })).toThrow(
       expect.objectContaining({ code: "BAD_REQUEST" })

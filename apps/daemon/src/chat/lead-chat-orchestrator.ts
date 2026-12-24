@@ -93,7 +93,7 @@ export class LeadChatOrchestrator {
     const membership = input.membershipId ? this.requireMembership(input.membershipId) : null;
     const session = this.deps.repo.createChatSession({
       workspaceId: workspace.id,
-      title: input.title,
+      title: scrub(input.title),
       autoWake: input.autoWake,
       membershipId: membership?.id ?? null,
       adapter: membership?.adapter ?? null,
