@@ -1,0 +1,42 @@
+# Contributing
+
+## Setup
+
+You need Node.js 22 or newer, `pnpm` and `git`.
+
+```bash
+pnpm install
+pnpm build
+pnpm --filter @acp/desktop start
+```
+
+The repository layout is described in [README.md](README.md). Working rules for code, including the architecture limits of the desktop app and the daemon, are in [AGENTS.md](AGENTS.md).
+
+## Checks
+
+Run these in this order before you open a pull request:
+
+```bash
+pnpm build
+pnpm typecheck
+pnpm test
+```
+
+Build first: packages import each other's compiled output.
+
+Tests must be deterministic and must not call a language model. If you change an adapter's command line or parser, also run `pnpm test:adapters`. It calls the installed CLIs with your own subscription; see the [adapter guide](packages/adapters/README.md), which also explains how to add a new adapter.
+
+## Phase rule
+
+Development is phased: Phase 0, 1A, 1B, 2, 3A, 3B, then 4. Work belongs to the active phase. Do not add files, tables or abstractions for a later phase before the acceptance criteria of the current one are verified. If you are unsure where a change fits, open an issue first.
+
+## Pull requests
+
+- Work on a branch and keep each pull request to one topic.
+- Use [Conventional Commits](https://www.conventionalcommits.org/) messages, such as `fix(daemon): release the slot on spawn failure`.
+- Define shared contracts in `packages/shared` (Zod), and add any database migration, before the code that uses them.
+- Do not commit secrets, `.env` files or unmasked CLI output.
+
+## License
+
+The project is licensed under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`); see [LICENSE](LICENSE). By contributing you agree that your contribution is licensed under the same terms.

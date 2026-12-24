@@ -6,6 +6,7 @@
   "scripts": {
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
+    "test:adapters": "vitest run --config vitest.live.config.ts",
     "build": "pnpm -r build",
     "dist": "pnpm build && node scripts/stage-sidecar.mjs && electron-builder --publish never",
     "smoke:packaged": "node scripts/smoke-packaged.mjs"

@@ -22,11 +22,17 @@ pnpm test
 pnpm build
 ```
 
+`pnpm test:adapters` checks the installed CLIs with your own subscription. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Run the desktop app after building:
 
 ```bash
 pnpm --filter @acp/desktop start
 ```
+
+## Upgrading and uninstalling
+
+The daemon keeps running after you close the window, so tasks can finish. On Windows, choose **File > Stop Daemon & Quit** before you upgrade or uninstall. The installer waits while the daemon is running, and uninstalling ends a running daemon together with its tasks.
 
 ## Notes
 
