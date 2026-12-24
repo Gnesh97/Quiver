@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DENY_PATHS } from "@acp/shared";
 import { matchDenyPath } from "./worktree-bootstrap.js";
 import { WorktreeManager } from "./worktree-manager.js";
@@ -257,9 +257,173 @@ describe("WorktreeManager merge operations", () => {
     commitMain(repo, "b.txt", "b\n");
     hook(repo, "pre-merge-commit", hang);
     await expect(impatient.mergeBase(wt, "main")).rejects.toThrow(/timed out/);
+    // Main's changes must not stay staged: the next commit would take them for the task's own.
+    expect(git(wt, "status", "--porcelain")).toBe("");
     await new Promise((resolve) => setTimeout(resolve, 6000));
     expect(fs.existsSync(survived)).toBe(false);
   }, 40_000);
+
+  it("leaves work that was staged before a failing merge alone", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(wt, "README.md", "staged\n"); git(wt, "add", "README.md");
+    commitMain(repo, "README.md", "main\n");
+    await expect(manager.startConflictMerge(wt, "main")).rejects.toThrow();
+    expect(git(wt, "diff", "--cached", "--name-only").trim()).toBe("README.md");
+    expect(read(wt, "README.md")).toBe("staged\n");
+  });
+
+  it("kills a hanging filter and removes the index lock it leaves, but not an older one", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const impatient = new WorktreeManager(2000);
+    const lock = path.resolve(wt, git(wt, "rev-parse", "--git-path", "index.lock").trim());
+    const filter = (kind: string, command: string) => git(repo, "config", `filter.slow.${kind}`, command);
+    filter("clean", "cat"); filter("smudge", "sleep 6");
+    commitMain(repo, ".gitattributes", "*.slow filter=slow\n");
+    commitMain(repo, "x.slow", "x\n");
+    await expect(impatient.mergeBase(wt, "main")).rejects.toThrow(/timed out/);
+    expect(fs.existsSync(lock)).toBe(false);
+    filter("smudge", "cat");
+    // As the merge queue does; the killed merge had already written some of main's files.
+    await manager.commitAll(wt, "task", () => false);
+    expect(await manager.mergeBase(wt, "main")).toEqual({ ok: true });
+
+    filter("clean", "sleep 6");
+    write(wt, "y.slow", "y\n");
+    await expect(impatient.commitAll(wt, "task", () => false)).rejects.toThrow(/timed out/);
+    expect(fs.existsSync(lock)).toBe(false);
+    filter("clean", "cat");
+    fs.writeFileSync(lock, "");
+    await expect(manager.commitAll(wt, "task", () => false)).rejects.toThrow(/index\.lock/);
+    expect(fs.existsSync(lock)).toBe(true);
+    fs.rmSync(lock);
+    expect(await manager.commitAll(wt, "task", () => false)).toBe(true);
+  }, 60_000);
+
+  it.each(["abortUnresolvedMerge", "commitAll"] as const)("does not conclude mergeBase's own binary conflict after a crash (%s)", async (next) => {
+    const { repo, wt } = await repoWithWorktree();
+    fs.writeFileSync(path.join(wt, "b.bin"), Buffer.from([0, 1]));
+    await manager.commitAll(wt, "task", () => false);
+    fs.writeFileSync(path.join(repo, "b.bin"), Buffer.from([0, 2]));
+    git(repo, "add", "b.bin"); git(repo, "commit", "-m", "main");
+    // As if the daemon died between the conflict and its undo.
+    const crashing = new WorktreeManager();
+    vi.spyOn(crashing as unknown as { undoMerge: () => Promise<void> }, "undoMerge").mockRejectedValue(new Error("crash"));
+    await expect(crashing.mergeBase(wt, "main")).rejects.toThrow("crash");
+    const before = head(wt);
+
+    if (next === "commitAll") expect(await manager.commitAll(wt, "merge", () => false)).toBe(false);
+    else await manager.abortUnresolvedMerge(wt);
+    expect(head(wt)).toBe(before);
+    expect(git(wt, "status", "--porcelain")).toBe("");
+    expect(await manager.mergeBase(wt, "main")).toEqual({ ok: false, conflicts: ["b.bin"] });
+  });
+
+  it("accepts marker lines a file always had, but not those a merge left", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const doc = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n";
+    write(wt, "doc.md", `${doc}1\n2\n3\n4\n5\n`);
+    expect(await manager.commitAll(wt, "doc", () => false)).toBe(true);
+    await manager.land(repo, "main", "refs/heads/acp/task_m");
+    // Both sides edit the file, so the merge result differs from each of them.
+    write(wt, "doc.md", `${doc}one\n2\n3\n4\n5\n`); write(wt, "README.md", "task\n");
+    await manager.commitAll(wt, "task", () => false);
+    commitMain(repo, "doc.md", `${doc}1\n2\n3\n4\nfive\n`);
+    expect(await manager.mergeBase(wt, "main")).toEqual({ ok: true });
+    expect(await manager.findCommittedConflicts(wt, "main", ["doc.md", "README.md"])).toEqual([]);
+
+    commitMain(repo, "README.md", "main\n");
+    await manager.startConflictMerge(wt, "main");
+    git(wt, "commit", "-am", "worker");
+    expect(await manager.findCommittedConflicts(wt, "main", ["doc.md", "README.md"])).toEqual(["README.md"]);
+  });
+
+  it("finds a conflicted file that was committed after the merge itself was dropped", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(wt, "README.md", "task\n");
+    await manager.commitAll(wt, "task", () => false);
+    commitMain(repo, "README.md", "main\n");
+    await manager.startConflictMerge(wt, "main");
+    git(wt, "reset"); git(wt, "commit", "-am", "worker");
+    expect(await manager.findCommittedConflicts(wt, "main", ["README.md"])).toEqual(["README.md"]);
+  });
+
+  it("reports submodules and ignored repositories only while they hold work of their own", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const origin = initTempRepo();
+    git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "sub");
+    git(wt, "commit", "-m", "submodule");
+    write(repo, ".git/info/exclude", "ignored/\n");
+    execFileSync("git", ["clone", "-q", origin, path.join(wt, "ignored", "deep", "clone")], { stdio: "pipe" });
+    const list = async (skip: (rel: string) => boolean = () => false) =>
+      manager.listReposWithOwnWork(wt, await manager.listIgnored(wt), skip);
+    expect(await list()).toEqual([]);
+
+    write(wt, "sub/README.md", "edit\n");
+    const clone = path.join(wt, "ignored", "deep", "clone");
+    git(clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
+    expect(await list()).toEqual(["sub", "ignored/deep/clone"]);
+    expect(await list((rel) => rel.startsWith("ignored"))).toEqual(["sub"]);
+  });
+
+  it("warns about a landing that hangs in the user's hook, without killing it", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(wt, "a.txt", "x\n");
+    await manager.commitAll(wt, "task", () => false);
+    hook(repo, "post-merge", "sleep 2; touch hook-finished");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await new WorktreeManager(undefined, 500).land(repo, "main", "refs/heads/acp/task_m");
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/landing on main.*post-merge/s));
+      expect(fs.existsSync(path.join(repo, "hook-finished"))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("uses the main branch, not a tag of the same name, for a workspace and its worktrees", async () => {
+    const repo = initTempRepo();
+    git(repo, "tag", "main");
+    git(repo, "commit", "--allow-empty", "-m", "newer");
+    expect(await manager.detectDefaultBranch(repo)).toBe("main");
+    tmpDirs.push(`${repo}-wt`);
+    const { worktreePath } = await manager.createWorktree({ repoPath: repo, baseBranch: "main", taskId: "t", worktreeRoot: `${repo}-wt` });
+    expect(head(worktreePath)).toBe(head(repo, "refs/heads/main"));
+  });
+
+  describe("a start after a crash", () => {
+    const again = (repo: string, wt: string) =>
+      manager.createWorktree({ repoPath: repo, baseBranch: "main", taskId: "task_m", worktreeRoot: path.dirname(wt) });
+
+    it.each(["left over", "deleted by hand"])("replaces a worktree that was %s", async (state) => {
+      const { repo, wt, branch } = await repoWithWorktree();
+      if (state === "deleted by hand") {
+        fs.rmSync(wt, { recursive: true });
+        await manager.pruneWorktrees(repo);
+      }
+      commitMain(repo, "new.txt", "n\n");
+      expect(await again(repo, wt)).toEqual({ worktreePath: wt, branchName: branch });
+      expect(fs.existsSync(path.join(wt, "new.txt"))).toBe(true);
+    });
+
+    it("never deletes a branch with commits of its own", async () => {
+      const { repo, wt, branch } = await repoWithWorktree();
+      git(wt, "commit", "--allow-empty", "-m", "work");
+      const work = head(wt);
+      await expect(again(repo, wt)).rejects.toMatchObject({ code: "UNLANDED" });
+      expect(fs.existsSync(wt)).toBe(true);
+      await expect(manager.removeWorktree(repo, wt, branch)).rejects.toMatchObject({ code: "UNLANDED" });
+      fs.rmSync(wt, { recursive: true });
+      await expect(again(repo, wt)).rejects.toMatchObject({ code: "UNLANDED" });
+      expect(head(repo, branch)).toBe(work);
+    });
+
+    it("does not delete uncommitted edits", async () => {
+      const { repo, wt } = await repoWithWorktree();
+      write(wt, "README.md", "edit\n");
+      await expect(again(repo, wt)).rejects.toThrow();
+      expect(read(wt, "README.md")).toBe("edit\n");
+    });
+  });
 
   it("carries a hook's output in the error", async () => {
     const { repo, wt } = await repoWithWorktree();

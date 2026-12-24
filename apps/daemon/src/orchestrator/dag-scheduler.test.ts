@@ -9,7 +9,7 @@ import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { createDaemonApp } from "../server/app.js";
-import type { SpecEngine } from "../spec/spec-engine.js";
+import { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogs } from "../storage/jsonl-logger.js";
 import { DagScheduler } from "./dag-scheduler.js";
 import { ProviderPool } from "./provider-pool.js";
@@ -192,6 +192,62 @@ describe("DagScheduler", { timeout: 30_000 }, () => {
     expect(statuses(tasks)).toEqual(["running", "running", "queued"]);
   });
 
+  it("starts a node whose first start crashed right after its worktree was created", async () => {
+    const { repo, scheduler, workspace, spec, repoDir, dataDir, worktreeManager } = await setup();
+    const [a] = scheduler.materialize(spec);
+    await worktreeManager.createWorktree({ repoPath: repoDir, baseBranch: "main", taskId: a!.id,
+      worktreeRoot: path.join(dataDir, "worktrees", workspace.id) });
+    await reconcileOnStartup(repo, worktreeManager);
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(a!.id)!.status).toBe("running");
+  });
+
+  it("fails a node instead of deleting commits on its leftover branch", async () => {
+    const { repo, scheduler, workspace, spec, repoDir, dataDir, worktreeManager } = await setup();
+    const [a] = scheduler.materialize(spec);
+    const { worktreePath, branchName } = await worktreeManager.createWorktree({ repoPath: repoDir, baseBranch: "main", taskId: a!.id,
+      worktreeRoot: path.join(dataDir, "worktrees", workspace.id) });
+    repo.setTaskWorktree(a!.id, worktreePath, branchName);
+    execFileSync("git", ["commit", "--allow-empty", "-m", "work"], { cwd: worktreePath, stdio: "pipe" });
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(a!.id)).toMatchObject({ status: "failed", worktreePath });
+    expect(repo.listEventsByTask(a!.id).find((e) => e.type === "run.error")!.payload.message).toContain(branchName);
+    expect(execFileSync("git", ["log", "-1", "--format=%s", branchName], { cwd: repoDir, encoding: "utf8" }).trim()).toBe("work");
+  });
+
+  it("cleans up a crashed start with the config it was started with", async () => {
+    const { repo, scheduler, orchestrator, workspace, spec, repoDir, worktreeManager } = await setup();
+    const [a] = scheduler.materialize(spec);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir, stdio: "pipe" });
+    const configure = (link: string[]) => {
+      fs.writeFileSync(path.join(repoDir, ".acp.yaml"), JSON.stringify({ version: 1, bootstrap: { link } }));
+      git("add", ".acp.yaml"); git("commit", "-m", "config");
+    };
+    fs.writeFileSync(path.join(repoDir, ".git", "info", "exclude"), "deps\n");
+    fs.mkdirSync(path.join(repoDir, "deps"));
+    fs.writeFileSync(path.join(repoDir, "deps", "dep.js"), "dep\n");
+    configure(["deps"]);
+    await scheduler.tick(workspace.id);
+    await orchestrator.stopAll();
+    const link = path.join(repo.getTask(a!.id)!.worktreePath!, "deps");
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+
+    // The daemon crashed before the run was recorded, and the user dropped the link meanwhile.
+    configure([]);
+    repo.updateTaskStatus(a!.id, "queued");
+    const remove = worktreeManager.removeWorktree.bind(worktreeManager);
+    const linkAtRemoval: boolean[] = [];
+    vi.spyOn(worktreeManager, "removeWorktree").mockImplementation((...args) => {
+      linkAtRemoval.push(fs.existsSync(link));
+      return remove(...args);
+    });
+    await scheduler.tick(workspace.id);
+    expect(linkAtRemoval[0]).toBe(false);
+    expect(repo.getTask(a!.id)!.status).toBe("running");
+    expect(fs.existsSync(link)).toBe(false);
+    expect(fs.readFileSync(path.join(repoDir, "deps", "dep.js"), "utf8")).toBe("dep\n");
+  });
+
   it("starts nothing after stop", async () => {
     const { scheduler, workspace, spec, statuses } = await setup();
     const tasks = scheduler.materialize(spec);
@@ -231,5 +287,24 @@ describe("DagScheduler", { timeout: 30_000 }, () => {
     expect(Object.keys(taskIds)).toEqual(["a", "b", "c"]);
     await scheduler.tick(workspace.id);
     expect(repo.getTask(taskIds.a!)!.status).toBe("running");
+  });
+
+  it("does not approve a spec whose tasks cannot be created", async () => {
+    const { repo, scheduler, orchestrator, spec, dataDir, worktreeManager } = await setup();
+    repo.updateArtifactPayload(spec.id, { ...(spec.payload as SpecPayload), status: "awaiting_approval", resolutions: {} });
+    const specEngine = new SpecEngine({ repo, providerPool: {} as ProviderPool, dataDir });
+    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager, token: "t", dataDir, specEngine, scheduler });
+    const approve = () => app.request(`http://127.0.0.1:4000/api/specs/${spec.id}/approve`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:4000", authorization: "Bearer t", "content-type": "application/json" },
+      body: JSON.stringify({ resolutions: { a1: "CSV" } })
+    });
+    const create = vi.spyOn(repo, "updateTaskDependsOn").mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect((await approve()).status).toBe(500);
+    expect((repo.getArtifact(spec.id)!.payload as SpecPayload).status).toBe("awaiting_approval");
+    expect(repo.listTasks()).toEqual([]);
+    create.mockRestore();
+    expect((await approve()).status).toBe(200);
+    expect(repo.listTasks()).toHaveLength(3);
   });
 });

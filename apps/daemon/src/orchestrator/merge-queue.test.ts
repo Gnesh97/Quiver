@@ -28,19 +28,22 @@ interface SetupOptions {
   approved?: boolean;
   bootstrap?: { link?: string[]; copy?: string[] };
   denyPaths?: string[];
+  envTemplate?: string;
 }
 
-async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [] }: SetupOptions = {}) {
+async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate }: SetupOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-merge-"));
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(dir, "repo");
   const dataDir = path.join(dir, "data");
   fs.mkdirSync(root);
   git(root, "init", "-b", "main");
-  for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["core.autocrlf", "false"]]) git(root, "config", key!, value!);
+  for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["core.autocrlf", "false"],
+    // A global hooksPath of the developer must not replace the hooks under test.
+    ["core.hooksPath", path.join(root, ".git", "hooks")]]) git(root, "config", key!, value!);
   fs.writeFileSync(path.join(root, "README.md"), "init\n");
   const test = verify ? [{ command: process.execPath, args: ["-e", verify(dir)] }] : [];
-  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, bootstrap, env: { denyPaths }, verify: { test } }));
+  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, bootstrap, env: { denyPaths, template: envTemplate ?? null }, verify: { test } }));
   git(root, "add", ".");
   git(root, "commit", "-m", "init");
 
@@ -241,12 +244,23 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
   });
 
   it.each(["secrets", "secrets/", "./secrets"])("neither commits nor lands anything below a denied directory (%s)", async (denied) => {
-    const { repo, root, task, mainFiles, mainHead, land } = await setup({ denyPaths: [denied] });
+    const { repo, root, orchestrator, task, mainFiles, mainHead, land } = await setup({ denyPaths: [denied] });
+    const start = mainHead();
     const a = await task({ "a.txt": "a\n" });
-    fs.mkdirSync(path.join(a.worktreePath!, "secrets", "deep"), { recursive: true });
-    fs.writeFileSync(path.join(a.worktreePath!, "secrets", "deep", "k.txt"), "S");
+    const secret = path.join(a.worktreePath!, "secrets", "deep", "k.txt");
+    fs.mkdirSync(path.dirname(secret), { recursive: true });
+    fs.writeFileSync(secret, "S");
+    await land(a);
+    // Landing would delete it with the worktree, so the user decides first.
+    expect(mainHead()).toBe(start);
+    expect(fs.readFileSync(secret, "utf8")).toBe("S");
+    const item = repo.listInboxItems({ taskId: a.id })[0]!;
+    expect(item).toMatchObject({ detail: expect.stringContaining("secrets/deep/k.txt"), payload: { retry: true } });
+    fs.rmSync(secret);
+    await orchestrator.resolveInboxItem(item.id, "approved");
     await land(a);
     expect(repo.getTask(a.id)!.status).toBe("done");
+    expect(mainFiles()).toContain("a.txt");
     expect(mainFiles()).not.toContain("secrets/deep/k.txt");
 
     const before = mainHead();
@@ -291,15 +305,104 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ detail: expect.stringMatching(/added while/), payload: { retry: true } });
   });
 
-  it("rejects conflict markers the worker committed itself", async () => {
-    const { repo, task, mainHead, land } = await setup();
+  it("rejects conflict markers from a merge the worker committed itself", async () => {
+    const { repo, root, task, mainHead, land } = await setup();
+    const a = await task({ "README.md": "a\n" });
+    git(a.worktreePath!, "commit", "-am", "worker");
+    fs.writeFileSync(path.join(root, "README.md"), "main\n");
+    git(root, "commit", "-am", "main");
     const before = mainHead();
-    const a = await task({ "a.txt": "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n" });
-    git(a.worktreePath!, "add", ".");
-    git(a.worktreePath!, "commit", "-m", "worker");
+    expect(() => git(a.worktreePath!, "merge", "main")).toThrow();
+    git(a.worktreePath!, "commit", "-am", "bad merge");
     await land(a);
     expect(mainHead()).toBe(before);
-    expect(repo.listInboxItems({ taskId: a.id })[0]!.detail).toContain("a.txt");
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ detail: expect.stringMatching(/conflict markers.*README\.md/s), payload: {} });
+  });
+
+  it("lands a file that documents conflict markers", async () => {
+    const { repo, task, mainFiles, land } = await setup();
+    const a = await task({ "doc.md": "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n" });
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+    expect(mainFiles()).toContain("doc.md");
+  });
+
+  it("holds back an edit of a bootstrapped file, but not an untouched copy or the rendered env file", async () => {
+    const { repo, root, task, land, mainHead } = await setup({ bootstrap: { copy: ["shared.json"] }, envTemplate: "env.example" });
+    fs.writeFileSync(path.join(root, "shared.json"), "root\n");
+    fs.writeFileSync(path.join(root, "env.example"), "A=1\n");
+    git(root, "add", "."); git(root, "commit", "-m", "shared");
+    const a = await task({ "a.txt": "a\n", ".env": "PORT=1\n", "shared.json": "root\n" });
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+
+    const before = mainHead();
+    const b = await task({ "b.txt": "b\n", "shared.json": "worker\n" });
+    await land(b);
+    expect(mainHead()).toBe(before);
+    expect(fs.readFileSync(path.join(b.worktreePath!, "shared.json"), "utf8")).toBe("worker\n");
+    expect(repo.listInboxItems({ taskId: b.id })[0]).toMatchObject({ detail: expect.stringContaining("shared.json"), payload: { retry: true } });
+  });
+
+  it("reports an ignored denied file that is dropped with the worktree", async () => {
+    const { repo, root, task, land } = await setup();
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), ".env\ncache/\n");
+    const a = await task({ "a.txt": "a\n", ".env": "S=1\n" });
+    fs.mkdirSync(path.join(a.worktreePath!, "cache"));
+    fs.writeFileSync(path.join(a.worktreePath!, "cache", "x"), "x");
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+    const { summary } = repo.listEventsByTask(a.id).find((e) => e.type === "merge.completed")!.payload;
+    expect(summary).toMatch(/Not merged.*: \.env$/);
+  });
+
+  it("keeps an ignored repository that holds commits of its own", async () => {
+    const { repo, root, task, mainHead, land } = await setup();
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), "ignored/\n");
+    const before = mainHead();
+    const a = await task({ "a.txt": "a\n" });
+    const nested = path.join(a.worktreePath!, "ignored", "nested");
+    git(root, "clone", "-q", root, nested);
+    git(nested, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
+    await land(a);
+    expect(mainHead()).toBe(before);
+    expect(fs.existsSync(path.join(nested, "README.md"))).toBe(true);
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ detail: expect.stringContaining("ignored/nested"), payload: { retry: true } });
+  });
+
+  it.each(["pre-commit", "pre-merge-commit"])("opens a retry item, not an agent item, when the %s hook fails", async (name) => {
+    const { repo, root, task, mainHead, land } = await setup();
+    const a = await task({ "a.txt": "a\n" });
+    fs.writeFileSync(path.join(root, "main.txt"), "m\n");
+    git(root, "add", "."); git(root, "commit", "-m", "main");
+    const before = mainHead();
+    fs.writeFileSync(path.join(root, ".git", "hooks", name), "#!/bin/sh\necho HOOK-9; exit 1\n", { mode: 0o755 });
+    await land(a);
+    expect(mainHead()).toBe(before);
+    const item = repo.listInboxItems({ taskId: a.id })[0]!;
+    expect(item.payload).toEqual({ retry: true });
+    for (const part of ["HOOK-9", a.worktreePath!]) expect(item.detail).toContain(part);
+  });
+
+  it("takes a waiting task out of the queue when it is stopped", async () => {
+    const { repo, queue, workspace, orchestrator, worktreeManager, dir, dataDir, task, mainFiles } = await setup({
+      verify: (d) => `require("fs").writeFileSync(${JSON.stringify(path.join(d, "started"))}, ""); setTimeout(() => {}, 1500);`
+    });
+    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager, token: "t", dataDir, mergeQueue: queue });
+    const stop = (id: string) => app.request(`http://127.0.0.1:4000/api/tasks/${id}/stop`, {
+      method: "POST", headers: { host: "127.0.0.1:4000", authorization: "Bearer t" }
+    });
+    const a = await task({ "a.txt": "a\n" });
+    const b = await task({ "b.txt": "b\n" });
+    queue.enqueue(a.id); queue.enqueue(b.id);
+    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, "started"))).toBe(true), { timeout: 15_000, interval: 20 });
+    expect((await stop(b.id)).status).toBe(200);
+    expect(repo.getTask(b.id)).toMatchObject({ status: "ready_to_merge", mergeQueuedAt: null });
+    expect((await stop(b.id)).status).toBe(404);
+    await queue.whenIdle(workspace.id);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+    expect(repo.getTask(b.id)!.status).toBe("ready_to_merge");
+    expect(mainFiles()).not.toContain("b.txt");
   });
 
   it("keeps the user's uncommitted edit, and an approval retries without an agent", async () => {

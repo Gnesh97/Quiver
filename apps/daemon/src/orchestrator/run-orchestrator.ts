@@ -4,6 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
+  AcpProjectConfigSchema,
   TASK_PROFILES,
   type AcpProjectConfig,
   type AdapterMcpBridgeConfig,
@@ -548,6 +549,7 @@ export class RunOrchestrator {
   }
 
   async stopTask(taskId: string): Promise<boolean> {
+    const dequeued = this.dequeueMerge(taskId);
     if (this.transitioning.has(taskId)) {
       this.stopRequested.add(taskId);
       await this.transitions.get(taskId)?.catch(() => {});
@@ -559,7 +561,17 @@ export class RunOrchestrator {
       this.setTaskStatus(taskId, "failed");
       return true;
     }
-    return this.killActive(taskId);
+    return (await this.killActive(taskId)) || dequeued;
+  }
+
+  /** For a task that waits in the merge queue. The queue skips it once the flag is gone; one being tested is "verifying". */
+  private dequeueMerge(taskId: string): boolean {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task?.mergeQueuedAt || task.status !== "ready_to_merge") return false;
+    this.deps.repo.setMergeQueuedAt(taskId, null);
+    this.setTaskStatus(taskId, "ready_to_merge");
+    this.emitEvent(taskId, null, "merge.failed", { summary: "Removed from the merge queue" });
+    return true;
   }
 
   async stopAll(): Promise<void> {
@@ -611,8 +623,9 @@ export class RunOrchestrator {
       : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
     // A crash during an earlier start leaves a worktree and branch that would block this one.
     if (task.worktreePath) {
-      await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,
+      const failure = await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,
         branchName: task.branchName ?? "", acpConfig: loadAcpConfig(workspace.rootPath) });
+      if (failure) throw failure;
     }
     onCreated?.(task);
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
@@ -627,6 +640,7 @@ export class RunOrchestrator {
       created = { worktreePath, branchName, acpConfig: null };
       const acpConfig = loadAcpConfig(workspace.rootPath);
       created.acpConfig = acpConfig;
+      writePrivateJson(this.startConfigFile(workspace.id, task.id), acpConfig);
       await this.allocatePort(task.id);
       const boot = await this.bootstrapManager.apply({
         repoPath: workspace.rootPath,
@@ -693,13 +707,26 @@ export class RunOrchestrator {
     this.broadcast({ kind: "task.updated", task: this.deps.repo.getTask(taskId)! });
   }
 
-  /** Links are removed before the worktree so removal can never follow one into the parent repo. */
+  /** The config a task was started with. The user may change .acp.yaml, but cleanup must undo what the start did. */
+  private startConfigFile(workspaceId: string, taskId: string): string {
+    return path.join(this.deps.dataDir, "worktrees", workspaceId, `${taskId}.acp.json`);
+  }
+
+  /**
+   * Links are removed before the worktree so removal can never follow one into the parent repo.
+   * Returns the error when the worktree could not be removed. acpConfig is only used if the start recorded none.
+   */
   private async rollbackWorktree(
     taskId: string,
     target: Pick<RunContext, "workspace" | "worktreePath" | "branchName" | "acpConfig">
-  ): Promise<void> {
-    const { workspace, worktreePath, branchName, acpConfig } = target;
+  ): Promise<Error | null> {
+    const { workspace, worktreePath, branchName } = target;
+    const configFile = this.startConfigFile(workspace.id, taskId);
+    let failure: Error | null = null;
     try {
+      const acpConfig = fs.existsSync(configFile)
+        ? AcpProjectConfigSchema.nullable().parse(JSON.parse(fs.readFileSync(configFile, "utf8")))
+        : target.acpConfig;
       await this.bootstrapManager.cleanup({
         worktreePath,
         config: acpConfig,
@@ -708,7 +735,9 @@ export class RunOrchestrator {
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
       this.deps.repo.clearTaskWorktree(taskId);
+      fs.rmSync(configFile, { force: true });
     } catch (err: unknown) {
+      failure = toError(err);
       console.error("[acp-daemon] worktree rollback failed:", err);
     }
     try {
@@ -718,6 +747,7 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       console.error("[acp-daemon] task temp cleanup failed:", err);
     }
+    return failure;
   }
 
   /** Reserves the next membership when a launch failed because its CLI is missing. */

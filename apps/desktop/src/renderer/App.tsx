@@ -769,7 +769,7 @@ export function App() {
               className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40">
               {starting ? "Starting..." : "Run"}
             </button>
-            <button disabled={activeTask?.status !== "running"} onClick={handleStopTask}
+            <button disabled={activeTask?.status !== "running" && !activeTask?.mergeQueuedAt} onClick={handleStopTask}
               className="ml-auto rounded bg-rose-700 px-3 py-1.5 font-medium hover:bg-rose-600 disabled:opacity-40">
               Stop
             </button>

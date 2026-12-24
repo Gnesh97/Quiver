@@ -9,6 +9,7 @@ const SHIM_JS_RE = /"(?:%~dp0|%dp0%)[\\/]([^"\r\n]+?\.(?:m|c)?js)"\s+%\*/i;
 export interface SpawnOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  stdin?: string;
 }
 
 export interface ResolveExecutableOptions {
@@ -66,14 +67,17 @@ export function resolveExecutable(
 
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess {
   const resolved = resolveExecutable(command, args);
-  return spawn(resolved.command, resolved.args, {
+  const child = spawn(resolved.command, resolved.args, {
     cwd: options.cwd,
     env: options.env ?? process.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
     shell: false,
     windowsHide: true
   });
+  // A process that exits early closes the pipe; its exit code carries the error.
+  child.stdin?.on("error", () => {}).end(options.stdin);
+  return child;
 }
 
 export function isProcessAlive(pid: number): boolean {

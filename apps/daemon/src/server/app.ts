@@ -507,15 +507,19 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const parsed = ApproveSpecInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       try {
-        let spec = specEngine.approve(c.req.param("id"), parsed.data);
-        if (deps.scheduler) {
-          deps.scheduler.materialize(spec);
-          spec = deps.repo.getArtifact(spec.id)!;
-          // Not awaited: bootstrapping worktrees can take minutes.
-          void deps.scheduler.tick(spec.workspaceId);
-        }
+        // One transaction: an approved spec without tasks could never be approved again.
+        const spec = deps.repo.runInTransaction(() => {
+          const approved = specEngine.approve(c.req.param("id"), parsed.data);
+          deps.scheduler?.materialize(approved);
+          return deps.repo.getArtifact(approved.id)!;
+        });
+        // Not awaited: bootstrapping worktrees can take minutes.
+        void deps.scheduler?.tick(spec.workspaceId);
         return c.json({ spec });
       } catch (err: unknown) {
+        // approve() already announced a status that may have been rolled back.
+        const artifact = deps.repo.getArtifact(c.req.param("id"));
+        if (artifact?.kind === "spec") broadcast({ kind: "artifact.updated", artifact });
         return chatError(c, err);
       }
     });

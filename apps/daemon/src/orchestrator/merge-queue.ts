@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { AcpProjectConfig, Task, Workspace } from "@acp/shared";
 import { buildTaskEnv, effectiveDenyPaths, loadAcpConfig, matchDenyPath, scrubSecretsAndPii, type WorktreeManager } from "@acp/core";
@@ -15,18 +16,38 @@ export interface MergeQueueDeps {
   dataDir: string;
 }
 
-/** Paths that must never reach main: denied ones and those the bootstrap put into the worktree. */
-function blockedPathMatcher(config: AcpProjectConfig): (rel: string) => boolean {
+interface PathRules {
+  /** Must never reach main: denied, or put into the worktree by the bootstrap. */
+  blocked: (rel: string) => boolean;
+  bootstrapped: (rel: string) => boolean;
+  /** Rendered anew for every task, so it always differs. */
+  isEnvTarget: (rel: string) => boolean;
+}
+
+function pathRules(config: AcpProjectConfig): PathRules {
   const denyPaths = effectiveDenyPaths(config);
   const normalize = (rel: string) => path.posix.normalize(rel.replace(/\\/g, "/")).replace(/\/$/, "").toLowerCase();
   const { link, copy } = config.bootstrap;
-  const targets = [...link, ...copy, ...(config.env.template ? [config.env.target] : [])].map(normalize);
-  return (rel) => {
-    // The path and every directory above it: a denied directory covers its contents.
+  const envTarget = config.env.template ? normalize(config.env.target) : null;
+  const targets = [...link, ...copy, ...(envTarget ? [envTarget] : [])].map(normalize);
+  // The path and every directory above it: a denied directory covers its contents.
+  const under = (matches: (prefix: string) => boolean) => (rel: string) => {
     const parts = normalize(rel).split("/");
-    return parts.map((_, i) => parts.slice(0, i + 1).join("/"))
-      .some((prefix) => matchDenyPath(prefix, denyPaths) || targets.includes(prefix));
+    return parts.some((_, i) => matches(parts.slice(0, i + 1).join("/")));
   };
+  return {
+    blocked: under((prefix) => matchDenyPath(prefix, denyPaths) || targets.includes(prefix)),
+    bootstrapped: under((prefix) => targets.includes(prefix)),
+    isEnvTarget: (rel) => normalize(rel) === envTarget
+  };
+}
+
+function sameFile(a: string, b: string): boolean {
+  try {
+    return fs.readFileSync(a).equals(fs.readFileSync(b));
+  } catch {
+    return false;
+  }
 }
 
 function commitMessage(task: Task): string {
@@ -43,6 +64,23 @@ function describeError(err: unknown): string {
 /** A failure outside the task's content: approving its inbox item retries the merge without starting an agent. */
 function retryError(message: string): Error {
   return Object.assign(new Error(message), { retry: true });
+}
+
+/** A hook, a timeout or a missing identity is not for an agent to fix; conflict markers and nested repositories are. */
+async function gitStep<T>(worktreePath: string, step: Promise<T>): Promise<T> {
+  try {
+    return await step;
+  } catch (err: unknown) {
+    if ((err as { code?: unknown }).code === "TASK_CONTENT") throw err;
+    throw retryError(`git failed in ${worktreePath}:\n${describeError(err)}`);
+  }
+}
+
+interface Landed {
+  /** The config it landed with. */
+  config: AcpProjectConfig;
+  /** Ignored files at blocked paths: not merged, and deleted with the worktree. */
+  dropped: string[];
 }
 
 /** Lands finished task branches on the main branch, one at a time per workspace. */
@@ -104,7 +142,7 @@ export class MergeQueue {
         return;
       }
       orchestrator.setTaskStatus(taskId, "verifying");
-      let landed: AcpProjectConfig | null;
+      let landed: Landed | null;
       try {
         landed = await this.mergeAndLand(task, repo.getWorkspace(task.workspaceId)!, stopRequested);
       } catch (err: unknown) {
@@ -125,20 +163,22 @@ export class MergeQueue {
         return;
       }
       orchestrator.setTaskStatus(taskId, "done");
-      await orchestrator.removeTaskWorktree(taskId, landed);
-      orchestrator.emitEvent(taskId, null, "merge.completed", {});
+      await orchestrator.removeTaskWorktree(taskId, landed.config);
+      orchestrator.emitEvent(taskId, null, "merge.completed", landed.dropped.length === 0 ? {}
+        : { summary: `Not merged, because the paths are denied or set up by .acp.yaml: ${landed.dropped.join(", ")}` });
     });
   }
 
   /**
-   * Returns the config it landed with, or null when the task was stopped before main was touched.
+   * Returns null when the task was stopped before main was touched.
    * Any failure is thrown with the report for the inbox as its message.
    */
-  private async mergeAndLand(task: Task, workspace: Workspace, stopRequested: () => boolean): Promise<AcpProjectConfig | null> {
+  private async mergeAndLand(task: Task, workspace: Workspace, stopRequested: () => boolean): Promise<Landed | null> {
     const { worktreeManager, dataDir } = this.deps;
     const { rootPath, mainBranch } = workspace;
     const worktreePath = task.worktreePath!;
     const taskEnv = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
+    let dropped: string[] = [];
     for (let attempt = 0; ; attempt++) {
       let config: AcpProjectConfig | null;
       try {
@@ -153,10 +193,13 @@ export class MergeQueue {
         throw retryError("The commands in .acp.yaml are not approved. Sync the workspace config and allow its commands.");
       }
 
-      const blocked = blockedPathMatcher(config);
+      const rules = pathRules(config);
       // Once: on a retry the worktree also holds whatever the test commands left behind.
-      if (attempt === 0) await worktreeManager.commitAll(worktreePath, commitMessage(task), blocked);
-      const merge = await worktreeManager.mergeBase(worktreePath, mainBranch);
+      if (attempt === 0) {
+        await gitStep(worktreePath, worktreeManager.commitAll(worktreePath, commitMessage(task), rules.blocked));
+        dropped = await this.checkLeftovers(rootPath, worktreePath, rules);
+      }
+      const merge = await gitStep(worktreePath, worktreeManager.mergeBase(worktreePath, mainBranch));
       if (!merge.ok) throw new Error(`Merging ${mainBranch} conflicts in:\n${merge.conflicts.join("\n")}`);
 
       // The worker may have committed these itself.
@@ -164,12 +207,12 @@ export class MergeQueue {
       if (gitlinks.length > 0) {
         throw new Error(`Commits on this branch link to other git repositories, whose contents would be lost:\n${gitlinks.join("\n")}`);
       }
-      const denied = files.filter(blocked);
+      const denied = files.filter(rules.blocked);
       if (denied.length > 0) {
         throw new Error("Commits on this branch touch paths that must not be merged. Rewrite the branch so that no commit " +
           `contains them (git reset --soft ${mainBranch}, unstage them, commit again):\n${denied.join("\n")}`);
       }
-      const unresolved = worktreeManager.findConflictMarkers(worktreePath, files);
+      const unresolved = await worktreeManager.findCommittedConflicts(worktreePath, mainBranch, files);
       if (unresolved.length > 0) throw new Error(`Files still contain conflict markers:\n${unresolved.join("\n")}`);
 
       // Exactly the tested commit lands, whatever happens to the branch meanwhile.
@@ -191,7 +234,30 @@ export class MergeQueue {
         throw retryError(`The tested commit ${tested} is on ${mainBranch}, but the task has commits that were added while it was tested ` +
           "or are on another branch. The worktree and branch are kept; approve and enqueue again to land the rest.");
       }
-      return config;
+      return { config, dropped };
     }
+  }
+
+  /**
+   * The worktree is deleted after landing, and the tests must not pass thanks to files that never land. Throws for
+   * work the user would miss; returns ignored files at blocked paths, which are only reported.
+   */
+  private async checkLeftovers(rootPath: string, worktreePath: string, rules: PathRules): Promise<string[]> {
+    const { worktreeManager } = this.deps;
+    // A file the root has too, such as an untouched bootstrap copy, is no loss.
+    const ownWork = (rel: string) => rules.blocked(rel) && !rules.isEnvTarget(rel) &&
+      !sameFile(path.join(rootPath, rel), path.join(worktreePath, rel));
+    const edits = (await worktreeManager.listUncommitted(worktreePath)).filter(ownWork);
+    if (edits.length > 0) {
+      throw retryError("The task changed paths that are denied or set up by .acp.yaml. They are never merged and would be deleted " +
+        `with the worktree. Save what you need, then delete or restore them in ${worktreePath}:\n${edits.join("\n")}`);
+    }
+    const ignored = await worktreeManager.listIgnored(worktreePath);
+    const repos = await worktreeManager.listReposWithOwnWork(worktreePath, ignored, rules.bootstrapped);
+    if (repos.length > 0) {
+      throw retryError("These git repositories hold changes or commits that exist nowhere else and would be deleted with the " +
+        `worktree. Push the commits, or save what you need and delete the repositories, in ${worktreePath}:\n${repos.join("\n")}`);
+    }
+    return ignored.filter((rel) => ownWork(rel) && !(rel.endsWith("/") && rules.bootstrapped(rel)));
   }
 }
