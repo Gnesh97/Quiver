@@ -1,0 +1,632 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { WsServerMessageSchema } from "@acp/shared";
+import type { Artifact, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import { daemonApi, type DaemonConnection } from "../api";
+import type { MemoryFilter } from "../components/MemoryPanel";
+import { mergeRunLogs, type LogLine } from "../lib/log-merge";
+import { taskNotices, upsertEvent } from "../lib/notices";
+import { upsertSpec } from "../lib/spec";
+import type { ChatStore } from "./useChats";
+import { mergeMessages, upsertById, upsertComment, upsertInboxItem, upsertNewest, upsertProvider, type TaskDetail } from "./upsert";
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const emptyMemoryFilter: MemoryFilter = { q: "", includeSuperseded: false };
+
+const notificationTitles:Partial<Record<TaskStatus, string>> = {
+  done: "Task completed",
+  failed: "Task failed",
+  needs_approval: "Approval required",
+  ready_to_merge: "Ready to merge"
+};
+
+export interface DaemonOptions {
+  /** The selected task is about to change. */
+  onTaskChange: () => void;
+  /** The first load found no project. */
+  onNoWorkspace: () => void;
+}
+
+export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
+  const { chats, setChats, selectedChatId, setSelectedChatId, setMessagesByChat, setStreamingByChat, updateChatSession, addChatMessage } = chatStore;
+  const onTaskChangeRef = useRef(options.onTaskChange);
+  onTaskChangeRef.current = options.onTaskChange;
+  const onNoWorkspaceRef = useRef(options.onNoWorkspace);
+  onNoWorkspaceRef.current = options.onNoWorkspace;
+
+  const [conn, setConn] = useState<DaemonConnection | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [providers, setProviders] = useState<ProviderState[]>([]);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
+  const [verifyingTaskId, setVerifyingTaskId] = useState<string | null>(null);
+  const [selectedWs, setSelectedWs] = useState("");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const selectedTaskIdRef = useRef<string | null>(null);
+  const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
+  const nextOffsetByRunRef = useRef<Record<string, number>>({});
+  const [profile, setProfile] = useState<TaskProfileId>("quick_fix");
+  const [prompt, setPrompt] = useState("");
+  const [logsByRun, setLogsByRun] = useState<Record<string, LogLine[]>>({});
+  const [observedRunsByTask, setObservedRunsByTask] = useState<Record<string, string[]>>({});
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  // Preserve live updates that arrive before the selected task's detail response.
+  const detailUpdatesRef = useRef<{ inboxItems: InboxItem[]; artifacts: Artifact[]; events: Event[] }>({ inboxItems: [], artifacts: [], events: [] });
+  const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview; revision: number } | null>(null);
+  const previewRevisionRef = useRef(0);
+  const [previewing, setPreviewing] = useState(false);
+  const [syncingConfig, setSyncingConfig] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [steering, setSteering] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
+  const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
+  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [specs, setSpecs] = useState<Artifact[]>([]);
+  const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
+  const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
+
+  const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const activeChat = workspaceChats.find((chat) => chat.id === selectedChatId);
+  const activeTask = tasks.find((task) => task.id === selectedTaskId);
+  // A new object after every config sync.
+  const activeTaskWorkspace = workspaces.find((workspace) => workspace.id === activeTask?.workspaceId);
+  const activeDetail = detail?.task.id === selectedTaskId ? detail : null;
+  const detailRuns = activeDetail?.runs;
+  const observedRunIds = selectedTaskId ? observedRunsByTask[selectedTaskId] : undefined;
+  const runIds = [...new Set([...(detailRuns?.map((run) => run.id) ?? []), ...(observedRunIds ?? [])])];
+  const worktreePath = activeTask ? activeTask.worktreePath : activeDetail?.task.worktreePath;
+  const canOpenWorktree = Boolean(worktreePath);
+  const canVerify = Boolean(conn && canOpenWorktree && activeTask &&
+    !["queued", "running", "verifying"].includes(activeTask.status) && !verifyingTaskId &&
+    !inboxItems.some((item) => item.taskId === selectedTaskId && item.status === "pending" && item.kind !== "verification_failed"));
+
+  const selectTask = useCallback((taskId: string) => {
+    if (selectedTaskIdRef.current !== taskId) {
+      onTaskChangeRef.current();
+      setInstruction("");
+      detailUpdatesRef.current = { inboxItems: [], artifacts: [], events: [] };
+    }
+    selectedTaskIdRef.current = taskId;
+    setSelectedTaskId(taskId);
+  }, []);
+
+  const updateInbox = useCallback((item: InboxItem) => {
+    setInboxItems((prev) => upsertInboxItem(prev, item));
+    if (item.taskId !== selectedTaskIdRef.current) return;
+    detailUpdatesRef.current = {
+      ...detailUpdatesRef.current,
+      inboxItems: upsertInboxItem(detailUpdatesRef.current.inboxItems, item)
+    };
+    setDetail((prev) => prev?.task.id === item.taskId
+      ? { ...prev, inboxItems: upsertInboxItem(prev.inboxItems, item) }
+      : prev);
+  }, []);
+
+  const updateArtifact = useCallback((artifact: Artifact) => {
+    // Taskless artifacts (specs) must not match an empty selection.
+    if (artifact.taskId === null || artifact.taskId !== selectedTaskIdRef.current) return;
+    detailUpdatesRef.current = {
+      ...detailUpdatesRef.current,
+      artifacts: upsertById(detailUpdatesRef.current.artifacts, artifact)
+    };
+    setDetail((prev) => prev?.task.id === artifact.taskId
+      ? { ...prev, artifacts: upsertById(prev.artifacts, artifact) }
+      : prev);
+  }, []);
+
+  const addNotice = useCallback((event: Event) => {
+    if (event.taskId !== selectedTaskIdRef.current || taskNotices([event]).length === 0) return;
+    detailUpdatesRef.current = { ...detailUpdatesRef.current, events: upsertEvent(detailUpdatesRef.current.events, event) };
+    setDetail((prev) => prev?.task.id === event.taskId ? { ...prev, events: upsertEvent(prev.events, event) } : prev);
+  }, []);
+
+  const rememberRun = useCallback((taskId: string, runId: string) => {
+    setObservedRunsByTask((prev) => {
+      const ids = prev[taskId] ?? [];
+      return ids.includes(runId) ? prev : { ...prev, [taskId]: [...ids, runId] };
+    });
+  }, []);
+
+  const hydrateRun = useCallback(async (c: DaemonConnection, runId: string, isCancelled: () => boolean) => {
+    while (!isCancelled()) {
+      const offset = nextOffsetByRunRef.current[runId] ?? 0;
+      const { entries, nextOffset } = await daemonApi.getRunLogs(c, runId, offset);
+      if (isCancelled()) return;
+      // Only a contiguous HTTP log response can advance the hydration watermark.
+      nextOffsetByRunRef.current[runId] = Math.max(nextOffsetByRunRef.current[runId] ?? 0, nextOffset);
+      if (entries.length > 0) setLogsByRun((prev) => mergeRunLogs(prev, runId, entries));
+      if (nextOffset <= offset) return;
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    window.acpBridge
+      .getDaemonConnection()
+      .then(async (c) => {
+        if (cancelled) return;
+        setConn(c);
+        const [{ workspaces: wsList }, { tasks: taskList }, { providers: providerList }, { items: pendingInbox }] = await Promise.all([
+          daemonApi.listWorkspaces(c),
+          daemonApi.listTasks(c),
+          daemonApi.listProviders(c),
+          daemonApi.listInbox(c, "pending")
+        ]);
+        if (cancelled) return;
+        setWorkspaces(wsList);
+        setTasks(taskList);
+        setProviders(providerList);
+        setInboxItems(pendingInbox);
+        taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
+        if (wsList[0]) setSelectedWs(wsList[0].id);
+        else onNoWorkspaceRef.current();
+        if (taskList[0]) selectTask(taskList[0].id);
+
+        ws = new WebSocket(c.wsUrl);
+        // A health check that finished before the socket opened was not broadcast to it.
+        ws.onopen = () => {
+          daemonApi.listProviders(c)
+            .then(({ providers: list }) => { if (!cancelled) setProviders(list); })
+            .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+        };
+        ws.onerror = () => {
+          if (!cancelled) setError("WebSocket connection to daemon failed");
+        };
+        ws.onmessage = (evt) => {
+          if (cancelled) return;
+          try {
+            const msg = WsServerMessageSchema.parse(JSON.parse(String(evt.data)));
+            if (msg.kind === "task.updated") {
+              const previousStatus = taskStatusesRef.current[msg.task.id];
+              taskStatusesRef.current[msg.task.id] = msg.task.status;
+              setTasks((prev) => [msg.task, ...prev.filter((task) => task.id !== msg.task.id)]);
+              const title = notificationTitles[msg.task.status];
+              if (previousStatus !== msg.task.status && title) {
+                void window.acpBridge.notify({
+                  title,
+                  body: msg.task.prompt
+                }).catch((e: unknown) => {
+                  if (!cancelled) setError(errorMessage(e));
+                });
+              }
+            } else if (msg.kind === "chat.session.updated") {
+              updateChatSession(msg.session);
+            } else if (msg.kind === "chat.message.created") {
+              addChatMessage(msg.message);
+            } else if (msg.kind === "chat.chunk") {
+              setStreamingByChat((prev) => ({
+                ...prev,
+                [msg.chatSessionId]: prev[msg.chatSessionId] ? `${prev[msg.chatSessionId]}\n${msg.text}` : msg.text
+              }));
+            } else if (msg.kind === "memory.updated") {
+              // Refetch so the active search and superseded filter stay server-accurate.
+              setMemoryRevision((revision) => revision + 1);
+            } else if (msg.kind === "provider.updated") {
+              setProviders((prev) => upsertProvider(prev, msg.provider));
+            } else if (msg.kind === "providers.synced") {
+              setProviders(msg.providers);
+            } else if (msg.kind === "diff.comment.updated" && msg.comment.taskId === selectedTaskIdRef.current) {
+              setDetail((prev) => upsertComment(prev, msg.comment));
+            } else if (msg.kind === "inbox.updated") {
+              updateInbox(msg.item);
+            } else if (msg.kind === "artifact.created" || msg.kind === "artifact.updated") {
+              if (msg.artifact.kind === "spec") setSpecs((prev) => upsertSpec(prev, msg.artifact));
+              else updateArtifact(msg.artifact);
+            } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
+              rememberRun(msg.taskId, msg.runId);
+              setLogsByRun((prev) => mergeRunLogs(prev, msg.runId, [
+                { offset: msg.offset, stream: msg.stream, line: msg.line }
+              ]));
+            } else if (msg.kind === "resync.required") {
+              rememberRun(msg.taskId, msg.runId);
+              void hydrateRun(c, msg.runId, () => cancelled).catch((e: unknown) => {
+                if (!cancelled) setError(errorMessage(e));
+              });
+            } else if (msg.kind === "event" && msg.event.type === "run.started" && msg.event.runId &&
+                       msg.event.taskId === selectedTaskIdRef.current) {
+              rememberRun(msg.event.taskId, msg.event.runId);
+            } else if (msg.kind === "event") {
+              addNotice(msg.event);
+            }
+          } catch (e: unknown) {
+            setError(errorMessage(e));
+          }
+        };
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(errorMessage(e));
+      });
+    return () => {
+      cancelled = true;
+      ws?.close();
+    };
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage]);
+
+  useEffect(() => {
+    if (!conn || !selectedTaskId) return;
+    let cancelled = false;
+    daemonApi.getTaskDetail(conn, selectedTaskId)
+      .then((taskDetail) => {
+        if (cancelled || selectedTaskIdRef.current !== selectedTaskId) return;
+        const updates = detailUpdatesRef.current;
+        const taskInbox = updates.inboxItems.reduce(upsertInboxItem, taskDetail.inboxItems);
+        setInboxItems((prev) => taskInbox.reduce(upsertInboxItem, prev));
+        setDetail({
+          ...taskDetail,
+          inboxItems: taskInbox,
+          artifacts: updates.artifacts.reduce(upsertById, taskDetail.artifacts),
+          events: updates.events.reduce(upsertEvent, taskDetail.events)
+        });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(errorMessage(e));
+      });
+    return () => { cancelled = true; };
+  }, [conn, selectedTaskId, activeTask?.status, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace]);
+
+  useEffect(() => {
+    if (!conn || !selectedTaskId) return;
+    let cancelled = false;
+    const ids = new Set([...(detailRuns?.map((run) => run.id) ?? []), ...(observedRunIds ?? [])]);
+    for (const runId of ids) {
+      void hydrateRun(conn, runId, () => cancelled).catch((e: unknown) => {
+        if (!cancelled) setError(errorMessage(e));
+      });
+    }
+    return () => { cancelled = true; };
+  }, [conn, selectedTaskId, detailRuns, observedRunIds, hydrateRun]);
+
+  useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listChats(conn, selectedWs)
+      .then(({ sessions }) => { if (!cancelled) setChats((prev) => sessions.reduce(upsertNewest, prev)); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs]);
+
+  useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listSpecs(conn, selectedWs)
+      .then((result) => { if (!cancelled) setSpecs((prev) => result.specs.reduce(upsertSpec, prev)); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs]);
+
+  useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listMemory(conn, selectedWs, { q: memoryFilter.q.trim(), includeSuperseded: memoryFilter.includeSuperseded })
+      .then(({ items }) => { if (!cancelled) setMemory({ workspaceId: selectedWs, items }); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs, memoryFilter, memoryRevision]);
+
+  useEffect(() => {
+    if (!conn || !selectedChatId) return;
+    let cancelled = false;
+    daemonApi.getChatDetail(conn, selectedChatId)
+      .then(({ session, messages, tasks: linked }) => {
+        if (cancelled) return;
+        updateChatSession(session);
+        setMessagesByChat((prev) => mergeMessages(prev, session.id, messages));
+        setTasks((prev) => linked.reduce(upsertNewest, prev));
+      })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedChatId, updateChatSession]);
+
+  function invalidatePreview() {
+    previewRevisionRef.current += 1;
+    setPreview(null);
+  }
+
+  function selectWorkspace(id: string) {
+    setSelectedWs(id);
+    setMemoryFilter(emptyMemoryFilter);
+    invalidatePreview();
+  }
+
+  function selectProfile(id: TaskProfileId) {
+    setProfile(id);
+    invalidatePreview();
+  }
+
+  async function runAction(action: () => Promise<void>): Promise<boolean> {
+    setError(null);
+    try {
+      await action();
+      return true;
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+      return false;
+    }
+  }
+
+  function handleNewChat() {
+    if (!conn || !selectedWs) return;
+    void runAction(async () => {
+      const { session } = await daemonApi.createChat(conn, selectedWs, { title: "New Chat", autoWake: false });
+      updateChatSession(session);
+      setSelectedChatId(session.id);
+    });
+  }
+
+  function handleChatTurn(turn: () => ReturnType<typeof daemonApi.sendChatMessage>): Promise<boolean> {
+    return runAction(async () => {
+      const { session, message } = await turn();
+      addChatMessage(message);
+      updateChatSession(session);
+    });
+  }
+
+  function handleUpdateChat(chatId: string, patch: UpdateChatSessionInput) {
+    if (!conn) return;
+    void runAction(async () => updateChatSession((await daemonApi.updateChat(conn, chatId, patch)).session));
+  }
+
+  function handleStopChat(chatId: string) {
+    if (!conn) return;
+    void runAction(async () => { await daemonApi.stopChat(conn, chatId); });
+  }
+
+  async function handleMemoryWrite(write: (c: DaemonConnection) => Promise<unknown>): Promise<boolean> {
+    if (!conn) return false;
+    return runAction(async () => {
+      await write(conn);
+      setMemoryRevision((revision) => revision + 1);
+    });
+  }
+
+  async function handleAddWorkspace() {
+    if (!conn) return;
+    setError(null);
+    try {
+      const folder = await window.acpBridge.selectFolder();
+      if (!folder) return;
+      const name = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
+      const samePath = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+      const known = workspaces.find((workspace) => samePath(workspace.rootPath) === samePath(folder));
+      const created = known ?? await daemonApi.createWorkspace(conn, { name, rootPath: folder });
+      if (!known) setWorkspaces((prev) => [created, ...prev]);
+      selectWorkspace(created.id);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function handleSyncConfig(allowBootstrapCommands?: boolean) {
+    if (!conn || !selectedWs || syncingConfig) return;
+    setError(null);
+    setSyncingConfig(true);
+    try {
+      const { workspace } = await daemonApi.syncWorkspaceConfig(conn, selectedWs, allowBootstrapCommands);
+      setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
+      invalidatePreview();
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSyncingConfig(false);
+    }
+  }
+
+  async function handleCheckHealth() {
+    if (!conn) return;
+    setError(null);
+    try {
+      const { providers: updated } = await daemonApi.runHealthCheck(conn);
+      setProviders(updated);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function handleResetCooldown(id: string) {
+    if (!conn) return;
+    try {
+      const { provider } = await daemonApi.resetCooldown(conn, id);
+      setProviders((prev) => upsertProvider(prev, provider));
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+  const input = { workspaceId: selectedWs, prompt: prompt.trim(), profile };
+  const canStart = Boolean(conn && selectedWs && input.prompt && !starting && !previewing);
+
+  async function handlePreview() {
+    if (!conn || !canStart) return;
+    setError(null);
+    setPreviewing(true);
+    const revision = ++previewRevisionRef.current;
+    try {
+      const result = await daemonApi.previewDryRun(conn, input);
+      if (revision === previewRevisionRef.current) setPreview({ input, result, revision });
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function handleStartTask(taskInput: CreateTaskInput = input): Promise<string | null> {
+    if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return null;
+    setError(null);
+    setStarting(true);
+    try {
+      const { task, run } = await daemonApi.createTask(conn, taskInput);
+      taskStatusesRef.current[task.id] ??= task.status;
+      // The WebSocket may have already delivered a newer task update.
+      setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
+      selectTask(task.id);
+      if (run) rememberRun(task.id, run.id);
+      setPrompt((current) => current.trim() === taskInput.prompt ? "" : current);
+      invalidatePreview();
+      return task.id;
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+      return null;
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function handleWizardPreview(taskInput: CreateTaskInput): Promise<DryRunPreview | null> {
+    if (!conn) return null;
+    let result: DryRunPreview | null = null;
+    await runAction(async () => { result = await daemonApi.previewDryRun(conn, taskInput); });
+    return result;
+  }
+
+  async function handleStopTask() {
+    if (!conn || !selectedTaskId) return;
+    try {
+      await daemonApi.stopTask(conn, selectedTaskId);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function handleSteerTask() {
+    if (!conn || !selectedTaskId || !instruction.trim() || steering) return;
+    setSteering(true);
+    try {
+      const { runId } = await daemonApi.steerTask(conn, selectedTaskId, instruction.trim());
+      rememberRun(selectedTaskId, runId);
+      if (selectedTaskIdRef.current === selectedTaskId) setInstruction("");
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSteering(false);
+    }
+  }
+
+  async function handleCreateComment(input: CreateDiffCommentInput) {
+    if (!conn || !selectedTaskId || submittingComment) return;
+    setError(null);
+    setSubmittingComment(true);
+    try {
+      const { comment, run } = await daemonApi.createDiffComment(conn, selectedTaskId, input);
+      if (run) rememberRun(selectedTaskId, run.id);
+      if (selectedTaskIdRef.current === selectedTaskId) {
+        // A WebSocket update may already contain a newer comment status.
+        setDetail((prev) => prev?.comments.some((item) => item.id === comment.id) ? prev : upsertComment(prev, comment));
+      }
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+      throw e;
+    } finally {
+      setSubmittingComment(false);
+    }
+  }
+
+  async function handleResolveComment(commentId: string) {
+    if (!conn || !selectedTaskId || submittingComment) return;
+    setError(null);
+    setSubmittingComment(true);
+    try {
+      const { comment } = await daemonApi.updateDiffComment(conn, selectedTaskId, commentId, "resolved");
+      if (selectedTaskIdRef.current === selectedTaskId) setDetail((prev) => upsertComment(prev, comment));
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSubmittingComment(false);
+    }
+  }
+
+  async function handleResolveInbox(id: string, decision: "approved" | "rejected") {
+    if (!conn || resolvingInboxId) return;
+    setError(null);
+    setResolvingInboxId(id);
+    try {
+      const { item, task } = await daemonApi.resolveInboxItem(conn, id, decision);
+      updateInbox(item);
+      setTasks((prev) => {
+        const existing = prev.find((entry) => entry.id === task.id);
+        return existing && existing.updatedAt > task.updatedAt ? prev : upsertById(prev, task);
+      });
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setResolvingInboxId(null);
+    }
+  }
+
+  async function handleVerifyTask() {
+    if (!conn || !selectedTaskId || !canVerify) return;
+    setError(null);
+    setVerifyingTaskId(selectedTaskId);
+    try {
+      const { artifact } = await daemonApi.verifyTask(conn, selectedTaskId);
+      updateArtifact(artifact);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setVerifyingTaskId(null);
+    }
+  }
+
+  async function handleCreateSpec(request: string): Promise<Artifact | null> {
+    if (!conn || !selectedWs) return null;
+    let created: Artifact | null = null;
+    await runAction(async () => {
+      const { spec } = await daemonApi.createSpec(conn, selectedWs, { request });
+      setSpecs((prev) => upsertSpec(prev, spec));
+      created = spec;
+    });
+    return created;
+  }
+
+  async function handleApproveSpec(specId: string, resolutions: Record<string, string>) {
+    if (!conn) return;
+    await runAction(async () => {
+      const { spec } = await daemonApi.approveSpec(conn, specId, resolutions);
+      setSpecs((prev) => upsertSpec(prev, spec));
+    });
+  }
+
+  async function handleEnqueueMerge() {
+    if (!conn || !selectedTaskId || enqueuingTaskId) return;
+    setEnqueuingTaskId(selectedTaskId);
+    await runAction(async () => {
+      const { task } = await daemonApi.enqueueMerge(conn, selectedTaskId);
+      // The WebSocket may already have delivered a later state of this task.
+      setTasks((prev) => prev.some((entry) => entry.id === task.id && entry.updatedAt >= task.updatedAt) ? prev : upsertById(prev, task));
+    });
+    setEnqueuingTaskId(null);
+  }
+
+  async function handleOpenVsCode() {
+    if (!worktreePath) return;
+    try {
+      await window.acpBridge.openInVsCode(worktreePath);
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    }
+  }
+
+
+  const notices = taskNotices(activeDetail?.events ?? []);
+  const latestRun = detailRuns?.at(-1);
+
+  return {
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId,
+    profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
+    instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
+    setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
+    canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
+    handleNewChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
+    handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
+    handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
+    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+  };
+}
