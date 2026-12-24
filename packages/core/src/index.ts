@@ -6,3 +6,5 @@ export * from "./worktree-bootstrap.js";
 export * from "./routing-config.js";
 export * from "./router-2d.js";
 export * from "./context-compiler.js";
+export * from "./dag-planner.js";
+export * from "./task-env.js";

@@ -121,6 +121,16 @@ function mergeEnvTemplate(template: string, overrides: Record<string, string>): 
   return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }
 
+function renderTaskEnv(
+  overrides: Record<string, string>,
+  taskEnv: Record<string, string>
+): Record<string, string> {
+  return Object.fromEntries(Object.entries(overrides).map(([key, value]) => [
+    key,
+    value.replace(/\$\{(\w+)\}/g, (match, name: string) => (Object.hasOwn(taskEnv, name) ? taskEnv[name]! : match))
+  ]));
+}
+
 function unlinkSafe(targetPath: string): void {
   try {
     fs.unlinkSync(targetPath);
@@ -148,8 +158,9 @@ export class WorktreeBootstrapManager {
     worktreePath: string;
     config: AcpProjectConfig | null;
     allowCommands?: boolean;
+    taskEnv?: Record<string, string>;
   }): Promise<WorktreeBootstrapResult> {
-    const { repoPath, worktreePath, config, allowCommands } = opts;
+    const { repoPath, worktreePath, config, allowCommands, taskEnv = {} } = opts;
     const denyPaths = effectiveDenyPaths(config);
     const linkedPaths: string[] = [];
     const copiedPaths: string[] = [];
@@ -229,7 +240,7 @@ export class WorktreeBootstrapManager {
       assertNoSymbolicLinks(repoPath, tplPath);
       assertNoSymbolicLinks(worktreePath, targetPath);
       if (fs.existsSync(tplPath)) {
-        const rendered = mergeEnvTemplate(fs.readFileSync(tplPath, "utf8"), config.env.overrides);
+        const rendered = mergeEnvTemplate(fs.readFileSync(tplPath, "utf8"), renderTaskEnv(config.env.overrides, taskEnv));
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
         fs.writeFileSync(targetPath, rendered, "utf8");
         injectedEnvPath = targetPath;
@@ -247,6 +258,7 @@ export class WorktreeBootstrapManager {
           const resolved = resolveExecutable(spec.command, spec.args);
           await execFileAsync(resolved.command, resolved.args, {
             cwd: worktreePath,
+            env: { ...process.env, ...taskEnv },
             shell: false,
             windowsHide: true,
             timeout: spec.timeoutSec * 1000
@@ -268,14 +280,16 @@ export class WorktreeBootstrapManager {
     worktreePath: string;
     config: AcpProjectConfig | null;
     allowCommands?: boolean;
+    taskEnv?: Record<string, string>;
   }): Promise<void> {
-    const { worktreePath, config, allowCommands } = opts;
+    const { worktreePath, config, allowCommands, taskEnv } = opts;
     if (allowCommands === true) {
       for (const spec of config?.bootstrap.cleanupCommands ?? []) {
         try {
           const resolved = resolveExecutable(spec.command, spec.args);
           await execFileAsync(resolved.command, resolved.args, {
             cwd: worktreePath,
+            env: { ...process.env, ...taskEnv },
             shell: false,
             windowsHide: true,
             timeout: spec.timeoutSec * 1000

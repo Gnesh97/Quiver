@@ -207,6 +207,31 @@ describe("WorktreeBootstrapManager", () => {
     expect(boot.collectDeniedAbsPaths(repoPath, worktreePath, config)).toContain(path.resolve(repoPath, "apps/api/.env.local"));
   });
 
+  it("renders taskEnv into overrides and passes it to prepare and cleanup commands", async () => {
+    const repoPath = tempDir("acp-boot-repo-");
+    const worktreePath = tempDir("acp-boot-wt-");
+    writeFile(repoPath, ".env.example", "A=1\n");
+    const dump = (file: string) => ({
+      command: process.execPath,
+      args: ["-e", `require('fs').writeFileSync('${file}', process.env.ACP_TEST_DB ?? 'unset')`]
+    });
+    const config = AcpProjectConfigSchema.parse({
+      version: 1,
+      bootstrap: { prepareCommands: [dump("prepare.txt")], cleanupCommands: [dump("cleanup.txt")] },
+      env: { template: ".env.example", target: ".env", overrides: { DB: "${ACP_TEST_DB}", KEEP: "${OTHER}-${constructor}" } }
+    });
+    const taskEnv = { ACP_TEST_DB: "C:\\data\\$&\\test.db" };
+    const boot = new WorktreeBootstrapManager();
+
+    await boot.apply({ repoPath, worktreePath, config, allowCommands: true, taskEnv });
+    const injected = fs.readFileSync(path.join(worktreePath, ".env"), "utf8");
+    expect(injected).toContain(`DB=${taskEnv.ACP_TEST_DB}\n`);
+    expect(injected).toContain("KEEP=${OTHER}-${constructor}\n");
+    expect(fs.readFileSync(path.join(worktreePath, "prepare.txt"), "utf8")).toBe(taskEnv.ACP_TEST_DB);
+    await boot.cleanup({ worktreePath, config, allowCommands: true, taskEnv });
+    expect(fs.readFileSync(path.join(worktreePath, "cleanup.txt"), "utf8")).toBe(taskEnv.ACP_TEST_DB);
+  });
+
   it("caps collected denied paths at 500", () => {
     const repoPath = tempDir("acp-boot-repo-");
     const worktreePath = tempDir("acp-boot-wt-");
