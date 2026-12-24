@@ -20,6 +20,16 @@ let app: ElectronApplication;
 let page: Page;
 const errors: string[] = [];
 
+let launched = 0;
+let lastMark = 0;
+/** Logs how long the first run took so far, and the part since the previous mark. */
+function mark(part: string): number {
+  const now = Date.now();
+  console.log(`first run: ${part} +${now - lastMark} ms (${now - launched} ms after launch)`);
+  lastMark = now;
+  return now - launched;
+}
+
 function git(...args: string[]) {
   execFileSync("git", args, { cwd: dirs.repo, stdio: "ignore" });
 }
@@ -52,6 +62,7 @@ beforeAll(async () => {
   git("add", ".");
   git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init");
 
+  launched = lastMark = Date.now();
   app = await _electron.launch({
     executablePath: electron,
     // Test only: Chromium's sandbox does not start as root or where Linux restricts user namespaces. The app
@@ -90,8 +101,12 @@ const button = (name: string) => page.getByRole("button", { name, exact: true })
 describe("first run to approved change", () => {
   it("adds a project in the setup wizard", async () => {
     await page.getByText("Set up GNSH Orchestrator").waitFor();
+    mark("window and service ready");
+    await page.getByRole("dialog").getByText("Found", { exact: true }).waitFor();
+    mark("CLI detected");
     await button("Choose folder...").click();
     await page.getByText("Choose another folder...").waitFor();
+    mark("project folder added");
     await button("Close").click();
   });
 
@@ -114,8 +129,15 @@ describe("first run to approved change", () => {
     await button("Preview plan").click();
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await button("Cancel").click();
+    mark("plan previewed");
     await page.getByRole("textbox", { name: "Task prompt" }).press("Enter");
+    const worktrees = path.join(dirs.data, "worktrees");
+    await vi.waitFor(() => expect(fs.readdirSync(worktrees, { recursive: true }).some((file) => String(file).endsWith("README.md"))).toBe(true),
+      { timeout: 45_000, interval: 50 });
+    mark("work folder ready");
     await page.getByText("Edited README.md").waitFor();
+    // The stand-in CLI answers at once, so all of this is the app's own share of the first task.
+    expect(mark("first step shown")).toBeLessThan(45_000);
     if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
     await page.getByText("+Phase note.").waitFor();
   });
