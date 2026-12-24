@@ -71,6 +71,10 @@ interface TaskRow {
   run_count: number;
   handoff_count: number;
   chat_session_id: string | null;
+  depends_on_json: string;
+  spec_artifact_id: string | null;
+  port_base: number | null;
+  merge_queued_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -186,7 +190,8 @@ interface InboxItemRow {
 
 interface ArtifactRow {
   id: string;
-  task_id: string;
+  workspace_id: string;
+  task_id: string | null;
   run_id: string | null;
   kind: ArtifactKind;
   title: string;
@@ -268,6 +273,10 @@ const mapTask = (r: TaskRow): Task => ({
   branchName: r.branch_name,
   runCount: r.run_count,
   handoffCount: r.handoff_count,
+  dependsOn: JSON.parse(r.depends_on_json) as string[],
+  specArtifactId: r.spec_artifact_id,
+  portBase: r.port_base,
+  mergeQueuedAt: r.merge_queued_at,
   createdAt: r.created_at,
   updatedAt: r.updated_at
 });
@@ -346,6 +355,7 @@ const mapInboxItem = (r: InboxItemRow): InboxItem => ({
 
 const mapArtifact = (r: ArtifactRow): Artifact => ({
   id: r.id,
+  workspaceId: r.workspace_id,
   taskId: r.task_id,
   runId: r.run_id,
   kind: r.kind,
@@ -521,16 +531,20 @@ export class DaemonRepository {
     prompt: string;
     profile?: TaskProfileId;
     chatSessionId?: string | null;
+    dependsOn?: string[];
+    specArtifactId?: string | null;
   }): Task {
     const now = new Date().toISOString();
     const id = `task_${crypto.randomUUID().slice(0, 8)}`;
     const profile = input.profile ?? "quick_fix";
     const chatSessionId = input.chatSessionId ?? null;
+    const dependsOn = input.dependsOn ?? [];
+    const specArtifactId = input.specArtifactId ?? null;
     this.db
       .prepare(
-        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)"
+        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, depends_on_json, spec_artifact_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)"
       )
-      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, now, now);
+      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, JSON.stringify(dependsOn), specArtifactId, now, now);
     return {
       id,
       workspaceId: input.workspaceId,
@@ -542,29 +556,68 @@ export class DaemonRepository {
       branchName: null,
       runCount: 0,
       handoffCount: 0,
+      dependsOn,
+      specArtifactId,
+      portBase: null,
+      mergeQueuedAt: null,
       createdAt: now,
       updatedAt: now
     };
   }
 
-  listTasks(): Task[] {
+  private selectTasks(where: string, orderBy: string, ...params: string[]): Task[] {
     const rows = this.db.prepare(`
       SELECT t.*, COUNT(r.id) AS run_count,
         COALESCE(SUM(CASE WHEN r.handoff_from_run_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS handoff_count
       FROM tasks t LEFT JOIN task_runs r ON r.task_id = t.id
-      GROUP BY t.id ORDER BY t.created_at DESC
-    `).all() as TaskRow[];
+      ${where} GROUP BY t.id ORDER BY ${orderBy}
+    `).all(...params) as TaskRow[];
     return rows.map(mapTask);
   }
 
+  listTasks(): Task[] {
+    return this.selectTasks("", "t.created_at DESC");
+  }
+
   getTask(id: string): Task | null {
-    const row = this.db.prepare(`
-      SELECT t.*, COUNT(r.id) AS run_count,
-        COALESCE(SUM(CASE WHEN r.handoff_from_run_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS handoff_count
-      FROM tasks t LEFT JOIN task_runs r ON r.task_id = t.id
-      WHERE t.id = ? GROUP BY t.id
-    `).get(id) as TaskRow | undefined;
-    return row ? mapTask(row) : null;
+    return this.selectTasks("WHERE t.id = ?", "t.id", id)[0] ?? null;
+  }
+
+  listQueuedDagTasks(): Task[] {
+    return this.selectTasks("WHERE t.status = 'queued' AND t.spec_artifact_id IS NOT NULL", "t.created_at ASC, t.rowid ASC");
+  }
+
+  listMergeQueued(workspaceId: string): Task[] {
+    return this.selectTasks(
+      "WHERE t.workspace_id = ? AND t.merge_queued_at IS NOT NULL",
+      "t.merge_queued_at ASC, t.rowid ASC",
+      workspaceId
+    );
+  }
+
+  updateTaskDependsOn(id: string, dependsOn: string[]): Task | null {
+    this.db
+      .prepare("UPDATE tasks SET depends_on_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(dependsOn), new Date().toISOString(), id);
+    return this.getTask(id);
+  }
+
+  setTaskPortBase(id: string, portBase: number | null): Task | null {
+    this.db
+      .prepare("UPDATE tasks SET port_base = ?, updated_at = ? WHERE id = ?")
+      .run(portBase, new Date().toISOString(), id);
+    return this.getTask(id);
+  }
+
+  listPortBases(): number[] {
+    return this.db.prepare("SELECT port_base FROM tasks WHERE port_base IS NOT NULL").pluck().all() as number[];
+  }
+
+  setMergeQueuedAt(id: string, mergeQueuedAt: string | null): Task | null {
+    this.db
+      .prepare("UPDATE tasks SET merge_queued_at = ?, updated_at = ? WHERE id = ?")
+      .run(mergeQueuedAt, new Date().toISOString(), id);
+    return this.getTask(id);
   }
 
   updateTaskStatus(id: string, status: TaskStatus): Task | null {
@@ -787,7 +840,8 @@ export class DaemonRepository {
   }
 
   createArtifact(input: {
-    taskId: string;
+    taskId: string | null;
+    workspaceId?: string;
     runId?: string | null;
     kind: ArtifactKind;
     title: string;
@@ -796,11 +850,14 @@ export class DaemonRepository {
     const id = `art_${crypto.randomUUID().slice(0, 8)}`;
     const createdAt = new Date().toISOString();
     const runId = input.runId ?? null;
+    const workspaceId = input.workspaceId ?? (input.taskId ? this.getTask(input.taskId)?.workspaceId : undefined);
+    if (!workspaceId) throw new Error("Artifact needs a workspaceId or an existing taskId");
     this.db.prepare(
-      "INSERT INTO artifacts (id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).run(id, input.taskId, runId, input.kind, input.title, JSON.stringify(input.payload), createdAt);
+      "INSERT INTO artifacts (id, workspace_id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(id, workspaceId, input.taskId, runId, input.kind, input.title, JSON.stringify(input.payload), createdAt);
     return {
       id,
+      workspaceId,
       taskId: input.taskId,
       runId,
       kind: input.kind,
@@ -808,6 +865,23 @@ export class DaemonRepository {
       payload: input.payload,
       createdAt
     };
+  }
+
+  getArtifact(id: string): Artifact | null {
+    const row = this.db.prepare("SELECT * FROM artifacts WHERE id = ?").get(id) as ArtifactRow | undefined;
+    return row ? mapArtifact(row) : null;
+  }
+
+  updateArtifactPayload(id: string, payload: Record<string, unknown>): Artifact | null {
+    this.db.prepare("UPDATE artifacts SET payload_json = ? WHERE id = ?").run(JSON.stringify(payload), id);
+    return this.getArtifact(id);
+  }
+
+  listSpecArtifacts(workspaceId: string): Artifact[] {
+    const rows = this.db
+      .prepare("SELECT * FROM artifacts WHERE workspace_id = ? AND kind = 'spec' ORDER BY created_at ASC, rowid ASC")
+      .all(workspaceId) as ArtifactRow[];
+    return rows.map(mapArtifact);
   }
 
   listArtifactsByTask(taskId: string): Artifact[] {
@@ -1048,13 +1122,7 @@ export class DaemonRepository {
   }
 
   listTasksByChatSession(chatSessionId: string): Task[] {
-    const rows = this.db.prepare(`
-      SELECT t.*, COUNT(r.id) AS run_count,
-        COALESCE(SUM(CASE WHEN r.handoff_from_run_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS handoff_count
-      FROM tasks t LEFT JOIN task_runs r ON r.task_id = t.id
-      WHERE t.chat_session_id = ? GROUP BY t.id ORDER BY t.created_at ASC, t.rowid ASC
-    `).all(chatSessionId) as TaskRow[];
-    return rows.map(mapTask);
+    return this.selectTasks("WHERE t.chat_session_id = ?", "t.created_at ASC, t.rowid ASC", chatSessionId);
   }
 
   runInTransaction<T>(fn: () => T): T {

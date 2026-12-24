@@ -33,7 +33,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(5);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(6);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -203,7 +203,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(5);
+    expect(db.pragma("user_version", { simple: true })).toBe(6);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
@@ -304,7 +304,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(5);
+    expect(db.pragma("user_version", { simple: true })).toBe(6);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -587,5 +587,81 @@ describe("Phase 3A chat repository", () => {
     db.prepare("DELETE FROM chat_sessions WHERE id = ?").run(session.id);
     expect(repo.getTask(task.id)?.chatSessionId).toBeNull();
     expect(repo.listChatMessages(session.id)).toEqual([]);
+  });
+});
+
+describe("Phase 3B repository", () => {
+  it("migrates version 5 artifacts to their task's workspace", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-3b-migrate-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    for (const file of ["001_init", "002_phase1a", "003_phase1b", "004_phase2", "005_phase3a"]) {
+      db.exec(fs.readFileSync(new URL(`./migrations/${file}.sql`, import.meta.url), "utf8"));
+    }
+    db.pragma("user_version = 5");
+    const now = "2026-12-24T06:00:00.000Z";
+    db.prepare("INSERT INTO workspaces (id, name, root_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+      .run("ws-old", "Old", dir, now, now);
+    db.prepare("INSERT INTO tasks (id, workspace_id, prompt, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("task-old", "ws-old", "Old task", "done", now, now);
+    db.prepare("INSERT INTO artifacts (id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?)")
+      .run("art-old", "task-old", "audit_report", "Audit", '{"findings":[]}', now);
+
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    expect(repo.getArtifact("art-old")).toEqual({
+      id: "art-old", workspaceId: "ws-old", taskId: "task-old", runId: null, kind: "audit_report",
+      title: "Audit", payload: { findings: [] }, createdAt: now
+    });
+    expect(repo.getTask("task-old")).toMatchObject({
+      dependsOn: [], specArtifactId: null, portBase: null, mergeQueuedAt: null
+    });
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+  });
+
+  it("round-trips a taskless spec artifact through payload updates", () => {
+    const { repo, ws, otherWs } = openRepo("acp-db-3b-spec-");
+    const spec = repo.createArtifact({ taskId: null, workspaceId: ws.id, kind: "spec", title: "Spec", payload: { status: "running" } });
+    expect(spec).toMatchObject({ taskId: null, workspaceId: ws.id, runId: null });
+    expect(repo.getArtifact(spec.id)).toEqual(spec);
+    const updated = repo.updateArtifactPayload(spec.id, { status: "approved" });
+    expect(updated).toEqual({ ...spec, payload: { status: "approved" } });
+    expect(repo.listSpecArtifacts(ws.id)).toEqual([updated]);
+    expect(repo.listSpecArtifacts(otherWs.id)).toEqual([]);
+    expect(repo.updateArtifactPayload("missing", {})).toBeNull();
+    expect(repo.getArtifact("missing")).toBeNull();
+    expect(() => repo.createArtifact({ taskId: null, kind: "spec", title: "t", payload: {} })).toThrow(/workspace/);
+
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "p" });
+    expect(repo.createArtifact({ taskId: task.id, kind: "audit_report", title: "a", payload: {} }).workspaceId).toBe(ws.id);
+  });
+
+  it("persists dependencies, port bases and the merge queue", () => {
+    const { repo, ws, otherWs } = openRepo("acp-db-3b-dag-");
+    const a = repo.createTask({ workspaceId: ws.id, prompt: "a", specArtifactId: "art_1" });
+    const b = repo.createTask({ workspaceId: ws.id, prompt: "b", specArtifactId: "art_1", dependsOn: [a.id] });
+    const plain = repo.createTask({ workspaceId: ws.id, prompt: "plain" });
+    const foreign = repo.createTask({ workspaceId: otherWs.id, prompt: "f" });
+    expect(repo.getTask(b.id)).toEqual(b);
+    expect(b).toMatchObject({ dependsOn: [a.id], specArtifactId: "art_1" });
+    expect(repo.updateTaskDependsOn(b.id, [a.id, plain.id])?.dependsOn).toEqual([a.id, plain.id]);
+
+    expect(repo.listQueuedDagTasks().map((t) => t.id)).toEqual([a.id, b.id]);
+    repo.updateTaskStatus(a.id, "running");
+    expect(repo.listQueuedDagTasks().map((t) => t.id)).toEqual([b.id]);
+
+    expect(repo.listPortBases()).toEqual([]);
+    expect(repo.setTaskPortBase(a.id, 41000)?.portBase).toBe(41000);
+    repo.setTaskPortBase(b.id, 41010);
+    repo.setTaskPortBase(b.id, null);
+    expect(repo.listPortBases()).toEqual([41000]);
+
+    repo.setMergeQueuedAt(a.id, "2026-12-24T06:00:02.000Z");
+    repo.setMergeQueuedAt(b.id, "2026-12-24T06:00:01.000Z");
+    repo.setMergeQueuedAt(foreign.id, "2026-12-24T06:00:00.000Z");
+    expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([b.id, a.id]);
+    expect(repo.setMergeQueuedAt(b.id, null)?.mergeQueuedAt).toBeNull();
+    expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([a.id]);
   });
 });

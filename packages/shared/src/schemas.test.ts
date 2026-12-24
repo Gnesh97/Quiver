@@ -34,7 +34,10 @@ import {
   UpdateChatSessionInputSchema,
   type AdapterMcpBridgeConfig,
   type AdapterResumeInput,
-  type AdapterRunInput
+  type AdapterRunInput,
+  SkillRegistrySchema,
+  SpecAssumptionSchema,
+  SpecTaskSchema
 } from "./index.js";
 
 describe("@acp/shared Phase 1B schemas", () => {
@@ -404,7 +407,7 @@ describe("@acp/shared Phase 2 schemas", () => {
       ...payload, checks: [{ ...payload.checks[0], name: "deploy" }]
     }).success).toBe(false);
     const artifact = ArtifactSchema.parse({
-      id: "art_1", taskId: "task_1", runId: null, kind: "evidence_bundle",
+      id: "art_1", workspaceId: "ws_1", taskId: "task_1", runId: null, kind: "evidence_bundle",
       title: "Evidence Bundle", payload, createdAt: now
     });
     expect(WsServerMessageSchema.parse({ kind: "inbox.updated", item })).toEqual({ kind: "inbox.updated", item });
@@ -500,5 +503,17 @@ describe("@acp/shared Phase 3A schemas", () => {
     const run: AdapterRunInput = { cwd: ".", prompt: "p", mcpConfigFile: "mcp.json", mcpBridge };
     const resume: AdapterResumeInput = { ...run, sessionId: "s" };
     expect(resume.mcpBridge).toBe(mcpBridge);
+  });
+});
+
+describe("Phase 3B schemas", () => {
+  it("forces red flags on contradictions and defaults new task fields", () => {
+    const a = SpecAssumptionSchema.parse({ id: "a1", kind: "contradiction", statement: "x", severity: "low" });
+    expect(a.redFlag).toBe(true);
+    expect(SpecAssumptionSchema.parse({ id: "a2", kind: "assumption", statement: "x", severity: "high" }).redFlag).toBe(false);
+    expect(SpecTaskSchema.parse({ key: "api", title: "API", prompt: "p" }))
+      .toMatchObject({ files: [], dependsOn: [], profile: "spec_feature" });
+    expect(SpecTaskSchema.safeParse({ key: "api", title: "t", prompt: "p", files: ["../x"] }).success).toBe(false);
+    expect(SkillRegistrySchema.parse({ version: 1, skills: [], mcpTools: { quick_fix: ["memory_add"] } }).maxSkills).toBe(3);
   });
 });

@@ -118,7 +118,7 @@ export const ContextSummarySchema = z.object({
 });
 export type ContextSummary = z.infer<typeof ContextSummarySchema>;
 
-export const InboxItemKindSchema = z.enum(["permission", "doom_loop", "verification_failed"]);
+export const InboxItemKindSchema = z.enum(["permission", "doom_loop", "verification_failed", "merge_conflict"]);
 export type InboxItemKind = z.infer<typeof InboxItemKindSchema>;
 
 export const InboxItemStatusSchema = z.enum(["pending", "approved", "rejected", "dismissed"]);
@@ -176,12 +176,13 @@ export const EvidenceBundlePayloadSchema = z.object({
 });
 export type EvidenceBundlePayload = z.infer<typeof EvidenceBundlePayloadSchema>;
 
-export const ArtifactKindSchema = z.enum(["evidence_bundle", "audit_report"]);
+export const ArtifactKindSchema = z.enum(["evidence_bundle", "audit_report", "spec"]);
 export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;
 
 export const ArtifactSchema = z.object({
   id: z.string().min(1),
-  taskId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  taskId: z.string().min(1).nullable(),
   runId: z.string().nullable(),
   kind: ArtifactKindSchema,
   title: z.string(),
@@ -253,6 +254,91 @@ export const TaskProfileIdSchema = z.enum([
 ]);
 export type TaskProfileId = z.infer<typeof TaskProfileIdSchema>;
 
+export const SpecTaskSchema = z.object({
+  key: z.string().regex(/^[a-z0-9-]{1,32}$/),
+  title: z.string().min(1).max(200),
+  prompt: z.string().min(1).max(4000),
+  files: z.array(SafeRelPathSchema).default([]),
+  dependsOn: z.array(z.string()).default([]),
+  profile: TaskProfileIdSchema.default("spec_feature")
+});
+export type SpecTask = z.infer<typeof SpecTaskSchema>;
+
+export const SpecDraftSchema = z.object({
+  summary: z.string(),
+  design: z.string(),
+  acceptanceCriteria: z.array(z.string()).min(1),
+  affectedModules: z.array(z.string())
+});
+export type SpecDraft = z.infer<typeof SpecDraftSchema>;
+
+export const SpecAssumptionSchema = z
+  .object({
+    id: z.string(),
+    kind: z.enum(["assumption", "contradiction", "objection"]),
+    statement: z.string(),
+    severity: z.enum(["high", "medium", "low"]),
+    redFlag: z.boolean().default(false),
+    rationale: z.string().default("")
+  })
+  .transform((a) => ({ ...a, redFlag: a.redFlag || a.kind !== "assumption" }));
+export type SpecAssumption = z.infer<typeof SpecAssumptionSchema>;
+
+export const SpecReviewSchema = z.object({
+  edgeCases: z.array(z.string()),
+  costRisks: z.array(z.string()),
+  assumptions: z.array(SpecAssumptionSchema),
+  finalSpec: z.string().min(1),
+  tasks: z.array(SpecTaskSchema).min(1).max(8)
+});
+export type SpecReview = z.infer<typeof SpecReviewSchema>;
+
+export const DagNodeSchema = SpecTaskSchema.extend({ serializedAfter: z.array(z.string()) });
+export type DagNode = z.infer<typeof DagNodeSchema>;
+
+export const DagPlanSchema = z.object({ nodes: z.array(DagNodeSchema) });
+export type DagPlan = z.infer<typeof DagPlanSchema>;
+
+export const SpecPayloadSchema = z.object({
+  status: z.enum(["running", "awaiting_approval", "approved", "failed"]),
+  request: z.string(),
+  chatSessionId: z.string().nullable(),
+  draft: SpecDraftSchema.nullable(),
+  review: SpecReviewSchema.nullable(),
+  plan: DagPlanSchema.nullable(),
+  resolutions: z.record(z.string(), z.string()),
+  taskIds: z.record(z.string(), z.string()),
+  architectMembershipId: z.string().nullable(),
+  skepticMembershipId: z.string().nullable(),
+  sameMembershipFallback: z.boolean(),
+  error: z.string().nullable()
+});
+export type SpecPayload = z.infer<typeof SpecPayloadSchema>;
+
+export const CreateSpecInputSchema = z.object({
+  request: z.string().trim().min(1).max(8000),
+  chatSessionId: z.string().optional()
+});
+export type CreateSpecInput = z.infer<typeof CreateSpecInputSchema>;
+
+export const ApproveSpecInputSchema = z.object({
+  resolutions: z.record(z.string(), z.string().min(1).max(2000)).default({})
+});
+export type ApproveSpecInput = z.infer<typeof ApproveSpecInputSchema>;
+
+export const SkillRegistrySchema = z.object({
+  version: z.literal(1),
+  maxSkills: z.number().int().min(1).max(3).default(3),
+  skills: z.array(z.object({
+    id: z.string(),
+    profiles: z.array(TaskProfileIdSchema),
+    keywords: z.array(z.string()),
+    instructions: z.string()
+  })),
+  mcpTools: z.record(TaskProfileIdSchema, z.array(z.enum(["memory_search", "memory_add", "memory_supersede"])))
+});
+export type SkillRegistry = z.infer<typeof SkillRegistrySchema>;
+
 export const TaskStatusSchema = z.enum([
   "queued",
   "running",
@@ -275,6 +361,10 @@ export const TaskSchema = z.object({
   branchName: z.string().nullable(),
   runCount: z.number().int().nonnegative().default(0),
   handoffCount: z.number().int().nonnegative().default(0),
+  dependsOn: z.array(z.string()).default([]),
+  specArtifactId: z.string().nullable().default(null),
+  portBase: z.number().int().nullable().default(null),
+  mergeQueuedAt: z.string().datetime().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -360,7 +450,10 @@ export const EventTypeSchema = z.enum([
   "chat.turn.started",
   "chat.turn.completed",
   "chat.handoff",
-  "chat.autowake"
+  "chat.autowake",
+  "merge.queued",
+  "merge.completed",
+  "merge.failed"
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 
@@ -582,6 +675,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("diff.comment.updated"), comment: DiffCommentSchema }),
   z.object({ kind: z.literal("inbox.updated"), item: InboxItemSchema }),
   z.object({ kind: z.literal("artifact.created"), artifact: ArtifactSchema }),
+  z.object({ kind: z.literal("artifact.updated"), artifact: ArtifactSchema }),
   z.object({ kind: z.literal("memory.updated"), item: MemoryItemSchema }),
   z.object({ kind: z.literal("chat.session.updated"), session: ChatSessionSchema }),
   z.object({ kind: z.literal("chat.message.created"), message: ChatMessageSchema }),

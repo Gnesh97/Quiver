@@ -10,7 +10,8 @@ interface InboxPanelProps {
 const kindClasses: Record<InboxItem["kind"], string> = {
   permission: "border-amber-700 bg-amber-950 text-amber-200",
   doom_loop: "border-rose-700 bg-rose-950 text-rose-200",
-  verification_failed: "border-orange-700 bg-orange-950 text-orange-200"
+  verification_failed: "border-orange-700 bg-orange-950 text-orange-200",
+  merge_conflict: "border-violet-700 bg-violet-950 text-violet-200"
 };
 
 export function InboxPanel({ items, resolvingId, onResolve, onSelectTask }: InboxPanelProps) {
