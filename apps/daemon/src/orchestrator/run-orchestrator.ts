@@ -42,6 +42,7 @@ import {
   killLeftovers,
   killProcessTree,
   loadAcpConfig,
+  removeFolder,
   loadSkillRegistry,
   routeTask2D,
   scrubSecretsAndPii,
@@ -109,6 +110,8 @@ export function writePrivateJson(file: string, data: unknown): void {
 }
 
 const START_CONFIG_SUFFIX = ".acp.json";
+/** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
+const REMOVE_SUFFIX = ".remove";
 
 /**
  * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
@@ -163,6 +166,8 @@ export interface RunOrchestratorDeps {
   getMcpEndpoint?: () => McpEndpoint | null;
   onTaskSettled?: (task: Task) => void;
   skillsFile?: string;
+  /** Ends the task's terminals; a shell holds its folder open on Windows. */
+  closeTerminals?: (taskId: string) => Promise<void>;
 }
 
 export interface StartTaskOptions {
@@ -778,6 +783,53 @@ export class RunOrchestrator {
     this.broadcast({ kind: "task.updated", task: this.deps.repo.getTask(taskId)! });
   }
 
+  /**
+   * At startup: finishes the marked removals and deletes work folders that no task points at. Never throws.
+   * A folder with a .git may hold work, so only a marked one is removed.
+   */
+  async retryPendingRemovals(): Promise<void> {
+    for (const task of this.deps.repo.listTasks()) {
+      const mark = this.removeMarkFile(task.workspaceId, task.id);
+      if (!task.worktreePath || !fs.existsSync(mark)) continue;
+      try {
+        await this.runExclusive(task.id, async () => {
+          const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+          if (workspace && fs.existsSync(mark)) await this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
+        });
+      } catch (err: unknown) {
+        console.error(`[acp-daemon] could not remove the work folder of ${task.id}:`, err);
+      }
+    }
+
+    const root = path.join(this.deps.dataDir, "worktrees");
+    // A Dirent of a link is no directory, so links are not followed.
+    const folders = (dir: string) => fs.existsSync(dir)
+      ? fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name))
+      : [];
+    try {
+      for (const dir of folders(root).flatMap(folders)) {
+        // By name, not by path: the data folder may have been moved since the task recorded it.
+        const name = path.basename(dir).toLowerCase();
+        const owned = this.deps.repo.listTasks().some((task) =>
+          task.worktreePath && path.basename(task.worktreePath).toLowerCase() === name);
+        if (owned || fs.existsSync(path.join(dir, ".git"))) continue;
+        await removeFolder(dir).catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
+      }
+    } catch (err: unknown) {
+      console.error("[acp-daemon] work folder sweep failed:", err);
+    }
+  }
+
+  private removeMarkFile(workspaceId: string, taskId: string): string {
+    return path.join(this.deps.dataDir, "worktrees", workspaceId, `${taskId}${REMOVE_SUFFIX}`);
+  }
+
+  /** Whether dir is <dataDir>/worktrees/<workspace>/<task> and reached without a link. Nothing else is ever deleted. */
+  private isTaskFolder(dir: string): boolean {
+    const parts = path.relative(path.resolve(this.deps.dataDir, "worktrees"), path.resolve(dir)).split(path.sep);
+    return parts.length === 2 && parts[0] !== ".." && !fs.lstatSync(path.dirname(dir), { throwIfNoEntry: false })?.isSymbolicLink();
+  }
+
   /** The config a task was started with. The user may change .acp.yaml, but cleanup must undo what the start did. */
   private startConfigFile(workspaceId: string, taskId: string): string {
     return path.join(this.deps.dataDir, "worktrees", workspaceId, `${taskId}${START_CONFIG_SUFFIX}`);
@@ -797,9 +849,13 @@ export class RunOrchestrator {
     // A leftover still working in the folder would make Windows refuse the removal.
     await this.leftovers.get(taskId);
     this.leftovers.delete(taskId);
+    const mark = this.removeMarkFile(workspace.id, taskId);
     try {
+      fs.mkdirSync(path.dirname(mark), { recursive: true });
+      fs.writeFileSync(mark, "");
       // First: a refused removal must not have run the cleanup commands, as a waiting task is retried again and again.
       await this.deps.worktreeManager.assertRemovable(workspace.rootPath, worktreePath, branchName);
+      await this.deps.closeTerminals?.(taskId);
       let { acpConfig } = target;
       let isDamaged = false;
       if (fs.existsSync(configFile)) {
@@ -818,10 +874,15 @@ export class RunOrchestrator {
         allLinks: isDamaged
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
+      // An earlier removal that failed half way leaves a folder git no longer knows.
+      if (this.isTaskFolder(worktreePath)) await removeFolder(worktreePath);
       this.deps.repo.clearTaskWorktree(taskId);
       fs.rmSync(configFile, { force: true });
+      fs.rmSync(mark, { force: true });
     } catch (err: unknown) {
       failure = toError(err);
+      // Kept for its commits, and from here on the user's to remove.
+      if ((err as { code?: string }).code === "UNLANDED") fs.rmSync(mark, { force: true });
       console.error("[acp-daemon] worktree rollback failed:", err);
     }
     try {
@@ -864,6 +925,8 @@ export class RunOrchestrator {
     const releaseSlot = () => {
       if (membership) this.deps.providerPool!.releaseSlot(membership.id);
     };
+    // An agent works in the folder again, so an earlier failed removal must not be repeated later.
+    fs.rmSync(this.removeMarkFile(workspace.id, taskId), { force: true });
 
     const createRun = () => this.deps.repo.runInTransaction(() => {
       const r = this.deps.repo.createTaskRun({

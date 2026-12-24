@@ -39,4 +39,18 @@ describe("PtyTerminalManager", () => {
       expect(mgr.isActive).toBe(false);
     }
   }, 35000);
+
+  it("ends a task's terminals and waits for them to exit", async () => {
+    const mgr = new PtyTerminalManager();
+    const exited: string[] = [];
+    try {
+      mgr.createSession("task_a", process.cwd(), () => {}, () => exited.push("a"));
+      mgr.createSession("task_b", process.cwd(), () => {}, () => exited.push("b"));
+      await mgr.killByTask("task_a");
+      expect(exited).toEqual(["a"]);
+      expect(mgr.isActive).toBe(true);
+    } finally {
+      mgr.killAll();
+    }
+  }, 35000);
 });

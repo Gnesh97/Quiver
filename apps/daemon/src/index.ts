@@ -98,7 +98,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       providerPool,
       routingConfigLoader: routingLoader,
       verificationGate,
-      skillsFile: path.join(configDir, "skills.yaml")
+      skillsFile: path.join(configDir, "skills.yaml"),
+      closeTerminals: (taskId) => ptyManager.killByTask(taskId)
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
@@ -145,6 +146,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       pid: process.pid,
       startedAt: new Date().toISOString()
     });
+    // Before any task starts: removing a worktree and adding one would race for .git/index.lock.
+    await orchestrator.retryPendingRemovals();
     // Queued DAG tasks survive a restart; started only now that the MCP endpoint is known.
     scheduler.tickAll();
     // Finds out which CLIs are installed. Not awaited: probing them takes a while.

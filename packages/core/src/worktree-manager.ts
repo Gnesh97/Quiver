@@ -22,6 +22,29 @@ async function runGit(args: string[], cwd: string): Promise<string> {
   return (await execFileAsync("git", args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;
 }
 
+const RETRY_REMOVAL = new Set(["EPERM", "EBUSY", "ENOTEMPTY", "EACCES"]);
+
+/** Deletes a folder and retries what Windows refuses while a file is still in use. Links are removed, never followed. */
+export async function removeFolder(dir: string, { attempts = 8, delayMs = 250 } = {}): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fs.promises.rm(dir, { recursive: true, force: true });
+    } catch (err: unknown) {
+      if (attempt >= attempts || !RETRY_REMOVAL.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+/** Whether git still knows the folder as a worktree. A removal that failed half way can leave a .git file that points nowhere. */
+function isWorktree(dir: string): boolean {
+  const dotGit = path.join(dir, ".git");
+  const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return stat !== undefined;
+  const gitDir = /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, "utf8"))?.[1];
+  return !gitDir || fs.existsSync(path.resolve(dir, gitDir));
+}
+
 /** A killed git leaves its lock files behind, which block every later command in the worktree. */
 async function removeOwnLocks(worktreePath: string, createdAfter: number): Promise<void> {
   // Only linked worktrees have a .git file; the user's own checkout is never touched.
@@ -552,7 +575,7 @@ export class WorktreeManager {
 
   /** Rejects with code UNLANDED when removing the worktree and its branch would lose commits. Returns what of them exists. */
   async assertRemovable(repoPath: string, worktreePath: string, branchName?: string): Promise<{ present: boolean; branch: string | null }> {
-    const present = fs.existsSync(path.join(worktreePath, ".git"));
+    const present = isWorktree(worktreePath);
     const branch = branchName && (await this.refExists(repoPath, `refs/heads/${branchName}`)) ? branchName : null;
     const tips = [...(present ? [await this.headCommit(worktreePath)] : []), ...(branch ? [`refs/heads/${branch}`] : [])];
     if (tips.length > 0) {
@@ -569,7 +592,15 @@ export class WorktreeManager {
   /** Refuses as assertRemovable does, before anything is removed. Works if the directory is already gone. */
   async removeWorktree(repoPath: string, worktreePath: string, branchName?: string, force = true): Promise<void> {
     const { present, branch } = await this.assertRemovable(repoPath, worktreePath, branchName);
-    if (present) await runGit(["worktree", "remove", ...(force ? ["--force"] : []), "--", worktreePath], repoPath);
+    if (present) {
+      try {
+        await runGit(["worktree", "remove", ...(force ? ["--force"] : []), "--", worktreePath], repoPath);
+      } catch (err: unknown) {
+        // git forgets the worktree even when deleting the folder failed; then only the folder is left to remove.
+        if (isWorktree(worktreePath)) throw err;
+        await removeFolder(worktreePath);
+      }
+    }
     await this.pruneWorktrees(repoPath);
     if (branch) {
       try {
