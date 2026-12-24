@@ -7,6 +7,7 @@ const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
 /** Hold other people's packages, which bundle certificates and test keys. */
 const DEPENDENCY_DIRS = new Set(["node_modules", ".venv", "venv", "vendor"]);
 const BUNDLED_FILE_PATTERNS = new Set(["*.pem", "*.key"]);
+const MAX_LISTED_FILES = 20;
 const MAX_SCAN_DEPTH = 6;
 const MAX_SCAN_ENTRIES = 500;
 const MAX_LINK_SCAN_ENTRIES = 20_000;
@@ -28,16 +29,23 @@ export function effectiveDenyPaths(config: AcpProjectConfig | null): string[] {
   return Array.from(new Set(merged));
 }
 
+/** The deny patterns for files of dependency directories: without the defaults for certificates, unless the user listed them. */
+function bundledDenyPaths(config: AcpProjectConfig | null): string[] {
+  const own = config?.env.denyPaths ?? [];
+  // The schema fills in the defaults when the user configured nothing.
+  const isDefault = own.join("\n") === DEFAULT_DENY_PATHS.join("\n");
+  return effectiveDenyPaths(config).filter((pattern) => !BUNDLED_FILE_PATTERNS.has(pattern) || (!isDefault && own.includes(pattern)));
+}
+
 /**
- * Why a directory must not be linked, or null. A link exposes the whole directory, so one that is too large to check
+ * Why a directory must not be linked, or null; adds the files that only bundledPatterns allow to exempted. A link exposes the whole directory, so one that is too large to check
  * is refused. Dependency directories often are, so what is beyond the limit is not checked there.
  */
-function linkBlocker(rootDir: string, baseRel: string, denyPaths: string[]): string | null {
+function linkBlocker(rootDir: string, baseRel: string, denyPaths: string[], bundledPatterns: string[], exempted: string[]): string | null {
   const base = path.posix.normalize(baseRel.replace(/\\/g, "/")).replace(/\/$/, "");
   const baseName = path.posix.basename(base);
   const maxEntries = SKIP_SCAN_DIRS.has(baseName) ? MAX_SCAN_ENTRIES : MAX_LINK_SCAN_ENTRIES;
   const mayExceed = SKIP_SCAN_DIRS.has(baseName) || DEPENDENCY_DIRS.has(baseName);
-  const bundledPatterns = denyPaths.filter((pattern) => !BUNDLED_FILE_PATTERNS.has(pattern));
   const dirs = [""];
   let entryCount = 0;
   // Breadth first; grows while it runs.
@@ -52,8 +60,11 @@ function linkBlocker(rootDir: string, baseRel: string, denyPaths: string[]): str
     }
     entryCount += entries.length;
     for (const entry of entries) {
-      const patterns = isBundled && !entry.isDirectory() ? bundledPatterns : denyPaths;
-      if (isDeniedEntry(`${base}/${dir}${entry.name}`, patterns)) return `${base}/${dir}${entry.name}`;
+      const rel = `${base}/${dir}${entry.name}`;
+      if (isDeniedEntry(rel, denyPaths)) {
+        if (!isBundled || entry.isDirectory() || isDeniedEntry(rel, bundledPatterns)) return rel;
+        exempted.push(rel);
+      }
       if (entry.isDirectory() && !SKIP_SCAN_DIRS.has(entry.name)) dirs.push(`${dir}${entry.name}/`);
     }
   }
@@ -203,10 +214,16 @@ export class WorktreeBootstrapManager {
       if (lstatIfExists(dst)) continue;
       const isDir = fs.statSync(src).isDirectory();
       if (isDir) {
-        const blocker = linkBlocker(src, rel, denyPaths);
+        const exempted: string[] = [];
+        const blocker = linkBlocker(src, rel, denyPaths, bundledDenyPaths(config), exempted);
         if (blocker) {
           warnings.push(`Blocked linking directory that may expose denied paths: ${rel} (${blocker})`);
           continue;
+        }
+        if (exempted.length > 0) {
+          const more = exempted.length - MAX_LISTED_FILES;
+          warnings.push(`Linked ${rel} although it holds certificate or key files, as dependencies often do. To refuse that, list *.pem ` +
+            `and *.key in env.denyPaths: ${exempted.slice(0, MAX_LISTED_FILES).join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
         }
       }
       fs.mkdirSync(path.dirname(dst), { recursive: true });

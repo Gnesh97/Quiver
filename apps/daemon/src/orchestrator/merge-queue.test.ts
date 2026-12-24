@@ -457,7 +457,18 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     const a = await task({ "README.md": "a\n" });
     fs.writeFileSync(path.join(root, "README.md"), "mine\n");
     await land(a);
-    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ payload: { retry: true }, detail: expect.stringMatching(/Before you approve, delete[^]*\njunk\.txt/) });
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ payload: { retry: true }, detail: expect.stringMatching(/delete or restore[^]*\njunk\.txt/) });
+  });
+
+  it("names the files the tests left when they fail", async () => {
+    const { repo, task, land } = await setup({
+      verify: () => "require('fs').writeFileSync('junk.txt', ''); console.log('x'.repeat(5000) + 'BOOM-42'); process.exit(1)"
+    });
+    const a = await task({ "a.txt": "a\n" });
+    await land(a);
+    const { detail } = repo.listInboxItems({ taskId: a.id })[0]!;
+    expect(detail).toMatch(/delete or restore[^]*\njunk\.txt/);
+    expect(detail).toContain("BOOM-42");
   });
 
   it("tells the user not to delete a dirty submodule, and does not land its removal", async () => {
@@ -600,7 +611,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
 
   it("does not land a task that was stopped while it was being tested", async () => {
     const { repo, queue, workspace, orchestrator, dir, task, mainHead } = await setup({
-      verify: (d) => `require("fs").writeFileSync(${JSON.stringify(path.join(d, "started"))}, ""); setTimeout(() => {}, 1500);`
+      verify: (d) => `require("fs").writeFileSync("junk.txt", ""); require("fs").writeFileSync(${JSON.stringify(path.join(d, "started"))}, ""); setTimeout(() => {}, 1500);`
     });
     const before = mainHead();
     const a = await task({ "a.txt": "a\n" });
@@ -610,6 +621,18 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     await queue.whenIdle(workspace.id);
     expect(mainHead()).toBe(before);
     expect(repo.getTask(a.id)).toMatchObject({ status: "ready_to_merge", mergeQueuedAt: null });
+    expect(repo.listEventsByTask(a.id).find((e) => e.type === "task.warning")?.payload.summary).toMatch(/delete or restore[^]*\njunk\.txt/);
+  });
+
+  it("names uncommitted files after a daemon crash during the tests", async () => {
+    const { repo, worktreeManager, task } = await setup();
+    const a = await task({ "a.txt": "a\n" });
+    await worktreeManager.commitAll(a.worktreePath!, "task", () => false);
+    fs.writeFileSync(path.join(a.worktreePath!, "junk.txt"), "");
+    repo.updateTaskStatus(a.id, "verifying");
+    repo.setMergeQueuedAt(a.id, new Date().toISOString());
+    await reconcileOnStartup(repo, worktreeManager);
+    expect(repo.listEventsByTask(a.id).find((e) => e.type === "task.warning")?.payload.summary).toMatch(/\njunk\.txt$/);
   });
 
   it("drops a queued task that started running again", async () => {

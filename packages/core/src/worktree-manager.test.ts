@@ -451,6 +451,33 @@ describe("WorktreeManager merge operations", () => {
     expect(await list()).toEqual([]);
     git(clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
     expect(await list()).toEqual(["ignored/clone"]);
+    // The worker's own tag does not make the commit exist anywhere else.
+    git(clone, "tag", "mine");
+    expect(await list()).toEqual(["ignored/clone"]);
+    git(clone, "checkout", "-q", "v1");
+    git(clone, "checkout", "-q", "mine");
+    expect(await list()).toEqual(["ignored/clone"]);
+  });
+
+  it("does not trust tags in a clone without a history of its HEAD", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const origin = initTempRepo();
+    write(repo, ".git/info/exclude", "ignored/\n");
+    const clone = path.join(wt, "ignored", "clone");
+    execFileSync("git", ["clone", "-q", origin, clone], { stdio: "pipe" });
+    git(clone, "config", "core.logAllRefUpdates", "false");
+    git(clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
+    git(clone, "tag", "mine");
+    fs.rmSync(path.join(clone, ".git", "logs"), { recursive: true });
+    expect((await manager.listReposWithOwnWork(wt, await manager.listIgnored(wt), () => false)).ignored).toEqual(["ignored/clone"]);
+  });
+
+  it("marks a link even if main has the same object id there as an ordinary file", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const id = head(repo);
+    git(repo, "update-index", "--add", "--cacheinfo", `100644,${id},sub`); git(repo, "commit", "-m", "file");
+    git(wt, "update-index", "--add", "--cacheinfo", `160000,${id},sub`); git(wt, "commit", "-m", "link");
+    expect((await manager.listChangedFiles(wt, "main")).gitlinks).toEqual(["sub"]);
   });
 
   it("warns about a landing that hangs in the user's hook, without killing it", async () => {

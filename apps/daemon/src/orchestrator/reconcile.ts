@@ -3,6 +3,7 @@ import path from "node:path";
 import { isProcessAlive, killProcessTree, processStartTime, type WorktreeManager } from "@acp/core";
 import type { TaskRun } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
+import { listFiles } from "./merge-queue.js";
 
 // Clocks and process times are only this exact, and some systems report whole seconds.
 const START_TOLERANCE_MS = 2000;
@@ -62,7 +63,15 @@ export async function reconcileOnStartup(
       repo.appendEvent({ taskId: task.id, runId: null, type: "run.reconciled", payload: { reason: "daemon_restarted_while_merging" }, logOffset: null });
     });
     // Best effort: usually no merge is in progress. An agent's finished resolution is kept.
-    if (interrupted && task.worktreePath) await worktreeManager.abortUnresolvedMerge(task.worktreePath).catch(() => {});
+    if (interrupted && task.worktreePath) {
+      await worktreeManager.abortUnresolvedMerge(task.worktreePath).catch(() => {});
+      const files = await worktreeManager.listUncommitted(task.worktreePath).catch(() => []);
+      if (files.length > 0) {
+        repo.appendEvent({ taskId: task.id, runId: null, type: "task.warning", logOffset: null, payload: {
+          summary: "The daemon ended while the merge was tested. These uncommitted files may be left over from the tests, and the next merge " +
+            `may commit them. Before that, delete or restore those that do not belong to the task, in ${task.worktreePath}:\n${listFiles(files)}` } });
+      }
+    }
   }
 
   // Catch tasks stuck in running/queued/verifying after a crash. A never-run DAG task is only waiting for the scheduler.

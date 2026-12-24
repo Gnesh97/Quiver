@@ -232,10 +232,22 @@ describe("WorktreeBootstrapManager", () => {
       config: AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: [name] }, env: { denyPaths } }) });
     writeFile(repoPath, `${name}/certifi/cacert.pem`, "CERT");
     writeFile(repoPath, `${name}/tornado/test.key`, "TEST");
-    expect(await apply()).toMatchObject({ linkedPaths: [name], warnings: [] });
+    const linked = await apply();
+    expect(linked.linkedPaths).toEqual([name]);
+    expect(linked.warnings).toEqual([expect.stringMatching(/certifi\/cacert\.pem[^]*tornado\/test\.key/)]);
     expect((await apply(["certifi"])).linkedPaths).toEqual([]);
     writeFile(repoPath, `${name}/certifi/.env`, "S=1");
     expect((await apply()).warnings).toEqual([expect.stringContaining(`${name}/certifi/.env`)]);
+  });
+
+  it.each(["*.key", "vendor/keys/*.key", "**/*.key"])("does not exempt a bundled file the user denied (%s)", async (pattern) => {
+    const repoPath = tempDir("acp-boot-repo-");
+    writeFile(repoPath, "vendor/keys/prod.key", "S");
+    const apply = (link: string) => new WorktreeBootstrapManager().apply({ repoPath, worktreePath: tempDir("acp-boot-wt-"),
+      config: AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: [link] }, env: { denyPaths: [pattern] } }) });
+    for (const link of ["vendor/keys", "vendor"]) {
+      expect(await apply(link)).toMatchObject({ linkedPaths: [], warnings: [expect.stringContaining("vendor/keys/prod.key")] });
+    }
   });
 
   it("still refuses certificates outside dependency directories", async () => {

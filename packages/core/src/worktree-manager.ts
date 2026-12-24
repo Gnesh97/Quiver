@@ -307,12 +307,19 @@ export class WorktreeManager {
     try {
       const changes = await runGit(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], repoDir);
       // The glob is refs/stash, which --branches leaves out and which may not exist.
-      const commits = await runGit(["rev-list", "--max-count=1", "HEAD", "--branches", "--glob=refs/stas[h]", "--not", "--remotes", "--tags"], repoDir);
+      const commits = await runGit(["rev-list", "--max-count=1", "HEAD", "--branches", "--glob=refs/stas[h]",
+        "--not", "--remotes", ...((await this.onlyCheckedOut(repoDir)) ? ["--tags"] : [])], repoDir);
       return (changes + commits).trim() !== "";
     } catch {
       // Unreadable or without a commit: better reported than deleted.
       return true;
     }
+  }
+
+  /** Whether HEAD never moved except by clone and checkout. Otherwise a tag may be a local one on commits that exist nowhere else. */
+  private async onlyCheckedOut(repoDir: string): Promise<boolean> {
+    const entries = (await runGit(["log", "--walk-reflogs", "--format=%gs", "HEAD"], repoDir)).split("\n").slice(0, -1);
+    return entries.length > 0 && entries.every((entry) => /^(?:clone|checkout):/.test(entry));
   }
 
   /** Commits the worktree and concludes a merge in progress. Returns false when there was nothing to commit. */
@@ -471,8 +478,8 @@ export class WorktreeManager {
       const parts = meta.split(" ");
       if (parts[meta.lastIndexOf(":") + 1] === GITLINK_MODE) {
         // A commit that restores the branch's own link loses nothing.
-        const known = await runGit(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}:${file}`], worktreePath).catch(() => "");
-        if (known.trim() !== parts.at(-2)) gitlinks.add(file);
+        const known = await runGit(["ls-tree", "-z", "--full-tree", `refs/heads/${branch}`, "--", file], worktreePath);
+        if (!known.startsWith(`${GITLINK_MODE} commit ${parts.at(-2)}\t`)) gitlinks.add(file);
       }
       else if (i < netFields.length && meta.startsWith(`:${GITLINK_MODE}`)) removedGitlinks.push(file);
     }

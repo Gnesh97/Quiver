@@ -9,6 +9,7 @@ import { runVerifyCommands } from "./verification-gate.js";
 // Inbox details are cut at 4000 characters; the end of the output is the part that explains a failure.
 const MAX_REPORT_TAIL = 3000;
 const MAX_LISTED_FILES = 20;
+const MAX_NOTE = 2000;
 const DEFAULT_MAX_LEFTOVER_BYTES = 100 * 1024 * 1024;
 
 export interface MergeQueueDeps {
@@ -62,7 +63,7 @@ async function sizeWithin(file: string, limit: number): Promise<number> {
   return size;
 }
 
-function listFiles(files: string[]): string {
+export function listFiles(files: string[]): string {
   const more = files.length - MAX_LISTED_FILES;
   return files.slice(0, MAX_LISTED_FILES).join("\n") + (more > 0 ? `\nand ${more} more` : "");
 }
@@ -270,8 +271,16 @@ export class MergeQueue {
       // Exactly the tested commit lands, whatever happens to the branch meanwhile.
       const tested = await worktreeManager.headCommit(worktreePath);
       const failed = (await runVerifyCommands(config, worktreePath, taskEnv)).find((check) => !check.ok);
-      if (stopRequested()) return null;
-      if (failed) throw new Error(`${failed.name} failed: ${failed.command}\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
+      if (stopRequested()) {
+        const summary = (await this.lateFilesNote(worktreePath, rules)).trim();
+        if (summary) orchestrator.emitEvent(task.id, null, "task.warning", { summary });
+        return null;
+      }
+      if (failed) {
+        // The note shares the space of the output, whose end must survive.
+        const note = (await this.lateFilesNote(worktreePath, rules)).slice(0, MAX_NOTE);
+        throw new Error(`${failed.name} failed: ${failed.command}${note}\n\n${failed.outputTail.slice(-(MAX_REPORT_TAIL - note.length))}`);
+      }
       try {
         await worktreeManager.land(rootPath, mainBranch, tested,
           (summary) => orchestrator.emitEvent(task.id, null, "task.warning", { summary }));
@@ -295,11 +304,11 @@ export class MergeQueue {
     return (await this.deps.worktreeManager.listUncommitted(worktreePath)).filter((rel) => !rules.blocked(rel));
   }
 
-  /** For errors after the tests ran: the next attempt commits everything in the worktree, including what the tests left there. */
+  /** For every end after the tests ran without landing: the next attempt commits everything in the worktree, including what the tests left there. */
   private async lateFilesNote(worktreePath: string, rules: PathRules): Promise<string> {
     const late = await this.listLateFiles(worktreePath, rules).catch(() => []);
     if (late.length === 0) return "";
-    return "\n\nThese files changed while the merge was tested, and the next attempt would commit them. Before you approve, delete or " +
+    return "\n\nThese files changed while the merge was tested, and the next attempt would commit them. Before that, delete or " +
       `restore those that do not belong to the task, in ${worktreePath}:\n${listFiles(late)}`;
   }
 
