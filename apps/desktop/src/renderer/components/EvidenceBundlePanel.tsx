@@ -110,7 +110,7 @@ export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify,
         {latest && parsed?.success ? (
           <EvidenceContent key={latest.id} bundle={parsed.data} />
         ) : (
-          <p className="text-xs text-muted-foreground">{latest ? "The check results could not be read." : "No checks have run yet."}</p>
+          <p className="text-xs text-muted-foreground">{latest ? "The check results could not be read." : "No checks have run yet. Test results and review notes appear here."}</p>
         )}
       </div>
     </section>
