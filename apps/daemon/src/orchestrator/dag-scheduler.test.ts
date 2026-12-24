@@ -14,7 +14,7 @@ import { readRunLogs } from "../storage/jsonl-logger.js";
 import { DagScheduler } from "./dag-scheduler.js";
 import { ProviderPool } from "./provider-pool.js";
 import { reconcileOnStartup } from "./reconcile.js";
-import { RunOrchestrator } from "./run-orchestrator.js";
+import { daemonPrivatePaths, RunOrchestrator } from "./run-orchestrator.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -202,21 +202,29 @@ describe("DagScheduler", () => {
     expect(repo.getTask(a!.id)!.status).toBe("running");
   });
 
-  it("fails a node instead of deleting commits on its leftover branch", async () => {
+  it.each([true, false])("keeps a node queued while a leftover branch holds commits, and starts it once they are gone (worktree recorded: %s)", async (isRecorded) => {
     const { repo, scheduler, workspace, spec, repoDir, dataDir, worktreeManager } = await setup();
     const [a] = scheduler.materialize(spec);
     const { worktreePath, branchName } = await worktreeManager.createWorktree({ repoPath: repoDir, baseBranch: "main", taskId: a!.id,
       worktreeRoot: path.join(dataDir, "worktrees", workspace.id) });
-    repo.setTaskWorktree(a!.id, worktreePath, branchName);
+    if (isRecorded) repo.setTaskWorktree(a!.id, worktreePath, branchName);
     execFileSync("git", ["commit", "--allow-empty", "-m", "work"], { cwd: worktreePath, stdio: "pipe" });
     await scheduler.tick(workspace.id);
-    expect(repo.getTask(a!.id)).toMatchObject({ status: "failed", worktreePath });
-    expect(repo.listEventsByTask(a!.id).find((e) => e.type === "run.error")!.payload.message).toContain(branchName);
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(a!.id)).toMatchObject({ status: "queued", worktreePath: isRecorded ? worktreePath : null });
+    // Once, although every tick tries again.
+    expect(repo.listEventsByTask(a!.id)).toEqual([expect.objectContaining({
+      type: "task.warning", payload: { summary: expect.stringContaining(branchName) }
+    })]);
     expect(execFileSync("git", ["log", "-1", "--format=%s", branchName], { cwd: repoDir, encoding: "utf8" }).trim()).toBe("work");
+
+    execFileSync("git", ["merge", "-q", branchName], { cwd: repoDir, stdio: "pipe" });
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(a!.id)!.status).toBe("running");
   });
 
-  it("cleans up a crashed start with the config it was started with", async () => {
-    const { repo, scheduler, orchestrator, workspace, spec, repoDir, worktreeManager } = await setup();
+  it.each([false, true])("cleans up a crashed start with the config it was started with (record damaged: %s)", async (isDamaged) => {
+    const { repo, scheduler, orchestrator, workspace, spec, repoDir, dataDir, worktreeManager } = await setup();
     const [a] = scheduler.materialize(spec);
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir, stdio: "pipe" });
     const configure = (link: string[]) => {
@@ -234,6 +242,9 @@ describe("DagScheduler", () => {
 
     // The daemon crashed before the run was recorded, and the user dropped the link meanwhile.
     configure([]);
+    const record = path.join(dataDir, "worktrees", workspace.id, `${a!.id}.acp.json`);
+    expect(daemonPrivatePaths(dataDir)).toContain(record);
+    if (isDamaged) fs.writeFileSync(record, "{ not json");
     repo.updateTaskStatus(a!.id, "queued");
     const remove = worktreeManager.removeWorktree.bind(worktreeManager);
     const linkAtRemoval: boolean[] = [];

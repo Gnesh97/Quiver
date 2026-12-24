@@ -169,6 +169,24 @@ function canSignal(pid: number): boolean {
   }
 }
 
+/** When the process was created, in Unix milliseconds (whole seconds on POSIX). Null when that cannot be found out. */
+export async function processStartTime(pid: number): Promise<number | null> {
+  try {
+    const [command, args] = process.platform === "win32"
+      ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `([DateTimeOffset](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate).ToUnixTimeMilliseconds()`]] as const
+      : ["ps", ["-o", "lstart=", "-p", String(pid)]] as const;
+    const { stdout } = await execFileAsync(command, args, {
+      shell: false, windowsHide: true, timeout: 15_000, env: { ...process.env, LC_ALL: "C" }
+    });
+    const text = stdout.trim();
+    const time = process.platform === "win32" ? Number(text || NaN) : Date.parse(text);
+    return Number.isFinite(time) ? time : null;
+  } catch {
+    return null;
+  }
+}
+
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

@@ -238,9 +238,22 @@ describe("WorktreeManager merge operations", () => {
     git(wt, "update-index", "--add", "--cacheinfo", `160000,${head(wt)},sub`);
     git(wt, "commit", "-m", "link");
     write(wt, "a.txt", "x\n"); git(wt, "add", "a.txt"); git(wt, "commit", "-m", "file");
-    expect(await manager.listChangedFiles(wt, "main")).toEqual({ files: expect.arrayContaining(["a.txt", "sub"]), gitlinks: ["sub"] });
+    expect(await manager.listChangedFiles(wt, "main")).toEqual({
+      files: expect.arrayContaining(["a.txt", "sub"]), gitlinks: ["sub"], removedGitlinks: []
+    });
     git(wt, "rm", "--cached", "sub"); git(wt, "commit", "-m", "unlink");
     expect((await manager.listChangedFiles(wt, "main")).gitlinks).toEqual(["sub"]);
+  });
+
+  it("marks submodules that landing would remove, but not ones that were restored", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    git(repo, "update-index", "--add", "--cacheinfo", `160000,${head(repo)},sub`);
+    git(repo, "commit", "-m", "link");
+    expect(await manager.mergeBase(wt, "main")).toEqual({ ok: true });
+    git(wt, "rm", "--cached", "sub"); git(wt, "commit", "-m", "unlink");
+    expect(await manager.listChangedFiles(wt, "main")).toEqual({ files: ["sub"], gitlinks: [], removedGitlinks: ["sub"] });
+    git(wt, "checkout", "main", "--", "sub"); git(wt, "commit", "-m", "restore");
+    expect(await manager.listChangedFiles(wt, "main")).toMatchObject({ gitlinks: [], removedGitlinks: [] });
   });
 
   it("kills a hanging hook of a commit or merge in the worktree", async () => {
@@ -358,6 +371,26 @@ describe("WorktreeManager merge operations", () => {
     expect(await manager.mergeBase(wt, "main")).toEqual({ ok: false, conflicts: ["b.bin"] });
   });
 
+  it.each(["abortUnresolvedMerge", "commitAll"] as const)("keeps a conflict an agent resolved after mergeBase failed to undo it (%s)", async (next) => {
+    for (const isStaged of [false, true]) {
+      const { repo, wt } = await repoWithWorktree();
+      write(wt, "README.md", "task\n");
+      await manager.commitAll(wt, "task", () => false);
+      commitMain(repo, "README.md", "main\n");
+      const failing = new WorktreeManager();
+      vi.spyOn(failing as unknown as { undoMerge: () => Promise<void> }, "undoMerge").mockRejectedValue(new Error("crash"));
+      await expect(failing.mergeBase(wt, "main")).rejects.toThrow("crash");
+      // Staged: the agent took over without a new merge, so the marker file is still there.
+      if (!isStaged) await manager.startConflictMerge(wt, "main");
+      write(wt, "README.md", "resolved\n");
+      if (isStaged) git(wt, "add", "README.md");
+      if (next === "abortUnresolvedMerge") await manager.abortUnresolvedMerge(wt);
+      expect(await manager.commitAll(wt, "merge", () => false)).toBe(true);
+      expect(read(wt, "README.md")).toBe("resolved\n");
+      expect(head(wt, "HEAD^2")).toBe(head(repo, "main"));
+    }
+  });
+
   it("accepts marker lines a file always had, but not those a merge left", async () => {
     const { repo, wt } = await repoWithWorktree();
     const doc = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n";
@@ -396,13 +429,28 @@ describe("WorktreeManager merge operations", () => {
     execFileSync("git", ["clone", "-q", origin, path.join(wt, "ignored", "deep", "clone")], { stdio: "pipe" });
     const list = async (skip: (rel: string) => boolean = () => false) =>
       manager.listReposWithOwnWork(wt, await manager.listIgnored(wt), skip);
-    expect(await list()).toEqual([]);
+    expect(await list()).toEqual({ submodules: [], ignored: [] });
 
     write(wt, "sub/README.md", "edit\n");
     const clone = path.join(wt, "ignored", "deep", "clone");
     git(clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
-    expect(await list()).toEqual(["sub", "ignored/deep/clone"]);
-    expect(await list((rel) => rel.startsWith("ignored"))).toEqual(["sub"]);
+    expect(await list()).toEqual({ submodules: ["sub"], ignored: ["ignored/deep/clone"] });
+    expect(await list((rel) => rel.startsWith("ignored"))).toEqual({ submodules: ["sub"], ignored: [] });
+  });
+
+  it("does not take a clone checked out at a tag for work of its own", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const origin = initTempRepo();
+    git(origin, "checkout", "--detach"); git(origin, "commit", "--allow-empty", "-m", "release"); git(origin, "tag", "v1");
+    git(origin, "checkout", "main");
+    write(repo, ".git/info/exclude", "ignored/\n");
+    const clone = path.join(wt, "ignored", "clone");
+    execFileSync("git", ["clone", "-q", origin, clone], { stdio: "pipe" });
+    git(clone, "checkout", "-q", "v1");
+    const list = async () => (await manager.listReposWithOwnWork(wt, await manager.listIgnored(wt), () => false)).ignored;
+    expect(await list()).toEqual([]);
+    git(clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "mine");
+    expect(await list()).toEqual(["ignored/clone"]);
   });
 
   it("warns about a landing that hangs in the user's hook, without killing it", async () => {
@@ -410,14 +458,10 @@ describe("WorktreeManager merge operations", () => {
     write(wt, "a.txt", "x\n");
     await manager.commitAll(wt, "task", () => false);
     hook(repo, "post-merge", "sleep 2; touch hook-finished");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await new WorktreeManager(undefined, 500).land(repo, "main", "refs/heads/acp/task_m");
-      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/landing on main.*post-merge/s));
-      expect(fs.existsSync(path.join(repo, "hook-finished"))).toBe(true);
-    } finally {
-      warn.mockRestore();
-    }
+    const warnings: string[] = [];
+    await new WorktreeManager(undefined, 500).land(repo, "main", "refs/heads/acp/task_m", (message) => warnings.push(message));
+    expect(warnings).toEqual([expect.stringMatching(/Landing on main.*post-merge/s)]);
+    expect(fs.existsSync(path.join(repo, "hook-finished"))).toBe(true);
   });
 
   it("uses the main branch, not a tag of the same name, for a workspace and its worktrees", async () => {

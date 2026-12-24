@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isProcessAlive, killProcessTree, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
+import { isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
 
 const tmpDirs: string[] = [];
 
@@ -11,6 +11,23 @@ afterEach(() => {
   while (tmpDirs.length > 0) {
     fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
   }
+});
+
+describe("processStartTime", () => {
+  it("tells when a process was created, and null for one that does not exist", async () => {
+    const before = Date.now();
+    const child = spawnProcess(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { cwd: os.tmpdir() });
+    const closed = once(child, "close");
+    try {
+      const time = await processStartTime(child.pid!);
+      expect(time).toBeGreaterThanOrEqual(before - 2000);
+      expect(time).toBeLessThanOrEqual(Date.now() + 2000);
+    } finally {
+      child.kill();
+      await closed;
+    }
+    expect(await processStartTime(2 ** 30)).toBeNull();
+  });
 });
 
 describe("ProcessTreeManager", () => {

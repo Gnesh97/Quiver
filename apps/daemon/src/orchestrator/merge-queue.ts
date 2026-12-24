@@ -8,12 +8,16 @@ import { runVerifyCommands } from "./verification-gate.js";
 
 // Inbox details are cut at 4000 characters; the end of the output is the part that explains a failure.
 const MAX_REPORT_TAIL = 3000;
+const MAX_LISTED_FILES = 20;
+const DEFAULT_MAX_LEFTOVER_BYTES = 100 * 1024 * 1024;
 
 export interface MergeQueueDeps {
   repo: DaemonRepository;
   orchestrator: RunOrchestrator;
   worktreeManager: WorktreeManager;
   dataDir: string;
+  /** Files that appear during the tests are only copied up to this size in total. */
+  maxLeftoverBytes?: number;
 }
 
 interface PathRules {
@@ -44,6 +48,23 @@ function sameFile(a: string, b: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Stops counting once the limit is passed. */
+async function sizeWithin(file: string, limit: number): Promise<number> {
+  const stat = await fs.promises.lstat(file);
+  if (!stat.isDirectory()) return stat.size;
+  let size = 0;
+  for (const name of await fs.promises.readdir(file)) {
+    size += await sizeWithin(path.join(file, name), limit - size);
+    if (size > limit) break;
+  }
+  return size;
+}
+
+function listFiles(files: string[]): string {
+  const more = files.length - MAX_LISTED_FILES;
+  return files.slice(0, MAX_LISTED_FILES).join("\n") + (more > 0 ? `\nand ${more} more` : "");
 }
 
 function commitMessage(task: Task): string {
@@ -99,8 +120,10 @@ interface Landed {
   config: AcpProjectConfig;
   /** Ignored files at blocked paths: not merged, and deleted with the worktree. */
   dropped: string[];
-  /** Copies of files that are in no commit because they appeared while the tests ran. */
-  savedTo: string | null;
+  /** About files that are in no commit because they appeared while the tests ran. */
+  lateNote: string | null;
+  /** They were too large to copy, so they stay where they are. */
+  keepWorktree: boolean;
 }
 
 /** Lands finished task branches on the main branch, one at a time per workspace. */
@@ -195,11 +218,12 @@ export class MergeQueue {
         orchestrator.emitEvent(taskId, null, "merge.failed", { summary: "Stopped before landing" });
         return;
       }
+      if (landed.keepWorktree) repo.setTaskPortBase(taskId, null);
       orchestrator.setTaskStatus(taskId, "done");
-      await orchestrator.removeTaskWorktree(taskId, landed.config);
+      if (!landed.keepWorktree) await orchestrator.removeTaskWorktree(taskId, landed.config);
       const notes = [
         ...(landed.dropped.length > 0 ? [`Not merged, because the paths are denied or set up by .acp.yaml: ${landed.dropped.join(", ")}`] : []),
-        ...(landed.savedTo ? [`Not merged, because the files appeared while the merge was tested. They were saved to ${landed.savedTo}`] : [])
+        ...(landed.lateNote ? [`Not merged, because the files appeared while the merge was tested. ${landed.lateNote}`] : [])
       ];
       orchestrator.emitEvent(taskId, null, "merge.completed", notes.length === 0 ? {} : { summary: notes.join("\n") });
     });
@@ -210,7 +234,7 @@ export class MergeQueue {
    * Any failure is thrown with the report for the inbox as its message.
    */
   private async mergeAndLand(task: Task, workspace: Workspace, stopRequested: () => boolean): Promise<Landed | null> {
-    const { worktreeManager, dataDir } = this.deps;
+    const { orchestrator, worktreeManager, dataDir } = this.deps;
     const { rootPath, mainBranch } = workspace;
     const worktreePath = task.worktreePath!;
     const taskEnv = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
@@ -227,9 +251,13 @@ export class MergeQueue {
       if (!merge.ok) throw new Error(`Merging ${mainBranch} conflicts in:\n${merge.conflicts.join("\n")}`);
 
       // The worker may have committed these itself.
-      const { files, gitlinks } = await worktreeManager.listChangedFiles(worktreePath, mainBranch);
+      const { files, gitlinks, removedGitlinks } = await worktreeManager.listChangedFiles(worktreePath, mainBranch);
       if (gitlinks.length > 0) {
         throw new Error(`Commits on this branch link to other git repositories, whose contents would be lost:\n${gitlinks.join("\n")}`);
+      }
+      if (removedGitlinks.length > 0) {
+        throw retryError(`Landing would remove these submodules from ${mainBranch}, which is never done automatically. Restore them in ` +
+          `${worktreePath} with "git checkout ${mainBranch} -- .gitmodules <path>", or merge the branch yourself if they are meant to go:\n${removedGitlinks.join("\n")}`);
       }
       const denied = files.filter(rules.blocked);
       if (denied.length > 0) {
@@ -245,35 +273,57 @@ export class MergeQueue {
       if (stopRequested()) return null;
       if (failed) throw new Error(`${failed.name} failed: ${failed.command}\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
       try {
-        await worktreeManager.land(rootPath, mainBranch, tested);
+        await worktreeManager.land(rootPath, mainBranch, tested,
+          (summary) => orchestrator.emitEvent(task.id, null, "task.warning", { summary }));
       } catch (err: unknown) {
         if ((err as { code?: unknown }).code !== "MAIN_MOVED" || attempt > 0) {
           throw retryError(`The tested branch could not be landed on ${mainBranch} in ${rootPath}. If git names files there, ` +
-            `commit, stash or move them:\n${describeError(err)}`);
+            `commit, stash or move them.${await this.lateFilesNote(worktreePath, rules)}\n\n${describeError(err)}`);
         }
         continue;
       }
       // The caller deletes the worktree and its branch next.
       if (await worktreeManager.hasUnlandedCommits(worktreePath, mainBranch, task.branchName!)) {
         throw retryError(`The tested commit ${tested} is on ${mainBranch}, but the task has commits that were added while it was tested ` +
-          "or are on another branch. The worktree and branch are kept; approve and enqueue again to land the rest.");
+          "or are on another branch. The worktree and branch are kept; approve and enqueue again to land the rest." + (await this.lateFilesNote(worktreePath, rules)));
       }
-      return { config, dropped, savedTo: await this.saveLateFiles(task.id, worktreePath, mainBranch, rules) };
+      return { config, dropped, ...(await this.saveLateFiles(task.id, worktreePath, mainBranch, rules)) };
     }
   }
 
+  private async listLateFiles(worktreePath: string, rules: PathRules): Promise<string[]> {
+    return (await this.deps.worktreeManager.listUncommitted(worktreePath)).filter((rel) => !rules.blocked(rel));
+  }
+
+  /** For errors after the tests ran: the next attempt commits everything in the worktree, including what the tests left there. */
+  private async lateFilesNote(worktreePath: string, rules: PathRules): Promise<string> {
+    const late = await this.listLateFiles(worktreePath, rules).catch(() => []);
+    if (late.length === 0) return "";
+    return "\n\nThese files changed while the merge was tested, and the next attempt would commit them. Before you approve, delete or " +
+      `restore those that do not belong to the task, in ${worktreePath}:\n${listFiles(late)}`;
+  }
+
   /** Blocking on them would hold back every task of a project whose tests leave files behind. */
-  private async saveLateFiles(taskId: string, worktreePath: string, mainBranch: string, rules: PathRules): Promise<string | null> {
+  private async saveLateFiles(taskId: string, worktreePath: string, mainBranch: string, rules: PathRules): Promise<Pick<Landed, "lateNote" | "keepWorktree">> {
     try {
-      const late = (await this.deps.worktreeManager.listUncommitted(worktreePath))
-        .filter((rel) => !rules.blocked(rel) && fs.existsSync(path.join(worktreePath, rel)));
-      if (late.length === 0) return null;
+      const late = (await this.listLateFiles(worktreePath, rules)).filter((rel) => fs.existsSync(path.join(worktreePath, rel)));
+      if (late.length === 0) return { lateNote: null, keepWorktree: false };
+      const limit = this.deps.maxLeftoverBytes ?? DEFAULT_MAX_LEFTOVER_BYTES;
+      let size = 0;
+      for (const rel of late) {
+        size += await sizeWithin(path.join(worktreePath, rel), limit - size);
+        // Not an inbox item: the tests would leave the same files again on every retry.
+        if (size > limit) {
+          return { keepWorktree: true, lateNote: `They are too large to be copied, so the worktree ${worktreePath} was kept. Save what you ` +
+            `need, then remove it and its branch yourself:\n${listFiles(late)}` };
+        }
+      }
       const dir = path.join(this.deps.dataDir, "leftovers", taskId);
-      for (const rel of late) fs.cpSync(path.join(worktreePath, rel), path.join(dir, rel), { recursive: true });
-      return dir;
+      for (const rel of late) await fs.promises.cp(path.join(worktreePath, rel), path.join(dir, rel), { recursive: true });
+      return { lateNote: `They were saved to ${dir}`, keepWorktree: false };
     } catch (err: unknown) {
       throw retryError(`The task is on ${mainBranch}, but files that appeared in ${worktreePath} while it was tested could not be saved, ` +
-        `so the worktree is kept. Save what you need, then approve and enqueue again:\n${describeError(err)}`);
+        `so the worktree is kept. Save what you need, then approve and enqueue again.${await this.lateFilesNote(worktreePath, rules)}\n\n${describeError(err)}`);
     }
   }
 
@@ -298,9 +348,15 @@ export class MergeQueue {
     }
     const ignored = await worktreeManager.listIgnored(worktreePath);
     const repos = await worktreeManager.listReposWithOwnWork(worktreePath, ignored, rules.bootstrapped);
-    if (repos.length > 0) {
-      throw retryError("These git repositories hold changes or commits that exist nowhere else and would be deleted with the " +
-        `worktree. Push the commits, or save what you need and delete the repositories, in ${worktreePath}:\n${repos.join("\n")}`);
+    const advice = [
+      ...(repos.submodules.length > 0 ? ["Submodules. Reset them or push the commits, but do not delete them: that would remove them from " +
+        `the project:\n${repos.submodules.join("\n")}`] : []),
+      ...(repos.ignored.length > 0 ? ["Other repositories. Push the commits, or save what you need and delete the repositories:\n" +
+        repos.ignored.join("\n")] : [])
+    ];
+    if (advice.length > 0) {
+      throw retryError("Git repositories in the worktree hold changes or commits that exist nowhere else and would be deleted with it, " +
+        `in ${worktreePath}.\n\n${advice.join("\n\n")}`);
     }
     return ignored.filter((rel) => ownWork(rel) && !(rel.endsWith("/") && rules.bootstrapped(rel)));
   }

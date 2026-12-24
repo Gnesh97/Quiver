@@ -105,10 +105,20 @@ export function writePrivateJson(file: string, data: unknown): void {
   fs.writeFileSync(file, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
 }
 
-/** Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions. */
+const START_CONFIG_SUFFIX = ".acp.json";
+
+/**
+ * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
+ * and the start configs say how to clean up a worktree.
+ */
 export function daemonPrivatePaths(dataDir: string): string[] {
-  return ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "desktop-connection.bin", "runs"]
+  const worktrees = path.resolve(dataDir, "worktrees");
+  const dirs = fs.existsSync(worktrees) ? fs.readdirSync(worktrees, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+  const startConfigs = dirs.flatMap(({ name }) => fs.readdirSync(path.join(worktrees, name))
+    .filter((file) => file.endsWith(START_CONFIG_SUFFIX)).map((file) => path.join(worktrees, name, file)));
+  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "desktop-connection.bin", "runs"]
     .map((name) => path.resolve(dataDir, name));
+  return [...files, ...startConfigs];
 }
 
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
@@ -387,7 +397,8 @@ export class RunOrchestrator {
       const { code } = err as { code?: string };
       // A stop by the user always fails the row. Otherwise these codes leave it queued for a later attempt.
       const stopped = this.stopRequested.has(taskId) && !this.stoppingAll;
-      const retryable = code === "NO_MEMBERSHIP" || code === "REPO_DIRTY" || code === "STOPPED";
+      const retryable = code === "NO_MEMBERSHIP" || code === "REPO_DIRTY" || code === "STOPPED" || code === "UNLANDED";
+      if (code === "UNLANDED") this.warnOnce(taskId, `The task waits because of an earlier start. ${toError(err).message} It then starts by itself.`);
       if ((stopped || !retryable) && this.deps.repo.getTask(taskId)?.status !== "failed") {
         if (!stopped) this.emitEvent(taskId, null, "run.error", { message: toError(err).message, code: "START_ERROR" });
         this.setTaskStatus(taskId, "failed");
@@ -684,7 +695,7 @@ export class RunOrchestrator {
         taskEnv: this.taskEnv(task.id),
         signal: abort.signal
       });
-      for (const warning of boot.warnings) console.warn(`[acp-daemon] bootstrap of ${task.id}: ${warning}`);
+      if (boot.warnings.length > 0) this.warnOnce(task.id, boot.warnings.join("\n"));
       return {
         taskId: task.id,
         rawPrompt: prompt,
@@ -713,8 +724,8 @@ export class RunOrchestrator {
       if (stopped) {
         // As in startRun.
         if (!taskId) this.setTaskStatus(task.id, "failed");
-      } else if (!(taskId && (err as { code?: string }).code === "REPO_DIRTY")) {
-        // A queued DAG row waits out a dirty repo instead of failing.
+      } else if (!(taskId && ["REPO_DIRTY", "UNLANDED"].includes((err as { code?: string }).code ?? ""))) {
+        // A queued DAG row waits out a dirty repo or a leftover branch instead of failing.
         this.emitEvent(task.id, null, "run.error", { message: error.message, code: "WORKTREE_ERROR" });
         this.setTaskStatus(task.id, "failed");
       }
@@ -751,12 +762,12 @@ export class RunOrchestrator {
 
   /** The config a task was started with. The user may change .acp.yaml, but cleanup must undo what the start did. */
   private startConfigFile(workspaceId: string, taskId: string): string {
-    return path.join(this.deps.dataDir, "worktrees", workspaceId, `${taskId}.acp.json`);
+    return path.join(this.deps.dataDir, "worktrees", workspaceId, `${taskId}${START_CONFIG_SUFFIX}`);
   }
 
   /**
    * Links are removed before the worktree so removal can never follow one into the parent repo.
-   * Returns the error when the worktree could not be removed. acpConfig is only used if the start recorded none.
+   * Returns the error when the worktree could not be removed. acpConfig is only used if the start recorded none or the record is damaged.
    */
   private async rollbackWorktree(
     taskId: string,
@@ -766,14 +777,24 @@ export class RunOrchestrator {
     const configFile = this.startConfigFile(workspace.id, taskId);
     let failure: Error | null = null;
     try {
-      const acpConfig = fs.existsSync(configFile)
-        ? AcpProjectConfigSchema.nullable().parse(JSON.parse(fs.readFileSync(configFile, "utf8")))
-        : target.acpConfig;
+      // First: a refused removal must not have run the cleanup commands, as a waiting task is retried again and again.
+      await this.deps.worktreeManager.assertRemovable(workspace.rootPath, worktreePath, branchName);
+      let { acpConfig } = target;
+      let isDamaged = false;
+      if (fs.existsSync(configFile)) {
+        try {
+          acpConfig = AcpProjectConfigSchema.nullable().parse(JSON.parse(fs.readFileSync(configFile, "utf8")));
+        } catch (err: unknown) {
+          isDamaged = true;
+          console.error(`[acp-daemon] ${configFile} is damaged; using the current config:`, err);
+        }
+      }
       await this.bootstrapManager.cleanup({
         worktreePath,
         config: acpConfig,
         allowCommands: commandsApproved(workspace, acpConfig),
-        taskEnv: this.taskEnv(taskId)
+        taskEnv: this.taskEnv(taskId),
+        allLinks: isDamaged
       });
       await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
       this.deps.repo.clearTaskWorktree(taskId);
@@ -1433,6 +1454,12 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       console.error("[acp-daemon] task settled listener failed:", err);
     }
+  }
+
+  /** For conditions that are met again on every attempt. */
+  private warnOnce(taskId: string, summary: string): void {
+    const isKnown = this.deps.repo.listEventsByTask(taskId).some((event) => event.type === "task.warning" && event.payload.summary === summary);
+    if (!isKnown) this.emitEvent(taskId, null, "task.warning", { summary });
   }
 
   emitEvent(

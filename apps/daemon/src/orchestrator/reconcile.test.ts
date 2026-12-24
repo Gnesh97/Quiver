@@ -4,11 +4,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isProcessAlive, spawnProcess, WorktreeManager } from "@acp/core";
+import { isProcessAlive, processStartTime, spawnProcess, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { reconcileOnStartup } from "./reconcile.js";
+
+vi.mock("@acp/core", async (original) => {
+  const actual = await original<{ processStartTime: typeof processStartTime }>();
+  return { ...actual, processStartTime: vi.fn(actual.processStartTime) };
+});
 
 const tmpDirs: string[] = [];
 
@@ -17,29 +22,36 @@ afterEach(() => {
 });
 
 describe("reconcileOnStartup", () => {
-  it("kills orphan running PID, marks run reconciled, and marks task failed", async () => {
+  it.each([
+    ["kills the process of an orphaned run", 0, false],
+    ["does not kill a process that is older than the run", -3_600_000, true],
+    ["does not kill a process that took over the PID later", 3_600_000, true],
+    ["does not kill a process of unknown age, and says so", NaN, true]
+  ] as const)("%s, marks the run reconciled and the task failed", async (_name, ageOffset, survives) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
     tmpDirs.push(dir);
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     runMigrations(db);
     const repo = new DaemonRepository(db);
 
-    const orphan = spawnProcess(process.execPath, ["-e", "setTimeout(() => process.exit(0), 10000)"], { cwd: dir });
+    const ws = repo.createWorkspace({ name: "w", rootPath: dir, mainBranch: "main" });
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "orphan test" });
+    repo.updateTaskStatus(task.id, "running");
+    const run = repo.createTaskRun({
+      taskId: task.id, provider: "codex-cli", pid: null, logPath: path.join(dir, "runs", "orphan.jsonl")
+    });
+    const orphan = spawnProcess(process.execPath, ["-e", "setTimeout(() => process.exit(0), 50000)"], { cwd: dir });
     const closed = once(orphan, "close");
     try {
-      const ws = repo.createWorkspace({ name: "w", rootPath: dir, mainBranch: "main" });
-      const task = repo.createTask({ workspaceId: ws.id, prompt: "orphan test" });
-      repo.updateTaskStatus(task.id, "running");
-      const run = repo.createTaskRun({
-        taskId: task.id,
-        provider: "codex-cli",
-        pid: orphan.pid!,
-        logPath: path.join(dir, "runs", "orphan.jsonl")
-      });
+      repo.updateTaskRunPid(run.id, orphan.pid!);
+      repo.appendEvent({ taskId: task.id, runId: run.id, type: "run.started", payload: {}, logOffset: 0 });
+      if (ageOffset !== 0) vi.mocked(processStartTime).mockResolvedValueOnce(Number.isNaN(ageOffset) ? null : Date.now() + ageOffset);
 
       const count = await reconcileOnStartup(repo, new WorktreeManager());
       expect(count).toBe(1);
-      expect(isProcessAlive(orphan.pid!)).toBe(false);
+      expect(isProcessAlive(orphan.pid!)).toBe(survives);
+      const warnings = repo.listEventsByTask(task.id).filter((e) => e.type === "task.warning").map((e) => e.payload.summary);
+      expect(warnings).toEqual(Number.isNaN(ageOffset) ? [expect.stringContaining(`process ${orphan.pid}`)] : []);
       expect(repo.getTaskRun(run.id)?.status).toBe("reconciled");
       expect(repo.getTask(task.id)?.status).toBe("failed");
     } finally {

@@ -4,6 +4,9 @@ import { DEFAULT_DENY_PATHS, type AcpProjectConfig } from "@acp/shared";
 import { runProcess } from "./process-tree.js";
 
 const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
+/** Hold other people's packages, which bundle certificates and test keys. */
+const DEPENDENCY_DIRS = new Set(["node_modules", ".venv", "venv", "vendor"]);
+const BUNDLED_FILE_PATTERNS = new Set(["*.pem", "*.key"]);
 const MAX_SCAN_DEPTH = 6;
 const MAX_SCAN_ENTRIES = 500;
 const MAX_LINK_SCAN_ENTRIES = 20_000;
@@ -27,18 +30,20 @@ export function effectiveDenyPaths(config: AcpProjectConfig | null): string[] {
 
 /**
  * Why a directory must not be linked, or null. A link exposes the whole directory, so one that is too large to check
- * is refused. Dependency directories always are, and hold test keys, so only their upper levels are checked.
+ * is refused. Dependency directories often are, so what is beyond the limit is not checked there.
  */
 function linkBlocker(rootDir: string, baseRel: string, denyPaths: string[]): string | null {
   const base = path.posix.normalize(baseRel.replace(/\\/g, "/")).replace(/\/$/, "");
-  const isDependencyDir = SKIP_SCAN_DIRS.has(path.posix.basename(base));
+  const baseName = path.posix.basename(base);
+  const maxEntries = SKIP_SCAN_DIRS.has(baseName) ? MAX_SCAN_ENTRIES : MAX_LINK_SCAN_ENTRIES;
+  const mayExceed = SKIP_SCAN_DIRS.has(baseName) || DEPENDENCY_DIRS.has(baseName);
+  const bundledPatterns = denyPaths.filter((pattern) => !BUNDLED_FILE_PATTERNS.has(pattern));
   const dirs = [""];
   let entryCount = 0;
   // Breadth first; grows while it runs.
   for (const dir of dirs) {
-    if (entryCount > (isDependencyDir ? MAX_SCAN_ENTRIES : MAX_LINK_SCAN_ENTRIES)) {
-      return isDependencyDir ? null : `more than ${MAX_LINK_SCAN_ENTRIES} entries to check`;
-    }
+    if (entryCount > maxEntries) return mayExceed ? null : `more than ${maxEntries} entries to check`;
+    const isBundled = `${base}/${dir}`.split("/").some((part) => DEPENDENCY_DIRS.has(part));
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(path.join(rootDir, dir), { withFileTypes: true });
@@ -47,7 +52,8 @@ function linkBlocker(rootDir: string, baseRel: string, denyPaths: string[]): str
     }
     entryCount += entries.length;
     for (const entry of entries) {
-      if (isDeniedEntry(`${base}/${dir}${entry.name}`, denyPaths)) return `${base}/${dir}${entry.name}`;
+      const patterns = isBundled && !entry.isDirectory() ? bundledPatterns : denyPaths;
+      if (isDeniedEntry(`${base}/${dir}${entry.name}`, patterns)) return `${base}/${dir}${entry.name}`;
       if (entry.isDirectory() && !SKIP_SCAN_DIRS.has(entry.name)) dirs.push(`${dir}${entry.name}/`);
     }
   }
@@ -145,6 +151,14 @@ function unlinkSafe(targetPath: string): void {
       return;
     }
     throw err;
+  }
+}
+
+function unlinkAllLinks(dir: string): void {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) unlinkSafe(file);
+    else if (entry.isDirectory()) unlinkAllLinks(file);
   }
 }
 
@@ -282,6 +296,8 @@ export class WorktreeBootstrapManager {
     config: AcpProjectConfig | null;
     allowCommands?: boolean;
     taskEnv?: Record<string, string>;
+    /** For a worktree about to be deleted whose own config is lost, so that its links are unknown. */
+    allLinks?: boolean;
   }): Promise<void> {
     const { worktreePath, config, allowCommands, taskEnv } = opts;
     if (allowCommands === true) {
@@ -300,6 +316,7 @@ export class WorktreeBootstrapManager {
       assertNoSymbolicLinks(worktreePath, dst, true);
       if (lstatIfExists(dst)?.isSymbolicLink()) unlinkSafe(dst);
     }
+    if (opts.allLinks && fs.existsSync(worktreePath)) unlinkAllLinks(worktreePath);
   }
 
   collectDeniedAbsPaths(repoPath: string, worktreePath: string, config: AcpProjectConfig | null): string[] {

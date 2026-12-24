@@ -1,7 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isProcessAlive, killProcessTree, type WorktreeManager } from "@acp/core";
+import { isProcessAlive, killProcessTree, processStartTime, type WorktreeManager } from "@acp/core";
+import type { TaskRun } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
+
+// Clocks and process times are only this exact, and some systems report whole seconds.
+const START_TOLERANCE_MS = 2000;
+
+/** After a crash or reboot the PID may belong to another program. Null when that cannot be told. */
+async function isRunProcess(repo: DaemonRepository, run: TaskRun, pid: number): Promise<boolean | null> {
+  // The run row is written just before the process is spawned, this event just after.
+  const started = repo.listEventsByTask(run.taskId).find((event) => event.runId === run.id && event.type === "run.started");
+  const createdAt = started && (await processStartTime(pid));
+  if (!createdAt) return null;
+  return createdAt >= Date.parse(run.startedAt) - START_TOLERANCE_MS && createdAt <= Date.parse(started.createdAt) + START_TOLERANCE_MS;
+}
 
 export async function reconcileOnStartup(
   repo: DaemonRepository,
@@ -16,8 +29,11 @@ export async function reconcileOnStartup(
 
   const orphanRuns = repo.getRunningTaskRuns();
   for (const run of orphanRuns) {
+    let isUnknown = false;
     if (run.pid && isProcessAlive(run.pid)) {
-      await killProcessTree(run.pid, 500);
+      const isOurs = await isRunProcess(repo, run, run.pid);
+      if (isOurs) await killProcessTree(run.pid, 500);
+      isUnknown = isOurs === null;
     }
     repo.runInTransaction(() => {
       repo.finishTaskRun(run.id, "reconciled", null);
@@ -29,6 +45,11 @@ export async function reconcileOnStartup(
         payload: { reason: "daemon_restarted_while_running", previousPid: run.pid },
         logOffset: null
       });
+      if (isUnknown) {
+        repo.appendEvent({ taskId: run.taskId, runId: run.id, type: "task.warning", logOffset: null, payload: {
+          summary: `The agent of an interrupted run may still be running: process ${run.pid} exists, but it could not be confirmed that it ` +
+            "belongs to this run, so it was not ended. Check it and end it yourself if it does." } });
+      }
     });
   }
 

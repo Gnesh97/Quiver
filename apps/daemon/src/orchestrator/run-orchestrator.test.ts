@@ -215,6 +215,34 @@ describe("RunOrchestrator", () => {
     }
   }, 30_000);
 
+  it("reports bootstrap warnings as a task event", async () => {
+    const repoDir = createMockRepo();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-warn-"));
+    tmpDirs.push(dataDir);
+    fs.writeFileSync(path.join(repoDir, ".acp.yaml"), JSON.stringify({ version: 1, bootstrap: { link: ["missing-dir"] } }));
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "config"], { cwd: repoDir });
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+    const messages: WsServerMessage[] = [];
+    const adapter = { id: "codex-cli", binary: process.execPath, capabilities: {},
+      buildCommand: ({ cwd }: { cwd: string }) => ({ command: process.execPath, args: ["-e", "setTimeout(() => {}, 20000)"], cwd })
+    } as unknown as AdapterContract;
+    const orchestrator = new RunOrchestrator({ repo, worktreeManager: new WorktreeManager(), dataDir,
+      resolveAdapter: () => adapter, onBroadcast: (message) => messages.push(message) });
+    try {
+      const { task } = await orchestrator.startTask(ws, "p");
+      const warning = expect.objectContaining({ type: "task.warning", payload: { summary: expect.stringContaining("missing-dir") } });
+      expect(repo.listEventsByTask(task.id)).toContainEqual(warning);
+      expect(messages).toContainEqual({ kind: "event", event: warning });
+    } finally {
+      await orchestrator.stopAll();
+      db.close();
+    }
+  });
+
   it.each([
     ["a manual task is stopped", false, "stopTask", "failed"],
     ["the daemon stops during a manual start", false, "stopAll", "failed"],

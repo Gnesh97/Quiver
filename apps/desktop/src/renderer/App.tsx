@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TASK_PROFILES, WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, ChatMessage, ChatSession, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, ChatMessage, ChatSession, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "./api";
 import { ChatSidebar, type SidebarMode } from "./components/ChatSidebar";
 import { CommandPalette } from "./components/CommandPalette";
@@ -15,6 +15,7 @@ import { TaskSidebar } from "./components/TaskSidebar";
 import { TopBar } from "./components/TopBar";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { mergeRunLogs, type LogLine } from "./lib/log-merge";
+import { taskNotices, upsertEvent } from "./lib/notices";
 import { upsertSpec } from "./lib/spec";
 
 type TaskDetail = Awaited<ReturnType<typeof daemonApi.getTaskDetail>>;
@@ -98,7 +99,7 @@ export function App() {
   const [observedRunsByTask, setObservedRunsByTask] = useState<Record<string, string[]>>({});
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   // Preserve live updates that arrive before the selected task's detail response.
-  const detailUpdatesRef = useRef<{ inboxItems: InboxItem[]; artifacts: Artifact[] }>({ inboxItems: [], artifacts: [] });
+  const detailUpdatesRef = useRef<{ inboxItems: InboxItem[]; artifacts: Artifact[]; events: Event[] }>({ inboxItems: [], artifacts: [], events: [] });
   const [preview, setPreview] = useState<{ input: CreateTaskInput; result: DryRunPreview; revision: number } | null>(null);
   const previewRevisionRef = useRef(0);
   const [previewing, setPreviewing] = useState(false);
@@ -144,7 +145,7 @@ export function App() {
       setTerminalOpen(false);
       setInstruction("");
       stickToBottomRef.current = true;
-      detailUpdatesRef.current = { inboxItems: [], artifacts: [] };
+      detailUpdatesRef.current = { inboxItems: [], artifacts: [], events: [] };
     }
     selectedTaskIdRef.current = taskId;
     setSelectedTaskId(taskId);
@@ -172,6 +173,12 @@ export function App() {
     setDetail((prev) => prev?.task.id === artifact.taskId
       ? { ...prev, artifacts: upsertById(prev.artifacts, artifact) }
       : prev);
+  }, []);
+
+  const addNotice = useCallback((event: Event) => {
+    if (event.taskId !== selectedTaskIdRef.current || taskNotices([event]).length === 0) return;
+    detailUpdatesRef.current = { ...detailUpdatesRef.current, events: upsertEvent(detailUpdatesRef.current.events, event) };
+    setDetail((prev) => prev?.task.id === event.taskId ? { ...prev, events: upsertEvent(prev.events, event) } : prev);
   }, []);
 
   const updateChatSession = useCallback((session: ChatSession) => {
@@ -284,6 +291,8 @@ export function App() {
             } else if (msg.kind === "event" && msg.event.type === "run.started" && msg.event.runId &&
                        msg.event.taskId === selectedTaskIdRef.current) {
               rememberRun(msg.event.taskId, msg.event.runId);
+            } else if (msg.kind === "event") {
+              addNotice(msg.event);
             }
           } catch (e: unknown) {
             setError(errorMessage(e));
@@ -297,7 +306,7 @@ export function App() {
       cancelled = true;
       ws?.close();
     };
-  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, updateChatSession, addChatMessage]);
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
@@ -311,7 +320,8 @@ export function App() {
         setDetail({
           ...taskDetail,
           inboxItems: taskInbox,
-          artifacts: updates.artifacts.reduce(upsertById, taskDetail.artifacts)
+          artifacts: updates.artifacts.reduce(upsertById, taskDetail.artifacts),
+          events: updates.events.reduce(upsertEvent, taskDetail.events)
         });
       })
       .catch((e: unknown) => {
@@ -664,6 +674,7 @@ export function App() {
     if (canOpenWorktree) setTerminalOpen((prev) => !prev);
   }
 
+  const notices = taskNotices(activeDetail?.events ?? []);
   const latestRun = detailRuns?.at(-1);
   const logText = runIds.map((runId, index) => {
     const run = detailRuns?.find((entry) => entry.id === runId);
@@ -833,6 +844,11 @@ export function App() {
           </>)}
         </main>
         <aside className="flex min-h-0 min-w-0 flex-col gap-3 p-3" aria-label="Worktree">
+          {notices.length > 0 && (
+            <section aria-label="Task notices" className="max-h-40 shrink-0 space-y-2 overflow-auto rounded border border-amber-700 bg-amber-950 p-2 text-xs text-amber-200">
+              {notices.map(({ id, text }) => <p key={id} className="whitespace-pre-wrap break-words">{text}</p>)}
+            </section>
+          )}
           <DiffViewer
             key={selectedTaskId}
             diff={activeDetail?.diff ?? ""}

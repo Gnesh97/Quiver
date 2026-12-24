@@ -108,7 +108,7 @@ export class DagScheduler {
         });
       } catch (err: unknown) {
         const { code } = err as { code?: string };
-        if (code !== "NO_MEMBERSHIP" && code !== "REPO_DIRTY" && code !== "STOPPED") console.error(`[acp-daemon] DAG task ${task.id} failed to start:`, err);
+        if (!["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] DAG task ${task.id} failed to start:`, err);
       }
     }
   }

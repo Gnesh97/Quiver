@@ -429,6 +429,7 @@ export type TaskRun = z.infer<typeof TaskRunSchema>;
 
 export const EventTypeSchema = z.enum([
   "task.status",
+  "task.warning",
   "run.started",
   "run.output",
   "run.tool",

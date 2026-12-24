@@ -110,6 +110,13 @@ export interface ChangedFiles {
   files: string[];
   /** Those that were made to point to a commit of another repository. */
   gitlinks: string[];
+  /** Submodules of the branch that landing would remove. */
+  removedGitlinks: string[];
+}
+
+export interface ReposWithOwnWork {
+  submodules: string[];
+  ignored: string[];
 }
 
 export class WorktreeManager {
@@ -274,8 +281,8 @@ export class WorktreeManager {
   }
 
   /** Submodules and ignored repositories in the worktree with changes or commits that exist nowhere else. */
-  async listReposWithOwnWork(worktreePath: string, ignored: string[], skip: (rel: string) => boolean): Promise<string[]> {
-    const found: string[] = [];
+  async listReposWithOwnWork(worktreePath: string, ignored: string[], skip: (rel: string) => boolean): Promise<ReposWithOwnWork> {
+    const found: ReposWithOwnWork = { submodules: [], ignored: [] };
     const visit = async (rel: string, walk: boolean): Promise<void> => {
       if (skip(rel) || PACKAGE_DIRS.has(path.posix.basename(rel))) return;
       const dir = path.join(worktreePath, rel);
@@ -284,7 +291,7 @@ export class WorktreeManager {
         throw err;
       });
       if (entries.some((entry) => entry.name === ".git")) {
-        if (await this.holdsOwnWork(dir)) found.push(rel);
+        if (await this.holdsOwnWork(dir)) (walk ? found.ignored : found.submodules).push(rel);
       } else if (walk) {
         for (const entry of entries) if (entry.isDirectory()) await visit(`${rel}/${entry.name}`, true);
       }
@@ -300,7 +307,7 @@ export class WorktreeManager {
     try {
       const changes = await runGit(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], repoDir);
       // The glob is refs/stash, which --branches leaves out and which may not exist.
-      const commits = await runGit(["rev-list", "--max-count=1", "HEAD", "--branches", "--glob=refs/stas[h]", "--not", "--remotes"], repoDir);
+      const commits = await runGit(["rev-list", "--max-count=1", "HEAD", "--branches", "--glob=refs/stas[h]", "--not", "--remotes", "--tags"], repoDir);
       return (changes + commits).trim() !== "";
     } catch {
       // Unreadable or without a commit: better reported than deleted.
@@ -372,7 +379,7 @@ export class WorktreeManager {
   async mergeBase(worktreePath: string, branch: string): Promise<MergeBaseResult> {
     const file = await this.mergeBaseFile(worktreePath);
     fs.writeFileSync(file, "");
-    const conflicts = await this.startConflictMerge(worktreePath, branch);
+    const conflicts = await this.merge(worktreePath, branch);
     if (conflicts.length > 0) {
       await this.undoMerge(worktreePath);
       return { ok: false, conflicts };
@@ -383,6 +390,12 @@ export class WorktreeManager {
 
   /** Merges the branch into the worktree. Conflict markers stay in place; returns the conflicting files. */
   async startConflictMerge(worktreePath: string, branch: string): Promise<string[]> {
+    // From here on the merge is the agent's, also one that mergeBase could not undo.
+    fs.rmSync(await this.mergeBaseFile(worktreePath), { force: true });
+    return this.merge(worktreePath, branch);
+  }
+
+  private async merge(worktreePath: string, branch: string): Promise<string[]> {
     const clean = !(await this.mergeInProgress(worktreePath)) && (await this.listStaged(worktreePath)).length === 0;
     try {
       await this.runInWorktree([...MERGE, "--ff", `refs/heads/${branch}`], worktreePath);
@@ -410,7 +423,7 @@ export class WorktreeManager {
    * Without them it may be an agent's finished resolution, so it stays for the next commitAll.
    */
   async abortUnresolvedMerge(worktreePath: string): Promise<void> {
-    if (fs.existsSync(await this.mergeBaseFile(worktreePath)) ||
+    if ((await this.hasInterruptedConflict(worktreePath)) ||
       (await this.findNewMarkers(worktreePath, await this.listUnmerged(worktreePath), ["HEAD", "MERGE_HEAD"])).length > 0) {
       await this.undoMerge(worktreePath);
     }
@@ -418,11 +431,16 @@ export class WorktreeManager {
 
   /** For when abortUnresolvedMerge failed: committing would conclude mergeBase's conflict unseen. Returns whether another merge is in progress. */
   private async dropInterruptedMerge(worktreePath: string): Promise<boolean> {
-    const merging = await this.mergeInProgress(worktreePath);
+    if (await this.hasInterruptedConflict(worktreePath)) await this.undoMerge(worktreePath);
+    return this.mergeInProgress(worktreePath);
+  }
+
+  /** Whether a conflict of mergeBase is still open. Without unmerged entries somebody resolved it, so a leftover marker file is dropped. */
+  private async hasInterruptedConflict(worktreePath: string): Promise<boolean> {
     const file = await this.mergeBaseFile(worktreePath);
-    if (!fs.existsSync(file)) return merging;
-    if (merging) await this.undoMerge(worktreePath);
-    else fs.rmSync(file, { force: true });
+    if (!fs.existsSync(file)) return false;
+    if ((await this.listUnmerged(worktreePath)).length > 0) return true;
+    fs.rmSync(file, { force: true });
     return false;
   }
 
@@ -438,19 +456,27 @@ export class WorktreeManager {
 
   /** Files that landing the worktree's HEAD would change on the branch, plus those only its commits touch. */
   async listChangedFiles(worktreePath: string, branch: string): Promise<ChangedFiles> {
-    const raw = ["--raw", "--no-renames", "--ignore-submodules=none", "-z"];
+    const raw = ["--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z"];
     const net = await runGit(["diff", ...raw, `refs/heads/${branch}...HEAD`], worktreePath);
     const history = await runGit(["log", "-c", "--format=", ...raw, `refs/heads/${branch}..HEAD`], worktreePath);
     const files = new Set<string>();
     const gitlinks = new Set<string>();
-    // Pairs of ":<old mode> <new mode> ..." and path; a merge has one colon and one old mode per parent.
-    const fields = [...splitNul(net), ...splitNul(history)];
+    const removedGitlinks: string[] = [];
+    const netFields = splitNul(net);
+    // Pairs of ":<old mode> <new mode> <old id> <new id> <status>" and path; a merge has one colon, old mode and old id per parent.
+    const fields = [...netFields, ...splitNul(history)];
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [meta, file] = [fields[i]!, fields[i + 1]!];
       files.add(file);
-      if (meta.split(" ")[meta.lastIndexOf(":") + 1] === GITLINK_MODE) gitlinks.add(file);
+      const parts = meta.split(" ");
+      if (parts[meta.lastIndexOf(":") + 1] === GITLINK_MODE) {
+        // A commit that restores the branch's own link loses nothing.
+        const known = await runGit(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}:${file}`], worktreePath).catch(() => "");
+        if (known.trim() !== parts.at(-2)) gitlinks.add(file);
+      }
+      else if (i < netFields.length && meta.startsWith(`:${GITLINK_MODE}`)) removedGitlinks.push(file);
     }
-    return { files: [...files], gitlinks: [...gitlinks] };
+    return { files: [...files], gitlinks: [...gitlinks], removedGitlinks };
   }
 
   /** True when removing the worktree and its branch would lose commits. */
@@ -465,7 +491,12 @@ export class WorktreeManager {
    * Fast-forwards mainBranch to branchName (any commit-ish) in the user's repository. Everything that could
    * overwrite their files makes git refuse. Rejects with code MAIN_MOVED when main is not an ancestor.
    */
-  async land(repoPath: string, mainBranch: string, branchName: string): Promise<void> {
+  async land(
+    repoPath: string,
+    mainBranch: string,
+    branchName: string,
+    onWarning: (message: string) => void = (message) => console.warn(`[acp-core] ${message}`)
+  ): Promise<void> {
     const mainRef = `refs/heads/${mainBranch}`;
     const [current, checkedOutAt] = (await runGit(
       ["for-each-ref", "--format=%(objectname)%00%(worktreepath)", mainRef], repoPath)).trim().split("\0");
@@ -481,7 +512,7 @@ export class WorktreeManager {
     const head = (await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], repoPath)).trim();
     if (head === mainRef) {
       // No timeout: killing git here could leave the user's files half updated.
-      const warning = setTimeout(() => console.warn(`[acp-core] landing on ${mainBranch} in ${repoPath} still runs after ` +
+      const warning = setTimeout(() => onWarning(`Landing on ${mainBranch} in ${repoPath} still runs after ` +
         `${this.landWarningMs / 1000}s, probably in a git hook such as post-merge. The merge queue waits; git is not killed.`), this.landWarningMs);
       try {
         await runGit([...MERGE, "--ff-only", "--no-squash", "--no-overwrite-ignore", next], repoPath);
@@ -512,8 +543,8 @@ export class WorktreeManager {
     if (actual !== commit) throw new Error(`${mainRef} did not move to ${commit}; it is at ${actual}`);
   }
 
-  /** Refuses with code UNLANDED, before anything is removed, when commits would be lost. Works if the directory is already gone. */
-  async removeWorktree(repoPath: string, worktreePath: string, branchName?: string, force = true): Promise<void> {
+  /** Rejects with code UNLANDED when removing the worktree and its branch would lose commits. Returns what of them exists. */
+  async assertRemovable(repoPath: string, worktreePath: string, branchName?: string): Promise<{ present: boolean; branch: string | null }> {
     const present = fs.existsSync(path.join(worktreePath, ".git"));
     const branch = branchName && (await this.refExists(repoPath, `refs/heads/${branchName}`)) ? branchName : null;
     const tips = [...(present ? [await this.headCommit(worktreePath)] : []), ...(branch ? [`refs/heads/${branch}`] : [])];
@@ -522,9 +553,15 @@ export class WorktreeManager {
         ...(branch ? [`--exclude=${branch}`] : []), "--branches", "--remotes", "--tags"], repoPath);
       if (lone.trim()) {
         throw Object.assign(new Error(`${branchName ?? worktreePath} has commits that are on no other branch, so it was not deleted. ` +
-          "Merge or push them, or delete the branch yourself."), { code: "UNLANDED" });
+          `Merge or push them, or remove the worktree ${worktreePath} and the branch yourself.`), { code: "UNLANDED" });
       }
     }
+    return { present, branch };
+  }
+
+  /** Refuses as assertRemovable does, before anything is removed. Works if the directory is already gone. */
+  async removeWorktree(repoPath: string, worktreePath: string, branchName?: string, force = true): Promise<void> {
+    const { present, branch } = await this.assertRemovable(repoPath, worktreePath, branchName);
     if (present) await runGit(["worktree", "remove", ...(force ? ["--force"] : []), "--", worktreePath], repoPath);
     await this.pruneWorktrees(repoPath);
     if (branch) {

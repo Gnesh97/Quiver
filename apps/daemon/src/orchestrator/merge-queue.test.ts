@@ -29,9 +29,11 @@ interface SetupOptions {
   bootstrap?: { link?: string[]; copy?: string[] };
   denyPaths?: string[];
   envTemplate?: string;
+  maxLeftoverBytes?: number;
+  landWarningMs?: number;
 }
 
-async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate }: SetupOptions = {}) {
+async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs }: SetupOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-merge-"));
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(dir, "repo");
@@ -72,13 +74,13 @@ async function setup({ verify = () => "", approved = true, bootstrap = {}, denyP
     parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
   } as unknown as AdapterContract;
   const settled: string[] = [];
-  const worktreeManager = new WorktreeManager();
+  const worktreeManager = new WorktreeManager(undefined, landWarningMs);
   const orchestrator = new RunOrchestrator({
     repo, worktreeManager, dataDir, resolveAdapter: () => adapter,
     onTaskSettled: (task) => settled.push(`${task.id}:${task.status}`),
     verificationGate: { run: async () => ({ checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }) } as unknown as VerificationGate
   });
-  const queue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
+  const queue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, maxLeftoverBytes });
   cleanups.push(async () => { await Promise.all([queue.stop(), orchestrator.stopAll()]); });
 
   let port = 50_000;
@@ -432,6 +434,68 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(fs.readFileSync(path.join(saved, "README.md"), "utf8")).toBe("edited");
     expect(mainFiles()).not.toContain("out/late.txt");
     expect(repo.listEventsByTask(a.id).at(-1)).toMatchObject({ type: "merge.completed", payload: { summary: expect.stringContaining(saved) } });
+  });
+
+  it("keeps the worktree when such files are too large to be copied", async () => {
+    const { repo, dataDir, task, land, mainFiles } = await setup({
+      maxLeftoverBytes: 10,
+      verify: () => "const fs = require('fs'); fs.mkdirSync('out'); for (const n of [1, 2, 3]) fs.writeFileSync('out/' + n, 'late')"
+    });
+    const a = await task({ "a.txt": "a\n" });
+    await land(a);
+    expect(mainFiles()).toContain("a.txt");
+    expect(repo.getTask(a.id)).toMatchObject({ status: "done", worktreePath: a.worktreePath, portBase: null });
+    expect(fs.readdirSync(path.join(a.worktreePath!, "out"))).toEqual(["1", "2", "3"]);
+    expect(fs.existsSync(path.join(dataDir, "leftovers"))).toBe(false);
+    const { summary } = repo.listEventsByTask(a.id).find((e) => e.type === "merge.completed")!.payload;
+    expect(summary).toContain(a.worktreePath);
+    expect(summary).toContain("out/1");
+  });
+
+  it("names the files the tests left when a retry would commit them", async () => {
+    const { repo, root, task, land } = await setup({ verify: () => "require('fs').writeFileSync('junk.txt', '')" });
+    const a = await task({ "README.md": "a\n" });
+    fs.writeFileSync(path.join(root, "README.md"), "mine\n");
+    await land(a);
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ payload: { retry: true }, detail: expect.stringMatching(/Before you approve, delete[^]*\njunk\.txt/) });
+  });
+
+  it("tells the user not to delete a dirty submodule, and does not land its removal", async () => {
+    const { repo, root, dir, orchestrator, task, land, mainHead, mainFiles } = await setup();
+    const origin = path.join(dir, "origin");
+    git(root, "clone", "-q", root, origin);
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "sub");
+    git(root, "commit", "-m", "submodule");
+    const before = mainHead();
+    const a = await task({ "a.txt": "a\n" });
+    git(a.worktreePath!, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    fs.writeFileSync(path.join(a.worktreePath!, "sub", "README.md"), "edit\n");
+    await land(a);
+    const dirty = repo.listInboxItems({ taskId: a.id })[0]!;
+    expect(dirty).toMatchObject({ payload: { retry: true }, detail: expect.stringMatching(/Submodules\.[^]*do not delete them[^]*\nsub$/) });
+
+    fs.rmSync(path.join(a.worktreePath!, "sub"), { recursive: true, force: true });
+    await orchestrator.resolveInboxItem(dirty.id, "approved");
+    await land(a);
+    expect(mainHead()).toBe(before);
+    const removed = repo.listInboxItems({ taskId: a.id }).find((item) => item.status === "pending")!;
+    expect(removed).toMatchObject({ payload: { retry: true }, detail: expect.stringMatching(/remove these submodules[^]*\nsub$/) });
+
+    // Exactly what the item says.
+    git(a.worktreePath!, "checkout", "main", "--", ".gitmodules", "sub");
+    await orchestrator.resolveInboxItem(removed.id, "approved");
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+    expect(mainFiles()).toEqual(expect.arrayContaining(["a.txt", "sub"]));
+  });
+
+  it("reports a landing that hangs in the user's hook as a task event", async () => {
+    const { repo, root, task, land } = await setup({ landWarningMs: 300 });
+    fs.writeFileSync(path.join(root, ".git", "hooks", "post-merge"), "#!/bin/sh\nsleep 2\n", { mode: 0o755 });
+    const a = await task({ "a.txt": "a\n" });
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+    expect(repo.listEventsByTask(a.id).find((e) => e.type === "task.warning")!.payload.summary).toMatch(/post-merge/);
   });
 
   it("keeps the worktree when such files cannot be saved", async () => {

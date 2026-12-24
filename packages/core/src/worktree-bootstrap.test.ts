@@ -225,6 +225,26 @@ describe("WorktreeBootstrapManager", () => {
     expect(fs.existsSync(path.join(worktreePath, "node_modules/zz-private"))).toBe(false);
   });
 
+  it.each(["vendor", "venv", ".venv", "node_modules"])("links %s with bundled certificates, but not with an .env file or a denied directory", async (name) => {
+    const repoPath = tempDir("acp-boot-repo-");
+    const boot = new WorktreeBootstrapManager();
+    const apply = (denyPaths: string[] = []) => boot.apply({ repoPath, worktreePath: tempDir("acp-boot-wt-"),
+      config: AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: [name] }, env: { denyPaths } }) });
+    writeFile(repoPath, `${name}/certifi/cacert.pem`, "CERT");
+    writeFile(repoPath, `${name}/tornado/test.key`, "TEST");
+    expect(await apply()).toMatchObject({ linkedPaths: [name], warnings: [] });
+    expect((await apply(["certifi"])).linkedPaths).toEqual([]);
+    writeFile(repoPath, `${name}/certifi/.env`, "S=1");
+    expect((await apply()).warnings).toEqual([expect.stringContaining(`${name}/certifi/.env`)]);
+  });
+
+  it("still refuses certificates outside dependency directories", async () => {
+    const repoPath = tempDir("acp-boot-repo-");
+    writeFile(repoPath, "shared/prod.pem", "S");
+    const config = AcpProjectConfigSchema.parse({ version: 1, bootstrap: { link: ["shared"] } });
+    expect((await new WorktreeBootstrapManager().apply({ repoPath, worktreePath: tempDir("acp-boot-wt-"), config })).linkedPaths).toEqual([]);
+  });
+
   it("refuses an env.template below a denied directory", async () => {
     const repoPath = tempDir("acp-boot-repo-");
     writeFile(repoPath, "secrets/env.txt", "S=1\n");

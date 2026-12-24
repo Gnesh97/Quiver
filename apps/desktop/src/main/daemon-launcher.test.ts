@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +15,7 @@ const FAKE_DAEMON = `
   const dir = process.env.ACP_DATA_DIR;
   let token = ""; for await (const chunk of process.stdin) token += chunk;
   fs.writeFileSync(path.join(dir, "daemon.lock"), String(process.pid), { flag: "wx" });
+  await new Promise((resolve) => setTimeout(resolve, Number(process.env.ACP_TEST_START_DELAY ?? 0)));
   const server = http.createServer((req, res) => {
     const ok = req.headers.authorization === "Bearer " + token;
     res.writeHead(ok ? 200 : 401).end(JSON.stringify(ok ? { ok, pid: process.pid } : { error: "Unauthorized" }));
@@ -21,8 +26,43 @@ const FAKE_DAEMON = `
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (cleanups.length > 0) await cleanups.pop()!();
 });
+
+const isAlive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+const lockedBy = (dataDir: string) => Number(fs.readFileSync(path.join(dataDir, "daemon.lock"), "utf8"));
+
+/** Something else that listens on a local port. Returns the port and the Authorization headers it was sent. */
+async function otherServer(onRequest: (res: http.ServerResponse) => void) {
+  const received: (string | undefined)[] = [];
+  const server = http.createServer((req, res) => { received.push(req.headers.authorization); onRequest(res); }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanups.push(async () => { server.closeAllConnections(); server.close(); });
+  return { port: (server.address() as AddressInfo).port, received };
+}
+
+/** An executable that starts node as a child and waits for it, as version managers do. */
+function nodeShim(dir: string): string {
+  const shim = path.join(dir, process.platform === "win32" ? "shim.exe" : "shim");
+  if (process.platform === "win32") {
+    const source = String.raw`using System; using System.Diagnostics; class Shim { static int Main(string[] a) {
+      var p = Process.Start(new ProcessStartInfo(@"${process.execPath}", "\"" + String.Join("\" \"", a) + "\"") { UseShellExecute = false });
+      p.WaitForExit(); return p.ExitCode; } }`;
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "Add-Type -TypeDefinition $env:SHIM_SOURCE -OutputAssembly $env:SHIM_PATH -OutputType ConsoleApplication"],
+    { env: { ...process.env, SHIM_SOURCE: source, SHIM_PATH: shim }, windowsHide: true });
+  } else {
+    fs.writeFileSync(shim, `#!/bin/sh\n"${process.execPath}" "$@"\nexit $?\n`, { mode: 0o755 });
+  }
+  return shim;
+}
 
 function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-launch-"));
@@ -31,7 +71,7 @@ function setup() {
   const entry = path.join(dir, "daemon.mjs");
   fs.writeFileSync(entry, FAKE_DAEMON);
   cleanups.push(() => {
-    process.kill(Number(fs.readFileSync(path.join(dataDir, "daemon.lock"), "utf8")));
+    if (isAlive(lockedBy(dataDir))) process.kill(lockedBy(dataDir));
     // Windows frees the working directory of a killed process a little later.
     return vi.waitFor(() => fs.rmSync(dir, { recursive: true, force: true }), { timeout: 8000, interval: 100 });
   });
@@ -58,6 +98,51 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     const { dataDir, entry } = setup();
     const { pid } = await ensureDaemonRunning(dataDir, entry, memoryStore());
     await expect(ensureDaemonRunning(dataDir, entry, memoryStore(), 1500)).rejects.toThrow(new RegExp(`PID ${pid}`));
+  });
+
+  it("leaves no daemon without a known token behind when the start takes too long", async () => {
+    const { dataDir, entry } = setup();
+    const store = memoryStore();
+    vi.stubEnv("ACP_TEST_START_DELAY", "20000");
+    await expect(ensureDaemonRunning(dataDir, entry, store, 2500)).rejects.toThrow(/Timed out/);
+    expect(store.saved).toBeNull();
+    await vi.waitFor(() => expect(isAlive(lockedBy(dataDir))).toBe(false), { timeout: 5000 });
+    // The real daemon takes over the lock of a dead process itself.
+    fs.rmSync(path.join(dataDir, "daemon.lock"));
+    vi.stubEnv("ACP_TEST_START_DELAY", "0");
+    expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
+  });
+
+  it("stops the daemon when its token cannot be saved", async () => {
+    const { dataDir, entry } = setup();
+    const store: ConnectionStore = { load: () => null, save: () => { throw new Error("disk full"); } };
+    await expect(ensureDaemonRunning(dataDir, entry, store)).rejects.toThrow(/disk full/);
+    await vi.waitFor(() => expect(isAlive(lockedBy(dataDir))).toBe(false), { timeout: 5000 });
+  });
+
+  it("never sends the token to the port of a stale or planted runtime.json", async () => {
+    const { dataDir, entry } = setup();
+    const planted = await otherServer((res) => res.end(JSON.stringify({ ok: true, pid: process.pid })));
+    fs.writeFileSync(path.join(dataDir, "runtime.json"),
+      JSON.stringify({ port: planted.port, pid: process.pid, startedAt: new Date().toISOString() }));
+    vi.stubEnv("ACP_TEST_START_DELAY", "1000");
+    const { pid, port } = await ensureDaemonRunning(dataDir, entry, memoryStore());
+    expect({ pid, planted: port === planted.port }).toEqual({ pid: lockedBy(dataDir), planted: false });
+    expect(planted.received).toEqual([]);
+  });
+
+  it("finds the daemon behind a shim that starts node as another process", async () => {
+    const { dataDir, entry } = setup();
+    vi.stubEnv("ACP_NODE_BIN", nodeShim(path.dirname(entry)));
+    expect((await ensureDaemonRunning(dataDir, entry, memoryStore())).pid).toBe(lockedBy(dataDir));
+  });
+
+  it("does not wait forever for a saved connection that accepts requests but never answers", async () => {
+    const { dataDir, entry } = setup();
+    const silent = await otherServer(() => {});
+    const store = memoryStore();
+    store.saved = { port: silent.port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64) };
+    expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
   });
 
   it("connects two apps that start at the same moment to the same daemon", async () => {
