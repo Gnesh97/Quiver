@@ -87,7 +87,7 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
     db.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  return { repo, workspace, orchestrator, builds, resumes, verify, messages, pool };
+  return { adapter, repo, workspace, orchestrator, builds, resumes, verify, messages, pool };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -137,6 +137,18 @@ describe("Phase 2 orchestrator", () => {
     expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "failed")).toEqual([]);
     expect(h.verify).toHaveBeenCalledTimes(1);
     await expect(h.orchestrator.resolveInboxItem(item.id, "approved")).rejects.toMatchObject({ code: "CONFLICT" });
+  }, 20_000);
+
+  it("records the effort a model really runs with but keeps the requested one for later launches", async () => {
+    const h = setup(["done"]);
+    h.adapter.effectiveEffort = (model, effort) => model === "fast-model" && effort === "max" ? "xhigh" : effort;
+    const { task } = await h.orchestrator.startTask(h.workspace, "fix README.md parser", { override: { tier: "fast", effort: "max" } });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(h.repo.listTaskRuns(task.id)[0]).toMatchObject({ effort: "xhigh" });
+    // A handoff to another adapter reads the launch input's source, which must not carry this adapter's cap.
+    expect(h.builds[0]).toMatchObject({ effort: "max" });
+    const preview = await h.orchestrator.previewDryRun(h.workspace, { prompt: "fix README.md parser", override: { tier: "fast", effort: "max" } });
+    expect(preview.routing).toMatchObject({ effort: "xhigh", rationale: expect.arrayContaining(["max effort is not available on fast-model, so it runs as xhigh."]) });
   }, 20_000);
 
   it("uses a fresh Clean Handoff and escalates model tier and effort for repeated logic errors", async () => {
