@@ -521,3 +521,32 @@ describe("Phase 3B schemas", () => {
     expect(SkillRegistrySchema.parse({ version: 1, skills: [], mcpTools: { quick_fix: ["memory_add"] } }).maxSkills).toBe(3);
   });
 });
+
+// These held with zod 3; zod 4 changed each of them by default, and existing files depend on them.
+describe("files written for zod 3 keep their meaning", () => {
+  it("fills the defaults inside omitted and empty sections", () => {
+    const config = AcpProjectConfigSchema.parse({ version: 1, env: {} });
+    expect(config.bootstrap).toEqual({ link: [], copy: [], prepareCommands: [], cleanupCommands: [] });
+    expect(config.env).toEqual({ template: null, target: ".env", overrides: {}, denyPaths: DEFAULT_DENY_PATHS });
+    expect(config.env.denyPaths).not.toBe(DEFAULT_DENY_PATHS);
+    expect(config.verify).toEqual({ build: [], lint: [], test: [] });
+    const routing = RoutingFileSchema.parse({ version: 1, tierModels: {}, matrix: [{ maxScore: 10, tier: "fast", effort: "low" }] });
+    expect(routing.circuitBreaker).toEqual({ maxRepeatedErrors: 3, maxConsecutiveToolErrors: 4, maxDiffLines: 1500 });
+  });
+
+  it("lets mcpTools list only some profiles", () => {
+    const registry = SkillRegistrySchema.parse({ version: 1, skills: [], mcpTools: { cross_review: ["memory_search"] } });
+    expect(registry.mcpTools).toEqual({ cross_review: ["memory_search"] });
+    expect(SkillRegistrySchema.safeParse({ version: 1, skills: [], mcpTools: { nope: [] } }).success).toBe(false);
+  });
+
+  it("accepts very large limits, and still no fractions", () => {
+    const file = (windowLimit: number) => ({
+      version: 1,
+      memberships: [{ id: "a", adapter: "codex-cli", label: "A", binary: "codex", priority: 1, windowLimit }],
+      errorRules: {}
+    });
+    expect(ProvidersFileSchema.safeParse(file(1e20)).success).toBe(true);
+    expect(ProvidersFileSchema.safeParse(file(1.5)).success).toBe(false);
+  });
+});
