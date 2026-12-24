@@ -11,6 +11,7 @@ import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { Empty } from "./components/Empty";
+import { ActivityView } from "./components/feed/ActivityView";
 import { LeadChatPanel } from "./components/LeadChatPanel";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { SetupWizard } from "./components/SetupWizard";
@@ -26,6 +27,7 @@ import { StatusDot } from "./components/shell/StatusDot";
 import { Button } from "./components/ui/button";
 import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
+import { activityRows } from "./lib/activity";
 import { composerMode } from "./lib/composer";
 import { taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
@@ -37,8 +39,6 @@ import { useUi } from "./state/useUi";
 const noMessages: ChatMessage[] = [];
 
 export function App() {
-  const logPreRef = useRef<HTMLPreElement | null>(null);
-  const stickToBottomRef = useRef(true);
   const ui = useUi();
   const {
     view, setView, sidebarOpen, setSidebarOpen, inspectorOpen, dispatchInspector, terminalOpen, setTerminalOpen,
@@ -48,7 +48,6 @@ export function App() {
   const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, draftByChat, setDraftByChat } = chatStore;
   const onTaskChange = useCallback(() => {
     setTerminalOpen(false);
-    stickToBottomRef.current = true;
   }, []);
   const onNoWorkspace = useCallback(() => {
     setPaletteOpen(false);
@@ -137,10 +136,6 @@ export function App() {
     return [header, ...(logsByRun[runId] ?? []).map((entry) => `[${entry.stream}] ${entry.line}`)].join("\n");
   }).join("\n\n");
 
-  useEffect(() => {
-    const el = logPreRef.current;
-    if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [logText, selectedTaskId, view]);
 
   const project = workspaces.find((entry) => entry.id === selectedWs);
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
@@ -170,6 +165,8 @@ export function App() {
     // A failed send gives the text back.
     if (!sent) setDraftByChat((prev) => ({ ...prev, [key]: prev[key] || content }));
   }
+
+  const activityRuns = runIds.map((id) => ({ id }));
 
   return (
     <div className="flex h-screen flex-col bg-background font-sans text-sm text-foreground">
@@ -230,28 +227,21 @@ export function App() {
           {view === "task" && (activeTask ? (
             <>
               <header className="flex items-start gap-2 px-1">
-                <h1 className="line-clamp-2 min-w-0 flex-1 text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
+                <div className="min-w-0 flex-1">
+                  <h1 className="line-clamp-2 text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
+                  {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
+                </div>
                 <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <StatusDot tone={taskStatusLabel(activeTask.status).tone} label={taskStatusLabel(activeTask.status).label} />
                   {taskStatusLabel(activeTask.status).label}
                 </span>
               </header>
-              <section aria-label="Activity log" className="flex min-h-0 flex-1 flex-col gap-1 border-t pt-2">
-                <div className="flex flex-wrap items-baseline justify-between gap-2 px-1 text-xs text-subtle-foreground">
-                  <h2 className="font-medium">Activity log</h2>
-                  {latestRun && <span>{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</span>}
-                </div>
-                <pre
-                  ref={logPreRef}
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-                  }}
-                  className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words px-1 font-mono text-xs leading-5 text-muted-foreground"
-                >
-                  {logText || "Nothing has happened yet."}
-                </pre>
-              </section>
+              <ActivityView
+                key={activeTask.id}
+                rows={activityRows(activityRuns, logsByRun, activeDetail?.events ?? [])}
+                raw={logText}
+                running={activeTask.status === "running"}
+              />
             </>
           ) : preview ? <div className="flex-1" /> : (
             <Empty title="Run a quick task">

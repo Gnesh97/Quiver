@@ -130,7 +130,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }, []);
 
   const addNotice = useCallback((event: Event) => {
-    if (event.taskId !== selectedTaskIdRef.current || taskNotices([event]).length === 0) return;
+    if (event.taskId !== selectedTaskIdRef.current || (event.type !== "run.steered" && taskNotices([event]).length === 0)) return;
     detailUpdatesRef.current = { ...detailUpdatesRef.current, events: upsertEvent(detailUpdatesRef.current.events, event) };
     setDetail((prev) => prev?.task.id === event.taskId ? { ...prev, events: upsertEvent(prev.events, event) } : prev);
   }, []);
