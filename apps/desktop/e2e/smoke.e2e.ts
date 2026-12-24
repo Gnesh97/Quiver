@@ -1,0 +1,164 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const desktop = path.resolve(here, "..");
+const root = path.resolve(desktop, "../..");
+const electron = createRequire(path.join(desktop, "package.json"))("electron") as unknown as string;
+/** `E2E_SCREENSHOTS=1 pnpm test:e2e` also renews the README pictures. */
+const shoot = process.env.E2E_SCREENSHOTS === "1";
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-e2e-"));
+const dirs = { data: path.join(temp, "data"), config: path.join(temp, "config"), repo: path.join(temp, "demo-project"), home: path.join(temp, "home") };
+let app: ElectronApplication;
+let page: Page;
+const errors: string[] = [];
+
+function git(...args: string[]) {
+  execFileSync("git", args, { cwd: dirs.repo, stdio: "ignore" });
+}
+
+/** Windows cannot start a script file by itself. */
+function fakeBinary(): string {
+  const script = path.join(here, "fake-cli.mjs");
+  if (process.platform !== "win32") return script;
+  const wrapper = path.join(temp, "fake-codex.cmd");
+  fs.writeFileSync(wrapper, `@"${process.execPath}" "${script}" %*\r\n`);
+  return wrapper;
+}
+
+async function picture(name: string) {
+  if (shoot) await page.screenshot({ path: path.join(root, "assets/screenshots", `${name}.png`), animations: "disabled" });
+}
+
+beforeAll(async () => {
+  for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
+  for (const name of ["routing.yaml", "skills.yaml"]) fs.copyFileSync(path.join(root, "config", name), path.join(dirs.config, name));
+  const providers = fs.readFileSync(path.join(root, "config/providers.yaml"), "utf8")
+    .replace("binary: codex", `binary: ${JSON.stringify(fakeBinary())}`)
+    // Only the fake account takes part, so no real CLI on this machine is ever started.
+    .replace(/(id: (?:claude|antigravity)-primary[\s\S]*?enabled:) true/g, "$1 false");
+  fs.writeFileSync(path.join(dirs.config, "providers.yaml"), providers);
+  git("init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dirs.repo, "README.md"), "# Demo project\n");
+  git("add", ".");
+  git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init");
+
+  app = await _electron.launch({
+    executablePath: electron,
+    args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), `--user-data-dir=${dirs.home}`, desktop],
+    env: { ...process.env, ACP_DATA_DIR: dirs.data, ACP_CONFIG_DIR: dirs.config } as Record<string, string>
+  });
+  // Native dialogs would block the run.
+  await app.evaluate(({ dialog }, repo) => {
+    dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
+  }, dirs.repo);
+  page = await app.firstWindow();
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1280, 820));
+});
+
+afterAll(async () => {
+  await app?.evaluate(({ app }) => app.exit()).catch(() => {});
+  try {
+    process.kill((JSON.parse(fs.readFileSync(path.join(dirs.data, "runtime.json"), "utf8")) as { pid: number }).pid);
+  } catch {
+    // The service never started or has already stopped.
+  }
+  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+describe("first run to approved change", () => {
+  it("adds a project in the setup wizard", async () => {
+    await page.getByText("Set up GNSH Orchestrator").waitFor();
+    await button("Choose folder...").click();
+    await page.getByText("Choose another folder...").waitFor();
+    await button("Close").click();
+  });
+
+  it("runs a quick task and shows its steps and changes", async () => {
+    await button("Quick task").click();
+    await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README");
+    await button("Preview plan").click();
+    await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
+    await picture("plan-preview");
+    await button("Cancel").click();
+    await page.getByRole("textbox", { name: "Task prompt" }).press("Enter");
+    await page.getByText("Edited README.md").waitFor();
+    if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
+    await page.getByText("+Phase note.").waitFor();
+  });
+
+  it("saves a comment on a changed line", async () => {
+    await page.getByText("+Phase note.").click();
+    await button("Add comment").click();
+    await page.getByRole("textbox", { name: "Diff comment" }).fill("Say which phase this is.");
+    await picture("diff-comment");
+    await button("Save note").click();
+    await page.getByLabel("Diff comments").getByText("Say which phase this is.").waitFor();
+  });
+
+  it("asks for approval and takes the answer", async () => {
+    await button("Accept anyway").click();
+    await page.getByRole("region", { name: "Waiting for your approval" }).waitFor({ state: "detached" });
+  });
+
+  it("starts a task from the chat and shows it as a card", async () => {
+    await button("Chat").click();
+    await page.getByRole("textbox", { name: "Chat message" }).fill("Add a license note");
+    await page.getByRole("textbox", { name: "Chat message" }).press("Enter");
+    await page.getByText("I started a task for that.").waitFor();
+    await button("View changes").waitFor();
+    await page.getByText("Needs your approval").first().waitFor();
+    // Earlier confirmations fade by themselves; the picture waits for that.
+    await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
+    await picture("chat-task-card");
+  });
+
+  it("answers the keyboard shortcuts", async () => {
+    await button("View changes").click();
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
+    const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+    await page.keyboard.press("Control+b");
+    await sidebar.waitFor({ state: "detached" });
+    await page.keyboard.press("Control+b");
+    await sidebar.waitFor();
+    await page.keyboard.press("Control+j");
+    await page.locator(".xterm").waitFor();
+    expect(errors).toEqual([]);
+  });
+
+  it("fits a 900px window at 200% zoom", async () => {
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      win.setSize(900, 700);
+      win.webContents.setZoomFactor(2);
+    });
+    await page.waitForFunction(() => window.innerWidth <= 450);
+    // Anything wider than the window that cannot be scrolled to is lost to the user.
+    const lost = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("button, textarea, select, [role=tab]")]
+      .filter((element) => element.checkVisibility() && element.getBoundingClientRect().right > window.innerWidth + 1)
+      .map((element) => element.getAttribute("aria-label") ?? element.textContent));
+    if (process.env.E2E_ZOOM_SHOT) {
+      // Playwright crops a zoomed Electron page, so the window captures itself.
+      const png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage()).toPNG().toString("base64"));
+      fs.writeFileSync(process.env.E2E_ZOOM_SHOT, Buffer.from(png, "base64"));
+    }
+    expect(await lost()).toEqual([]);
+    // The window itself never scrolls: each column scrolls its own content.
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(1);
+  });
+});

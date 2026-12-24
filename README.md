@@ -2,6 +2,20 @@
 
 Desktop and daemon control plane for orchestrating local subscription-based AI coding CLIs (`codex-cli`, `claude-code`, `antigravity-cli`) in one workspace.
 
+## Screenshots
+
+A chat with the task it started:
+
+![A chat reply with a task card and the changed lines beside it](assets/screenshots/chat-task-card.png)
+
+A comment on a changed line:
+
+![The changes panel with a comment being written on one line](assets/screenshots/diff-comment.png)
+
+The plan of a task before it runs, with the AI accounts:
+
+![The plan preview above the composer and the AI accounts in the sidebar](assets/screenshots/plan-preview.png)
+
 ## Structure
 
 - `apps/daemon` — Local background service managing sessions, SQLite migrations, and CLI process execution (`node-pty`, `better-sqlite3`).
@@ -20,7 +34,10 @@ pnpm install
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:e2e
 ```
+
+`pnpm test:e2e` drives the built app in a real window with a stand-in for the AI tool, so it needs `pnpm build` first (on Linux without a display, run it with `xvfb-run`). With `E2E_SCREENSHOTS=1` it also renews the pictures above.
 
 `pnpm test:adapters` checks the installed CLIs with your own subscription, and with your own CLI settings, MCP servers and hooks. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
