@@ -13,8 +13,13 @@ const brief = (texts: string[]) => rows(...texts).map((row) => row.text);
 describe("activityRows", () => {
   it("reads the three CLIs' own output", () => {
     expect(brief(fixture("codex"))).toEqual(["Used exec", "Updated README.md with phase 1a note."]);
-    expect(brief(fixture("claude"))).toEqual(["Used Edit", "Edited target file."]);
-    expect(brief(fixture("agy"))).toEqual(["Ran pnpm test", "Updated README.md"]);
+    expect(brief(fixture("claude"))).toEqual(["Used Edit", "Edited target file.", "All checks passed."]);
+    expect(brief(fixture("agy"))).toEqual(["Ran pnpm test", "Updated README.md", "Updated README.md and tests passed."]);
+  });
+
+  it("does not repeat a closing answer that says nothing new", () => {
+    const said = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Done." }] } });
+    expect(brief([said, JSON.stringify({ type: "result", result: "Done." })])).toEqual(["Done."]);
   });
 
   it("names a command and whether it passed", () => {

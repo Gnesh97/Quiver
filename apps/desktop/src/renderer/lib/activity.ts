@@ -16,6 +16,7 @@ type Json = Record<string, unknown>;
 type Parsed =
   | { row: Omit<ActivityRow, "id">; callId?: string }
   | { result: { callId: string; ok: boolean; detail: string } }
+  | { final: string }
   | { raw: string; stderr: boolean };
 
 const object = (value: unknown): Json | undefined => typeof value === "object" && value !== null ? value as Json : undefined;
@@ -74,13 +75,15 @@ function fromClaude(type: string, json: Json): Parsed[] {
       .map((block) => ({ result: { callId: str(block.tool_use_id), ok: block.is_error !== true, detail: textOf(block.content) } }));
   }
   if (type === "result" && json.is_error === true) return [row("error", str(json.result) || str(json.error) || "The run failed", false)];
+  if (type === "result" && str(json.result).trim()) return [{ final: str(json.result).trim() }];
   return [];
 }
 
 function fromAntigravity(event: string, json: Json): Parsed[] {
   if (event === "result") {
     const result = object(json.result);
-    return result && result.status !== "SUCCESS" ? [row("error", str(result.error) || "The run failed", false)] : [];
+    if (result && result.status !== "SUCCESS") return [row("error", str(result.error) || "The run failed", false)];
+    return str(result?.response).trim() ? [{ final: str(result?.response).trim() }] : [];
   }
   const step = object(json.step_update);
   if (event !== "step_update" || step?.state !== "DONE") return [];
@@ -124,6 +127,7 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
   for (const run of runs) {
     const calls = new Map<string, ActivityRow>();
     let output = null as ActivityRow | null;
+    let lastMessage = "";
     for (const entry of logsByRun[run.id] ?? []) {
       let parsed = cache.get(entry);
       if (!parsed) cache.set(entry, parsed = parseLine(entry));
@@ -135,6 +139,11 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
           continue;
         }
         output = null;
+        if ("final" in item) {
+          // The closing answer often repeats the last message word for word.
+          if (item.final !== lastMessage) rows.push({ id: `${run.id}:${entry.offset}:${index}`, kind: "message", text: item.final, ok: null, detail: "" });
+          continue;
+        }
         if ("result" in item) {
           const call = calls.get(item.result.callId);
           if (call) Object.assign(call, { ok: item.result.ok, detail: item.result.detail });
@@ -142,6 +151,7 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
         }
         const next = { id: `${run.id}:${entry.offset}:${index}`, ...item.row };
         rows.push(next);
+        if (next.kind === "message") lastMessage = next.text.trim();
         if (item.callId) calls.set(item.callId, next);
       }
     }
