@@ -27,6 +27,8 @@ nsis:
   perMachine: false
   include: installer/check-daemon.nsh
 mac:
+  # Also the default. The bundled Node needs the JIT entitlements of electron-builder's default plist, so keep those.
+  hardenedRuntime: true
   target: dmg
 linux:
   target: AppImage

@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v7
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm dist
+      - name: Smoke test the packaged daemon
+        run: pnpm smoke:packaged "$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1)"
+
+      # The daemon outlives the app but is started from the AppImage mount, which must therefore outlive the app too.
+      - name: Daemon survives closing the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 xvfb
+          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" DISPLAY=:99
+          mkdir -p "$XDG_CONFIG_HOME"
+          Xvfb :99 >/dev/null 2>&1 &
+          sleep 2
+          # To a file: the app's processes must not hold the step's output open.
+          trap 'cat "$RUNNER_TEMP/app.log"' EXIT
+          runtime="$XDG_CONFIG_HOME/gnsh-orchestrator/data/runtime.json"
+          # --no-sandbox: the runner's AppArmor policy forbids the user namespaces Chromium's sandbox needs.
+          images=(build/release/*.AppImage)
+          "${images[0]}" --no-sandbox >"$RUNNER_TEMP/app.log" 2>&1 &
+          app=$!
+          for _ in $(seq 60); do [ -s "$runtime" ] && break; sleep 1; done
+          daemon=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pid' "$runtime")
+          port=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).port' "$runtime")
+          node_bin=$(readlink "/proc/$daemon/exe")
+          echo "daemon $daemon runs $node_bin"
+          [[ $node_bin == */.mount_*/resources/sidecar/node ]]
+          # Let the app finish starting before closing it.
+          sleep 10
+          kill "$app"
+          wait "$app" || true
+          sleep 10
+          kill -0 "$daemon"
+          test -f "$(dirname "$node_bin")/daemon/dist/index.js"
+          "$node_bin" --version
+          # 401: it still serves requests, and only the app has its token.
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/health")" = 401
+          kill "$daemon"

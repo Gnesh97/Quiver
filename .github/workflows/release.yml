@@ -1,0 +1,100 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v7
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - run: node scripts/stage-sidecar.mjs
+      # Only this step sees the signing secrets. Empty variables break electron-builder, so only non-empty ones are set.
+      - name: Package
+        env:
+          S_CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
+          S_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.CSC_KEY_PASSWORD || runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          S_APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          S_APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          S_APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            source="S_$name"
+            if [ -n "${!source}" ]; then export "$name=${!source}"; fi
+          done
+          if [ "$RUNNER_OS" != Linux ] && [ -z "${CSC_LINK:-}" ]; then
+            echo "::warning title=Unsigned build::No signing certificate for $RUNNER_OS: the installer is unsigned."
+          elif [ "$RUNNER_OS" = macOS ] && [ -z "${APPLE_ID:-}" ]; then
+            echo "::warning title=Not notarized::APPLE_ID is not set: the app is signed but not notarized."
+          fi
+          pnpm exec electron-builder --publish never
+      - name: Smoke test the packaged daemon
+        run: pnpm smoke:packaged "$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ runner.os }}
+          path: |
+            build/release/*.exe
+            build/release/*.dmg
+            build/release/*.AppImage
+          if-no-files-found: error
+
+  # One job creates the release, so that parallel builds cannot create a draft each.
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          WINDOWS_SIGNED: ${{ secrets.WIN_CSC_LINK != '' }}
+          MAC_SIGNED: ${{ secrets.CSC_LINK != '' }}
+          MAC_NOTARIZED: ${{ secrets.CSC_LINK != '' && secrets.APPLE_ID != '' }}
+        run: |
+          notes=""
+          [ "$WINDOWS_SIGNED" = true ] || notes+="**Warning:** the Windows installer is not signed."$'\n'
+          if [ "$MAC_SIGNED" != true ]; then
+            notes+="**Warning:** the macOS app is not signed or notarized."$'\n'
+          elif [ "$MAC_NOTARIZED" != true ]; then
+            notes+="**Warning:** the macOS app is not notarized."$'\n'
+          fi
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "::error::$TAG is already published; its files are not replaced."; exit 1; }
+            gh release upload "$TAG" installers/* --clobber
+          else
+            gh release create "$TAG" installers/* --draft --verify-tag --title "$TAG" --notes "$notes"
+          fi
