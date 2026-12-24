@@ -1,12 +1,15 @@
 import { useEffect, useRef } from "react";
 import type { ChatMessage, Task } from "@acp/shared";
 import { cn } from "@/lib/utils";
+import { SkeletonLines } from "@/components/ui/skeleton";
 import { EmptyState } from "./EmptyState";
 import { Markdown } from "./Markdown";
 import { TaskCard } from "./TaskCard";
 
 interface ChatViewProps {
   messages: ChatMessage[];
+  /** The conversation is still being read. */
+  loading: boolean;
   tasks: Task[];
   streamingText: string;
   selectedTaskId: string | null;
@@ -36,7 +39,11 @@ export function ChatView(props: ChatViewProps) {
     const el = feedRef.current;
     // A message just sent always comes into view.
     if (el && (stickToBottomRef.current || messages.at(-1)?.role === "user")) el.scrollTop = el.scrollHeight;
-  }, [messages, streamingText, props.tasks]);
+  }, [messages, streamingText, props.tasks, props.loading]);
+
+  if (props.loading && messages.length === 0 && !streamingText) {
+    return <SkeletonLines label="Loading the conversation" className="min-h-0 flex-1 px-1 py-2" />;
+  }
 
   if (messages.length === 0 && !streamingText && !running) {
     return (

@@ -5,9 +5,12 @@ import type { CreateDiffCommentInput, DiffComment } from "@acp/shared";
 import { changedFiles, parseDiffSelection, type DiffSelection } from "../lib/diff-parse";
 import { Button } from "@/components/ui/button";
 import { field } from "@/lib/field";
+import { Hint, keys } from "@/components/Hint";
+import { SkeletonLines } from "@/components/ui/skeleton";
 
 export interface DiffViewerProps {
   diff: string;
+  loading: boolean;
   canOpenWorktree: boolean;
   terminalOpen: boolean;
   comments: DiffComment[];
@@ -59,6 +62,7 @@ const diffLines = ViewPlugin.fromClass(
 
 export function DiffViewer({
   diff,
+  loading,
   canOpenWorktree,
   terminalOpen,
   comments,
@@ -142,17 +146,20 @@ export function DiffViewer({
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <span className="text-xs font-medium text-muted-foreground">{fileCount === 1 ? "1 file changed" : `${fileCount} files changed`}</span>
+        <span className="text-xs font-medium text-muted-foreground">{loading ? "Loading changes..." : fileCount === 1 ? "1 file changed" : `${fileCount} files changed`}</span>
         <div className="flex gap-2">
           <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onOpenVsCode}>
             Open in VS Code
           </Button>
-          <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onToggleTerminal}>
-            {terminalOpen ? "Hide terminal" : "Terminal"}
-          </Button>
+          <Hint label="Show or hide the terminal" shortcut={keys("J")}>
+            <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onToggleTerminal}>
+              {terminalOpen ? "Hide terminal" : "Terminal"}
+            </Button>
+          </Hint>
         </div>
       </div>
-      {!diff && <p className="p-3 text-xs text-muted-foreground">No changes yet. Lines the agent adds or removes appear here.</p>}
+      {loading && !diff && <SkeletonLines label="Loading changes" className="p-3" />}
+      {!loading && !diff && <p className="p-3 text-xs text-muted-foreground">No changes yet. Lines the agent adds or removes appear here.</p>}
       <div ref={hostRef} className={diff ? "min-h-0 flex-1 overflow-hidden" : "hidden"} aria-label="Read-only unified diff" />
       {canComment && commentSelection && (
         <div className="shrink-0 border-t border-border bg-card px-3 py-2 text-xs">

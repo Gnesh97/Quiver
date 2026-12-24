@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowUp, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/Hint";
 import type { ComposerMode } from "@/lib/composer";
 import { cn } from "@/lib/utils";
 
@@ -64,7 +65,9 @@ export function Composer({ view, onView, mode, value, onChange, onSubmit, canSub
         <div className="ml-auto flex gap-2">
           {onStop && <Button type="button" size="sm" variant="destructive" onClick={onStop}><Square aria-hidden="true" />Stop</Button>}
           {mode !== "chatBusy" && (
-            <Button type="submit" size="sm" disabled={!canSubmit}>{busyLabel ?? text.submit}<ArrowUp aria-hidden="true" /></Button>
+            <Hint label={text.submit} shortcut="Enter">
+              <Button type="submit" size="sm" disabled={!canSubmit}>{busyLabel ?? text.submit}<ArrowUp aria-hidden="true" /></Button>
+            </Hint>
           )}
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Command } from "cmdk";
+import { keys } from "@/components/Hint";
 import { TASK_PROFILES } from "@acp/shared";
 import type { TaskProfileId, Workspace } from "@acp/shared";
 
@@ -36,10 +37,10 @@ export function CommandPalette(props: CommandPaletteProps) {
     })),
     ...(props.canOpenWorktree ? [
       { label: "Open in VS Code", run: props.onOpenVsCode, key: "vscode" },
-      { label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal" }
+      { label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal", shortcut: keys("J") }
     ] : []),
     { label: "Show or hide changes", run: props.onToggleChanges, key: "changes" },
-    { label: "Show or hide the sidebar", run: props.onToggleSidebar, key: "sidebar" },
+    { label: "Show or hide the sidebar", run: props.onToggleSidebar, key: "sidebar", shortcut: keys("B") },
     { label: "Open settings", run: props.onOpenSettings, key: "settings" },
     { label: "Check AI accounts again", run: props.onCheckHealth, key: "health" }
   ];
@@ -66,8 +67,9 @@ export function CommandPalette(props: CommandPaletteProps) {
           <Command.Empty className="px-3 py-2 text-muted-foreground">No commands found.</Command.Empty>
           {actions.map((action) => (
             <Command.Item key={action.key} value={action.label} onSelect={() => { action.run(); props.onClose(); }}
-              className="cursor-pointer break-words rounded-md px-3 py-2 data-[selected=true]:bg-accent">
-              {action.label}
+              className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 data-[selected=true]:bg-accent">
+              <span className="min-w-0 flex-1 break-words">{action.label}</span>
+              {"shortcut" in action && <kbd className="shrink-0 font-sans text-xs text-muted-foreground">{action.shortcut}</kbd>}
             </Command.Item>
           ))}
         </Command.List>

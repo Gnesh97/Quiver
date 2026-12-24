@@ -54,7 +54,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   // A ref keeps one listener while the handlers change every render.
@@ -169,6 +169,7 @@ export function App() {
   }
 
   const activityRuns = runIds.map((id) => ({ id }));
+  const detailLoading = Boolean(selectedTaskId) && !activeDetail && detailFailed !== selectedTaskId;
 
   const notesPanel = selectedWs ? (
     <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
@@ -185,7 +186,7 @@ export function App() {
 
   return (
     <div className="flex h-screen flex-col bg-background font-sans text-sm text-foreground">
-      <TitleBar onOpenPalette={() => setPaletteOpen(true)}>
+      <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
         <Button variant={inspectorOpen ? "secondary" : "ghost"} size="xs" aria-pressed={inspectorOpen} onClick={() => dispatchInspector("toggle")}>
           <PanelRight aria-hidden="true" />Changes
         </Button>
@@ -224,6 +225,7 @@ export function App() {
               <ChatView
                 key={activeChat.id}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
+                loading={!messagesByChat[activeChat.id]}
                 tasks={tasks}
                 streamingText={streamingByChat[activeChat.id] ?? ""}
                 selectedTaskId={selectedTaskId}
@@ -261,6 +263,7 @@ export function App() {
                 key={activeTask.id}
                 rows={activityRows(activityRuns, logsByRun, activeDetail?.events ?? [])}
                 raw={logText}
+                loading={detailLoading}
                 running={activeTask.status === "running"}
               />
             </>
@@ -345,6 +348,7 @@ export function App() {
               <DiffViewer
                 key={selectedTaskId}
                 diff={activeDetail?.diff ?? ""}
+                loading={detailLoading}
                 canOpenWorktree={canOpenWorktree}
                 terminalOpen={terminalOpen && canOpenWorktree}
                 comments={activeDetail?.comments ?? []}
