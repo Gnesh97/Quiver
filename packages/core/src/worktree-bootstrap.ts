@@ -1,11 +1,7 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { DEFAULT_DENY_PATHS, type AcpProjectConfig } from "@acp/shared";
-import { resolveExecutable } from "./process-tree.js";
-
-const execFileAsync = promisify(execFile);
+import { runProcess } from "./process-tree.js";
 
 const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
 const MAX_SCAN_DEPTH = 6;
@@ -167,8 +163,10 @@ export class WorktreeBootstrapManager {
     config: AcpProjectConfig | null;
     allowCommands?: boolean;
     taskEnv?: Record<string, string>;
+    /** Ends a running prepare command with its whole process tree. */
+    signal?: AbortSignal;
   }): Promise<WorktreeBootstrapResult> {
-    const { repoPath, worktreePath, config, allowCommands, taskEnv = {} } = opts;
+    const { repoPath, worktreePath, config, allowCommands, taskEnv = {}, signal } = opts;
     const denyPaths = effectiveDenyPaths(config);
     const linkedPaths: string[] = [];
     const copiedPaths: string[] = [];
@@ -263,13 +261,8 @@ export class WorktreeBootstrapManager {
         warnings.push("Skipped prepareCommands (workspace allowBootstrapCommands is false)");
       } else {
         for (const spec of prepareCommands) {
-          const resolved = resolveExecutable(spec.command, spec.args);
-          await execFileAsync(resolved.command, resolved.args, {
-            cwd: worktreePath,
-            env: { ...process.env, ...taskEnv },
-            shell: false,
-            windowsHide: true,
-            timeout: spec.timeoutSec * 1000
+          await runProcess(spec.command, spec.args, {
+            cwd: worktreePath, env: { ...process.env, ...taskEnv }, timeoutMs: spec.timeoutSec * 1000, signal
           });
         }
       }
@@ -294,13 +287,8 @@ export class WorktreeBootstrapManager {
     if (allowCommands === true) {
       for (const spec of config?.bootstrap.cleanupCommands ?? []) {
         try {
-          const resolved = resolveExecutable(spec.command, spec.args);
-          await execFileAsync(resolved.command, resolved.args, {
-            cwd: worktreePath,
-            env: { ...process.env, ...taskEnv },
-            shell: false,
-            windowsHide: true,
-            timeout: spec.timeoutSec * 1000
+          await runProcess(spec.command, spec.args, {
+            cwd: worktreePath, env: { ...process.env, ...taskEnv }, timeoutMs: spec.timeoutSec * 1000
           });
         } catch {
           // Best-effort cleanup hook

@@ -11,6 +11,7 @@ const DEFAULT_HOOK_TIMEOUT_MS = 10 * 60_000;
 const MAX_ERROR_OUTPUT = 3000;
 const DEFAULT_LAND_WARNING_MS = 60_000;
 const GITLINK_MODE = "160000";
+const TASK_BRANCH_PREFIX = "acp/";
 const CONFLICT_MARKER_RE = /^(?:<{7}|>{7}) .*$/gm;
 // Package managers own these; walking them for repositories takes too long.
 const PACKAGE_DIRS = new Set(["node_modules", ".venv"]);
@@ -21,14 +22,20 @@ async function runGit(args: string[], cwd: string): Promise<string> {
   return (await execFileAsync("git", args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;
 }
 
-/** A killed git leaves its index.lock behind, which blocks every later command in the worktree. */
-async function removeIndexLock(worktreePath: string, createdAfter: number): Promise<void> {
+/** A killed git leaves its lock files behind, which block every later command in the worktree. */
+async function removeOwnLocks(worktreePath: string, createdAfter: number): Promise<void> {
   // Only linked worktrees have a .git file; the user's own checkout is never touched.
   if (!fs.statSync(path.join(worktreePath, ".git")).isFile()) return;
-  const lock = path.resolve(worktreePath, (await runGit(["rev-parse", "--git-path", "index.lock"], worktreePath)).trim());
-  // An older lock belongs to another process. One second allows for coarse file times.
-  const stat = fs.statSync(lock, { throwIfNoEntry: false });
-  if (stat && stat.mtimeMs >= createdAfter - 1000) fs.rmSync(lock, { force: true });
+  const locks = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock"];
+  // Branches are shared with the user's checkout; only the task's own is ours.
+  const branch = (await runGit(["rev-parse", "--symbolic-full-name", "HEAD"], worktreePath)).trim();
+  if (branch.startsWith(`refs/heads/${TASK_BRANCH_PREFIX}`)) locks.push(`${branch}.lock`);
+  for (const name of locks) {
+    const lock = path.resolve(worktreePath, (await runGit(["rev-parse", "--git-path", name], worktreePath)).trim());
+    // An older lock belongs to another process. One second allows for coarse file times.
+    const stat = fs.statSync(lock, { throwIfNoEntry: false });
+    if (stat && stat.mtimeMs >= createdAfter - 1000) fs.rmSync(lock, { force: true });
+  }
 }
 
 /**
@@ -54,7 +61,7 @@ function runGitWithTimeout(args: string[], cwd: string, timeoutMs: number, stdin
       void killProcessTree(child.pid!)
         // Closed pipes prove that git's children are gone too; until then the lock may still be in use.
         .then(() => Promise.race([closed, new Promise<boolean>((done) => setTimeout(() => done(false), 2000))]))
-        .then((gone) => (gone ? removeIndexLock(cwd, startedAt) : console.error("[acp-core] a process of the killed git is still alive; a leftover index.lock is not removed")))
+        .then((gone) => (gone ? removeOwnLocks(cwd, startedAt) : console.error("[acp-core] a process of the killed git is still alive; leftover lock files are not removed")))
         .catch((err: unknown) => console.error("[acp-core] killing git failed:", err))
         .then(() => fail(`timed out after ${timeoutMs / 1000}s, e.g. in a hook, a filter or a signing prompt`));
     }, timeoutMs);
@@ -68,6 +75,16 @@ function runGitWithTimeout(args: string[], cwd: string, timeoutMs: number, stdin
 }
 
 const splitNul = (out: string): string[] => out.split("\0").filter(Boolean);
+
+/** The topmost link on the path, or null. Git for Windows can enumerate files below an NTFS junction. */
+function linkOn(root: string, rel: string): string | null {
+  const parts = rel.replace(/\/$/, "").split("/");
+  for (let i = 1; i <= parts.length; i++) {
+    const part = parts.slice(0, i).join("/");
+    if (isLink(path.join(root, part))) return part;
+  }
+  return null;
+}
 
 const isLink = (file: string): boolean => fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
@@ -133,6 +150,13 @@ export class WorktreeManager {
     }
   }
 
+  /** Undoes what `symbolic-ref --short` printed for a branch that shares its name with a tag, e.g. "heads/main". */
+  async repairBranchName(repoPath: string, branch: string): Promise<string> {
+    const name = branch.replace(/^heads\//, "");
+    const wrong = name !== branch && !(await this.refExists(repoPath, `refs/heads/${branch}`));
+    return wrong && (await this.refExists(repoPath, `refs/heads/${name}`)) ? name : branch;
+  }
+
   async isDirty(repoPath: string): Promise<boolean> {
     const out = await runGit(["status", "--porcelain"], repoPath);
     return out.trim().length > 0;
@@ -154,7 +178,7 @@ export class WorktreeManager {
     }
 
     fs.mkdirSync(resolvedRoot, { recursive: true });
-    const branchName = `acp/${input.taskId}`;
+    const branchName = `${TASK_BRANCH_PREFIX}${input.taskId}`;
     // An earlier start that crashed, or a worktree deleted by hand, leaves these behind. Without force: git refuses if there are edits.
     if (fs.existsSync(path.join(worktreePath, ".git")) || (await this.refExists(input.repoPath, `refs/heads/${branchName}`))) {
       await this.removeWorktree(input.repoPath, worktreePath, branchName, false);
@@ -201,18 +225,23 @@ export class WorktreeManager {
   }
 
   private async listUntracked(worktreePath: string): Promise<string[]> {
-    const root = path.resolve(worktreePath);
-    return splitNul(await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath)).filter((f) => {
+    return (await this.listOthers(worktreePath)).filter((rel) => {
       try {
-        // Git for Windows can enumerate files below an NTFS junction.
-        for (let fullPath = path.join(root, f); fullPath !== root; fullPath = path.dirname(fullPath)) {
-          if (isLink(fullPath)) return false;
-        }
-        return true;
+        return linkOn(worktreePath, rel) === null;
       } catch {
         return false;
       }
     });
+  }
+
+  private async listOthers(worktreePath: string): Promise<string[]> {
+    return splitNul(await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath));
+  }
+
+  /** Symbolic links and junctions that are neither committed nor ignored. commitAll leaves them out. */
+  async listUntrackedLinks(worktreePath: string): Promise<string[]> {
+    const links = (await this.listOthers(worktreePath)).map((rel) => linkOn(worktreePath, rel));
+    return [...new Set(links.filter((link) => link !== null))];
   }
 
   private async refExists(repoPath: string, ref: string): Promise<boolean> {

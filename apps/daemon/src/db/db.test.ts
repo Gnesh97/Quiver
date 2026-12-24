@@ -607,6 +607,10 @@ describe("Phase 3B repository", () => {
       .run("task-old", "ws-old", "Old task", "done", now, now);
     db.prepare("INSERT INTO artifacts (id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?)")
       .run("art-old", "task-old", "audit_report", "Audit", '{"findings":[]}', now);
+    db.prepare("INSERT INTO task_runs (id, task_id, provider, status, log_path, started_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("run-old", "task-old", "codex-cli", "completed", "run.jsonl", now);
+    db.prepare("INSERT INTO artifacts (id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("art-run", "task-old", "run-old", "evidence_bundle", "Evidence", "{}", now);
 
     runMigrations(db);
     const repo = new DaemonRepository(db);
@@ -614,6 +618,7 @@ describe("Phase 3B repository", () => {
       id: "art-old", workspaceId: "ws-old", taskId: "task-old", runId: null, kind: "audit_report",
       title: "Audit", payload: { findings: [] }, createdAt: now
     });
+    expect(repo.getArtifact("art-run")).toMatchObject({ workspaceId: "ws-old", taskId: "task-old", runId: "run-old" });
     expect(repo.getTask("task-old")).toMatchObject({
       dependsOn: [], specArtifactId: null, portBase: null, mergeQueuedAt: null
     });
@@ -635,6 +640,8 @@ describe("Phase 3B repository", () => {
 
     const task = repo.createTask({ workspaceId: ws.id, prompt: "p" });
     expect(repo.createArtifact({ taskId: task.id, kind: "audit_report", title: "a", payload: {} }).workspaceId).toBe(ws.id);
+    expect(() => repo.createArtifact({ taskId: task.id, workspaceId: otherWs.id, kind: "audit_report", title: "a", payload: {} }))
+      .toThrow(/another workspace/);
   });
 
   it("persists dependencies, port bases and the merge queue", () => {

@@ -8,6 +8,9 @@ interface SpecPanelProps {
   canCreate: boolean;
   onCreate: (request: string) => Promise<Artifact | null>;
   onApprove: (specId: string, resolutions: Record<string, string>) => Promise<void>;
+  /** Typed resolutions by spec id. Held by the caller, so neither another spec nor another workspace loses them. */
+  inputsBySpec: Record<string, Record<string, string>>;
+  onInput: (specId: string, assumptionId: string, text: string) => void;
 }
 
 const statusText: Record<SpecPayload["status"], string> = {
@@ -118,12 +121,10 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
   );
 }
 
-export function SpecPanel({ specs, canCreate, onCreate, onApprove }: SpecPanelProps) {
+export function SpecPanel({ specs, canCreate, onCreate, onApprove, inputsBySpec, onInput }: SpecPanelProps) {
   const [request, setRequest] = useState("");
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Held here so switching specs does not lose typed resolutions.
-  const [inputsBySpec, setInputsBySpec] = useState<Record<string, Record<string, string>>>({});
   const shownId = pinnedSpecId(selectedId, specs);
   if (shownId !== selectedId) setSelectedId(shownId);
   const spec = specs.find((entry) => entry.id === shownId);
@@ -159,7 +160,7 @@ export function SpecPanel({ specs, canCreate, onCreate, onApprove }: SpecPanelPr
         {!spec ? <p className="text-zinc-500">No specs yet.</p>
           : parsed?.success ? (
             <SpecReviewView key={spec.id} payload={parsed.data} inputs={inputsBySpec[spec.id] ?? {}}
-              onInput={(id, text) => setInputsBySpec((prev) => ({ ...prev, [spec.id]: { ...prev[spec.id], [id]: text } }))}
+              onInput={(id, text) => onInput(spec.id, id, text)}
               onApprove={(resolutions) => onApprove(spec.id, resolutions)} />
           )
             : <p className="text-zinc-400">Spec payload is invalid.</p>}

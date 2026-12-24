@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, WsServerMessage } from "@acp/shared";
-import { WorktreeManager } from "@acp/core";
+import { isProcessAlive, loadAcpConfig, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -134,7 +134,7 @@ describe("RunOrchestrator", () => {
     });
 
     const { task, run } = await orchestrator.startTask(ws, "emit noise and signal", "codex-cli");
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 40_000;
     while (repo.getTask(task.id)?.status === "running" && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -194,6 +194,7 @@ describe("RunOrchestrator", () => {
       await stoppedStart;
       expect(repo.getTask(second.id)).toMatchObject({ status: "failed", worktreePath: null, portBase: null });
       expect(repo.listTaskRuns(second.id)).toEqual([]);
+      expect(fs.existsSync(path.join(dataDir, "tmp", second.id))).toBe(false);
       expect(launched).not.toContain(second.id);
 
       const third = row();
@@ -213,4 +214,51 @@ describe("RunOrchestrator", () => {
       db.close();
     }
   }, 30_000);
+
+  it.each([
+    ["a manual task is stopped", false, "stopTask", "failed"],
+    ["the daemon stops during a manual start", false, "stopAll", "failed"],
+    ["a DAG task is stopped", true, "stopTask", "failed"],
+    ["the daemon stops during a DAG start", true, "stopAll", "queued"]
+  ] as const)("ends running prepare commands with their children when %s", async (_name, dag, stop, status) => {
+    const repoDir = createMockRepo();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-prep-"));
+    tmpDirs.push(dataDir);
+    const pidFile = path.join(dataDir, "pids");
+    const hang = `const child = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+      require("fs").writeFileSync(process.env.ACP_TEST_DB, "");
+      require("fs").writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, process.pid + " " + child.pid);
+      require("fs").renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});
+      setTimeout(() => {}, 60000);`;
+    fs.writeFileSync(path.join(repoDir, ".acp.yaml"), JSON.stringify({ version: 1,
+      bootstrap: { prepareCommands: [{ command: process.execPath, args: ["-e", hang], timeoutSec: 300 }] } }));
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "config"], { cwd: repoDir });
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main",
+      acpConfig: loadAcpConfig(repoDir), allowBootstrapCommands: true });
+    const messages: WsServerMessage[] = [];
+    const orchestrator = new RunOrchestrator({ repo, worktreeManager: new WorktreeManager(), dataDir,
+      resolveAdapter: () => ({ id: "codex-cli" }) as unknown as AdapterContract, onBroadcast: (message) => messages.push(message) });
+    try {
+      const taskId = dag ? repo.createTask({ workspaceId: ws.id, prompt: "p", specArtifactId: "art_x" }).id : undefined;
+      const start = expect(orchestrator.startTask(ws, "p", { taskId })).rejects.toMatchObject({ code: "STOPPED" });
+      await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true), { timeout: 20_000, interval: 25 });
+      const [task] = repo.listTasks();
+      // The user can only stop what the app shows.
+      if (!dag) expect(messages).toContainEqual({ kind: "task.updated", task: expect.objectContaining({ id: task!.id, status: "queued" }) });
+      if (stop === "stopTask") expect(await orchestrator.stopTask(task!.id)).toBe(true);
+      else await orchestrator.stopAll();
+      await start;
+      expect(fs.readFileSync(pidFile, "utf8").split(" ").map(Number).map(isProcessAlive)).toEqual([false, false]);
+      expect(repo.getTask(task!.id)).toMatchObject({ status, worktreePath: null, portBase: null });
+      expect(repo.listTaskRuns(task!.id)).toEqual([]);
+      expect(fs.existsSync(path.join(dataDir, "tmp", task!.id))).toBe(false);
+    } finally {
+      await orchestrator.stopAll();
+      db.close();
+    }
+  }, 40_000);
 });

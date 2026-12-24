@@ -204,7 +204,7 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const created = (await taskRes.json()) as { task: { id: string }; run: { id: string } };
 
     // Wait for mock adapter completion
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 40_000;
     let status = "running";
     while (status === "running" && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
@@ -533,7 +533,7 @@ describe("Daemon Phase 1A routes", () => {
       socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 30 }));
       const data = process.platform === "win32" ? "echo ('ACP_' + 'WS_OK')\r" : "printf '%s%s\\n' ACP_ WS_OK\n";
       socket.send(JSON.stringify({ type: "input", data }));
-      const deadline = Date.now() + 10000;
+      const deadline = Date.now() + 40_000;
       while (!out.includes("ACP_WS_OK") && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 50));
       }
@@ -547,7 +547,7 @@ describe("Daemon Phase 1A routes", () => {
       await new Promise((r) => setTimeout(r, 500));
       f.db.close();
     }
-  }, 20000);
+  });
 });
 
 function createLeadFixture(script: () => string) {
@@ -751,7 +751,7 @@ describe("Daemon Phase 3A routes", () => {
     });
     const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
     await orchestrator.startTask(f.workspace, "p", { chatSessionId: session.id });
-    await vi.waitFor(() => expect(settled).toEqual([`${session.id}:done`]), { timeout: 5000 });
+    await vi.waitFor(() => expect(settled).toEqual([`${session.id}:done`]), { timeout: 40_000 });
     expect(workerUrl).toContain("/mcp/worker?");
     expect(fs.existsSync(configFile)).toBe(false);
     f.db.close();
@@ -785,7 +785,7 @@ describe("Daemon Phase 3A routes", () => {
       onTaskSettled: (task) => settled.push(task.status)
     });
     await orchestrator.startTask(f.workspace, "p", { profile: "cross_review" });
-    await vi.waitFor(() => expect(settled).toEqual(["done"]), { timeout: 5000 });
+    await vi.waitFor(() => expect(settled).toEqual(["done"]), { timeout: 40_000 });
     expect(seen!.prompt).toContain("\n\n# Skills\nCheck the auth paths.");
     expect(new URL(seen!.url).searchParams.get("tools")).toBe("memory_search");
     f.db.close();

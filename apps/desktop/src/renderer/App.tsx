@@ -120,6 +120,7 @@ export function App() {
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
   const [specs, setSpecs] = useState<Artifact[]>([]);
+  const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
 
   const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
@@ -712,7 +713,9 @@ export function App() {
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={sidebarMode === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
             <SpecPanel key={selectedWs} specs={specs.filter((spec) => spec.workspaceId === selectedWs)}
-              canCreate={Boolean(conn && selectedWs)} onCreate={handleCreateSpec} onApprove={handleApproveSpec} />
+              canCreate={Boolean(conn && selectedWs)} onCreate={handleCreateSpec} onApprove={handleApproveSpec}
+              inputsBySpec={resolutionsBySpec}
+              onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
           {sidebarMode === "specs" ? null : sidebarMode === "chats" ? (
             activeChat && conn ? (
@@ -771,7 +774,7 @@ export function App() {
               className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40">
               {starting ? "Starting..." : "Run"}
             </button>
-            <button disabled={activeTask?.status !== "running" && !activeTask?.mergeQueuedAt} onClick={handleStopTask}
+            <button disabled={activeTask?.status !== "running" && activeTask?.status !== "queued" && !activeTask?.mergeQueuedAt} onClick={handleStopTask}
               className="ml-auto rounded bg-rose-700 px-3 py-1.5 font-medium hover:bg-rose-600 disabled:opacity-40">
               Stop
             </button>

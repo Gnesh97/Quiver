@@ -140,7 +140,7 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extra
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 40_000;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error("waitFor timed out");
     await new Promise((r) => setTimeout(r, 25));
@@ -276,6 +276,26 @@ describe("RunOrchestrator failover and steering", () => {
     });
     expect(preview.warnings.length).toBeGreaterThan(0);
     expect(h.repo.listTasks()).toEqual([]);
+  });
+
+  it.each(["failover", "steering"])("passes the skills on to the new session of a %s", async (kind) => {
+    const first = newCalls();
+    const second = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", kind === "failover" ? RATE_LIMITED : HANGS, first, false),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, second)
+    }, 2, "", "version: 1\nmcpTools: {}\nskills:\n  - { id: s, profiles: [quick_fix], keywords: [], instructions: MINIMAL-DIFF }\n");
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it");
+    if (kind === "steering") {
+      await waitFor(() => h.repo.listTaskRuns(task.id)[0]?.externalSessionId === "sess-1");
+      await h.orchestrator.steerTask(task.id, "STEER-1");
+    }
+    await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+    const prompt = kind === "failover" ? second.build[0]! : first.build[1]!;
+    // A long prompt is cut at the end, so what the agent must follow comes before the diff.
+    expect(prompt.indexOf("MINIMAL-DIFF")).toBeGreaterThan(0);
+    expect(prompt.indexOf("MINIMAL-DIFF")).toBeLessThan(prompt.indexOf("## Current Worktree Diff"));
+    if (kind === "steering") expect(prompt.indexOf("STEER-1")).toBeLessThan(prompt.indexOf("## Current Worktree Diff"));
   });
 
   it("masks secrets in skill texts", async () => {

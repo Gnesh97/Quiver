@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { isProcessAlive, killProcessTree, resolveExecutable, spawnProcess } from "./process-tree.js";
+import { once } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isProcessAlive, killProcessTree, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
 
 const tmpDirs: string[] = [];
 
@@ -57,6 +58,39 @@ describe("ProcessTreeManager", () => {
     }
   });
 
+  it("kills a grandchild that outlived its parent and holds its pipes, but no process of a stranger", async () => {
+    // detached: node ends its other children on Windows when it exits.
+    const orphaning = (stdio: string) => `
+      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ${JSON.stringify(stdio)}, detached: true });
+      child.unref();
+      console.log(child.pid);
+    `;
+    const start = async (stdio: string) => {
+      const proc = spawnProcess(process.execPath, ["-e", orphaning(stdio)], { cwd: os.tmpdir() });
+      const exited = once(proc, "exit");
+      const closed = once(proc, "close");
+      const [pid] = await once(proc.stdout!.setEncoding("utf8"), "data") as [string];
+      await exited;
+      return { proc, closed, orphan: Number(pid) };
+    };
+    const held = await start("inherit");
+    const released = await start("ignore");
+    try {
+      await released.closed;
+      expect(isProcessAlive(held.orphan)).toBe(true);
+      await killProcessTree(held.proc.pid!);
+      expect(isProcessAlive(held.orphan)).toBe(false);
+      await held.closed;
+      if (process.platform === "win32") {
+        // Its pipes are closed, so the PID may by now stand for anybody's process.
+        await killProcessTree(released.proc.pid!);
+        expect(isProcessAlive(released.orphan)).toBe(true);
+      }
+    } finally {
+      for (const { orphan } of [held, released]) if (isProcessAlive(orphan)) process.kill(orphan, "SIGKILL");
+    }
+  }, 40_000);
+
   it("resolves Windows .exe directly and unwraps npm/pnpm .cmd shims shell-free", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-shim-"));
     tmpDirs.push(dir);
@@ -106,4 +140,35 @@ describe("ProcessTreeManager", () => {
     expect(isProcessAlive(0)).toBe(false);
     expect(isProcessAlive(-1)).toBe(false);
   });
+});
+
+describe("runProcess", () => {
+  const run = (script: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
+    runProcess(process.execPath, ["-e", script], { cwd: os.tmpdir(), timeoutMs: 60_000, ...opts });
+
+  it("returns both streams, and carries them in the error of a failure", async () => {
+    expect(await run("console.log('out'); console.error('err')")).toEqual({ stdout: "out\n", stderr: "err\n" });
+    await expect(run("console.log('out'); process.exitCode = 3")).rejects.toMatchObject({ reason: "3", stdout: "out\n", message: expect.stringContaining("out") });
+  });
+
+  it("ends a process that times out, is stopped or prints too much, and reports one that never started", async () => {
+    const hang = "setInterval(() => {}, 1000)";
+    await expect(run(hang, { timeoutMs: 300 })).rejects.toMatchObject({ reason: "timeout" });
+    await expect(run(hang, { signal: AbortSignal.timeout(300) })).rejects.toMatchObject({ reason: "stopped" });
+    await expect(run(hang, { signal: AbortSignal.abort() })).rejects.toMatchObject({ reason: "stopped" });
+    await expect(run(`process.stdout.write("x".repeat(17 * 1024 * 1024)); ${hang}`)).rejects.toMatchObject({ reason: "output too large" });
+    await expect(runProcess("definitely-not-installed-xyz", [], { cwd: os.tmpdir(), timeoutMs: 60_000 })).rejects.toMatchObject({ reason: "ENOENT" });
+  }, 40_000);
+
+  it("settles even when the process cannot be killed", async () => {
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("denied"), { code: "EPERM" }); });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(run("setTimeout(() => {}, 12000)", { timeoutMs: 300 })).rejects.toMatchObject({ reason: "timeout" });
+      expect(log).toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+      log.mockRestore();
+    }
+  }, 40_000);
 });

@@ -1,9 +1,11 @@
 import path from "node:path";
 import type { DagPlan, SpecTask } from "@acp/shared";
 
-// "" means the repository root.
+/** "" means the repository root. A glob counts as the directory above its first wildcard, which covers all it can match. */
 function normalizeFile(file: string): string {
-  const norm = path.posix.normalize(file.replace(/\\/g, "/")).replace(/\/$/, "").toLowerCase();
+  // Not "[": file names such as app/[id]/page.tsx are common.
+  const literal = file.replace(/\\/g, "/").replace(/(^|\/)[^/]*[*?{].*$/, "$1") || ".";
+  const norm = path.posix.normalize(literal).replace(/\/$/, "").toLowerCase();
   return norm === "." ? "" : norm;
 }
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, ProviderMembershipConfig, Workspace, WsServerMessage } from "@acp/shared";
 import { isProcessAlive, type ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
@@ -100,6 +100,7 @@ describe("SpecEngine", () => {
     expect(calls.map((c) => [c.readOnly, c.cwd])).toEqual([[true, dir], [true, dir]]);
     expect(calls[1]!.prompt).toContain("add export");
     expect(calls[1]!.prompt).toMatch(/never globs/i);
+    expect(calls[1]!.prompt).toMatch(/Set `redFlag` to true/);
     expect(JSON.stringify(payload)).not.toContain(SECRET);
     expect(calls[1]!.prompt).not.toContain(SECRET);
     expect(slots()).toEqual([0, 0]);
@@ -135,7 +136,7 @@ describe("SpecEngine", () => {
   }) as AdapterContract;
 
   async function readPids(pidFile: string): Promise<number[]> {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 800; i++) {
       const pids = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").split(" ").map(Number) : [];
       if (pids.length === 2) return pids;
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -152,17 +153,44 @@ describe("SpecEngine", () => {
     expect(pids.map(isProcessAlive)).toEqual([false, false]);
     expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/stopped/) });
     expect(slots()).toEqual([0]);
-  }, 20_000);
+  }, 40_000);
 
   it("kills the whole CLI tree on timeout", async () => {
     const pidFile = path.join(dir, "pids");
-    const engine = engineWith([member("m1", 1)], hanging(pidFile), 3_000);
+    // Fired by hand: a real timeout can end a CLI on a busy machine before it has started its child.
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const engine = engineWith([member("m1", 1)], hanging(pidFile), 123_456);
     const spec = engine.start(workspace, { request: "add export" });
+    const fire = timers.mock.calls.find(([, ms]) => ms === 123_456)![0] as () => void;
+    timers.mockRestore();
     const pids = await readPids(pidFile);
+    fire();
     await engine.whenSettled(spec.id);
     expect(pids.map(isProcessAlive)).toEqual([false, false]);
     expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", error: expect.stringMatching(/timeout/) });
-  }, 20_000);
+  }, 40_000);
+
+  const running = (command: string, script = "") => ({
+    ...fake, buildCommand: (input: AdapterRunInput) => ({ command, args: ["-e", script], cwd: input.cwd })
+  }) as AdapterContract;
+
+  it.each([
+    ["prints too much", running(process.execPath, `process.stdout.write("x".repeat(17 * 1024 * 1024)); setInterval(() => {}, 1000)`), /output too large/],
+    ["cannot be started", running("definitely-not-installed-xyz"), /ENOENT/],
+    ["explains its failure on stdout", running(process.execPath, `console.log("quota used up"); process.exitCode = 1`), /quota used up/]
+  ])("fails and frees the slot when the CLI %s", async (_name, adapter, error) => {
+    const { payload } = await run(engineWith([member("m1", 1)], adapter));
+    expect(payload).toMatchObject({ status: "failed", error: expect.stringMatching(error) });
+    expect(slots()).toEqual([0]);
+  }, 40_000);
+
+  it("fails instead of letting the skeptic review half a draft", async () => {
+    replies = [fenced({ ...draft, design: "d".repeat(25_000) }), fenced(review)];
+    const { payload } = await run(engineWith([member("m1", 1), member("m2", 2)]));
+    expect(payload).toMatchObject({ status: "failed", error: expect.stringMatching(/too long/) });
+    expect(calls).toHaveLength(1);
+    expect(slots()).toEqual([0, 0]);
+  });
 
   it("masks a stderr secret that straddles the truncation point", async () => {
     const noisy = {

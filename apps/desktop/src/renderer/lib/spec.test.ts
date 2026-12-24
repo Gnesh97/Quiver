@@ -67,6 +67,12 @@ describe("pinnedSpecId", () => {
 });
 
 describe("upsertSpec", () => {
+  it("keeps the specs in order of age when a live update arrives before the list", () => {
+    const aged = (id: string, createdAt: string) => ({ ...spec("running"), id, createdAt }) as Artifact;
+    const [first, second, live] = [aged("a", "2026-01-01"), aged("b", "2026-01-02"), aged("c", "2026-01-03")];
+    expect([first!, second!, live!].reduce(upsertSpec, [live!]).map((s) => s.id)).toEqual(["a", "b", "c"]);
+  });
+
   it("never lets a late HTTP response move a spec backwards", () => {
     expect(upsertSpec([spec("failed")], spec("running"))).toEqual([spec("failed")]);
     expect(upsertSpec([spec("approved", { a: "t1" })], spec("approved"))).toEqual([spec("approved", { a: "t1" })]);

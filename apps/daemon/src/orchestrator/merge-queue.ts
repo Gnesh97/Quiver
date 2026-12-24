@@ -99,6 +99,8 @@ interface Landed {
   config: AcpProjectConfig;
   /** Ignored files at blocked paths: not merged, and deleted with the worktree. */
   dropped: string[];
+  /** Copies of files that are in no commit because they appeared while the tests ran. */
+  savedTo: string | null;
 }
 
 /** Lands finished task branches on the main branch, one at a time per workspace. */
@@ -195,8 +197,11 @@ export class MergeQueue {
       }
       orchestrator.setTaskStatus(taskId, "done");
       await orchestrator.removeTaskWorktree(taskId, landed.config);
-      orchestrator.emitEvent(taskId, null, "merge.completed", landed.dropped.length === 0 ? {}
-        : { summary: `Not merged, because the paths are denied or set up by .acp.yaml: ${landed.dropped.join(", ")}` });
+      const notes = [
+        ...(landed.dropped.length > 0 ? [`Not merged, because the paths are denied or set up by .acp.yaml: ${landed.dropped.join(", ")}`] : []),
+        ...(landed.savedTo ? [`Not merged, because the files appeared while the merge was tested. They were saved to ${landed.savedTo}`] : [])
+      ];
+      orchestrator.emitEvent(taskId, null, "merge.completed", notes.length === 0 ? {} : { summary: notes.join("\n") });
     });
   }
 
@@ -253,7 +258,22 @@ export class MergeQueue {
         throw retryError(`The tested commit ${tested} is on ${mainBranch}, but the task has commits that were added while it was tested ` +
           "or are on another branch. The worktree and branch are kept; approve and enqueue again to land the rest.");
       }
-      return { config, dropped };
+      return { config, dropped, savedTo: await this.saveLateFiles(task.id, worktreePath, mainBranch, rules) };
+    }
+  }
+
+  /** Blocking on them would hold back every task of a project whose tests leave files behind. */
+  private async saveLateFiles(taskId: string, worktreePath: string, mainBranch: string, rules: PathRules): Promise<string | null> {
+    try {
+      const late = (await this.deps.worktreeManager.listUncommitted(worktreePath))
+        .filter((rel) => !rules.blocked(rel) && fs.existsSync(path.join(worktreePath, rel)));
+      if (late.length === 0) return null;
+      const dir = path.join(this.deps.dataDir, "leftovers", taskId);
+      for (const rel of late) fs.cpSync(path.join(worktreePath, rel), path.join(dir, rel), { recursive: true });
+      return dir;
+    } catch (err: unknown) {
+      throw retryError(`The task is on ${mainBranch}, but files that appeared in ${worktreePath} while it was tested could not be saved, ` +
+        `so the worktree is kept. Save what you need, then approve and enqueue again:\n${describeError(err)}`);
     }
   }
 
@@ -270,6 +290,11 @@ export class MergeQueue {
     if (edits.length > 0) {
       throw retryError("The task changed paths that are denied or set up by .acp.yaml. They are never merged and would be deleted " +
         `with the worktree. Save what you need, then delete or restore them in ${worktreePath}:\n${edits.join("\n")}`);
+    }
+    const links = (await worktreeManager.listUntrackedLinks(worktreePath)).filter((rel) => !rules.bootstrapped(rel));
+    if (links.length > 0) {
+      throw retryError("The task created symbolic links, which are never committed automatically and would be deleted with the worktree. " +
+        `Commit the ones you need yourself and delete the others (the link, not its target) in ${worktreePath}:\n${links.join("\n")}`);
     }
     const ignored = await worktreeManager.listIgnored(worktreePath);
     const repos = await worktreeManager.listReposWithOwnWork(worktreePath, ignored, rules.bootstrapped);

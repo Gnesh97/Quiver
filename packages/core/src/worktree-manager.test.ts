@@ -299,6 +299,46 @@ describe("WorktreeManager merge operations", () => {
     expect(await manager.commitAll(wt, "task", () => false)).toBe(true);
   }, 60_000);
 
+  it("removes the other locks a killed git leaves, but not an older one or one of a branch that is not the task's", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    const lock = (name: string) => path.resolve(wt, git(wt, "rev-parse", "--git-path", name).trim());
+    const branch = git(wt, "symbolic-ref", "HEAD").trim();
+    const [head, orig, own, main] = ["HEAD.lock", "ORIG_HEAD.lock", `${branch}.lock`, "refs/heads/main.lock"].map(lock);
+    fs.writeFileSync(orig!, "");
+    fs.utimesSync(orig!, new Date(0), new Date(0));
+    write(wt, "a.txt", "x\n");
+    // The hook stands for a git that dies while it holds them. exec, as Git Bash hides a child of its shell from the kill.
+    hook(repo, "pre-commit", `${[head, own, main].map((file) => `: > "${file!.replace(/\\/g, "/")}"`).join("; ")}; exec sleep 6`);
+    await expect(new WorktreeManager(2000).commitAll(wt, "task", () => false)).rejects.toThrow(/timed out/);
+    expect([head, own, orig, main].map((file) => fs.existsSync(file!))).toEqual([false, false, true, true]);
+    for (const file of [orig, main]) fs.rmSync(file!);
+    fs.rmSync(path.join(repo, ".git", "hooks", "pre-commit"));
+    expect(await manager.commitAll(wt, "task", () => false)).toBe(true);
+  }, 40_000);
+
+  it("lists links the worker created once, by the link itself", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(repo, ".git/info/exclude", "ignored\n");
+    const target = path.join(repo, "..", `${path.basename(repo)}-target`);
+    fs.mkdirSync(path.join(target, "deep"), { recursive: true });
+    tmpDirs.push(target);
+    for (const name of ["one.txt", "two.txt", "deep/three.txt"]) fs.writeFileSync(path.join(target, name), "x\n");
+    fs.symlinkSync(target, path.join(wt, "linked"), "junction");
+    fs.symlinkSync(target, path.join(wt, "ignored"), "junction");
+    write(wt, "a.txt", "x\n");
+    expect(await manager.listUntrackedLinks(wt)).toEqual(["linked"]);
+    expect(await manager.listUncommitted(wt)).toEqual(["a.txt"]);
+  });
+
+  it("repairs a branch name stored as heads/<name>, but not a branch that is called so", async () => {
+    const { repo } = await repoWithWorktree();
+    expect(await manager.repairBranchName(repo, "heads/main")).toBe("main");
+    expect(await manager.repairBranchName(repo, "main")).toBe("main");
+    expect(await manager.repairBranchName(repo, "heads/gone")).toBe("heads/gone");
+    git(repo, "branch", "heads/main");
+    expect(await manager.repairBranchName(repo, "heads/main")).toBe("heads/main");
+  });
+
   it.each(["abortUnresolvedMerge", "commitAll"] as const)("does not conclude mergeBase's own binary conflict after a crash (%s)", async (next) => {
     const { repo, wt } = await repoWithWorktree();
     fs.writeFileSync(path.join(wt, "b.bin"), Buffer.from([0, 1]));

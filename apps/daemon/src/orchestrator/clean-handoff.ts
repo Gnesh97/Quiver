@@ -10,6 +10,7 @@ export interface CleanHandoffInput {
   reason: string;
   steeringInstruction?: string;
   constraints?: string;
+  skills?: string;
 }
 
 export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
@@ -33,6 +34,13 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
   if (input.constraints) {
     parts.push("", "## Constraints", input.constraints);
   }
+  // Before the diff: a prompt that is too long is cut at the end.
+  if (input.steeringInstruction) {
+    parts.push("", "## Updated User Steering Instruction", input.steeringInstruction);
+  }
+  if (input.skills) {
+    parts.push("", "## Skills", input.skills);
+  }
   parts.push(
     "",
     "## Current Worktree Diff (against the base branch)",
@@ -41,9 +49,6 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
     "## Recent CLI Output",
     tail
   );
-  if (input.steeringInstruction) {
-    parts.push("", "## Updated User Steering Instruction", input.steeringInstruction);
-  }
   parts.push("", "Continue cleanly from the current worktree state without repeating completed work.");
   return parts.join("\n");
 }

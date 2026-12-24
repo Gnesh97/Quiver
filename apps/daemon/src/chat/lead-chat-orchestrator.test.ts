@@ -134,6 +134,7 @@ describe("LeadChatOrchestrator", () => {
 
     const [call] = calls;
     expect(call!.input).toMatchObject({ cwd: workspace.rootPath, readOnly: true });
+    expect(call!.input.prompt).toContain("acp_run_spec");
     expect(call!.input.mcpBridge?.env.ACP_MCP_URL).toContain("/mcp/lead?");
     expect(call!.input.mcpBridge?.env.ACP_MCP_URL).toContain(`chatSessionId=${session.id}`);
     expect(fs.existsSync(call!.input.mcpBridge!.args[0]!)).toBe(true);

@@ -24,6 +24,8 @@ function taskPrompt(node: DagNode, payload: SpecPayload): string {
 
 export class DagScheduler {
   private readonly ticks = new Map<string, Promise<void>>();
+  /** Ticks that have not begun yet. */
+  private readonly waiting = new Map<string, Promise<void>>();
   private stopped = false;
 
   constructor(private readonly deps: DagSchedulerDeps) {}
@@ -57,9 +59,16 @@ export class DagScheduler {
 
   /** Ticks of one workspace run one after another, so none can start a task another is starting. Never rejects. */
   tick(workspaceId: string): Promise<void> {
+    // One waiting tick sees everything a later one would; a long bootstrap must not pile them up.
+    const waiting = this.waiting.get(workspaceId);
+    if (waiting) return waiting;
     const next = (this.ticks.get(workspaceId) ?? Promise.resolve())
-      .then(() => this.startReady(workspaceId))
+      .then(() => {
+        this.waiting.delete(workspaceId);
+        return this.startReady(workspaceId);
+      })
       .catch((err: unknown) => console.error("[acp-daemon] DAG tick failed:", err));
+    this.waiting.set(workspaceId, next);
     this.ticks.set(workspaceId, next);
     return next;
   }

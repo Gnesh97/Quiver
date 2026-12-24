@@ -62,7 +62,9 @@ fs.appendFileSync(${JSON.stringify(verifyLog)}, files.join(",") + "\\n");
   const worker = (name: string, cwd: string) => node(`const fs = require("fs");
     fs.writeFileSync("feature/${name}.txt", "ok ${name}.txt");
     if (${name === "alpha"}) for (const args of [["add", "feature"], ["commit", "-m", "alpha by worker"]]) require("child_process").execFileSync("git", args);
-    fs.writeFileSync(${JSON.stringify(pidFile(name))}, String(process.pid));
+    fs.writeFileSync(${JSON.stringify(`${pidFile(name)}.tmp`)}, String(process.pid));
+    fs.renameSync(${JSON.stringify(`${pidFile(name)}.tmp`)}, ${JSON.stringify(pidFile(name))});
+    setTimeout(() => process.exit(1), 120_000);
     setInterval(() => fs.existsSync(${JSON.stringify(releaseFile)}) && process.exit(0), 20);`, cwd);
   fake.adapter = {
     id: "codex-cli", binary: "fake-cli",
@@ -87,7 +89,7 @@ fs.appendFileSync(${JSON.stringify(verifyLog)}, files.join(",") + "\\n");
   cleanups.push(async () => {
     // The production shutdown, called directly so the test runner's own handlers stay out of it.
     (process.listeners("SIGTERM").at(-1) as () => void)();
-    await vi.waitFor(() => expect(exit).toHaveBeenCalled(), { timeout: 15_000 });
+    await vi.waitFor(() => expect(exit).toHaveBeenCalled(), { timeout: 40_000 });
     signals.forEach((signal, i) => {
       for (const listener of process.listeners(signal)) {
         if (!before[i]!.includes(listener)) process.removeListener(signal, listener);

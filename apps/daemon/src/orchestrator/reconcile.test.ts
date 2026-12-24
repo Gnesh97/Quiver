@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -155,6 +156,27 @@ describe("reconcileOnStartup", () => {
           payload: { reason: "daemon_restarted_without_active_run" }
         })
       ]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("reconcileOnStartup workspaces", () => {
+  it("repairs a main branch that was stored as heads/<name>", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: dir });
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const stored = repo.createWorkspace({ name: "w", rootPath: dir, mainBranch: "heads/main" });
+      const missing = repo.createWorkspace({ name: "gone", rootPath: path.join(dir, "gone"), mainBranch: "heads/main" });
+      await reconcileOnStartup(repo, new WorktreeManager());
+      expect(repo.getWorkspace(stored.id)!.mainBranch).toBe("main");
+      expect(repo.getWorkspace(missing.id)!.mainBranch).toBe("heads/main");
     } finally {
       db.close();
     }

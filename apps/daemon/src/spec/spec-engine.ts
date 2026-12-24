@@ -15,14 +15,11 @@ import {
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { killProcessTree, loadAcpConfig, planDag, scrubSecretsAndPii, spawnProcess, WorktreeBootstrapManager } from "@acp/core";
+import { loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
-
-// stream-json output includes every file the CLI read, so it is far larger than the answer.
-const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export interface SpecEngineDeps {
   repo: DaemonRepository;
@@ -50,12 +47,15 @@ const codedError = (code: "NOT_FOUND" | "CONFLICT", message: string) => Object.a
 const DRAFT_PROMPT = [
   "You are the architect. Read this repository without changing anything and draft a spec for the request below.",
   "Reply with JSON only:",
-  '{"summary":string,"design":string,"acceptanceCriteria":[string, at least one],"affectedModules":[string]}'
+  '{"summary":string,"design":string,"acceptanceCriteria":[string, at least one],"affectedModules":[string]}',
+  "Keep the reply under 8000 characters."
 ].join("\n");
 
 const REVIEW_PROMPT = [
   "You are the skeptic and cost-risk reviewer. Challenge the draft spec for the request below without changing anything.",
   "List every contradiction and open objection, as well as every assumption, in `assumptions`.",
+  "Set `redFlag` to true for an assumption the user must confirm or answer before work starts; approval is locked until they do. " +
+    "Contradictions and objections are always red flags.",
   "Split the work into 1-8 tasks and give each task a disjoint `files` set where possible.",
   "`files` entries are plain file or directory paths relative to the repository root, never globs.",
   "Reply with JSON only:",
@@ -65,54 +65,6 @@ const REVIEW_PROMPT = [
   '"tasks":[{"key":string matching ^[a-z0-9-]{1,32}$,"title":string up to 200 chars,"prompt":string up to 4000 chars,"files":[string],"dependsOn":[task keys],',
   `"profile":${TaskProfileIdSchema.options.map((id) => `"${id}"`).join("|")}}]}`
 ].join("\n");
-
-// Resolves with the CLI's output. Abort, timeout and overflow kill the whole process tree,
-// which execFile's own `signal`/`timeout` would not (they end only the direct child).
-function runCli(
-  command: string,
-  args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal: AbortSignal }
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    if (opts.signal.aborted) return reject(new Error("Spec run stopped: the daemon is shutting down"));
-    const child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env });
-    let stdout = "";
-    let stderr = "";
-    let failure: string | null = null;
-
-    const kill = (reason: string) => {
-      if (failure) return;
-      failure = reason;
-      const release = () => {
-        // A grandchild that outlived its parent can still hold the pipes open.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-      };
-      killProcessTree(child.pid ?? 0).then(release, (err: unknown) => {
-        console.error("[acp-daemon] spec CLI kill failed:", err);
-        release();
-      });
-    };
-    const onAbort = () => kill("stopped: the daemon is shutting down");
-    const timer = setTimeout(() => kill("timeout"), opts.timeoutMs);
-    opts.signal.addEventListener("abort", onAbort, { once: true });
-
-    const collect = (append: (text: string) => void) => (text: string) => {
-      append(text);
-      if (stdout.length + stderr.length > MAX_OUTPUT_BYTES) kill("output too large");
-    };
-    child.stdout?.setEncoding("utf8").on("data", collect((text) => (stdout += text)));
-    child.stderr?.setEncoding("utf8").on("data", collect((text) => (stderr += text)));
-    child.on("error", (err: NodeJS.ErrnoException) => (failure ??= err.code ?? err.message));
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      opts.signal.removeEventListener("abort", onAbort);
-      if (!failure && code === 0) return resolve([stdout, stderr].filter(Boolean).join("\n"));
-      // Scrub before slicing, or a secret cut in half would no longer match.
-      reject(new Error(`CLI execution error (${failure ?? code}): ${scrub(stderr).slice(-500)}`));
-    });
-  });
-}
 
 export class SpecEngine {
   private readonly resolveAdapter: (id: string) => AdapterContract;
@@ -209,6 +161,8 @@ export class SpecEngine {
     prompt: string,
     schema: JsonSchemaLike<T>
   ): Promise<T> {
+    // Cutting it would hide the end of the draft from the reviewer.
+    if (clampCliPrompt(prompt) !== prompt) throw new Error("The request and draft are too long to be reviewed completely. Ask for a smaller spec.");
     const adapter = this.resolveAdapter(membership.adapter);
     this.deps.providerPool.acquireSlot(membership.id);
     let settingsFile: string | undefined;
@@ -220,13 +174,18 @@ export class SpecEngine {
         settingsFile = path.join(this.deps.dataDir, "runs", `spec-${crypto.randomUUID().slice(0, 8)}-settings.json`);
         writePrivateJson(settingsFile, settings);
       }
-      const command = adapter.buildCommand({ cwd, prompt: clampCliPrompt(prompt), readOnly: true, settingsFile });
+      const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile });
       const env = { ...process.env };
       delete env.CLAUDECODE;
-      const output = await runCli(command.command === adapter.binary ? membership.binary : command.command, command.args, {
+      const { stdout, stderr } = await runProcess(command.command === adapter.binary ? membership.binary : command.command, command.args, {
         cwd: command.cwd, env, timeoutMs: this.deps.timeoutMs ?? 300_000, signal: this.shutdown.signal
+      }).catch((err: unknown) => {
+        if (!(err instanceof ProcessError)) throw err;
+        // CLIs report errors on either stream. Scrub before slicing, or a secret cut in half would no longer match.
+        const tails = [err.stdout, err.stderr].map((text) => scrub(text).trim().slice(-500)).filter(Boolean);
+        throw new Error(`CLI execution error (${err.reason}): ${tails.join("\n")}`);
       });
-      const parsed = parseCliJson(adapter, output, schema);
+      const parsed = parseCliJson(adapter, [stdout, stderr].filter(Boolean).join("\n"), schema);
       if (!parsed) throw new Error(`${membership.id} returned no JSON matching the spec schema`);
       return scrubDeep(parsed);
     } finally {

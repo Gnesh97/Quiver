@@ -67,6 +67,14 @@ describe("ProviderPool", () => {
     close();
   });
 
+  it("gives a slot back when acquiring it fails", () => {
+    const { pool, close } = setup();
+    pool.setOnUpdated(() => { throw new Error("listener"); });
+    expect(() => pool.acquireSlot("m1")).toThrow("listener");
+    expect(pool.selectMembership()?.id).toBe("m1");
+    close();
+  });
+
   it("skips a membership whose unexpired usage window is exhausted", () => {
     const { pool, close } = setup();
     for (let i = 0; i < 10; i++) {

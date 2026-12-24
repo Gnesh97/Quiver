@@ -217,6 +217,9 @@ function pushBounded(buffer: string[], line: string, max: number): void {
 
 const noMembership = (message: string): Error => Object.assign(new Error(message), { code: "NO_MEMBERSHIP" });
 
+const stoppedError = (taskId: string): Error =>
+  Object.assign(new Error(`Task ${taskId} was stopped while starting`), { code: "STOPPED" });
+
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
 
 // A missing cwd or log directory also raises ENOENT; only a spawn failure inside an existing worktree means a missing CLI.
@@ -263,6 +266,8 @@ export class RunOrchestrator {
   private readonly transitioning = new Set<string>();
   private readonly transitions = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
+  /** Ends the prepare commands of a start in progress. */
+  private readonly startAborts = new Map<string, AbortController>();
   private readonly pausedByTask = new Map<string, ActiveRun>();
   private portAllocation: Promise<unknown> = Promise.resolve();
   private stoppingAll = false;
@@ -291,6 +296,11 @@ export class RunOrchestrator {
 
   private skillRegistry(): SkillRegistry | null {
     return this.deps.skillsFile ? loadSkillRegistry(this.deps.skillsFile) : null;
+  }
+
+  private skillsText(profile: TaskProfileId, prompt: string): string {
+    const registry = this.skillRegistry();
+    return registry ? scrubSecretsAndPii(selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n")).text : "";
   }
 
   private async compileRouting(workspace: Workspace, prompt: string, profile: TaskProfileId, adapterId: string, override?: RoutingOverride) {
@@ -359,7 +369,15 @@ export class RunOrchestrator {
   ): Promise<{ task: Task; run: TaskRun }> {
     const options: StartTaskOptions = typeof opts === "string" ? { provider: opts } : (opts ?? {});
     const { taskId } = options;
-    if (!taskId) return this.startRun(workspace, prompt, options);
+    if (!taskId) {
+      // Registered as a transition once the row exists, so stopTask and stopAll also reach a start that is still bootstrapping.
+      const start: Promise<{ task: Task; run: TaskRun }> = this.startRun(workspace, prompt, { ...options, onCreated: (task) => {
+        this.withTransition(task.id, () => start).catch(() => {});
+        this.broadcast({ kind: "task.updated", task });
+        options.onCreated?.(task);
+      } });
+      return start;
+    }
     // Checked and registered without an await in between, so a queued row is only ever started once.
     if (this.transitioning.has(taskId) || this.activeByTask.has(taskId) || this.deps.repo.getTask(taskId)?.status !== "queued") {
       throw new Error(`Task ${taskId} is busy`);
@@ -403,16 +421,17 @@ export class RunOrchestrator {
     let skills: string;
     try {
       // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
-      const registry = this.skillRegistry();
-      skills = registry ? scrubSecretsAndPii(selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n")).text : "";
+      skills = this.skillsText(profile, prompt);
       compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
       context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
       context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
         tier: compiled?.routing.tier ?? "balanced", skipVerification: options.skipVerification ?? false };
       // Stopped while bootstrapping: nothing may be spawned for it.
       if (this.stopRequested.has(context.taskId)) {
+        // startTask decides about a queued row; nothing would ever start another one again.
+        if (!options.taskId) this.setTaskStatus(context.taskId, "failed");
         await this.rollbackWorktree(context.taskId, context);
-        throw Object.assign(new Error(`Task ${context.taskId} was stopped while starting`), { code: "STOPPED" });
+        throw stoppedError(context.taskId);
       }
     } catch (err: unknown) {
       if (membership) pool!.releaseSlot(membership.id);
@@ -563,6 +582,7 @@ export class RunOrchestrator {
     const dequeued = this.dequeueMerge(taskId);
     if (this.transitioning.has(taskId)) {
       this.stopRequested.add(taskId);
+      this.startAborts.get(taskId)?.abort();
       await this.transitions.get(taskId)?.catch(() => {});
       return this.activeByTask.has(taskId) ? this.killActive(taskId) : true;
     }
@@ -639,6 +659,9 @@ export class RunOrchestrator {
       if (failure) throw failure;
     }
     onCreated?.(task);
+    const abort = new AbortController();
+    this.startAborts.set(task.id, abort);
+    if (this.stopRequested.has(task.id)) abort.abort();
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
@@ -658,7 +681,8 @@ export class RunOrchestrator {
         worktreePath,
         config: acpConfig,
         allowCommands: commandsApproved(workspace, acpConfig),
-        taskEnv: this.taskEnv(task.id)
+        taskEnv: this.taskEnv(task.id),
+        signal: abort.signal
       });
       for (const warning of boot.warnings) console.warn(`[acp-daemon] bootstrap of ${task.id}: ${warning}`);
       return {
@@ -684,14 +708,20 @@ export class RunOrchestrator {
         skipVerification: false
       };
     } catch (err: unknown) {
-      const error = toError(err);
-      // A queued DAG row waits out a dirty repo instead of failing.
-      if (!(taskId && (err as { code?: string }).code === "REPO_DIRTY")) {
+      const stopped = this.stopRequested.has(task.id);
+      const error = stopped ? stoppedError(task.id) : toError(err);
+      if (stopped) {
+        // As in startRun.
+        if (!taskId) this.setTaskStatus(task.id, "failed");
+      } else if (!(taskId && (err as { code?: string }).code === "REPO_DIRTY")) {
+        // A queued DAG row waits out a dirty repo instead of failing.
         this.emitEvent(task.id, null, "run.error", { message: error.message, code: "WORKTREE_ERROR" });
         this.setTaskStatus(task.id, "failed");
       }
       if (created) await this.rollbackWorktree(task.id, { ...created, workspace });
       throw error;
+    } finally {
+      this.startAborts.delete(task.id);
     }
   }
 
@@ -1379,6 +1409,8 @@ export class RunOrchestrator {
       diff: scrubSecretsAndPii(diff).text,
       recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
       reason,
+      // The new session knows nothing of the first prompt.
+      skills: this.skillsText(context.profile, context.rawPrompt) || undefined,
       steeringInstruction: context.steering.join("\n") || undefined,
       constraints:
         context.profile === "cross_review"

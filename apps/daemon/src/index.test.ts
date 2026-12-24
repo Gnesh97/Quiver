@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readApiToken, startDaemon } from "./index.js";
+import { DaemonRepository } from "./db/repository.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 
 afterEach(() => {
@@ -22,7 +23,7 @@ describe("readApiToken", () => {
 });
 
 describe("startDaemon", () => {
-  it("wakes queued DAG tasks every 30s until shutdown", async () => {
+  it("wakes queued DAG tasks when something changes and every 30s until shutdown", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-daemon-"));
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const tickAll = vi.spyOn(DagScheduler.prototype, "tickAll");
@@ -31,7 +32,7 @@ describe("startDaemon", () => {
     const before = signals.map((signal) => process.listeners(signal));
 
     const token = "d".repeat(64);
-    const { port } = await startDaemon({ dataDir, port: 0, token });
+    const { port, db } = await startDaemon({ dataDir, port: 0, token });
     const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` } });
     expect(health.status).toBe(200);
     // Workers run below this directory and could read the token from any file in it.
@@ -39,6 +40,20 @@ describe("startDaemon", () => {
       if (entry.isFile()) expect(fs.readFileSync(path.join(entry.parentPath, entry.name)).includes(token), entry.name).toBe(false);
     }
     expect(JSON.parse(fs.readFileSync(path.join(dataDir, "runtime.json"), "utf8"))).toMatchObject({ port, pid: process.pid });
+
+    // A freed provider and a settled task can both make a waiting DAG task startable.
+    const post = (url: string) => fetch(`http://127.0.0.1:${port}${url}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+    const tick = vi.spyOn(DagScheduler.prototype, "tick").mockResolvedValue();
+    const repo = new DaemonRepository(db);
+    const workspace = repo.createWorkspace({ name: "w", rootPath: dataDir });
+    const task = repo.createTask({ workspaceId: workspace.id, prompt: "p", specArtifactId: "art_x" });
+    const beforeReset = tickAll.mock.calls.length;
+    expect((await post("/api/providers/codex-primary/reset-cooldown")).status).toBe(200);
+    expect(tickAll.mock.calls.length).toBe(beforeReset + 1);
+    tick.mockClear();
+    expect((await post(`/api/tasks/${task.id}/stop`)).status).toBe(200);
+    expect(tick.mock.calls).toEqual([[workspace.id]]);
+
     const startup = tickAll.mock.calls.length;
     vi.advanceTimersByTime(30_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);

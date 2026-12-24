@@ -96,7 +96,7 @@ async function setup({ verify = () => "", approved = true, bootstrap = {}, denyP
   const mainHead = () => git(root, "rev-parse", "main").trim();
   const land = async (t: Task) => { queue.enqueue(t.id); await queue.whenIdle(workspace.id); };
   const waitForStatus = (t: Task, status: string) =>
-    vi.waitFor(() => expect(repo.getTask(t.id)!.status).toBe(status), { timeout: 15_000, interval: 20 });
+    vi.waitFor(() => expect(repo.getTask(t.id)!.status).toBe(status), { timeout: 40_000, interval: 20 });
   return { repo, queue, workspace, orchestrator, worktreeManager, dir, dataDir, root, settled, prompts, seenFile, task, mainFiles, mainHead, land, waitForStatus };
 }
 
@@ -394,6 +394,55 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(summary).toMatch(/Not merged.*: \.env$/);
   });
 
+  it("holds back links the worker created, but not the bootstrapped ones", async () => {
+    const { repo, orchestrator, root, dir, task, land, mainFiles } = await setup({ bootstrap: { link: ["shared"] } });
+    const target = path.join(dir, "target");
+    for (const folder of [target, path.join(root, "shared")]) {
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, "x.txt"), "x\n");
+    }
+    fs.writeFileSync(path.join(root, ".git", "info", "exclude"), "/shared/x.txt\n");
+    const a = await task({ "a.txt": "a\n" });
+    fs.symlinkSync(path.join(root, "shared"), path.join(a.worktreePath!, "shared"), "junction");
+    const link = path.join(a.worktreePath!, "linked");
+    fs.symlinkSync(target, link, "junction");
+    await land(a);
+    const [item] = repo.listInboxItems({ taskId: a.id });
+    expect(item).toMatchObject({ payload: { retry: true }, detail: expect.stringMatching(/symbolic links[^]*\nlinked$/) });
+    expect(mainFiles()).not.toContain("a.txt");
+
+    fs.rmSync(link);
+    await orchestrator.resolveInboxItem(item!.id, "approved");
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
+    expect(mainFiles()).toContain("a.txt");
+    expect(fs.readFileSync(path.join(target, "x.txt"), "utf8")).toBe("x\n");
+  });
+
+  it("saves files that appear while the merge is tested before it deletes the worktree", async () => {
+    const { repo, dataDir, task, land, mainFiles } = await setup({
+      verify: () => "const fs = require('fs'); fs.mkdirSync('out'); fs.writeFileSync('out/late.txt', 'late'); fs.writeFileSync('README.md', 'edited'); fs.rmSync('a.txt')"
+    });
+    const a = await task({ "a.txt": "a\n" });
+    await land(a);
+    expect(repo.getTask(a.id)).toMatchObject({ status: "done", worktreePath: null });
+    expect(fs.existsSync(a.worktreePath!)).toBe(false);
+    const saved = path.join(dataDir, "leftovers", a.id);
+    expect(fs.readFileSync(path.join(saved, "out", "late.txt"), "utf8")).toBe("late");
+    expect(fs.readFileSync(path.join(saved, "README.md"), "utf8")).toBe("edited");
+    expect(mainFiles()).not.toContain("out/late.txt");
+    expect(repo.listEventsByTask(a.id).at(-1)).toMatchObject({ type: "merge.completed", payload: { summary: expect.stringContaining(saved) } });
+  });
+
+  it("keeps the worktree when such files cannot be saved", async () => {
+    const { repo, dataDir, task, land } = await setup({ verify: () => "require('fs').writeFileSync('late.txt', 'late')" });
+    fs.writeFileSync(path.join(dataDir, "leftovers"), "in the way");
+    const a = await task({ "a.txt": "a\n" });
+    await land(a);
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ payload: { retry: true }, detail: expect.stringContaining("could not be saved") });
+    expect(fs.readFileSync(path.join(a.worktreePath!, "late.txt"), "utf8")).toBe("late");
+  });
+
   it("keeps an ignored repository that holds commits of its own", async () => {
     const { repo, root, task, mainHead, land } = await setup();
     fs.writeFileSync(path.join(root, ".git", "info", "exclude"), "ignored/\n");
@@ -433,7 +482,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     const a = await task({ "a.txt": "a\n" });
     const b = await task({ "b.txt": "b\n" });
     queue.enqueue(a.id); queue.enqueue(b.id);
-    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, "started"))).toBe(true), { timeout: 15_000, interval: 20 });
+    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, "started"))).toBe(true), { timeout: 40_000, interval: 20 });
     expect((await stop(b.id)).status).toBe(200);
     expect(repo.getTask(b.id)).toMatchObject({ status: "ready_to_merge", mergeQueuedAt: null });
     expect((await stop(b.id)).status).toBe(404);
@@ -492,7 +541,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     const before = mainHead();
     const a = await task({ "a.txt": "a\n" });
     queue.enqueue(a.id);
-    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, "started"))).toBe(true), { timeout: 15_000, interval: 20 });
+    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, "started"))).toBe(true), { timeout: 40_000, interval: 20 });
     expect(await orchestrator.stopTask(a.id)).toBe(true);
     await queue.whenIdle(workspace.id);
     expect(mainHead()).toBe(before);

@@ -9,10 +9,11 @@ function leadPreamble(mcpAvailable: boolean): string {
     "You are a read-only Lead Chat orchestrator inside Agent Control Plane.",
     "Do NOT edit files or run destructive commands directly. Do NOT spawn nested agents.",
     mcpAvailable
-      ? "Use MCP tools: memory_search, memory_add, memory_supersede, acp_preview_task, acp_dispatch_task, acp_steer_task, acp_get_evidence, acp_list_inbox."
+      ? "Use MCP tools: memory_search, memory_add, memory_supersede, acp_preview_task, acp_dispatch_task, acp_steer_task, acp_run_spec, acp_get_evidence, acp_list_inbox."
       : "ACP MCP tools are unavailable in this session, so you cannot dispatch or inspect worker tasks.",
     mcpAvailable
-      ? "Keep replies concise and actionable. When dispatching work, call acp_dispatch_task and report the taskId without waiting for it to finish."
+      ? "Keep replies concise and actionable. When dispatching work, call acp_dispatch_task and report the taskId without waiting for it to finish. " +
+        "For a feature that needs a design or several tasks, call acp_run_spec instead; the user approves the resulting spec."
       : "Keep replies concise and actionable."
   ].join("\n");
 }

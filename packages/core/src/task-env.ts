@@ -5,17 +5,31 @@ import path from "node:path";
 const PORT_BASE = 42000;
 const PORT_BLOCK = 10;
 
-function canBind(port: number): Promise<boolean> {
+const LOOPBACK = ["127.0.0.1", "::1"];
+
+function canBind(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const server = net.createServer();
-    server.once("error", () => resolve(false));
-    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => server.close(() => resolve(true)));
+    // A machine without IPv6 has no such address, so nothing can hold the port there.
+    server.once("error", (err: NodeJS.ErrnoException) => resolve(err.code === "EADDRNOTAVAIL" || err.code === "EAFNOSUPPORT"));
+    server.listen({ port, host, exclusive: true }, () => server.close(() => resolve(true)));
+  });
+}
+
+/** Windows lets us bind a loopback port that another server holds on all addresses; only connecting shows that one. */
+function answers(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    const done = (result: boolean) => { socket.destroy(); resolve(result); };
+    socket.once("connect", () => done(true)).once("error", () => done(false)).setTimeout(1000, () => done(true));
   });
 }
 
 async function blockIsFree(base: number): Promise<boolean> {
   for (let port = base; port < base + PORT_BLOCK; port++) {
-    if (!(await canBind(port))) return false;
+    for (const host of LOOPBACK) {
+      if (!(await canBind(port, host)) || (await answers(port, host))) return false;
+    }
   }
   return true;
 }

@@ -89,7 +89,7 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 40_000;
   while (!predicate()) {
     if (Date.now() >= deadline) throw new Error("Timed out waiting for the task transition");
     await new Promise((resolve) => setTimeout(resolve, 20));

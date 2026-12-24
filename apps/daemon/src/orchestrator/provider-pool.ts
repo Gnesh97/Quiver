@@ -115,9 +115,16 @@ export class ProviderPool {
 
   acquireSlot(membershipId: string): void {
     const cfg = this.configLoader.getMembership(membershipId);
-    this.activeCounts.set(membershipId, (this.activeCounts.get(membershipId) ?? 0) + 1);
-    if (cfg) this.repo.incrementProviderWindow(membershipId, cfg.windowDurationSec);
-    this.emit(membershipId);
+    const before = this.activeCounts.get(membershipId) ?? 0;
+    this.activeCounts.set(membershipId, before + 1);
+    try {
+      if (cfg) this.repo.incrementProviderWindow(membershipId, cfg.windowDurationSec);
+      this.emit(membershipId);
+    } catch (err: unknown) {
+      // The caller does not own the slot, so nobody would release it.
+      this.activeCounts.set(membershipId, before);
+      throw err;
+    }
   }
 
   releaseSlot(membershipId: string): void {

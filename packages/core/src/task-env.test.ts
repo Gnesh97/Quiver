@@ -13,10 +13,10 @@ describe("allocatePortBlock", () => {
     expect((first - 42000) % 10).toBe(0);
   });
 
-  it("skips a block with a port already listening", async () => {
+  it.each(["127.0.0.1", "0.0.0.0", "::1", "::"])("skips a block with a port already listening on %s", async (host) => {
     const first = await allocatePortBlock([]);
     const server = net.createServer();
-    await new Promise<void>((resolve) => server.listen(first + 3, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => server.listen(first + 3, host, resolve));
     try {
       expect(await allocatePortBlock([])).toBeGreaterThanOrEqual(first + 10);
     } finally {

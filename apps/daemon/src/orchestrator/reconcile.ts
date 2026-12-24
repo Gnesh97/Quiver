@@ -8,6 +8,12 @@ export async function reconcileOnStartup(
   worktreeManager: WorktreeManager,
   dataDir?: string
 ): Promise<number> {
+  for (const ws of repo.listWorkspaces()) {
+    // Best effort: the repository may have been moved or deleted.
+    const mainBranch = await worktreeManager.repairBranchName(ws.rootPath, ws.mainBranch).catch(() => ws.mainBranch);
+    if (mainBranch !== ws.mainBranch) repo.setWorkspaceMainBranch(ws.id, mainBranch);
+  }
+
   const orphanRuns = repo.getRunningTaskRuns();
   for (const run of orphanRuns) {
     if (run.pid && isProcessAlive(run.pid)) {

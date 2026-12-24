@@ -433,6 +433,10 @@ export class DaemonRepository {
     };
   }
 
+  setWorkspaceMainBranch(id: string, mainBranch: string): void {
+    this.db.prepare("UPDATE workspaces SET main_branch = ?, updated_at = ? WHERE id = ?").run(mainBranch, new Date().toISOString(), id);
+  }
+
   updateWorkspaceAcpConfig(
     id: string,
     acpConfig: AcpProjectConfig | null,
@@ -850,8 +854,10 @@ export class DaemonRepository {
     const id = `art_${crypto.randomUUID().slice(0, 8)}`;
     const createdAt = new Date().toISOString();
     const runId = input.runId ?? null;
-    const workspaceId = input.workspaceId ?? (input.taskId ? this.getTask(input.taskId)?.workspaceId : undefined);
+    const taskWorkspaceId = input.taskId ? this.getTask(input.taskId)?.workspaceId : undefined;
+    const workspaceId = input.workspaceId ?? taskWorkspaceId;
     if (!workspaceId) throw new Error("Artifact needs a workspaceId or an existing taskId");
+    if (taskWorkspaceId && taskWorkspaceId !== workspaceId) throw new Error(`Task ${input.taskId} belongs to another workspace`);
     this.db.prepare(
       "INSERT INTO artifacts (id, workspace_id, task_id, run_id, kind, title, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(id, workspaceId, input.taskId, runId, input.kind, input.title, JSON.stringify(input.payload), createdAt);

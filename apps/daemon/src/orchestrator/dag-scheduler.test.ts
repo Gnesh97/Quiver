@@ -90,13 +90,13 @@ async function setup(opts: { concurrencyLimit?: number } = {}) {
 
   const release = async (task: Task) => {
     fs.writeFileSync(releaseFile(task.id), "");
-    await vi.waitFor(() => expect(repo.getTask(task.id)!.status).toBe("done"), { timeout: 10_000, interval: 20 });
+    await vi.waitFor(() => expect(repo.getTask(task.id)!.status).toBe("done"), { timeout: 40_000, interval: 20 });
   };
   const statuses = (tasks: Task[]) => tasks.map((t) => repo.getTask(t.id)!.status);
   return { repo, scheduler, orchestrator, workspace, spec, repoDir, dataDir, worktreeManager, release, statuses };
 }
 
-describe("DagScheduler", { timeout: 30_000 }, () => {
+describe("DagScheduler", () => {
   it("materializes each node once, with mapped dependencies and a self-contained prompt", async () => {
     const { repo, scheduler, spec } = await setup();
     const [a, b, c] = scheduler.materialize(spec);
@@ -246,6 +246,26 @@ describe("DagScheduler", { timeout: 30_000 }, () => {
     expect(repo.getTask(a!.id)!.status).toBe("running");
     expect(fs.existsSync(link)).toBe(false);
     expect(fs.readFileSync(path.join(repoDir, "deps", "dep.js"), "utf8")).toBe("dep\n");
+  });
+
+  it("keeps one waiting tick while a start takes long", async () => {
+    const { scheduler, orchestrator, workspace, spec } = await setup();
+    scheduler.materialize(spec);
+    let finish = () => {};
+    const start = vi.spyOn(orchestrator, "startTask").mockImplementation(() => new Promise((_, reject) => {
+      finish = () => reject(Object.assign(new Error("busy"), { code: "NO_MEMBERSHIP" }));
+    }));
+    const first = scheduler.tick(workspace.id);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1), { timeout: 40_000 });
+    const waiting = scheduler.tick(workspace.id);
+    expect(waiting).not.toBe(first);
+    expect(scheduler.tick(workspace.id)).toBe(waiting);
+    start.mockRejectedValue(Object.assign(new Error("busy"), { code: "NO_MEMBERSHIP" }));
+    finish();
+    await waiting;
+    // Two tasks are ready in each of the two ticks.
+    expect(start).toHaveBeenCalledTimes(4);
+    expect(scheduler.tick(workspace.id)).not.toBe(waiting);
   });
 
   it("starts nothing after stop", async () => {

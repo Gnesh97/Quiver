@@ -65,8 +65,15 @@ export function resolveExecutable(
   return { command, args };
 }
 
+/**
+ * Our processes until their pipes are closed. On Windows an orphan only knows its parent's PID, which may have been
+ * reused, so the parent's lifetime decides whether the orphan is ours.
+ */
+const spawned = new Map<number, { startedAt: number; exitedAt: number | null }>();
+
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess {
   const resolved = resolveExecutable(command, args);
+  const entry = { startedAt: Date.now(), exitedAt: null as number | null };
   const child = spawn(resolved.command, resolved.args, {
     cwd: options.cwd,
     env: options.env ?? process.env,
@@ -77,7 +84,74 @@ export function spawnProcess(command: string, args: string[], options: SpawnOpti
   });
   // A process that exits early closes the pipe; its exit code carries the error.
   child.stdin?.on("error", () => {}).end(options.stdin);
+  const { pid } = child;
+  if (pid) {
+    spawned.set(pid, entry);
+    child.once("exit", () => { entry.exitedAt = Date.now(); });
+    child.once("close", () => { if (spawned.get(pid) === entry) spawned.delete(pid); });
+  }
   return child;
+}
+
+const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
+
+export class ProcessError extends Error {
+  /** reason: the exit code, a spawn error code, "timeout", "stopped" or "output too large". */
+  constructor(command: string, readonly reason: string, readonly stdout = "", readonly stderr = "") {
+    super(`Command failed (${reason}): ${command}\n${stderr || stdout}`.trim());
+  }
+}
+
+/**
+ * Runs a command to its end and rejects with a ProcessError unless it exits with 0. Abort, timeout and overflow kill
+ * the whole process tree, which execFile's own `signal` and `timeout` would not (they end only the direct child).
+ */
+export function runProcess(
+  command: string,
+  args: string[],
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const line = [command, ...args].join(" ");
+    if (opts.signal?.aborted) return reject(new ProcessError(line, "stopped"));
+    const child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env });
+    const output = { stdout: "", stderr: "" };
+    let failure: string | null = null;
+    let killing = false;
+
+    const settle = (code: number | null) => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (!failure && code === 0) resolve(output);
+      else reject(new ProcessError(line, failure ?? String(code), output.stdout, output.stderr));
+    };
+    const kill = (reason: string) => {
+      if (killing) return;
+      killing = true;
+      failure ??= reason;
+      void killProcessTree(child.pid ?? 0)
+        .catch((err: unknown) => console.error("[acp-core] killing a process failed:", err))
+        .then(() => {
+          // Not left to "close": it never comes if the kill failed or a descendant still holds the pipes.
+          child.stdout!.destroy();
+          child.stderr!.destroy();
+          settle(null);
+        });
+    };
+    const onAbort = () => kill("stopped");
+    const timer = setTimeout(() => kill("timeout"), opts.timeoutMs);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+    for (const name of ["stdout", "stderr"] as const) {
+      child[name]!.setEncoding("utf8").on("data", (text: string) => {
+        output[name] += text;
+        if (output.stdout.length + output.stderr.length > MAX_OUTPUT_CHARS) kill("output too large");
+      });
+    }
+    child.on("error", (err: NodeJS.ErrnoException) => { failure ??= err.code ?? err.message; });
+    // While a kill is under way it settles the promise, once the whole tree is gone.
+    child.once("close", (code) => { if (!killing) settle(code); });
+  });
 }
 
 export function isProcessAlive(pid: number): boolean {
@@ -104,23 +178,41 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return !canSignal(pid);
 }
 
+async function killWindowsTree(pid: number): Promise<void> {
+  if (!isProcessAlive(pid)) return;
+  try {
+    // Keep the parent alive until taskkill has identified its descendants. It is slow on a busy machine.
+    await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      shell: false, windowsHide: true, timeout: 5000
+    });
+  } catch (err) {
+    if (isProcessAlive(pid)) throw err;
+  }
+  if (!(await waitForExit(pid, 2000))) throw new Error(`Process ${pid} did not exit after taskkill`);
+}
+
+/** taskkill finds nothing once the parent is gone. Children of an earlier or later process with the same PID are not ours. */
+async function killOrphans(parentPid: number, from: number, until: number): Promise<void> {
+  const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${parentPid}' | ForEach-Object { ` +
+      "'{0} {1}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"],
+  { shell: false, windowsHide: true, timeout: 15_000 });
+  for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
+    const [pid, createdAt] = line.split(" ").map(Number);
+    // The clocks differ by a few milliseconds.
+    if (createdAt! >= from - 100 && createdAt! <= until + 100) await killWindowsTree(pid!);
+  }
+}
+
 // shortcut: Windows uses taskkill /PID /T /F for <2s tree kill instead of a native Win32 Job Object addon;
 // upgrade to JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if hard-crashed daemons ever leak orphan grandchildren before startup reconciliation.
 export async function killProcessTree(pid: number, graceMs = 600): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) return;
 
   if (process.platform === "win32") {
-    if (!isProcessAlive(pid)) return;
-    try {
-      // Keep the parent alive until taskkill has identified its descendants.
-      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        shell: false, windowsHide: true, timeout: 1400
-      });
-    } catch (err) {
-      if (isProcessAlive(pid)) throw err;
-    }
-    if (!(await waitForExit(pid, 400))) throw new Error(`Process ${pid} did not exit after taskkill`);
-    return;
+    const own = spawned.get(pid);
+    if (own && (own.exitedAt !== null || !isProcessAlive(pid))) return killOrphans(pid, own.startedAt, own.exitedAt ?? Date.now());
+    return killWindowsTree(pid);
   }
 
   // A detached POSIX group may still contain descendants after its leader exits.
