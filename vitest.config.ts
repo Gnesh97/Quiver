@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { defineConfig } from "vitest/config";
+
+// Inside a git hook these variables point at this repository, so the git commands of the tests would write to it.
+for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).split(/\s+/).filter(Boolean)) delete process.env[name];
 
 export default defineConfig({
   test: {
