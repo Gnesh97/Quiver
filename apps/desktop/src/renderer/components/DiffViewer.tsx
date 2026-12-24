@@ -151,7 +151,8 @@ export function DiffViewer({
           </Button>
         </div>
       </div>
-      <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" aria-label="Read-only unified diff" />
+      {!diff && <p className="p-3 text-xs text-muted-foreground">No changes yet. Lines the agent adds or removes appear here.</p>}
+      <div ref={hostRef} className={diff ? "min-h-0 flex-1 overflow-hidden" : "hidden"} aria-label="Read-only unified diff" />
       {canComment && commentSelection && (
         <div className="shrink-0 border-t border-border bg-card px-3 py-2 text-xs">
           <div className="flex items-center justify-between gap-2">

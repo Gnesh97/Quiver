@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 // Inside a git hook these variables point at this repository, so the git commands of the tests would write to it.
 for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).split(/\s+/).filter(Boolean)) delete process.env[name];
 
 export default defineConfig({
+  resolve: { alias: { "@": fileURLToPath(new URL("./apps/desktop/src/renderer", import.meta.url)) } },
   test: {
     environment: "node",
     include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts"],

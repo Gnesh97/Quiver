@@ -10,9 +10,9 @@ import { DryRunCard } from "./components/DryRunCard";
 import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
-import { Empty } from "./components/Empty";
 import { ActivityView } from "./components/feed/ActivityView";
-import { LeadChatPanel } from "./components/LeadChatPanel";
+import { ChatView } from "./components/feed/ChatView";
+import { EmptyState } from "./components/feed/EmptyState";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { SetupWizard } from "./components/SetupWizard";
 import { SpecPanel } from "./components/SpecPanel";
@@ -208,7 +208,7 @@ export function App() {
           {view === "chat" && (activeChat && conn ? (
             <>
               <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
-              <LeadChatPanel
+              <ChatView
                 key={activeChat.id}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 tasks={tasks}
@@ -216,15 +216,21 @@ export function App() {
                 selectedTaskId={selectedTaskId}
                 running={activeChat.status === "running"}
                 onSelectTask={openTask}
+                onViewChanges={(id) => {
+                  openTask(id);
+                  ui.setTab("diff");
+                  if (!inspectorOpen) dispatchInspector("toggle");
+                }}
+                onSuggest={writeComposer}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
               />
             </>
           ) : (
-            <Empty title={project ? `Ask about ${project.name}` : "Add a project to start"}>
+            <EmptyState title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project ? writeComposer : undefined}>
               {project
                 ? "The lead reads your repository, plans the work and starts tasks in separate copies of it."
                 : "Choose a local git repository from the project menu."}
-            </Empty>
+            </EmptyState>
           ))}
           {view === "task" && (activeTask ? (
             <>
@@ -246,9 +252,9 @@ export function App() {
               />
             </>
           ) : preview ? <div className="flex-1" /> : (
-            <Empty title="Run a quick task">
+            <EmptyState title="Run a quick task">
               One agent works on it in a separate copy of {project?.name ?? "your repository"}. You review the changes before they are merged.
-            </Empty>
+            </EmptyState>
           ))}
           {view === "task" && preview && (
             <div className="min-h-0 overflow-auto">
