@@ -1,12 +1,12 @@
 # AGENTS.md — Agent Control Plane Geliştirme ve Skill Rehberi
 
-> **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve faz kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_3.md` (v1.3) belgesi esastır. Bu belge repoda **yoktur** (`.gitignore`); yalnız proje sahibinin yerel kopyasında bulunur. Belge yoksa bu dosyadaki kurallar ve [CONTRIBUTING.md](CONTRIBUTING.md) geçerlidir. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
+> **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve sürüm kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_4.md` (v1.4) belgesi esastır. Bu belge repoda **yoktur** (`.gitignore`); yalnız proje sahibinin yerel kopyasında bulunur. Belge yoksa bu dosyadaki kurallar ve [CONTRIBUTING.md](CONTRIBUTING.md) geçerlidir. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
 
 ---
 
 ## 1. Temel Çalışma Disiplini
 
-1. **Faz Kilidi (Katı Kural):** Geliştirme sırası kesin olarak **Faz 0 → Faz 1A → Faz 1B → Faz 2 → Faz 3A → Faz 3B → Faz 4** şeklindedir. Aktif fazın tüm **Kabul Kriterleri (DoD)** doğrulanmadan sonraki fazdan dosya, tablo veya soyutlama oluşturma.
+1. **Sürüm ve Faz Kilidi (Katı Kural):** Faz 0 – 3B ve Faz 4 (Dilim A) tamamlandı. Geliştirme artık sürüm sırasıyla ilerler: **v0.1.0 (aktif) → v0.2.0 → v0.3.0 → v0.4.0 → v0.5.0+**. Aktif sürümün tüm maddeleri ve **Kabul Kriterleri (DoD)** tamamlanıp test edilmeden sonraki sürümden dosya, tablo veya soyutlama oluşturma. Aşağıdaki tablolardaki "Aktif Fazlar" sütunu, skill'in ilgili olduğu katmanı gösteren tarihsel bilgidir.
 2. **Önce Şema, Sonra Kod:** Her özellikte önce `packages/shared` içindeki Zod şemalarını ve gerekiyorsa `apps/daemon` SQLite migrasyonunu güncelle; ardından uygulama kodunu yaz.
 3. **BYO-Subscription Odağı:** İlk sürümlerde `openai-compat` / ham HTTP API veya `apps/cli` kapsam dışıdır. Tüm orkestrasyon mevcut abonelik CLI'ları (`codex-cli`, `claude-code`, `antigravity-cli`) üzerinden yürütülür; `AdapterContract` ileride genişletilebilir biçimde soyut tutulur.
 4. **Deterministik Test + Golden Trace:** `packages/core` mantığı ve `packages/adapters` parser/hata sınıflandırıcıları harici LLM çağrısı gerektirmeden `vitest` ve maskelenmiş kayıtlı akış fikstürleriyle doğrulanmalıdır.

@@ -16,6 +16,38 @@ The plan of a task before it runs, with the AI accounts:
 
 ![The plan preview above the composer and the AI accounts in the sidebar](assets/screenshots/plan-preview.png)
 
+## Install and run your first task
+
+**v0.1.0 is verified on Windows.** macOS and Linux support comes in later releases.
+
+### 1. Install the tools it drives
+
+You need [git](https://git-scm.com/) and at least one of these command line tools, installed and signed in with your own subscription:
+
+| Tool | Install | Sign in |
+| --- | --- | --- |
+| Codex CLI | `npm install -g @openai/codex` | `codex login` |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
+| Antigravity CLI | see <https://antigravity.google> | run `agy` |
+
+The `npm` commands need Node.js. The app itself brings its own.
+
+### 2. Download and install
+
+Download `gnsh-orchestrator-Setup-<version>.exe` from the [Releases](https://github.com/Gnesh97/gnsh-orchestrator/releases) page and run it.
+
+The installer is **not code signed**, so Windows SmartScreen may say "Windows protected your PC". If you downloaded the file from the page above, choose **More info**, then **Run anyway**.
+
+### 3. Run your first task
+
+On the first start a setup window opens:
+
+1. **Check your AI accounts.** The app looks for the tools above. If you have just installed one and it is not found, open **Settings**, choose **Stop background service and quit**, then open the app again.
+2. **Pick a project folder.** It must be a local git repository without uncommitted changes. Tasks work in separate copies of it.
+3. **Run your first safe check.** Keep the suggested prompt or write your own, choose **Preview**, then **Run**.
+
+Open **Changes** to see what a task did. When the task is ready to merge, **Add to merge queue** is in **Checks & Review**.
+
 ## Structure
 
 - `apps/daemon` — Local background service managing sessions, SQLite migrations, and CLI process execution (`node-pty`, `better-sqlite3`).
@@ -54,7 +86,7 @@ The background service (the daemon) keeps running after you close the window, so
 ## Notes
 
 - If the daemon does not start, read `daemon.log` in its data directory: `data/` in this repository, or `data` in the app's user data directory when installed (`%APPDATA%\gnsh-orchestrator` on Windows).
-- Development is phased. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Development moves one version at a time. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Orchestration targets existing local CLI subscriptions rather than raw third-party HTTP API keys.
 - Agent workers run as the same OS user as the daemon, so they are not isolated from it beyond each CLI's own sandbox and deny rules.
 
