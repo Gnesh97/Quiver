@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_DENY_PATHS, type AcpProjectConfig } from "@acp/shared";
-import { runProcess } from "./process-tree.js";
+import { childEnv, runProcess } from "./process-tree.js";
 
 const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
 /** Hold other people's packages, which bundle certificates and test keys. */
@@ -293,7 +293,7 @@ export class WorktreeBootstrapManager {
       } else {
         for (const spec of prepareCommands) {
           await runProcess(spec.command, spec.args, {
-            cwd: worktreePath, env: { ...process.env, ...taskEnv }, timeoutMs: spec.timeoutSec * 1000, signal
+            cwd: worktreePath, env: childEnv(taskEnv), timeoutMs: spec.timeoutSec * 1000, signal
           });
         }
       }
@@ -321,7 +321,7 @@ export class WorktreeBootstrapManager {
       for (const spec of config?.bootstrap.cleanupCommands ?? []) {
         try {
           await runProcess(spec.command, spec.args, {
-            cwd: worktreePath, env: { ...process.env, ...taskEnv }, timeoutMs: spec.timeoutSec * 1000
+            cwd: worktreePath, env: childEnv(taskEnv), timeoutMs: spec.timeoutSec * 1000
           });
         } catch {
           // Best-effort cleanup hook

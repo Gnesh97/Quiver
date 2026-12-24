@@ -11,7 +11,7 @@ import type {
   Workspace
 } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import { resolveExecutable, scrubSecretsAndPii } from "@acp/core";
+import { childEnv, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
 import type { ProviderPool } from "./provider-pool.js";
 
 const execFileAsync = promisify(execFile);
@@ -90,7 +90,7 @@ async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "li
     const resolved = resolveExecutable(spec.command, spec.args);
     const result = await execFileAsync(resolved.command, resolved.args, {
       cwd,
-      env: { ...process.env, ...taskEnv },
+      env: childEnv(taskEnv),
       shell: false,
       windowsHide: true,
       timeout: spec.timeoutSec * 1000,
@@ -246,7 +246,7 @@ export class VerificationGate {
           ].join("\n")).text);
           const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true });
           const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args);
-          const env = { ...process.env };
+          const env = childEnv();
           delete env.CLAUDECODE;
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });
           const parsed = parseAuditOutput(adapter, [result.stdout, result.stderr].filter(Boolean).join("\n"));

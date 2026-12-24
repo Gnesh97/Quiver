@@ -16,6 +16,7 @@ import type {
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
+  childEnv,
   killProcessTree,
   loadAcpConfig,
   scrubSecretsAndPii,
@@ -382,7 +383,7 @@ export class LeadChatOrchestrator {
       const cmd = turn.resumeId
         ? adapter.buildResumeCommand({ ...input, sessionId: turn.resumeId })
         : adapter.buildCommand(input);
-      const env: NodeJS.ProcessEnv = { ...process.env, ...mcpBridge?.env };
+      const env = childEnv(mcpBridge?.env);
       delete env.CLAUDECODE;
       const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
       return await this.collect(session.id, adapter, spawnProcess(command, cmd.args, { cwd: cmd.cwd, env }), active);

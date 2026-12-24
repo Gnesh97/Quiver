@@ -55,6 +55,21 @@ describe("config paths", () => {
     expect(fs.readFileSync(path.join(cfg, "skills.yaml"), "utf8")).toBe("default skills.yaml");
   });
 
+  it("replaces what an interrupted copy left behind and never shows a partial file", () => {
+    fs.mkdirSync(cfg, { recursive: true });
+    fs.writeFileSync(path.join(cfg, "providers.yaml.tmp"), "def");
+    fs.rmSync(path.join(defaults, "routing.yaml"));
+    const rename = vi.spyOn(fs, "renameSync");
+    try {
+      expect(() => seedConfig(cfg, defaults)).toThrow(/ENOENT/);
+      expect(rename).toHaveBeenCalledOnce();
+    } finally {
+      rename.mockRestore();
+    }
+    expect(fs.readdirSync(cfg)).toEqual(["providers.yaml"]);
+    expect(fs.readFileSync(path.join(cfg, "providers.yaml"), "utf8")).toBe("default providers.yaml");
+  });
+
   it("creates the config directory on first run", () => {
     seedConfig(cfg, defaults);
     expect(fs.readdirSync(cfg).sort()).toEqual(names);

@@ -309,12 +309,14 @@ describe("Daemon Phase 1A routes", () => {
     const specEngine = { isActive: false };
     const leadChat = { isActive: false };
     const mergeQueue = { isActive: false };
+    const ptyManager = { isActive: false };
     const mcpTokens = { worker: "a".repeat(64), lead: "b".repeat(64) };
     const onShutdown = vi.fn();
     const { app } = createDaemonApp({ ...f, orchestrator, mcpTokens, onShutdown,
       specEngine: specEngine as unknown as SpecEngine,
       leadChat: leadChat as unknown as LeadChatOrchestrator,
-      mergeQueue: mergeQueue as unknown as MergeQueue });
+      mergeQueue: mergeQueue as unknown as MergeQueue,
+      ptyManager: ptyManager as unknown as PtyTerminalManager });
     const send = (url: string, method = "POST", headers: Record<string, string> = f.headers) =>
       app.request(`http://127.0.0.1:4000${url}`, { method, headers });
 
@@ -332,7 +334,7 @@ describe("Daemon Phase 1A routes", () => {
     expect((await send("/api/shutdown")).status).toBe(409);
     finish();
     await running;
-    for (const component of [specEngine, leadChat, mergeQueue]) {
+    for (const component of [specEngine, leadChat, mergeQueue, ptyManager]) {
       component.isActive = true;
       expect((await send("/api/shutdown")).status).toBe(409);
       component.isActive = false;

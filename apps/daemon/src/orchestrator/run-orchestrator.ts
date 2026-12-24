@@ -35,6 +35,7 @@ import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter } from "@acp/adapters
 import {
   allocatePortBlock,
   buildTaskEnv,
+  childEnv,
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
@@ -958,10 +959,10 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...this.taskEnv(taskId), ...mcpBridge?.env };
-      delete childEnv.CLAUDECODE;
+      const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env });
+      delete env.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
-      child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env: childEnv });
+      child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
     } catch (err: unknown) {
       const error = toError(err);
       await failRun(error);

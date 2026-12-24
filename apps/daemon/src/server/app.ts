@@ -144,8 +144,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   app.post("/api/shutdown", (c) => {
     const isBusy = openWrites > 1 || deps.orchestrator.isActive || deps.leadChat?.isActive ||
-      deps.specEngine?.isActive || deps.mergeQueue?.isActive;
-    if (isBusy) return c.json({ error: "Tasks are still running" }, 409);
+      deps.specEngine?.isActive || deps.mergeQueue?.isActive || deps.ptyManager?.isActive;
+    if (isBusy) return c.json({ error: "Tasks or terminals are still open" }, 409);
     shuttingDown = true;
     deps.onShutdown?.();
     return c.json({ ok: true });

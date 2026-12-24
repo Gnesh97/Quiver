@@ -20,6 +20,10 @@ export function seedConfig(configDir: string, defaultsDir: string): void {
   fs.mkdirSync(configDir, { recursive: true });
   for (const name of CONFIG_FILES) {
     const target = path.join(configDir, name);
-    if (!fs.existsSync(target)) fs.copyFileSync(path.join(defaultsDir, name), target);
+    if (fs.existsSync(target)) continue;
+    // Renamed into place: half a file would be kept as the user's own on the next start.
+    const temp = `${target}.tmp`;
+    fs.copyFileSync(path.join(defaultsDir, name), temp);
+    fs.renameSync(temp, target);
   }
 }

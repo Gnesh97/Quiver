@@ -66,6 +66,15 @@ export function resolveExecutable(
 }
 
 /**
+ * The environment for a program the daemon starts. The daemon's own ACP_* settings stay out: they would point another
+ * daemon, such as one an agent runs while working on this repository, at the data and config of this one.
+ */
+export function childEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const inherited = Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("ACP_"));
+  return { ...Object.fromEntries(inherited), ...extra };
+}
+
+/**
  * Our processes until their pipes are closed. On Windows an orphan only knows its parent's PID, which may have been
  * reused, so the parent's lifetime decides whether the orphan is ours.
  */
@@ -76,7 +85,7 @@ export function spawnProcess(command: string, args: string[], options: SpawnOpti
   const entry = { startedAt: Date.now(), exitedAt: null as number | null };
   const child = spawn(resolved.command, resolved.args, {
     cwd: options.cwd,
-    env: options.env ?? process.env,
+    env: options.env ?? childEnv(),
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
     shell: false,
