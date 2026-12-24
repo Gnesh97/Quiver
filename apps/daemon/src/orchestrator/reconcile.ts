@@ -44,6 +44,12 @@ export async function reconcileOnStartup(
   for (const session of repo.getRunningChatSessions()) {
     repo.updateChatSession(session.id, { status: "idle" });
   }
+  for (const ws of repo.listWorkspaces()) {
+    for (const spec of repo.listSpecArtifacts(ws.id)) {
+      if (spec.payload.status !== "running") continue;
+      repo.updateArtifactPayload(spec.id, { ...spec.payload, status: "failed", error: "daemon restarted" });
+    }
+  }
   if (dataDir) removeLeftoverCliConfigs(path.join(dataDir, "runs"));
 
   for (const ws of repo.listWorkspaces()) {

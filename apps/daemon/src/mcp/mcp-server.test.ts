@@ -190,6 +190,16 @@ describe("MCP HTTP server", () => {
     expect(orchestrator.startTask).not.toHaveBeenCalled();
   });
 
+  it("runs a spec for the lead chat without waiting, and hides the tool on report turns", async () => {
+    const start = vi.fn().mockReturnValue({ id: "art_1", payload: { status: "running" } });
+    deps.specEngine = { start } as unknown as McpServerDeps["specEngine"];
+    const result = await call("lead", "acp_run_spec", { request: "add export" });
+    expect(result.data).toEqual({ specId: "art_1", status: "running" });
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: wsA }), { request: "add export", chatSessionId: chatA });
+    deps.isReportTurn = () => true;
+    expect((await listTools("lead")).map((t) => t.name)).not.toContain("acp_run_spec");
+  });
+
   it("reports orchestrator failures as tool errors", async () => {
     orchestrator.startTask.mockRejectedValue(new Error("No eligible provider membership is available"));
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });

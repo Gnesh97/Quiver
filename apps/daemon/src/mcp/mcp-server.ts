@@ -3,6 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { scrubSecretsAndPii } from "@acp/core";
 import {
   CreateMemoryInputSchema,
+  CreateSpecInputSchema,
   InboxItemSchema,
   InboxItemStatusSchema,
   MemoryKindSchema,
@@ -18,6 +19,7 @@ import {
 } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
 import type { RunOrchestrator, StartTaskOptions } from "../orchestrator/run-orchestrator.js";
+import type { SpecEngine } from "../spec/spec-engine.js";
 
 export interface McpServerDeps {
   repo: DaemonRepository;
@@ -30,6 +32,7 @@ export interface McpServerDeps {
   };
   onBroadcast: (msg: WsServerMessage) => void;
   isReportTurn?: (chatSessionId: string) => boolean;
+  specEngine?: SpecEngine;
 }
 
 // zod is not a daemon dependency, so tool inputs are composed from @acp/shared schemas.
@@ -211,6 +214,22 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
     async ({ taskId, instruction }) => {
       requireTask(deps, workspaceId, taskId);
       return jsonResult({ ok: true, ...(await deps.orchestrator.steerTask(taskId, instruction)) });
+    }
+  );
+
+  const { specEngine } = deps;
+  if (!report && specEngine) server.registerTool(
+    "acp_run_spec",
+    {
+      title: "Run Adversarial Spec",
+      description:
+        "Draft and challenge a feature spec with two read-only CLI passes. Returns without waiting; the user approves the result.",
+      inputSchema: { request: CreateSpecInputSchema.shape.request },
+      annotations: WRITE
+    },
+    async ({ request }) => {
+      const spec = specEngine.start(requireWorkspace(deps, workspaceId), { request, chatSessionId });
+      return jsonResult({ specId: spec.id, status: spec.payload.status });
     }
   );
 

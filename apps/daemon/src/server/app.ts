@@ -5,7 +5,9 @@ import { createNodeWebSocket } from "@hono/node-ws";
 import {
   CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
+  ApproveSpecInputSchema,
   CreateMemoryInputSchema,
+  CreateSpecInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
   MemoryKindSchema,
@@ -24,6 +26,7 @@ import type { DaemonRepository } from "../db/repository.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
+import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
@@ -95,6 +98,7 @@ export interface DaemonAppDeps {
   providerPool?: ProviderPool;
   ptyManager?: PtyTerminalManager;
   leadChat?: LeadChatOrchestrator;
+  specEngine?: SpecEngine;
 }
 
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
@@ -103,7 +107,7 @@ const CHAT_ERROR_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as
 
 function chatError(c: Context, err: unknown) {
   const code = (err as { code?: keyof typeof CHAT_ERROR_STATUS } | null)?.code;
-  const message = err instanceof Error ? err.message : "Lead Chat request failed";
+  const message = err instanceof Error ? err.message : "Request failed";
   return c.json({ error: message }, (code && CHAT_ERROR_STATUS[code]) || 500);
 }
 
@@ -464,7 +468,38 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     });
   }
 
-  const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast,
+  const { specEngine } = deps;
+  if (specEngine) {
+    app.get("/api/workspaces/:id/specs", (c) => {
+      const workspaceId = c.req.param("id");
+      if (!deps.repo.getWorkspace(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+      return c.json({ specs: deps.repo.listSpecArtifacts(workspaceId) });
+    });
+
+    app.post("/api/workspaces/:id/specs", async (c) => {
+      const parsed = CreateSpecInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      const { chatSessionId } = parsed.data;
+      if (chatSessionId !== undefined && deps.repo.getChatSession(chatSessionId)?.workspaceId !== workspace.id) {
+        return c.json({ error: "Chat session not found in this workspace" }, 400);
+      }
+      return c.json({ spec: specEngine.start(workspace, parsed.data) }, 202);
+    });
+
+    app.post("/api/specs/:id/approve", async (c) => {
+      const parsed = ApproveSpecInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ spec: specEngine.approve(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return chatError(c, err);
+      }
+    });
+  }
+
+  const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false };
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));

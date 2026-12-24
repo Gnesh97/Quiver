@@ -12,6 +12,7 @@ import { WebSocket } from "ws";
 import type { AdapterContract } from "@acp/shared";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
+import type { SpecEngine } from "../spec/spec-engine.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -271,6 +272,36 @@ describe("broadcastWithBackpressure", () => {
 });
 
 describe("Daemon Phase 1A routes", () => {
+  it("creates, lists and approves specs, rejecting a foreign chat session", async () => {
+    const f = createFixture();
+    const other = f.repo.createWorkspace({ name: "o", rootPath: path.join(f.dataDir, "other") });
+    const foreign = f.repo.createChatSession({ workspaceId: other.id }).id;
+    const spec = { id: "art_1", payload: { status: "running" } };
+    const specEngine = {
+      start: vi.fn().mockReturnValue(spec),
+      approve: vi.fn().mockImplementation(() => { throw Object.assign(new Error("red flag"), { code: "CONFLICT" }); })
+    };
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const { app } = createDaemonApp({ ...f, orchestrator, specEngine: specEngine as unknown as SpecEngine });
+    const send = (url: string, body?: unknown) => app.request(`http://127.0.0.1:4000${url}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: f.headers,
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const base = `/api/workspaces/${f.workspace.id}/specs`;
+
+    expect((await send(base, { request: "x", chatSessionId: foreign })).status).toBe(400);
+    expect((await send(base, {})).status).toBe(400);
+    expect((await send("/api/workspaces/nope/specs", { request: "x" })).status).toBe(404);
+    expect(specEngine.start).not.toHaveBeenCalled();
+    const created = await send(base, { request: "x" });
+    expect(created.status).toBe(202);
+    expect(await created.json()).toEqual({ spec });
+    expect(await (await send(base)).json()).toEqual({ specs: [] });
+    expect((await send("/api/specs/art_1/approve", { resolutions: {} })).status).toBe(409);
+    f.db.close();
+  });
+
   it("lists inbox items, returns task artifacts in detail, and rejects double resolution", async () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });

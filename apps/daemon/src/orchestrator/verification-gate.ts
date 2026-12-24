@@ -113,13 +113,53 @@ async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "li
 }
 
 /** Reviewers often wrap the JSON in prose, so fenced blocks are tried (last first) before the whole text. */
-function parseAuditJson(output: string): { summary: string; findings: AuditFinding[] } | null {
-  const fenced = [...output.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map((match) => match[1]!);
+function findInText<T>(text: string, parse: (block: string) => T | null): T | null {
+  const fenced = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map((match) => match[1]!);
   for (const block of fenced.reverse()) {
-    const parsed = parseAuditBlock(block);
-    if (parsed) return parsed;
+    const parsed = parse(block);
+    if (parsed !== null) return parsed;
   }
-  return parseAuditBlock(output);
+  return parse(text);
+}
+
+function highSignalMessages(adapter: AdapterContract, output: string): string[] {
+  return output.split(/\r?\n/).flatMap((line) => {
+    try {
+      const event = adapter.parseLine(line, "stdout");
+      return event.type === "run.output" && event.highSignal ? [event.summary] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Candidate walk: the whole output, then CLI messages (last first), then raw lines (last first). */
+function findInCliOutput<T>(adapter: AdapterContract, output: string, parse: (block: string) => T | null): T | null {
+  const whole = findInText(output, parse);
+  if (whole !== null) return whole;
+  for (const message of highSignalMessages(adapter, output).reverse()) {
+    const parsed = findInText(message, parse);
+    if (parsed !== null) return parsed;
+  }
+  for (const line of output.split(/\r?\n/).reverse()) {
+    const parsed = findInText(line, parse);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+// Structural stand-in for a Zod schema: zod is not a daemon dependency.
+export interface JsonSchemaLike<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false };
+}
+
+export function parseCliJson<T>(adapter: AdapterContract, output: string, schema: JsonSchemaLike<T>): T | null {
+  return findInCliOutput(adapter, output, (block) => {
+    let value: unknown;
+    try { value = JSON.parse(block.trim()); } catch { return null; }
+    const result = schema.safeParse(value);
+    return result.success ? result.data : null;
+  });
 }
 
 function parseAuditBlock(output: string): { summary: string; findings: AuditFinding[] } | null {
@@ -146,24 +186,9 @@ function parseAuditBlock(output: string): { summary: string; findings: AuditFind
 }
 
 function parseAuditOutput(adapter: AdapterContract, output: string): { summary: string; findings: AuditFinding[] } {
-  const direct = parseAuditJson(output);
+  const direct = findInCliOutput(adapter, output, parseAuditBlock);
   if (direct) return direct;
-  const messages = output.split(/\r?\n/).flatMap((line) => {
-    try {
-      const event = adapter.parseLine(line, "stdout");
-      return event.type === "run.output" && event.highSignal ? [event.summary] : [];
-    } catch {
-      return [];
-    }
-  });
-  for (const message of [...messages].reverse()) {
-    const parsed = parseAuditJson(message);
-    if (parsed) return parsed;
-  }
-  for (const line of output.split(/\r?\n/).reverse()) {
-    const parsed = parseAuditJson(line);
-    if (parsed) return parsed;
-  }
+  const messages = highSignalMessages(adapter, output);
   const summary = scrubSecretsAndPii(messages.join("\n") || output).text.trim().slice(0, MAX_OUTPUT_TAIL);
   const findings = Array.from(summary.matchAll(/^\s*(?:[-*]\s*)?(?:\[|\*\*)?(high|medium|low)(?:\s+severity)?(?:\]|\*\*)?\s*[:\-]\s*(.+)$/gim),
     (match): AuditFinding => ({ severity: match[1]!.toLowerCase() as AuditFinding["severity"], summary: match[2]! }));

@@ -16,6 +16,7 @@ import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
+import { SpecEngine } from "./spec/spec-engine.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
 
 export interface StartDaemonOptions {
@@ -80,6 +81,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       verificationGate,
       skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
     });
+    const specEngine = new SpecEngine({ repo, providerPool, onBroadcast: (msg) => broadcast(msg) });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
       orchestrator,
@@ -89,7 +91,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       dataDir,
       providerPool,
       ptyManager,
-      leadChat
+      leadChat,
+      specEngine
     });
     leadChat.setOnBroadcast(broadcast);
     providerPool.setOnUpdated((state) => broadcast({ kind: "provider.updated", provider: state }));

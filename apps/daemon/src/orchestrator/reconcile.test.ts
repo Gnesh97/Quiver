@@ -160,3 +160,28 @@ describe("reconcileOnStartup", () => {
     }
   });
 });
+
+describe("reconcileOnStartup specs", () => {
+  it("fails spec artifacts left running", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const make = (status: string) =>
+        repo.createArtifact({ taskId: null, workspaceId: ws.id, kind: "spec", title: "s", payload: { status } }).id;
+      const running = make("running");
+      const waiting = make("awaiting_approval");
+      const worktreeManager = new WorktreeManager();
+      vi.spyOn(worktreeManager, "pruneWorktrees").mockResolvedValue(undefined);
+
+      await reconcileOnStartup(repo, worktreeManager);
+      expect(repo.getArtifact(running)!.payload).toEqual({ status: "failed", error: "daemon restarted" });
+      expect(repo.getArtifact(waiting)!.payload).toEqual({ status: "awaiting_approval" });
+    } finally {
+      db.close();
+    }
+  });
+});
