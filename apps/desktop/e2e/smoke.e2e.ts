@@ -28,8 +28,10 @@ function git(...args: string[]) {
 function fakeBinary(): string {
   const script = path.join(here, "fake-cli.mjs");
   if (process.platform !== "win32") return script;
+  // The daemon starts no shell on Windows: it reads the script out of an npm-style shim, so write one of those.
+  fs.copyFileSync(script, path.join(temp, "fake-cli.mjs"));
   const wrapper = path.join(temp, "fake-codex.cmd");
-  fs.writeFileSync(wrapper, `@"${process.execPath}" "${script}" %*\r\n`);
+  fs.writeFileSync(wrapper, `@node "%~dp0\\fake-cli.mjs" %*\r\n`);
   return wrapper;
 }
 
