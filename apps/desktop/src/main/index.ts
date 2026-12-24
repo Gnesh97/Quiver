@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, s
 import { DaemonConnectionInfoSchema, type DaemonConnectionInfo } from "@acp/shared";
 import { buildDynamicCsp } from "./csp.js";
 import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
+import { loginShellPath } from "./login-path.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,7 +78,8 @@ function buildMenu(connection: DaemonConnectionInfo): Menu {
 }
 
 async function boot() {
-  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion());
+  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion(),
+    () => loginShellPath(process.platform, process.env));
   Menu.setApplicationMenu(buildMenu(runtime));
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const csp = buildDynamicCsp(runtime.port, devUrl);

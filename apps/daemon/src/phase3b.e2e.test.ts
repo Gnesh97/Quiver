@@ -67,6 +67,7 @@ fs.appendFileSync(${JSON.stringify(verifyLog)}, files.join(",") + "\\n");
     setTimeout(() => process.exit(1), 120_000);
     setInterval(() => fs.existsSync(${JSON.stringify(releaseFile)}) && process.exit(0), 20);`, cwd);
   fake.adapter = {
+    healthCheck: async () => ({ ok: true, version: null, error: null }),
     id: "codex-cli", binary: "fake-cli",
     capabilities: { supportsJsonStream: false, supportsMidFlightSteering: false, supportsSessionResume: false,
       supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },

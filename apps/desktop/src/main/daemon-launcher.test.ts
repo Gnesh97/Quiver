@@ -27,6 +27,7 @@ const FAKE_DAEMON = `
     }, 300);
   }).listen(0, "127.0.0.1", () => fs.writeFileSync(path.join(dir, "runtime.json"),
     JSON.stringify({ port: server.address().port, pid: process.pid, startedAt: new Date().toISOString() })));
+  fs.writeFileSync(path.join(dir, "path.txt"), process.env.PATH ?? "");
   setTimeout(() => process.exit(0), 60_000);
 `;
 
@@ -98,6 +99,14 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     // Reconnecting trusts only the store: a worker can write runtime.json and must not be sent the token.
     fs.rmSync(path.join(dataDir, "runtime.json"));
     expect(await ensureDaemonRunning(dataDir, entry, store)).toEqual(first);
+  });
+
+  it("starts the daemon with the login shell PATH", async () => {
+    for (const loginPath of ["/opt/homebrew/bin", null]) {
+      const { dataDir, entry } = setup();
+      await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, async () => loginPath);
+      await vi.waitFor(() => expect(fs.readFileSync(path.join(dataDir, "path.txt"), "utf8")).toBe(loginPath ?? process.env.PATH));
+    }
   });
 
   it("names the running daemon when its token is lost", async () => {

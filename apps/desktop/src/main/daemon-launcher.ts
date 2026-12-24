@@ -109,7 +109,8 @@ export async function ensureDaemonRunning(
   daemonEntry: string,
   store: ConnectionStore,
   timeoutMs = 30_000,
-  expectedVersion?: string
+  expectedVersion?: string,
+  resolveLoginPath?: () => Promise<string | null>
 ): Promise<DaemonConnectionInfo> {
   // Not runtime.json: a worker can write that file and would be sent the token.
   const existing = store.load();
@@ -122,9 +123,14 @@ export async function ensureDaemonRunning(
   const token = crypto.randomBytes(32).toString("hex");
   const cwd = path.resolve(dataDir, "..");
   const nodeBin = await resolveNode(process.env.ACP_NODE_BIN ?? "node", cwd);
+  const env: NodeJS.ProcessEnv = { ...process.env, ACP_DATA_DIR: dataDir };
+  // The daemon finds the CLIs on this PATH.
+  const loginPath = await resolveLoginPath?.();
+  // Windows calls it "Path", and a second spelling would leave it open which one wins.
+  if (loginPath) env[Object.keys(env).find((k) => process.platform === "win32" && k.toUpperCase() === "PATH") ?? "PATH"] = loginPath;
   const child = spawn(nodeBin, [daemonEntry], {
     cwd,
-    env: { ...process.env, ACP_DATA_DIR: dataDir },
+    env,
     detached: true,
     // The token goes through stdin: the CLIs the daemon starts would inherit it from the environment.
     stdio: ["pipe", "ignore", "ignore"],
