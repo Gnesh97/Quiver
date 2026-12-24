@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, Artifact, CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, ProviderState, ResolveInboxInput, Task, TaskRun, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, Artifact, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -27,9 +27,21 @@ async function req<T>(conn: DaemonConnection, path: string, init?: RequestInit):
       ...(init?.headers ?? {})
     }
   });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw new Error(errorText(res.status, await res.text()));
   return (await res.json()) as T;
 }
+
+function errorText(status: number, body: string): string {
+  try {
+    const { error } = JSON.parse(body) as { error?: unknown };
+    if (typeof error === "string") return `${error} (${status})`;
+  } catch {
+    // Not JSON: show the raw body.
+  }
+  return body || `Request failed (${status})`;
+}
+
+type ChatTurn = { session: ChatSession; message: ChatMessage };
 
 export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
@@ -85,5 +97,30 @@ export const daemonApi = {
       body: JSON.stringify({ instruction })
     }),
   getRunLogs: (c: DaemonConnection, runId: string, offset = 0) =>
-    req<{ runId: string; entries: LogLine[]; nextOffset: number }>(c, `/api/runs/${encodeURIComponent(runId)}/logs?offset=${offset}`)
+    req<{ runId: string; entries: LogLine[]; nextOffset: number }>(c, `/api/runs/${encodeURIComponent(runId)}/logs?offset=${offset}`),
+  listMemory: (c: DaemonConnection, workspaceId: string, opts: { q?: string; kind?: MemoryKind; includeSuperseded?: boolean } = {}) => {
+    const qs = new URLSearchParams();
+    if (opts.q) qs.set("q", opts.q);
+    if (opts.kind) qs.set("kind", opts.kind);
+    if (opts.includeSuperseded) qs.set("includeSuperseded", "true");
+    return req<{ items: MemoryItem[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/memory?${qs}`);
+  },
+  addMemory: (c: DaemonConnection, workspaceId: string, body: CreateMemoryInput) =>
+    req<{ item: MemoryItem }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/memory`, { method: "POST", body: JSON.stringify(body) }),
+  supersedeMemory: (c: DaemonConnection, id: string, body: SupersedeMemoryInput) =>
+    req<{ superseded: MemoryItem; replacement: MemoryItem }>(c, `/api/memory/${encodeURIComponent(id)}/supersede`, { method: "POST", body: JSON.stringify(body) }),
+  listChats: (c: DaemonConnection, workspaceId: string) =>
+    req<{ sessions: ChatSession[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/chats`),
+  createChat: (c: DaemonConnection, workspaceId: string, body: CreateChatSessionInput) =>
+    req<{ session: ChatSession }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/chats`, { method: "POST", body: JSON.stringify(body) }),
+  getChatDetail: (c: DaemonConnection, chatId: string) =>
+    req<{ session: ChatSession; messages: ChatMessage[]; tasks: Task[] }>(c, `/api/chats/${encodeURIComponent(chatId)}`),
+  updateChat: (c: DaemonConnection, chatId: string, body: UpdateChatSessionInput) =>
+    req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  sendChatMessage: (c: DaemonConnection, chatId: string, content: string) =>
+    req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/messages`, { method: "POST", body: JSON.stringify({ content }) }),
+  stopChat: (c: DaemonConnection, chatId: string) =>
+    req<{ ok: true }>(c, `/api/chats/${encodeURIComponent(chatId)}/stop`, { method: "POST" }),
+  summarizeTaskInChat: (c: DaemonConnection, chatId: string, taskId: string) =>
+    req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/summarize-task`, { method: "POST", body: JSON.stringify({ taskId }) })
 };

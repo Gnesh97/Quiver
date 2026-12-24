@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TASK_PROFILES, WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, CreateDiffCommentInput, CreateTaskInput, DiffComment, DryRunPreview, InboxItem, ProviderState, Task, TaskProfileId, TaskStatus, Workspace } from "@acp/shared";
+import type { Artifact, ChatMessage, ChatSession, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "./api";
+import { ChatSidebar, type SidebarMode } from "./components/ChatSidebar";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { DryRunCard } from "./components/DryRunCard";
 import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
 import { InboxPanel } from "./components/InboxPanel";
+import { LeadChatPanel } from "./components/LeadChatPanel";
+import { MemoryPanel, type MemoryFilter } from "./components/MemoryPanel";
 import { TaskSidebar } from "./components/TaskSidebar";
 import { TopBar } from "./components/TopBar";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
@@ -44,7 +47,28 @@ function upsertInboxItem(items: InboxItem[], item: InboxItem): InboxItem[] {
   return upsertById(items, item);
 }
 
-const notificationTitles: Partial<Record<TaskStatus, string>> = {
+// A slow HTTP response must not overwrite a newer WebSocket update.
+function upsertNewest<T extends { id: string; updatedAt: string }>(items: T[], item: T): T[] {
+  return items.some((entry) => entry.id === item.id && entry.updatedAt > item.updatedAt) ? items : upsertById(items, item);
+}
+
+function mergeMessages(byChat: Record<string, ChatMessage[]>, chatId: string, incoming: ChatMessage[]): Record<string, ChatMessage[]> {
+  const current = byChat[chatId] ?? [];
+  const fresh = incoming.filter((message) => !current.some((entry) => entry.id === message.id));
+  if (fresh.length === 0) return byChat;
+  return { ...byChat, [chatId]: [...current, ...fresh].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
+}
+
+function withoutKey(record: Record<string, string>, key: string): Record<string, string> {
+  if (!(key in record)) return record;
+  const { [key]: _removed, ...rest } = record;
+  return rest;
+}
+
+const noMessages: ChatMessage[] = [];
+const emptyMemoryFilter: MemoryFilter = { q: "", includeSuperseded: false };
+
+const notificationTitles:Partial<Record<TaskStatus, string>> = {
   done: "Task completed",
   failed: "Task failed",
   needs_approval: "Approval required",
@@ -84,7 +108,18 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("chats");
+  const [chats, setChats] = useState<ChatSession[]>([]);
+  const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
+  const [messagesByChat, setMessagesByChat] = useState<Record<string, ChatMessage[]>>({});
+  const [streamingByChat, setStreamingByChat] = useState<Record<string, string>>({});
+  const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
+  const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
+  const [memoryRevision, setMemoryRevision] = useState(0);
 
+  const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const activeChat = workspaceChats.find((chat) => chat.id === selectedChatId);
   const activeTask = tasks.find((task) => task.id === selectedTaskId);
   const activeDetail = detail?.task.id === selectedTaskId ? detail : null;
   const detailRuns = activeDetail?.runs;
@@ -128,6 +163,16 @@ export function App() {
     setDetail((prev) => prev?.task.id === artifact.taskId
       ? { ...prev, artifacts: upsertById(prev.artifacts, artifact) }
       : prev);
+  }, []);
+
+  const updateChatSession = useCallback((session: ChatSession) => {
+    setChats((prev) => upsertNewest(prev, session));
+    if (session.status !== "running") setStreamingByChat((prev) => withoutKey(prev, session.id));
+  }, []);
+
+  const addChatMessage = useCallback((message: ChatMessage) => {
+    setMessagesByChat((prev) => mergeMessages(prev, message.chatSessionId, [message]));
+    if (message.role !== "user") setStreamingByChat((prev) => withoutKey(prev, message.chatSessionId));
   }, []);
 
   const rememberRun = useCallback((taskId: string, runId: string) => {
@@ -193,6 +238,18 @@ export function App() {
                   if (!cancelled) setError(errorMessage(e));
                 });
               }
+            } else if (msg.kind === "chat.session.updated") {
+              updateChatSession(msg.session);
+            } else if (msg.kind === "chat.message.created") {
+              addChatMessage(msg.message);
+            } else if (msg.kind === "chat.chunk") {
+              setStreamingByChat((prev) => ({
+                ...prev,
+                [msg.chatSessionId]: prev[msg.chatSessionId] ? `${prev[msg.chatSessionId]}\n${msg.text}` : msg.text
+              }));
+            } else if (msg.kind === "memory.updated") {
+              // Refetch so the active search and superseded filter stay server-accurate.
+              setMemoryRevision((revision) => revision + 1);
             } else if (msg.kind === "provider.updated") {
               setProviders((prev) => upsertProvider(prev, msg.provider));
             } else if (msg.kind === "providers.synced") {
@@ -229,7 +286,7 @@ export function App() {
       cancelled = true;
       ws?.close();
     };
-  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact]);
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, updateChatSession, addChatMessage]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
@@ -265,6 +322,38 @@ export function App() {
   }, [conn, selectedTaskId, detailRuns, observedRunIds, hydrateRun]);
 
   useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listChats(conn, selectedWs)
+      .then(({ sessions }) => { if (!cancelled) setChats((prev) => sessions.reduce(upsertNewest, prev)); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs]);
+
+  useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listMemory(conn, selectedWs, { q: memoryFilter.q.trim(), includeSuperseded: memoryFilter.includeSuperseded })
+      .then(({ items }) => { if (!cancelled) setMemory({ workspaceId: selectedWs, items }); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs, memoryFilter, memoryRevision]);
+
+  useEffect(() => {
+    if (!conn || !selectedChatId) return;
+    let cancelled = false;
+    daemonApi.getChatDetail(conn, selectedChatId)
+      .then(({ session, messages, tasks: linked }) => {
+        if (cancelled) return;
+        updateChatSession(session);
+        setMessagesByChat((prev) => mergeMessages(prev, session.id, messages));
+        setTasks((prev) => linked.reduce(upsertNewest, prev));
+      })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedChatId, updateChatSession]);
+
+  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -282,12 +371,59 @@ export function App() {
 
   function selectWorkspace(id: string) {
     setSelectedWs(id);
+    setMemoryFilter(emptyMemoryFilter);
     invalidatePreview();
   }
 
   function selectProfile(id: TaskProfileId) {
     setProfile(id);
     invalidatePreview();
+  }
+
+  async function runAction(action: () => Promise<void>): Promise<boolean> {
+    setError(null);
+    try {
+      await action();
+      return true;
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+      return false;
+    }
+  }
+
+  function handleNewChat() {
+    if (!conn || !selectedWs) return;
+    void runAction(async () => {
+      const { session } = await daemonApi.createChat(conn, selectedWs, { title: "New Chat", autoWake: false });
+      updateChatSession(session);
+      setSelectedChatId(session.id);
+    });
+  }
+
+  function handleChatTurn(turn: () => ReturnType<typeof daemonApi.sendChatMessage>): Promise<boolean> {
+    return runAction(async () => {
+      const { session, message } = await turn();
+      addChatMessage(message);
+      updateChatSession(session);
+    });
+  }
+
+  function handleUpdateChat(chatId: string, patch: UpdateChatSessionInput) {
+    if (!conn) return;
+    void runAction(async () => updateChatSession((await daemonApi.updateChat(conn, chatId, patch)).session));
+  }
+
+  function handleStopChat(chatId: string) {
+    if (!conn) return;
+    void runAction(async () => { await daemonApi.stopChat(conn, chatId); });
+  }
+
+  async function handleMemoryWrite(write: (c: DaemonConnection) => Promise<unknown>): Promise<boolean> {
+    if (!conn) return false;
+    return runAction(async () => {
+      await write(conn);
+      setMemoryRevision((revision) => revision + 1);
+    });
   }
 
   async function handleAddWorkspace() {
@@ -489,7 +625,7 @@ export function App() {
   useEffect(() => {
     const el = logPreRef.current;
     if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [logText, selectedTaskId]);
+  }, [logText, selectedTaskId, sidebarMode]);
 
   return (
     <div className="flex h-screen flex-col bg-zinc-950 font-sans text-sm text-zinc-200">
@@ -517,9 +653,39 @@ export function App() {
             <InboxPanel items={inboxItems} resolvingId={resolvingInboxId}
               onResolve={handleResolveInbox} onSelectTask={selectTask} />
           )}
-          <TaskSidebar tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={selectTask} />
+          <ChatSidebar mode={sidebarMode} onModeChange={setSidebarMode} canCreate={Boolean(conn && selectedWs)}
+            chats={workspaceChats} selectedChatId={selectedChatId} tasks={tasks} selectedTaskId={selectedTaskId}
+            onNewChat={handleNewChat} onSelectChat={setSelectedChatId} onSelectTask={selectTask}>
+            <TaskSidebar tasks={tasks} selectedTaskId={selectedTaskId} onSelectTask={selectTask} />
+          </ChatSidebar>
         </div>
         <main className="flex min-h-0 min-w-0 flex-col gap-3 border-r border-zinc-800 p-3">
+          {sidebarMode === "chats" ? (
+            activeChat && conn ? (
+              <LeadChatPanel
+                key={activeChat.id}
+                session={activeChat}
+                messages={messagesByChat[activeChat.id] ?? noMessages}
+                tasks={tasks}
+                providers={providers}
+                streamingText={streamingByChat[activeChat.id] ?? ""}
+                selectedTaskId={selectedTaskId}
+                onSend={(content) => handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content))}
+                onStop={() => handleStopChat(activeChat.id)}
+                onUpdateSession={(patch) => handleUpdateChat(activeChat.id, patch)}
+                onSelectTask={selectTask}
+                onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
+              />
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded border border-dashed border-zinc-800 text-zinc-400">
+                <p>Select a chat or start a new one.</p>
+                <button disabled={!conn || !selectedWs} onClick={handleNewChat}
+                  className="rounded border border-cyan-700 bg-cyan-950 px-3 py-1.5 text-cyan-100 hover:bg-cyan-900 disabled:opacity-40">
+                  + New Chat
+                </button>
+              </div>
+            )
+          ) : (<>
           <div className="flex flex-wrap items-center gap-1.5" aria-label="Task profile">
             {Object.values(TASK_PROFILES).map((preset) => (
               <button
@@ -605,6 +771,7 @@ export function App() {
               </button>
             </form>
           )}
+          </>)}
         </main>
         <aside className="flex min-h-0 min-w-0 flex-col gap-3 p-3" aria-label="Worktree">
           <DiffViewer
@@ -624,6 +791,16 @@ export function App() {
             <EvidenceBundlePanel artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify}
               verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
               onVerify={handleVerifyTask} />
+          )}
+          {selectedWs && (
+            <MemoryPanel
+              key={selectedWs}
+              items={memory.workspaceId === selectedWs ? memory.items : []}
+              filter={memoryFilter}
+              onFilterChange={setMemoryFilter}
+              onAdd={(body) => handleMemoryWrite((c) => daemonApi.addMemory(c, selectedWs, body))}
+              onSupersede={(id, body: CreateMemoryInput) => handleMemoryWrite((c) => daemonApi.supersedeMemory(c, id, body))}
+            />
           )}
           {terminalOpen && conn && selectedTaskId && canOpenWorktree && (
             <div className="flex h-2/5 min-h-0 shrink-0">
