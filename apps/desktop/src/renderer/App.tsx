@@ -10,6 +10,7 @@ import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
 import { InboxPanel } from "./components/InboxPanel";
 import { LeadChatPanel } from "./components/LeadChatPanel";
 import { MemoryPanel, type MemoryFilter } from "./components/MemoryPanel";
+import { SetupWizard } from "./components/SetupWizard";
 import { SpecPanel } from "./components/SpecPanel";
 import { TaskSidebar } from "./components/TaskSidebar";
 import { TopBar } from "./components/TopBar";
@@ -109,6 +110,7 @@ export function App() {
   const [submittingComment, setSubmittingComment] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("chats");
@@ -232,6 +234,7 @@ export function App() {
         setInboxItems(pendingInbox);
         taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
+        else setWizardOpen(true);
         if (taskList[0]) selectTask(taskList[0].id);
 
         ws = new WebSocket(c.wsUrl);
@@ -458,6 +461,7 @@ export function App() {
 
   async function handleAddWorkspace() {
     if (!conn) return;
+    setError(null);
     try {
       const folder = await window.acpBridge.selectFolder();
       if (!folder) return;
@@ -523,8 +527,8 @@ export function App() {
     }
   }
 
-  async function handleStartTask(taskInput: CreateTaskInput = input) {
-    if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return;
+  async function handleStartTask(taskInput: CreateTaskInput = input): Promise<string | null> {
+    if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return null;
     setError(null);
     setStarting(true);
     try {
@@ -536,11 +540,20 @@ export function App() {
       if (run) rememberRun(task.id, run.id);
       setPrompt((current) => current.trim() === taskInput.prompt ? "" : current);
       invalidatePreview();
+      return task.id;
     } catch (e: unknown) {
       setError(errorMessage(e));
+      return null;
     } finally {
       setStarting(false);
     }
+  }
+
+  async function handleWizardPreview(taskInput: CreateTaskInput): Promise<DryRunPreview | null> {
+    if (!conn) return null;
+    let result: DryRunPreview | null = null;
+    await runAction(async () => { result = await daemonApi.previewDryRun(conn, taskInput); });
+    return result;
   }
 
   async function handleStopTask() {
@@ -892,7 +905,23 @@ export function App() {
           )}
         </aside>
       </div>
-      {paletteOpen && (
+      {wizardOpen && (
+        <SetupWizard
+          providers={providers}
+          workspaces={workspaces}
+          workspaceId={selectedWs}
+          tasks={tasks}
+          detail={activeDetail}
+          error={error}
+          starting={starting}
+          onCheckHealth={handleCheckHealth}
+          onAddWorkspace={handleAddWorkspace}
+          onPreview={handleWizardPreview}
+          onStart={handleStartTask}
+          onClose={() => setWizardOpen(false)}
+        />
+      )}
+      {paletteOpen && !wizardOpen && (
         <CommandPalette
           workspaces={workspaces}
           onSelectWorkspace={selectWorkspace}
