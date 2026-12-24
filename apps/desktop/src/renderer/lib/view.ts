@@ -1,4 +1,5 @@
 import type { ChatSession, Task } from "@acp/shared";
+import { errorText } from "./copy";
 
 export const SIDEBAR_WIDTH = 260;
 const PANEL_MIN = 360;
@@ -29,4 +30,10 @@ export function isOverlayWindow(windowPx: number): boolean {
 export function clampPanelWidth(px: number, windowPx: number): number {
   const max = isOverlayWindow(windowPx) ? windowPx - SIDEBAR_WIDTH : windowPx - SIDEBAR_WIDTH - CANVAS_MIN;
   return Math.round(Math.max(PANEL_MIN, Math.min(px, max)));
+}
+
+export function toastFor(raw: string): { id: string; title: string; description: string; details: string } {
+  const { title, action, details } = errorText(raw);
+  // The same message twice keeps one toast.
+  return { id: raw, title, description: action, details };
 }

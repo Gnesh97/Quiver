@@ -113,7 +113,7 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
         <button type="button" disabled={open > 0 || approving}
           onClick={() => { setApproving(true); void onApprove(resolvedInputs(inputs)).finally(() => setApproving(false)); }}
           className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-40">
-          Onayla ve Başlat
+          Approve and start
         </button>
       )}
       {editable && open > 0 && <span className="ml-2 text-rose-300">{open} red flag{open > 1 ? "s" : ""} unresolved</span>}

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ChatMessage, ChatSession, ProviderState, Task, UpdateChatSessionInput } from "@acp/shared";
-import { taskStatusColor } from "./ChatSidebar";
+import { StatusDot } from "./shell/StatusDot";
+import { taskStatusLabel } from "../lib/copy";
 
 interface LeadChatPanelProps {
   session: ChatSession;
@@ -92,14 +93,14 @@ export function LeadChatPanel(props: LeadChatPanelProps) {
                   <button onClick={() => props.onSelectTask(task.id)} title={task.prompt}
                     aria-pressed={task.id === props.selectedTaskId}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-                    <span className={`size-1.5 shrink-0 rounded-full ${taskStatusColor[task.status]}`} />
-                    <span className="shrink-0 text-zinc-400">{task.status.replaceAll("_", " ")}</span>
+                    <StatusDot tone={taskStatusLabel(task.status).tone} label={taskStatusLabel(task.status).label} />
+                    <span className="shrink-0 text-zinc-400">{taskStatusLabel(task.status).label}</span>
                     <span className="truncate text-zinc-200">{task.prompt}</span>
                   </button>
                   {summarizable.has(task.status) && (
                     <button disabled={running} onClick={() => props.onSummarizeTask(task.id)}
                       className="shrink-0 rounded border border-cyan-700 bg-cyan-950 px-2 py-1 text-cyan-100 hover:bg-cyan-900 disabled:opacity-40">
-                      Lead'e Özetlet
+                      Summarize in chat
                     </button>
                   )}
                 </div>

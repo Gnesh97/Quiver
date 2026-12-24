@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatSession, Task } from "@acp/shared";
-import { clampPanelWidth, inspectorReducer, isOverlayWindow, sidebarRows } from "./view";
+import { clampPanelWidth, inspectorReducer, isOverlayWindow, sidebarRows, toastFor } from "./view";
 
 const chat = (id: string, createdAt: string, workspaceId = "w") => ({ id, createdAt, workspaceId }) as ChatSession;
 const task = (id: string, createdAt: string, chatSessionId: string | null = null, workspaceId = "w") =>
@@ -38,5 +38,12 @@ describe("Changes panel", () => {
     expect(isOverlayWindow(1039)).toBe(true);
     expect(isOverlayWindow(1040)).toBe(false);
     expect(clampPanelWidth(2000, 900)).toBe(640);
+  });
+});
+
+describe("toastFor", () => {
+  it("gives the same message the same toast and keeps the raw text for the details", () => {
+    expect(toastFor("boom")).toEqual(toastFor("boom"));
+    expect(toastFor("boom")).toMatchObject({ id: "boom", title: "Something went wrong", details: "boom" });
   });
 });

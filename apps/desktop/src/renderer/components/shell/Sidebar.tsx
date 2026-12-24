@@ -1,0 +1,121 @@
+import type { ReactNode } from "react";
+import { ChevronsUpDown, FileText, Plus, Settings } from "lucide-react";
+import type { ChatSession, Task, Workspace } from "@acp/shared";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { taskStatusLabel } from "@/lib/copy";
+import { taskBadges } from "@/lib/spec";
+import { cn } from "@/lib/utils";
+import { SIDEBAR_WIDTH, sidebarRows } from "@/lib/view";
+import { StatusDot } from "./StatusDot";
+
+export type View = "chat" | "task" | "specs";
+
+interface SidebarProps {
+  workspaces: Workspace[];
+  workspaceId: string;
+  chats: ChatSession[];
+  tasks: Task[];
+  view: View;
+  selectedChatId: string | null;
+  selectedTaskId: string | null;
+  canCreate: boolean;
+  onSelectWorkspace: (id: string) => void;
+  onAddWorkspace: () => void;
+  onNewChat: () => void;
+  onNewTask: () => void;
+  onSelectChat: (id: string) => void;
+  onSelectTask: (task: Task) => void;
+  onOpenSpecs: () => void;
+  onOpenSettings: () => void;
+  inbox: ReactNode;
+  accounts: ReactNode;
+}
+
+const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
+const selected = "bg-accent ring-1 ring-inset ring-selection/40";
+
+export function Sidebar(props: SidebarProps) {
+  const workspace = props.workspaces.find((entry) => entry.id === props.workspaceId);
+  const { chats, quickTasks } = sidebarRows(props.chats, props.tasks, props.workspaceId);
+
+  function taskRow(task: Task, nested: boolean) {
+    const status = taskStatusLabel(task.status);
+    const active = task.id === props.selectedTaskId && (nested || props.view === "task");
+    return (
+      <button key={task.id} type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
+        className={cn(row, nested && "pl-6", active && selected)}>
+        <StatusDot tone={status.tone} label={status.label} />
+        <span className="truncate">{task.prompt}</span>
+        {taskBadges(task, props.tasks).map((badge, index) => (
+          <span key={index} className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-subtle-foreground">{badge}</span>
+        ))}
+      </button>
+    );
+  }
+
+  return (
+    <nav aria-label="Projects and conversations" style={{ width: SIDEBAR_WIDTH }} className="flex min-h-0 shrink-0 flex-col gap-2 border-r bg-sidebar p-2">
+      <div className="flex gap-1">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" className="min-w-0 flex-1 justify-between" title={workspace?.rootPath}>
+              <span className="truncate">{workspace?.name ?? "Choose a project"}</span>
+              <ChevronsUpDown aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-72">
+            {props.workspaces.map((entry) => (
+              <DropdownMenuItem key={entry.id} title={entry.rootPath} onSelect={() => props.onSelectWorkspace(entry.id)}>
+                <span className="truncate">{entry.name}</span>
+                <span className="ml-auto max-w-40 truncate text-xs text-subtle-foreground">{entry.rootPath}</span>
+              </DropdownMenuItem>
+            ))}
+            {props.workspaces.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuItem onSelect={props.onAddWorkspace}>Add project</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" disabled={!props.canCreate}><Plus aria-hidden="true" />New</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-44" align="end">
+            <DropdownMenuItem onSelect={props.onNewChat}>New chat</DropdownMenuItem>
+            <DropdownMenuItem onSelect={props.onNewTask}>New quick task</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {props.inbox}
+
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+        <h2 className="px-2 pt-2 text-xs font-medium text-subtle-foreground">Chats</h2>
+        {chats.length === 0 && <p className="px-2 text-xs text-muted-foreground">Start a chat from New.</p>}
+        {chats.map(({ chat, tasks }) => {
+          const active = props.view === "chat" && chat.id === props.selectedChatId;
+          return (
+            <div key={chat.id}>
+              <button type="button" title={chat.title} aria-pressed={active} onClick={() => props.onSelectChat(chat.id)}
+                className={cn(row, active && selected)}>
+                {chat.status !== "idle" && (
+                  <StatusDot tone={chat.status === "running" ? "working" : "failed"} label={chat.status === "running" ? "Working" : "Failed"} />
+                )}
+                <span className="truncate">{chat.title}</span>
+              </button>
+              {chat.id === props.selectedChatId && tasks.map((task) => taskRow(task, true))}
+            </div>
+          );
+        })}
+        <h2 className="px-2 pt-2 text-xs font-medium text-subtle-foreground">Quick tasks</h2>
+        {quickTasks.length === 0 && <p className="px-2 text-xs text-muted-foreground">No quick tasks yet.</p>}
+        {quickTasks.map((task) => taskRow(task, false))}
+      </div>
+
+      <button type="button" aria-pressed={props.view === "specs"} onClick={props.onOpenSpecs} className={cn(row, props.view === "specs" && selected)}>
+        <FileText aria-hidden="true" className="size-3.5" />Feature specs
+      </button>
+      <div className="border-t pt-2">{props.accounts}</div>
+      <Button variant="ghost" className="justify-start" onClick={props.onOpenSettings}><Settings aria-hidden="true" />Settings</Button>
+    </nav>
+  );
+}

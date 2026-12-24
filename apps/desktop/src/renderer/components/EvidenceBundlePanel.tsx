@@ -96,7 +96,7 @@ export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify,
         {canEnqueueMerge && (
           <button type="button" disabled={enqueuing} onClick={() => void onEnqueueMerge()}
             className="ml-auto rounded border border-blue-700 bg-blue-950 px-2 py-1 text-xs text-blue-100 hover:bg-blue-900 disabled:opacity-40">
-            Merge Queue'ya Al
+            Add to merge queue
           </button>
         )}
         <button type="button" disabled={!canVerify || verifying} onClick={() => void onVerify()}
