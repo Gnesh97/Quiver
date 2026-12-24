@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { killProcessTree, ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
+import { isProcessAlive, killProcessTree, ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import type { AdapterContract, AdapterRunInput, EvidenceBundlePayload, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -221,5 +221,19 @@ describe("Phase 2 orchestrator", () => {
     await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
     expect(h.repo.listInboxItems({ taskId: task.id })[0]).toMatchObject({ kind: "doom_loop", payload: { reason: "diff_line_limit" } });
     expect(h.repo.listArtifactsByTask(task.id)).toHaveLength(1);
+  }, 20_000);
+
+  it("finishes a run whose leftover helper still holds its output, and ends the helper", async () => {
+    const h = setup([]);
+    // Detached on Windows only, or Node takes the helper down with itself; elsewhere it must stay in the run's group.
+    const script = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
+      { stdio: "inherit", detached: process.platform === "win32" }); c.unref(); console.log("HELPER " + c.pid);`;
+    h.adapter.buildCommand = ({ cwd }) => ({ command: process.execPath, args: ["-e", script], cwd });
+    const { task } = await h.orchestrator.startTask(h.workspace, "fix README.md parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    const output = h.messages.map((m) => JSON.stringify(m)).join("\n");
+    const helper = Number(/HELPER (\d+)/.exec(output)?.[1]);
+    expect(helper).toBeGreaterThan(0);
+    await waitFor(() => !isProcessAlive(helper));
   }, 20_000);
 });
