@@ -17,7 +17,7 @@ export function WorktreeTerminal({ conn, taskId }: WorktreeTerminalProps) {
     const host = hostRef.current;
     if (!host) return;
     setError(null);
-    const terminal = new Terminal({ convertEol: true, cursorBlink: true, theme: { background: "#131316", foreground: "#ededf0" } });
+    const terminal = new Terminal({ convertEol: true, cursorBlink: true, theme: { background: "#1B3C53", foreground: "#F5F1EE" } });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);

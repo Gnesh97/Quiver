@@ -5,6 +5,6 @@ export function windowChrome(platform: NodeJS.Platform): BrowserWindowConstructo
   return {
     minWidth: 900,
     titleBarStyle: "hidden",
-    ...(platform === "darwin" ? {} : { titleBarOverlay: { color: "#131316", symbolColor: "#EDEDF0", height: 36 } })
+    ...(platform === "darwin" ? {} : { titleBarOverlay: { color: "#1B3C53", symbolColor: "#F5F1EE", height: 36 } })
   };
 }

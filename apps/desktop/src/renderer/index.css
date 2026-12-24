@@ -62,39 +62,39 @@
   }
 }
 
-/* Dark only. The names follow shadcn so its components need no changes. */
+/* Dark only, built on the owner's palette: #1B3C53, #234C6A, #456882 and #D2C1B6. The names follow shadcn so its components need no changes. */
 :root {
   color-scheme: dark;
 
-  --sidebar: #131316;
-  --background: #18181B;
-  --card: #1F1F23;
-  --popover: #1F1F23;
-  --muted: #1F1F23;
-  --secondary: #26262B;
-  --accent: #2B2B30;
-  --border: #2B2B30;
-  --input: #2B2B30;
+  --sidebar: #1B3C53;
+  --background: #16324A;
+  --card: #1B3C53;
+  --popover: #1B3C53;
+  --muted: #1B3C53;
+  --secondary: #234C6A;
+  --accent: #234C6A;
+  --border: #2F5877;
+  --input: #456882;
 
-  --foreground: #EDEDF0;
-  --card-foreground: #EDEDF0;
-  --popover-foreground: #EDEDF0;
-  --secondary-foreground: #EDEDF0;
-  --accent-foreground: #EDEDF0;
-  --sidebar-foreground: #EDEDF0;
-  --muted-foreground: #B4B4BD;
-  --subtle-foreground: #92929D;
+  --foreground: #F5F1EE;
+  --card-foreground: #F5F1EE;
+  --popover-foreground: #F5F1EE;
+  --secondary-foreground: #F5F1EE;
+  --accent-foreground: #F5F1EE;
+  --sidebar-foreground: #F5F1EE;
+  --muted-foreground: #C2D0DC;
+  --subtle-foreground: #AFC2D2;
 
-  --primary: #5A62D6;
-  --primary-foreground: #FFFFFF;
-  --ring: #8B93F8;
-  --selection: #8B93F8;
+  --primary: #D2C1B6;
+  --primary-foreground: #1B3C53;
+  --ring: #D2C1B6;
+  --selection: #D2C1B6;
 
-  --working: #5B9DF9;
-  --attention: #F2B14C;
-  --ready: #4CC38A;
-  --failed: #F2697B;
-  --destructive: #F2697B;
+  --working: #8CC4FF;
+  --attention: #F5BC62;
+  --ready: #6FD9A6;
+  --failed: #FFA3AE;
+  --destructive: #FFA3AE;
 
   --radius: 0.5rem;
 }

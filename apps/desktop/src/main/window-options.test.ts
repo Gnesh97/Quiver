@@ -7,7 +7,7 @@ describe("windowChrome", () => {
       expect(windowChrome(platform)).toEqual({
         minWidth: 900,
         titleBarStyle: "hidden",
-        titleBarOverlay: { color: "#131316", symbolColor: "#EDEDF0", height: 36 }
+        titleBarOverlay: { color: "#1B3C53", symbolColor: "#F5F1EE", height: 36 }
       });
     }
   });
