@@ -111,7 +111,7 @@ describe("WorktreeManager", () => {
     const repo = initTempRepo();
     const mgr = new WorktreeManager();
     const canonical = await mgr.validateRepo(repo);
-    expect(path.resolve(canonical)).toBe(path.resolve(repo));
+    expect(path.resolve(canonical)).toBe(fs.realpathSync.native(repo));
 
     fs.writeFileSync(path.join(repo, "staged.txt"), "staged content\n", "utf8");
     execFileSync("git", ["add", "staged.txt"], { cwd: repo });

@@ -94,9 +94,9 @@ describe("ProcessTreeManager", () => {
   });
 
   it("kills a grandchild that outlived its parent and holds its pipes, but no process of a stranger", async () => {
-    // detached: node ends its other children on Windows when it exits.
+    // detached: node ends its other children on Windows when it exits. On POSIX it would move the child out of the group.
     const orphaning = (stdio: string) => `
-      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ${JSON.stringify(stdio)}, detached: true });
+      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ${JSON.stringify(stdio)}, detached: process.platform === "win32" });
       child.unref();
       console.log(child.pid);
     `;
