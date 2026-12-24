@@ -40,8 +40,16 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** Resolves once the daemon has exited, or with false when it keeps running because tasks are active. */
-export async function stopDaemon({ port, pid, token }: DaemonConnectionInfo): Promise<boolean> {
+export interface StopResult {
+  stopped: boolean;
+  /** The HTTP status of a refusal, 409 while tasks are active. Null when the daemon runs on without having answered. */
+  status: number | null;
+}
+
+/** Resolves once the daemon has exited or is known to keep running. */
+export async function stopDaemon(connection: DaemonConnectionInfo): Promise<StopResult> {
+  const { port, pid, token } = connection;
+  let isRefused = false;
   try {
     const { status } = await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
       method: "POST",
@@ -49,15 +57,22 @@ export async function stopDaemon({ port, pid, token }: DaemonConnectionInfo): Pr
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
     // 503: another instance of the app asked first.
-    if (status !== 200 && status !== 503) return false;
-  } catch {
-    // It may be gone already, which the loop below finds out.
+    if (status !== 200 && status !== 503) return { stopped: false, status };
+  } catch (err: unknown) {
+    isRefused = ((err as Error).cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED";
+    if (!isRefused && (await checkHealth(connection))) return { stopped: false, status: null };
   }
-  // The next daemon is locked out for as long as this process exists.
-  for (const deadline = Date.now() + STOP_TIMEOUT_MS; isAlive(pid); await new Promise((r) => setTimeout(r, 100))) {
-    if (Date.now() > deadline) throw new Error(`The daemon (PID ${pid}) does not stop. End that process, then start the app again.`);
+  // The next daemon is locked out for as long as this process exists. It exits right after it stops listening, so a
+  // process that is there long after a refused connection only has the same PID.
+  const deadline = Date.now() + (isRefused ? REQUEST_TIMEOUT_MS : STOP_TIMEOUT_MS);
+  while (isAlive(pid)) {
+    if (Date.now() > deadline) {
+      if (isRefused) break;
+      throw new Error(`The daemon (PID ${pid}) does not stop. End that process, then start the app again.`);
+    }
+    await new Promise((r) => setTimeout(r, 100));
   }
-  return true;
+  return { stopped: true, status: null };
 }
 
 function readRuntimeInfo(dataDir: string): RuntimeInfo | null {
@@ -101,7 +116,7 @@ export async function ensureDaemonRunning(
   const health = existing && (await checkHealth(existing));
   if (existing && health) {
     if (expectedVersion === undefined || health.version === expectedVersion) return existing;
-    if (!(await stopDaemon(existing))) return { ...existing, outdated: true };
+    if (!(await stopDaemon(existing)).stopped) return { ...existing, outdated: true };
   }
 
   const token = crypto.randomBytes(32).toString("hex");

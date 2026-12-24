@@ -2,6 +2,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pinToLockfile from "./pin-to-lockfile.cjs";
@@ -17,6 +18,11 @@ if (readVersion("daemon") !== readVersion("desktop")) {
 }
 if (process.version !== NODE_VERSION) {
   throw new Error(`Run this with Node ${NODE_VERSION}, not ${process.version}: the native modules are installed for the Node that runs this script`);
+}
+const electronVersion = createRequire(path.join(root, "apps/desktop/package.json"))("electron/package.json").version;
+const packagedElectron = /^electronVersion: (\S+)/m.exec(fs.readFileSync(path.join(root, "electron-builder.yml"), "utf8"))?.[1];
+if (packagedElectron !== electronVersion) {
+  throw new Error(`electron-builder.yml packages Electron ${packagedElectron}, but apps/desktop is developed with ${electronVersion}`);
 }
 
 /** Hoisted, because the links of pnpm's default layout do not survive being packaged. */

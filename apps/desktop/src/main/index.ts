@@ -49,9 +49,13 @@ const connectionStore: ConnectionStore = {
 
 async function stopDaemonAndQuit(connection: DaemonConnectionInfo) {
   try {
-    if (await stopDaemon(connection)) return app.quit();
-    await dialog.showMessageBox({ type: "info", message: "Tasks are still running",
-      detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, then try again." });
+    const { stopped, status } = await stopDaemon(connection);
+    if (stopped) return app.quit();
+    await dialog.showMessageBox(status === 409
+      ? { type: "info", message: "Tasks are still running",
+          detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, then try again." }
+      : { type: "warning", message: "The daemon was not stopped",
+          detail: status === null ? "It is running but did not answer in time. Try again." : `It answered with status ${status}.` });
   } catch (err: unknown) {
     dialog.showErrorBox("The daemon could not be stopped", err instanceof Error ? err.message : String(err));
   }

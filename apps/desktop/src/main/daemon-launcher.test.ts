@@ -19,6 +19,7 @@ const FAKE_DAEMON = `
   const server = http.createServer((req, res) => {
     const ok = req.headers.authorization === "Bearer " + token;
     const status = !ok ? 401 : req.url === "/api/shutdown" ? Number(process.env.ACP_TEST_SHUTDOWN_STATUS ?? 200) : 200;
+    if (status === 0) return;
     res.writeHead(status).end(JSON.stringify(ok ? { ok, pid: process.pid, version: "1.0.0" } : { error: "Unauthorized" }));
     if (req.url === "/api/shutdown" && status === 200) setTimeout(() => {
       fs.rmSync(path.join(dir, "daemon.lock"));
@@ -158,10 +159,27 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     expect(old.outdated).toBe(false);
     expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "1.0.0")).toEqual(old);
     expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0")).toEqual({ ...old, outdated: true });
-    expect(await stopDaemon(old)).toBe(false);
+    expect(await stopDaemon(old)).toEqual({ stopped: false, status: 409 });
     expect(isAlive(old.pid)).toBe(true);
     // Saved, the flag would survive the replacement.
     expect(store.saved).toEqual(old);
+  });
+
+  it("reports a daemon that runs on after an unanswered shutdown request instead of asking to end it", async () => {
+    const { dataDir, entry } = setup();
+    vi.stubEnv("ACP_TEST_SHUTDOWN_STATUS", "0");
+    const daemon = await ensureDaemonRunning(dataDir, entry, memoryStore());
+    expect(await stopDaemon(daemon)).toEqual({ stopped: false, status: null });
+    expect(isAlive(daemon.pid)).toBe(true);
+  });
+
+  it("takes a refused connection for a stopped daemon, even when its PID is in use again", async () => {
+    const server = http.createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    const gone = { port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64), outdated: false };
+    expect(await stopDaemon(gone)).toEqual({ stopped: true, status: null });
   });
 
   it("replaces an idle daemon of another version", async () => {

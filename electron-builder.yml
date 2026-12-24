@@ -25,6 +25,7 @@ win:
   target: nsis
 nsis:
   perMachine: false
+  include: installer/check-daemon.nsh
 mac:
   target: dmg
 linux:

@@ -12,6 +12,7 @@ import { WebSocket } from "ws";
 import type { AdapterContract } from "@acp/shared";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
+import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -306,9 +307,14 @@ describe("Daemon Phase 1A routes", () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
     const specEngine = { isActive: false };
+    const leadChat = { isActive: false };
+    const mergeQueue = { isActive: false };
     const mcpTokens = { worker: "a".repeat(64), lead: "b".repeat(64) };
     const onShutdown = vi.fn();
-    const { app } = createDaemonApp({ ...f, orchestrator, mcpTokens, specEngine: specEngine as unknown as SpecEngine, onShutdown });
+    const { app } = createDaemonApp({ ...f, orchestrator, mcpTokens, onShutdown,
+      specEngine: specEngine as unknown as SpecEngine,
+      leadChat: leadChat as unknown as LeadChatOrchestrator,
+      mergeQueue: mergeQueue as unknown as MergeQueue });
     const send = (url: string, method = "POST", headers: Record<string, string> = f.headers) =>
       app.request(`http://127.0.0.1:4000${url}`, { method, headers });
 
@@ -326,9 +332,11 @@ describe("Daemon Phase 1A routes", () => {
     expect((await send("/api/shutdown")).status).toBe(409);
     finish();
     await running;
-    specEngine.isActive = true;
-    expect((await send("/api/shutdown")).status).toBe(409);
-    specEngine.isActive = false;
+    for (const component of [specEngine, leadChat, mergeQueue]) {
+      component.isActive = true;
+      expect((await send("/api/shutdown")).status).toBe(409);
+      component.isActive = false;
+    }
 
     // A task start has no row yet while it is being prepared.
     let started = () => {};
