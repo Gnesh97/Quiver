@@ -63,4 +63,6 @@ export interface AdapterContract {
   parseLine(line: string, stream: "stdout" | "stderr"): ParsedAdapterEvent;
   healthCheck(binaryOverride?: string): Promise<AdapterHealthResult>;
   classifyError(text: string, rules: ErrorRules): ClassifiedError;
+  /** The effort a launch really uses, for an adapter whose models do not all take every level. */
+  effectiveEffort?(model: string | null, effort: EffortLevel): EffortLevel;
 }
