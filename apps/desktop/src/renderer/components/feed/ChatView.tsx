@@ -17,6 +17,7 @@ interface ChatViewProps {
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
   onSummarizeTask: (taskId: string) => void;
+  onDiscardTask: (taskId: string) => void;
   onSuggest?: (text: string) => void;
 }
 
@@ -74,7 +75,7 @@ export function ChatView(props: ChatViewProps) {
             return task && (
               <TaskCard key={task.id} task={task} selected={task.id === props.selectedTaskId} busy={running}
                 onOpen={() => props.onSelectTask(task.id)} onViewChanges={() => props.onViewChanges(task.id)}
-                onSummarize={() => props.onSummarizeTask(task.id)} />
+                onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
             );
           })}
         </div>

@@ -328,3 +328,16 @@ exec ${real} "$@"
     expect(git(repo, "branch", "--list", branch)).toBe("");
   });
 });
+
+describe("removeWorktree with discardCommits", () => {
+  it("removes commits that are on no other branch only when told to", async () => {
+    const { repo, wt, branch } = await repoWithWorktree();
+    write(wt, "work.txt", "x");
+    git(wt, "add", ".");
+    git(wt, "commit", "-m", "work");
+    await expect(manager.removeWorktree(repo, wt, branch)).rejects.toMatchObject({ code: "UNLANDED" });
+    await manager.removeWorktree(repo, wt, branch, true, true);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(git(repo, "branch", "--list", branch)).toBe("");
+  });
+});

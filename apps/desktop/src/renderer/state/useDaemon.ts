@@ -295,7 +295,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         setError(errorMessage(e));
       });
     return () => { cancelled = true; };
-  }, [conn, selectedTaskId, activeTask?.status, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace]);
+  }, [conn, selectedTaskId, activeTask?.status, activeTask?.worktreePath, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
@@ -557,6 +557,15 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
+  async function handleDiscardTask(taskId: string) {
+    if (!conn) return;
+    await runAction(async () => {
+      const { task } = await daemonApi.discardTask(conn, taskId);
+      // The WebSocket may already have delivered a later state of this task.
+      setTasks((prev) => prev.some((entry) => entry.id === task.id && entry.updatedAt > task.updatedAt) ? prev : upsertById(prev, task));
+    });
+  }
+
   async function handleSteerTask() {
     if (!conn || !selectedTaskId || !noteKey || !instruction.trim() || steering) return;
     setSteering(true);
@@ -689,7 +698,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, pill: usablePill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
-    handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
+    handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
   };
 }

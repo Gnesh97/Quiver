@@ -95,6 +95,8 @@ export const daemonApi = {
     ),
   stopTask: (c: DaemonConnection, taskId: string) =>
     req<{ ok: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST" }),
+  discardTask: (c: DaemonConnection, taskId: string) =>
+    req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/discard`, { method: "POST" }),
   steerTask: (c: DaemonConnection, taskId: string, instruction: string) =>
     req<{ ok: true; runId: string }>(c, `/api/tasks/${encodeURIComponent(taskId)}/steer`, {
       method: "POST",

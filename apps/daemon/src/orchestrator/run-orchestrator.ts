@@ -261,6 +261,8 @@ export function verificationCommandsApproved(workspace: Workspace, liveConfig: A
     JSON.stringify(liveConfig?.verify) === JSON.stringify(workspace.acpConfig?.verify);
 }
 
+const conflict = (message: string): Error => Object.assign(new Error(message), { code: "CONFLICT" });
+
 function inboxConflict(): Error {
   return Object.assign(new Error("Inbox item is already resolved"), { code: "CONFLICT" });
 }
@@ -784,6 +786,54 @@ export class RunOrchestrator {
   }
 
   /**
+   * The user's "delete this task's changes": folder and branch go, also with commits that are nowhere else.
+   * Rejects with code CONFLICT while the task is at work, and when anything of the folder is left.
+   */
+  async discardTask(taskId: string): Promise<Task> {
+    const discardable = () => {
+      const task = this.deps.repo.getTask(taskId);
+      if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
+      if (["queued", "running", "verifying"].includes(task.status) || this.activeByTask.get(taskId)?.stopMode === "none") {
+        throw conflict("The task is still working. Stop it first.");
+      }
+      if (task.mergeQueuedAt) throw conflict("The task is waiting to be merged. Stop it first.");
+      if (!task.worktreePath) throw conflict("The task has no files to delete.");
+      return { ...task, worktreePath: task.worktreePath };
+    };
+    discardable();
+    // A run paused for approval may still be on its way out. Not inside runExclusive: this waits for transitions itself.
+    await this.waitForPausedRun(taskId);
+    return this.runExclusive(taskId, async () => {
+      const task = discardable();
+      if (this.activeByTask.has(taskId)) throw conflict("The task is still working. Stop it first.");
+      const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+      let acpConfig: AcpProjectConfig | null = null;
+      try {
+        acpConfig = loadAcpConfig(workspace.rootPath);
+      } catch (err: unknown) {
+        // Only a fallback for the config the task was started with; a broken file must not keep the folder.
+        console.error("[acp-daemon] .acp.yaml cannot be read:", err);
+      }
+      const failure = await this.rollbackWorktree(taskId, { workspace, worktreePath: task.worktreePath,
+        branchName: task.branchName ?? "", acpConfig }, true);
+      this.pausedByTask.delete(taskId);
+      // Also after a failure: part of the folder may be gone, so nothing may merge or continue it.
+      for (const item of this.deps.repo.listInboxItems({ taskId, status: "pending" })) {
+        const closed = this.deps.repo.resolveInboxItem(item.id, "rejected", "Task changes deleted")!;
+        this.emitEvent(taskId, item.runId, "inbox.resolved", { inboxId: item.id, decision: "rejected", kind: item.kind });
+        this.broadcast({ kind: "inbox.updated", item: closed });
+      }
+      // Not setTaskStatus: its listeners would wake the lead, which could start the deleted work again.
+      const current = this.deps.repo.getTask(taskId)!;
+      const updated = task.status === "done" ? current : this.deps.repo.updateTaskStatus(taskId, "failed")!;
+      this.broadcast({ kind: "task.updated", task: updated });
+      if (failure) throw conflict("The task's files could not be deleted. Close any program that uses them and try again.");
+      this.emitEvent(taskId, null, "task.discarded", { summary: "Task changes deleted" });
+      return updated;
+    });
+  }
+
+  /**
    * At startup: finishes the marked removals and deletes work folders that no task points at. Never throws.
    * A folder with a .git may hold work, so only a marked one is removed.
    */
@@ -841,7 +891,8 @@ export class RunOrchestrator {
    */
   private async rollbackWorktree(
     taskId: string,
-    target: Pick<RunContext, "workspace" | "worktreePath" | "branchName" | "acpConfig">
+    target: Pick<RunContext, "workspace" | "worktreePath" | "branchName" | "acpConfig">,
+    discardCommits = false
   ): Promise<Error | null> {
     const { workspace, worktreePath, branchName } = target;
     const configFile = this.startConfigFile(workspace.id, taskId);
@@ -854,7 +905,7 @@ export class RunOrchestrator {
       fs.mkdirSync(path.dirname(mark), { recursive: true });
       fs.writeFileSync(mark, "");
       // First: a refused removal must not have run the cleanup commands, as a waiting task is retried again and again.
-      await this.deps.worktreeManager.assertRemovable(workspace.rootPath, worktreePath, branchName);
+      await this.deps.worktreeManager.assertRemovable(workspace.rootPath, worktreePath, branchName, discardCommits);
       await this.deps.closeTerminals?.(taskId);
       let { acpConfig } = target;
       let isDamaged = false;
@@ -873,9 +924,11 @@ export class RunOrchestrator {
         taskEnv: this.taskEnv(taskId),
         allLinks: isDamaged
       });
-      await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName);
+      await this.deps.worktreeManager.removeWorktree(workspace.rootPath, worktreePath, branchName, true, discardCommits);
       // An earlier removal that failed half way leaves a folder git no longer knows.
       if (this.isTaskFolder(worktreePath)) await removeFolder(worktreePath);
+      // The user is told the files are deleted, so they must be.
+      if (discardCommits && fs.existsSync(worktreePath)) throw new Error(`${worktreePath} is still there`);
       this.deps.repo.clearTaskWorktree(taskId);
       fs.rmSync(configFile, { force: true });
       fs.rmSync(mark, { force: true });

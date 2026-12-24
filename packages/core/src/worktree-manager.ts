@@ -573,12 +573,15 @@ export class WorktreeManager {
     if (actual !== commit) throw new Error(`${mainRef} did not move to ${commit}; it is at ${actual}`);
   }
 
-  /** Rejects with code UNLANDED when removing the worktree and its branch would lose commits. Returns what of them exists. */
-  async assertRemovable(repoPath: string, worktreePath: string, branchName?: string): Promise<{ present: boolean; branch: string | null }> {
+  /**
+   * Rejects with code UNLANDED when removing the worktree and its branch would lose commits, unless the user chose to
+   * discard them. Returns what of them exists.
+   */
+  async assertRemovable(repoPath: string, worktreePath: string, branchName?: string, discardCommits = false): Promise<{ present: boolean; branch: string | null }> {
     const present = isWorktree(worktreePath);
     const branch = branchName && (await this.refExists(repoPath, `refs/heads/${branchName}`)) ? branchName : null;
     const tips = [...(present ? [await this.headCommit(worktreePath)] : []), ...(branch ? [`refs/heads/${branch}`] : [])];
-    if (tips.length > 0) {
+    if (!discardCommits && tips.length > 0) {
       const lone = await runGit(["rev-list", "--max-count=1", ...tips, "--not",
         ...(branch ? [`--exclude=${branch}`] : []), "--branches", "--remotes", "--tags"], repoPath);
       if (lone.trim()) {
@@ -590,8 +593,8 @@ export class WorktreeManager {
   }
 
   /** Refuses as assertRemovable does, before anything is removed. Works if the directory is already gone. */
-  async removeWorktree(repoPath: string, worktreePath: string, branchName?: string, force = true): Promise<void> {
-    const { present, branch } = await this.assertRemovable(repoPath, worktreePath, branchName);
+  async removeWorktree(repoPath: string, worktreePath: string, branchName?: string, force = true, discardCommits = false): Promise<void> {
+    const { present, branch } = await this.assertRemovable(repoPath, worktreePath, branchName, discardCommits);
     if (present) {
       try {
         await runGit(["worktree", "remove", ...(force ? ["--force"] : []), "--", worktreePath], repoPath);

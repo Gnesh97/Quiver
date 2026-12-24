@@ -1,13 +1,43 @@
+import { useState } from "react";
 import type { Task } from "@acp/shared";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { taskStatusLabel } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 
 const summarizable: ReadonlySet<Task["status"]> = new Set(["ready_to_merge", "done", "failed", "needs_approval"]);
 
+const discardableStatus: ReadonlySet<Task["status"]> = new Set(["failed", "needs_approval", "ready_to_merge", "done"]);
+
+/** Deletes what the task changed, after a confirmation. Renders nothing while there is nothing to delete. */
+export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (!task.worktreePath || task.mergeQueuedAt || !discardableStatus.has(task.status)) return null;
+  const merged = task.status === "done";
+  const label = merged ? "Clean up work folder" : "Delete task changes";
+  return (<>
+    <Button type="button" size="xs" variant="ghost" onClick={() => setOpen(true)}>{label}</Button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle>{label}</DialogTitle>
+          <DialogDescription>
+            {merged ? "The work folder will be deleted, including any files that were not merged. This cannot be undone."
+              : "The files this task changed will be deleted. This cannot be undone."}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
+          <Button type="button" variant="destructive" onClick={() => { setOpen(false); onDiscard(); }}>{label}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>);
+}
+
 /** A task the lead started, as it appears under the message that started it. */
-export function TaskCard({ task, selected, busy, onOpen, onViewChanges, onSummarize }: {
+export function TaskCard({ task, selected, busy, onOpen, onViewChanges, onSummarize, onDiscard }: {
   task: Task;
   selected: boolean;
   /** The lead is writing, so it cannot be asked for a summary. */
@@ -15,6 +45,7 @@ export function TaskCard({ task, selected, busy, onOpen, onViewChanges, onSummar
   onOpen: () => void;
   onViewChanges: () => void;
   onSummarize: () => void;
+  onDiscard: () => void;
 }) {
   const status = taskStatusLabel(task.status);
   return (
@@ -31,6 +62,7 @@ export function TaskCard({ task, selected, busy, onOpen, onViewChanges, onSummar
         {summarizable.has(task.status) && (
           <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onSummarize}>Summarize in chat</Button>
         )}
+        <DiscardTaskButton task={task} onDiscard={onDiscard} />
       </div>
     </div>
   );

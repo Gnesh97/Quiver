@@ -388,6 +388,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     return c.json({ ok: true });
   });
 
+  app.post("/api/tasks/:id/discard", async (c) => {
+    try {
+      return c.json({ task: await deps.orchestrator.discardTask(c.req.param("id")) });
+    } catch (err: unknown) {
+      return chatError(c, err);
+    }
+  });
+
   app.get("/api/runs/:id/logs", (c) => {
     const run = deps.repo.getTaskRun(c.req.param("id"));
     if (!run) return c.json({ error: "Run not found" }, 404);
