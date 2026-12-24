@@ -548,5 +548,8 @@ describe("files written for zod 3 keep their meaning", () => {
     });
     expect(ProvidersFileSchema.safeParse(file(1e20)).success).toBe(true);
     expect(ProvidersFileSchema.safeParse(file(1.5)).success).toBe(false);
+    // The state sent to the app carries the same numbers.
+    const { priority, concurrencyLimit, windowLimit } = ProviderStateSchema.shape;
+    for (const field of [priority, concurrencyLimit, windowLimit]) expect(field.safeParse(1e20).success).toBe(true);
   });
 });
