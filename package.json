@@ -11,7 +11,8 @@
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "build": "pnpm -r build",
     "dist": "pnpm build && node scripts/stage-sidecar.mjs && electron-builder --publish never",
-    "smoke:packaged": "node scripts/smoke-packaged.mjs"
+    "smoke:packaged": "node scripts/smoke-packaged.mjs",
+    "test:installer": "node scripts/installer-lifecycle.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

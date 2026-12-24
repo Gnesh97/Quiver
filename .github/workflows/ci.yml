@@ -47,3 +47,7 @@ jobs:
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)
           [ -n "$sidecar" ] || { echo "::error::No packaged resources/sidecar directory under build/release."; exit 1; }
           pnpm smoke:packaged "$sidecar"
+      - name: Install, upgrade and uninstall
+        # A dialog from the installer would wait for ever; the script has its own limits as well.
+        timeout-minutes: 20
+        run: pnpm test:installer build/release/*-Setup-*.exe
