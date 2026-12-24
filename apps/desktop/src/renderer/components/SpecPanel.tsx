@@ -61,7 +61,7 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
     <div className="space-y-3">
       <p role="status" className="text-foreground">{statusText[status]}</p>
       {payload.error && <p className="whitespace-pre-wrap break-words text-failed">{payload.error}</p>}
-      {payload.sameMembershipFallback && <p className="text-attention">Same membership fallback: one account wrote and reviewed this spec.</p>}
+      {payload.sameMembershipFallback && <p className="text-attention">One account wrote and reviewed this spec, because no other was free.</p>}
       {review && <Text title="Final spec" text={review.finalSpec} />}
       {draft && <Text title="Design" text={draft.design} />}
       {draft && <List title="Acceptance criteria" items={draft.acceptanceCriteria} />}

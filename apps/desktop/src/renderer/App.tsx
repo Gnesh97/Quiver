@@ -185,7 +185,7 @@ export function App() {
   ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>;
 
   return (
-    <div className="flex h-screen flex-col bg-background font-sans text-sm text-foreground">
+    <div className="relative flex h-screen flex-col overflow-hidden bg-background font-sans text-sm text-foreground">
       <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
         <Button variant={inspectorOpen ? "secondary" : "ghost"} size="xs" aria-pressed={inspectorOpen} onClick={() => dispatchInspector("toggle")}>
           <PanelRight aria-hidden="true" />Changes
@@ -211,7 +211,7 @@ export function App() {
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
         )}
-        <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 px-4 pt-3 pb-4">
+        <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-4">
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
             <SpecPanel key={selectedWs} specs={specs.filter((spec) => spec.workspaceId === selectedWs)}

@@ -44,3 +44,11 @@ export function errorText(raw: string): { title: string; action: string; details
   }
   return { title: "Something went wrong", action: "Try again. If it keeps happening, see the details.", details: raw };
 }
+
+/** The daemon words its plan warnings for developers; these say the same to the person reading the plan. */
+export function planWarning(text: string): string {
+  if (/^Steering .*resumes the session/.test(text)) return "A note you send while it runs stops it, then it carries on from where it was.";
+  if (/^Steering .*Clean Handoff/.test(text)) return "A note you send while it runs stops it, then a fresh run takes over with your note.";
+  if (text === "No healthy provider membership is available.") return "No AI account is ready.";
+  return text.replace(/^Requested membership (\S+) is unavailable; (\S+) will be used\.$/, "$1 is not available, so $2 will be used.");
+}

@@ -9,7 +9,7 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
   chat: { label: "Chat message", placeholder: "Ask anything about this project...", submit: "Send", limit: 8000 },
   chatBusy: { label: "Chat message", placeholder: "The reply is on its way...", submit: "Send", limit: 8000 },
   newTask: { label: "Task prompt", placeholder: "Describe the task...", submit: "Run" },
-  guide: { label: "Steering instruction", placeholder: "Guide the agent or add a note...", submit: "Guide", limit: 4000 }
+  guide: { label: "Note for the agent", placeholder: "Guide the agent or add a note...", submit: "Guide", limit: 4000 }
 };
 
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;

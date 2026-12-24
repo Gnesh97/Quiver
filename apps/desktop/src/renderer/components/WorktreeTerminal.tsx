@@ -69,7 +69,7 @@ export function WorktreeTerminal({ conn, taskId }: WorktreeTerminalProps) {
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background">
-      <div className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">Worktree terminal</div>
+      <div className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">Task terminal</div>
       {error && <div className="border-b border-failed/40 bg-failed/10 px-3 py-1 text-xs text-failed">{error}</div>}
       <div ref={hostRef} className="min-h-0 flex-1 p-2" />
     </section>

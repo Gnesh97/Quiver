@@ -1,10 +1,52 @@
+import { readdirSync, readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, errorText, handoffText, taskStatusLabel } from "./copy";
+import { accountLabel, errorText, handoffText, taskStatusLabel, planWarning } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
   ({ label: "Codex", enabled: true, healthStatus: "healthy", cooldownUntil: null, ...patch }) as ProviderState;
+
+const JARGON = /membership|worktree|dry[- ]run|\bsteer|daemon|\bdoom|evidence bundle|supersede|lead chat|direct run|cooldown/i;
+/** Attributes and object properties whose value a person reads. */
+const SHOWN = new Set(["title", "placeholder", "aria-label", "label", "description", "submit"]);
+
+/** Text a person can read in this source. What sits inside <details> may use internal words. */
+function textIn(source: string): string[] {
+  const found: string[] = [];
+  const strings = (node: ts.Node) => {
+    if (ts.isStringLiteralLike(node)) found.push(node.text);
+    else if (ts.isTemplateExpression(node)) found.push([node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(" "));
+    else if (ts.isConditionalExpression(node)) { strings(node.whenTrue); strings(node.whenFalse); }
+    else if (ts.isBinaryExpression(node)) strings(node.right);
+    else if (ts.isParenthesizedExpression(node)) strings(node.expression);
+  };
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText() === "details") return;
+    if (ts.isJsxText(node) && node.text.trim()) found.push(node.text.trim());
+    else if (ts.isJsxExpression(node) && node.expression && !ts.isJsxAttribute(node.parent)) strings(node.expression);
+    else if ((ts.isJsxAttribute(node) || ts.isPropertyAssignment(node)) && SHOWN.has(node.name.getText().replaceAll('"', "")) && node.initializer) {
+      strings(ts.isJsxExpression(node.initializer) && node.initializer.expression ? node.initializer.expression : node.initializer);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+  return found;
+}
+
+function visibleText(): { file: string; text: string }[] {
+  const renderer = new URL("..", import.meta.url);
+  const files = (readdirSync(renderer, { recursive: true }) as string[])
+    .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"));
+  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/checks.ts", "lib/setup.ts", "lib/activity.ts"];
+  const out = sources.flatMap((file) => textIn(readFileSync(new URL(file.replaceAll("\\", "/"), renderer), "utf8")).map((text) => ({ file, text })));
+  // copy.ts is the dictionary itself: every string it can return is read.
+  const copy = readFileSync(new URL("lib/copy.ts", renderer), "utf8");
+  for (const match of copy.matchAll(/(["`])((?:(?!\1).)*)\1/g)) if (match[2]!.includes(" ") && !match[2]!.startsWith("No healthy provider")) out.push({ file: "lib/copy.ts", text: match[2]!.replace(/\$\{[^}]*\}/g, "") });
+  return out;
+}
+
 
 describe("copy", () => {
   it("names task states in plain words", () => {
@@ -34,5 +76,20 @@ describe("copy", () => {
     expect(errorText("Failed to fetch").title).toBe("The background service did not answer");
   });
 
-  it.todo("shows no internal jargon in user-visible text (switched on in Task 16)");
+  it("rewords the plan warnings of the background service", () => {
+    expect(planWarning("Steering stops the run and resumes the session.")).not.toMatch(/steer/i);
+    expect(planWarning("Steering stops the run and starts a Clean Handoff.")).not.toMatch(/steer|handoff/i);
+    expect(planWarning("Requested membership a is unavailable; b will be used.")).toBe("a is not available, so b will be used.");
+    expect(planWarning("Something else.")).toBe("Something else.");
+  });
+
+  it("shows no internal jargon in user-visible text", () => {
+    const hits = visibleText().filter(({ text }) => JARGON.test(text)).map(({ file, text }) => `${file}: ${text}`);
+    expect(hits).toEqual([]);
+  });
+
+  it("reads JSX text, visible attributes and label properties", () => {
+    const source = `const a = { label: "Steering" }; <p title="the daemon">membership<details>worktree</details>{busy ? "dry-run" : null}</p>;`;
+    expect(textIn(source)).toEqual(["Steering", "the daemon", "membership", "dry-run"]);
+  });
 });

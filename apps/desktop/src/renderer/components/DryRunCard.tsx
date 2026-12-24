@@ -1,3 +1,4 @@
+import { planWarning } from "@/lib/copy";
 import { useState } from "react";
 import type { DryRunPreview, EffortLevel, ModelTier, RoutingOverride } from "@acp/shared";
 import { EffortLevelSchema, ModelTierSchema, TASK_PROFILES } from "@acp/shared";
@@ -48,7 +49,7 @@ export function DryRunCard({ preview, onConfirm, onCancel, starting }: DryRunCar
         </>)}
       </dl>
       {preview.dirtyRepo && !preview.warnings.some((warning) => /uncommitted/i.test(warning)) && <p className="text-attention">Uncommitted changes in this project. Commit or stash them first.</p>}
-      {preview.warnings.map((warning) => <p key={warning} className="text-attention">{warning}</p>)}
+      {preview.warnings.map((warning) => <p key={warning} className="text-attention">{planWarning(warning)}</p>)}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer text-foreground">Details</summary>
         <div className="mt-2 flex flex-col gap-2">
