@@ -10,6 +10,8 @@ const REQUEST_TIMEOUT_MS = 2000;
 /** How long the daemon of another app instance may take after ours gave way to it. */
 const OTHER_DAEMON_TIMEOUT_MS = 8000;
 const STOP_TIMEOUT_MS = 10_000;
+const MAX_LOG_BYTES = 1024 * 1024;
+const MAX_REPORTED_CHARS = 1500;
 
 /** Keeps the connection of the running daemon, including its token, across restarts of the app. */
 export interface ConnectionStore {
@@ -104,6 +106,16 @@ async function resolveNode(nodeBin: string, cwd: string): Promise<string> {
   }
 }
 
+/** What the daemon wrote since `offset`, without stack traces. */
+function readLogTail(logFile: string, offset: number): string {
+  try {
+    const lines = fs.readFileSync(logFile).subarray(offset).toString("utf8").split(/\r?\n/);
+    return lines.filter((line) => !/^\s+at /.test(line)).join("\n").trim().slice(-MAX_REPORTED_CHARS);
+  } catch {
+    return "";
+  }
+}
+
 export async function ensureDaemonRunning(
   dataDir: string,
   daemonEntry: string,
@@ -128,20 +140,27 @@ export async function ensureDaemonRunning(
   const loginPath = await resolveLoginPath?.();
   // Windows calls it "Path", and a second spelling would leave it open which one wins.
   if (loginPath) env[Object.keys(env).find((k) => process.platform === "win32" && k.toUpperCase() === "PATH") ?? "PATH"] = loginPath;
+  fs.mkdirSync(dataDir, { recursive: true });
+  const logFile = path.join(dataDir, "daemon.log");
+  // shortcut: the size is only limited here, at the start of a daemon; rotate in the daemon if it ever logs a lot.
+  if ((fs.statSync(logFile, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) fs.truncateSync(logFile);
+  const log = fs.openSync(logFile, "a", 0o600);
+  const logStart = fs.fstatSync(log).size;
   const child = spawn(nodeBin, [daemonEntry], {
     cwd,
     env,
     detached: true,
     // The token goes through stdin: the CLIs the daemon starts would inherit it from the environment.
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: ["pipe", "ignore", log],
     windowsHide: true
   });
+  fs.closeSync(log);
   let spawnErr: Error | null = null;
   child.once("error", (err) => {
     spawnErr = err;
   });
   // A process that exits early closes the pipe; the timeout below reports it.
-  child.stdin.on("error", () => {}).end(token);
+  child.stdin!.on("error", () => {}).end(token);
   child.unref();
 
   let deadline = Date.now() + timeoutMs;
@@ -169,12 +188,13 @@ export async function ensureDaemonRunning(
   }
   // Nobody has the token of a daemon that finishes starting after this, and it would lock out the next one.
   if (child.exitCode === null && child.signalCode === null && child.kill()) {
-    throw new Error(`Timed out waiting for sidecar daemon to start after ${timeoutMs / 1000}s, so it was stopped. Start the app again.`);
+    throw new Error(`Timed out waiting for sidecar daemon to start after ${timeoutMs / 1000}s, so it was stopped. Start the app again.\n\nLog file: ${logFile}`);
   }
   const running = readRuntimeInfo(dataDir);
   if (running && (await isForeignDaemon(running))) {
     throw new Error(`A daemon is already running (PID ${running.pid}), but this app does not have its access token. ` +
       "End that process, then start the app again. Its running tasks will be interrupted.");
   }
-  throw new Error("Timed out waiting for sidecar daemon to start");
+  throw new Error(`The daemon stopped while it was starting (${child.signalCode ?? `exit code ${child.exitCode}`}).\n\n` +
+    `${readLogTail(logFile, logStart)}\n\nLog file: ${logFile}`);
 }

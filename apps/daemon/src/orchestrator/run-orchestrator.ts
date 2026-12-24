@@ -118,7 +118,7 @@ export function daemonPrivatePaths(dataDir: string): string[] {
   const dirs = fs.existsSync(worktrees) ? fs.readdirSync(worktrees, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
   const startConfigs = dirs.flatMap(({ name }) => fs.readdirSync(path.join(worktrees, name))
     .filter((file) => file.endsWith(START_CONFIG_SUFFIX)).map((file) => path.join(worktrees, name, file)));
-  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "desktop-connection.bin", "runs"]
+  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "daemon.log", "desktop-connection.bin", "runs"]
     .map((name) => path.resolve(dataDir, name));
   const configDir = path.resolve(resolveConfigDir(process.env, resolveDefaultsDir(process.env)));
   return [...files, configDir, ...startConfigs];

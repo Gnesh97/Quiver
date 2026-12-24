@@ -16,6 +16,7 @@ const FAKE_DAEMON = `
   let token = ""; for await (const chunk of process.stdin) token += chunk;
   fs.writeFileSync(path.join(dir, "daemon.lock"), String(process.pid), { flag: "wx" });
   await new Promise((resolve) => setTimeout(resolve, Number(process.env.ACP_TEST_START_DELAY ?? 0)));
+  if (process.env.ACP_TEST_START_ERROR) throw new Error(process.env.ACP_TEST_START_ERROR);
   const server = http.createServer((req, res) => {
     const ok = req.headers.authorization === "Bearer " + token;
     const status = !ok ? 401 : req.url === "/api/shutdown" ? Number(process.env.ACP_TEST_SHUTDOWN_STATUS ?? 200) : 200;
@@ -126,6 +127,18 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     fs.rmSync(path.join(dataDir, "daemon.lock"));
     vi.stubEnv("ACP_TEST_START_DELAY", "0");
     expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
+  });
+
+  it("reports why the daemon stopped while starting, and keeps it in the log", async () => {
+    const { dataDir, entry } = setup();
+    const logFile = path.join(dataDir, "daemon.log");
+    fs.writeFileSync(logFile, "from an earlier start\n");
+    vi.stubEnv("ACP_TEST_START_ERROR", "providers.yaml is broken");
+    const error = await ensureDaemonRunning(dataDir, entry, memoryStore()).then(() => null, (err: Error) => err);
+    expect(error?.message).toMatch(/exit code 1[^]*providers\.yaml is broken/);
+    expect(error?.message).toContain(logFile);
+    expect(error?.message).not.toMatch(/earlier start|Timed out|\n\s+at /);
+    expect(fs.readFileSync(logFile, "utf8")).toMatch(/earlier start[^]*providers\.yaml is broken/);
   });
 
   it("stops the daemon when its token cannot be saved", async () => {
