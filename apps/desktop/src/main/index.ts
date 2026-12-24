@@ -6,12 +6,16 @@ import { DaemonConnectionInfoSchema, type DaemonConnectionInfo } from "@acp/shar
 import { buildDynamicCsp } from "./csp.js";
 import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
 import { loginShellPath } from "./login-path.js";
+import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../..");
 // A packaged app carries the daemon, its Node runtime and the default config in resources/sidecar.
-const sidecarDir = path.join(process.resourcesPath, "sidecar");
+const packedSidecar = path.join(process.resourcesPath, "sidecar");
+const sidecarDir = app.isPackaged
+  ? persistentSidecar(packedSidecar, app.getPath("userData"), app.getVersion())
+  : packedSidecar;
 const dataDir = app.isPackaged
   ? path.join(app.getPath("userData"), "data")
   : (process.env.ACP_DATA_DIR ?? path.join(repoRoot, "data"));
@@ -29,6 +33,7 @@ if (app.isPackaged) {
 
 // The daemon outlives this app, so its token must survive a restart. Encrypted by the OS for this user.
 const connectionFile = path.join(dataDir, "desktop-connection.bin");
+let isTokenSaved = true;
 const connectionStore: ConnectionStore = {
   load() {
     try {
@@ -41,7 +46,8 @@ const connectionStore: ConnectionStore = {
     // Without a keyring, Linux "encrypts" with a fixed password.
     const isPlain = process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text";
     if (isPlain || !safeStorage.isEncryptionAvailable()) {
-      console.warn("[acp-desktop] no OS encryption: stop the daemon before starting this app again");
+      console.warn("[acp-desktop] no OS encryption: the daemon is stopped when this app closes");
+      isTokenSaved = false;
       return;
     }
     fs.writeFileSync(connectionFile, safeStorage.encryptString(JSON.stringify(info)), { mode: 0o600 });
@@ -51,15 +57,31 @@ const connectionStore: ConnectionStore = {
 async function stopDaemonAndQuit(connection: DaemonConnectionInfo) {
   try {
     const { stopped, status } = await stopDaemon(connection);
-    if (stopped) return app.quit();
+    if (stopped) return app.exit();
     await dialog.showMessageBox(status === 409
       ? { type: "info", message: "Tasks or terminals are still open",
           detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, close open terminals, then try again." }
       : { type: "warning", message: "The daemon was not stopped",
-          detail: status === null ? "It is running but did not answer in time. Try again." : `It answered with status ${status}.` });
+          detail: status === null ? "It is running but did not answer in time. Try again."
+            : status === 404 ? `It is from an older version that has no stop command. When its tasks are finished, end the process with PID ${connection.pid}, then start the app again.`
+            : `It answered with status ${status}.` });
   } catch (err: unknown) {
     dialog.showErrorBox("The daemon could not be stopped", err instanceof Error ? err.message : String(err));
   }
+}
+
+/** Without a saved token no later start of the app could reach the daemon, and it would lock out the next one. */
+async function closeWithDaemon(win: BrowserWindow, connection: DaemonConnectionInfo) {
+  const result = await stopDaemon(connection).catch(() => null);
+  if (!result?.stopped) {
+    const { response } = await dialog.showMessageBox(win, { type: "warning", message: "Tasks or terminals may still be open",
+      detail: "This system has no keyring, so the app cannot connect to its daemon again after you close it. " +
+        `If you quit anyway, end the process with PID ${connection.pid} before you start the app again.`,
+      buttons: ["Keep Open", "Quit Anyway"], defaultId: 0, cancelId: 0 });
+    if (response === 0) return;
+  }
+  // Not quit(): that would close the window and end up here again.
+  app.exit();
 }
 
 /** Electron's default menu plus one item. */
@@ -85,6 +107,7 @@ async function boot() {
     isPathUnknown = loginPath === null && process.platform !== "win32";
     return loginPath;
   });
+  if (app.isPackaged && !runtime.outdated) removeOldSidecars(app.getPath("userData"), app.getVersion());
   Menu.setApplicationMenu(buildMenu(runtime));
   // An environment variable must not point the packaged app, and its token, at another page.
   const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
@@ -138,6 +161,11 @@ async function boot() {
     if (url !== win.webContents.getURL()) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.on("close", (event) => {
+    if (isTokenSaved) return;
+    event.preventDefault();
+    void closeWithDaemon(win, runtime);
+  });
 
   if (devUrl) {
     await win.loadURL(devUrl);
@@ -156,6 +184,6 @@ app.whenReady().then(boot).catch((err: unknown) => {
   app.quit();
 });
 app.on("window-all-closed", () => {
-  // Closing desktop window leaves detached sidecar daemon running on purpose
+  // Closing desktop window leaves detached sidecar daemon running on purpose, unless its token could not be saved.
   app.quit();
 });

@@ -729,7 +729,7 @@ export function App() {
       />
       {conn?.outdated && (
         <div role="status" className="mx-3 mt-2 rounded border border-amber-700 bg-amber-950 px-3 py-2 text-amber-200">
-          The daemon is from another version of the app. Restart after running tasks finish.
+          The daemon is from another version of the app. When running tasks are finished, choose File &gt; Stop Daemon &amp; Quit, then start the app again.
         </div>
       )}
       {error && (

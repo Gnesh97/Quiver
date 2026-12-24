@@ -54,37 +54,16 @@ jobs:
           [ -n "$sidecar" ] || { echo "::error::No packaged resources/sidecar directory under build/release."; exit 1; }
           pnpm smoke:packaged "$sidecar"
 
-      # The daemon outlives the app but is started from the AppImage mount, which must therefore outlive the app too.
-      - name: Daemon survives closing the AppImage
+      - name: Daemon after closing the AppImage
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfuse2t64 xvfb
+          sudo apt-get install -y libfuse2t64 xvfb dbus-x11 gnome-keyring
           export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" DISPLAY=:99
           mkdir -p "$XDG_CONFIG_HOME"
           Xvfb :99 >/dev/null 2>&1 &
           sleep 2
-          # To a file: the app's processes must not hold the step's output open.
-          trap 'cat "$RUNNER_TEMP/app.log"' EXIT
-          runtime="$XDG_CONFIG_HOME/gnsh-orchestrator/data/runtime.json"
-          # --no-sandbox: the runner's AppArmor policy forbids the user namespaces Chromium's sandbox needs.
-          images=(build/release/*.AppImage)
-          "${images[0]}" --no-sandbox >"$RUNNER_TEMP/app.log" 2>&1 &
-          app=$!
-          for _ in $(seq 60); do [ -s "$runtime" ] && break; sleep 1; done
-          daemon=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pid' "$runtime")
-          port=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).port' "$runtime")
-          node_bin=$(readlink "/proc/$daemon/exe")
-          echo "daemon $daemon runs $node_bin"
-          [[ $node_bin == */.mount_*/resources/sidecar/node ]]
-          # Let the app finish starting before closing it.
-          sleep 10
-          kill "$app"
-          wait "$app" || true
-          sleep 10
-          kill -0 "$daemon"
-          test -f "$(dirname "$node_bin")/daemon/dist/index.js"
-          "$node_bin" --version
-          # 401: it still serves requests, and only the app has its token.
-          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/health")" = 401
-          kill "$daemon"
+          images=("$PWD"/build/release/*.AppImage)
+          bash scripts/smoke-appimage.sh "${images[0]}" no-keyring
+          dbus-run-session -- bash scripts/smoke-appimage.sh "${images[0]}" keyring
