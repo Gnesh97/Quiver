@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("../index.css", import.meta.url), "utf8").toUpperCase();
-const surfaces = ["#1B3C53", "#16324A", "#234C6A"];
-const texts = ["#F5F1EE", "#C2D0DC", "#AFC2D2"];
-const others = ["#2F5877", "#456882", "#D2C1B6", "#8CC4FF", "#F5BC62", "#6FD9A6", "#FFA3AE"];
+const surfaces = ["#393053", "#18122B", "#443C68"];
+const texts = ["#F4F2FA", "#CDC8E0", "#BBB4D4"];
+const others = ["#4D4378", "#635985", "#B7AEE0", "#8CC4FF", "#F5BC62", "#6FD9A6", "#FFA3AE"];
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -26,7 +26,7 @@ describe("theme tokens", () => {
 
   it("keeps text readable on every surface and on the primary button", () => {
     for (const text of texts) for (const surface of surfaces) expect(contrast(text, surface)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#1B3C53", "#D2C1B6")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#F4F2FA", "#635985")).toBeGreaterThanOrEqual(4.5);
     // State colors are also used as text.
     for (const tone of ["#8CC4FF", "#F5BC62", "#6FD9A6", "#FFA3AE"]) for (const surface of surfaces) expect(contrast(tone, surface)).toBeGreaterThanOrEqual(4.5);
   });
