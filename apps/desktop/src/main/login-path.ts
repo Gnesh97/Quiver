@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 
 const TIMEOUT_MS = 5000;
+const MARKED_PATH = /__ACP__(.*?)__ACP__/s;
 
 type Exec = (shell: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string>;
 
@@ -10,7 +11,6 @@ const execShell: Exec = (shell, args, env) =>
     // Its own session: an interactive shell must not take over a terminal, and its whole group can be killed.
     const child = spawn(shell, args, { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let stdout = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
     child.stderr.resume();
     const timer = setTimeout(() => {
       // SIGKILL: interactive shells ignore SIGTERM.
@@ -19,6 +19,15 @@ const execShell: Exec = (shell, args, env) =>
       child.stderr.destroy();
       reject(Object.assign(new Error(`${shell} timed out`), { timedOut: true }));
     }, TIMEOUT_MS);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+      if (!MARKED_PATH.test(stdout)) return;
+      // Not waiting for "close": a process the profile started in the background holds the pipe, and must live on.
+      clearTimeout(timer);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve(stdout);
+    });
     child.once("error", (err) => { clearTimeout(timer); reject(err); });
     child.once("close", (code) => {
       clearTimeout(timer);
@@ -35,7 +44,7 @@ export async function loginShellPath(platform: NodeJS.Platform, env: NodeJS.Proc
       const out = await exec(env.SHELL || "/bin/sh", [flags, 'printf "__ACP__%s__ACP__" "$PATH"'],
         // Keeps oh-my-zsh from asking to update.
         { ...env, DISABLE_AUTO_UPDATE: "true" });
-      return /__ACP__(.*?)__ACP__/s.exec(out)?.[1] || null;
+      return MARKED_PATH.exec(out)?.[1] || null;
     } catch (err: unknown) {
       if (!(err as { timedOut?: boolean }).timedOut) break;
     }
