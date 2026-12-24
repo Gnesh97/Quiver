@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxItem } from "@acp/shared";
-import { approvalView } from "./approvals";
+import { approvalView, pendingApprovals, shownIndex } from "./approvals";
 
 const item = (kind: InboxItem["kind"], payload: Record<string, unknown> = {}): InboxItem => ({
   id: "i", taskId: "t", runId: null, kind, status: "pending", title: "raw title", detail: "raw detail", payload,
@@ -31,5 +31,24 @@ describe("approvalView", () => {
     for (const kind of ["permission", "doom_loop", "verification_failed", "merge_conflict"] as const) {
       expect(approvalView(item(kind)).consequence).toContain("marks the task failed");
     }
+  });
+});
+
+const queued = (id: string, createdAt: string, status: InboxItem["status"] = "pending"): InboxItem =>
+  ({ ...item("permission"), id, createdAt, status });
+
+describe("approval queue", () => {
+  it("lists only pending requests, oldest first", () => {
+    const items = [queued("new", "2026-12-24T02:00:00.000Z"), queued("done", "2026-12-24T00:00:00.000Z", "approved"),
+      queued("old", "2026-12-24T01:00:00.000Z")];
+    expect(pendingApprovals(items).map((entry) => entry.id)).toEqual(["old", "new"]);
+  });
+  it("starts at the oldest request", () => expect(shownIndex([{ id: "a" }, { id: "b" }], null)).toBe(0));
+  it("keeps showing the same request when an earlier one leaves the queue", () => {
+    expect(shownIndex([{ id: "b" }, { id: "c" }], { id: "b", index: 1 })).toBe(0);
+  });
+  it("moves to the neighbour when the shown request is resolved", () => {
+    expect(shownIndex([{ id: "a" }, { id: "c" }], { id: "b", index: 1 })).toBe(1);
+    expect(shownIndex([{ id: "a" }], { id: "b", index: 1 })).toBe(0);
   });
 });

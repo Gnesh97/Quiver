@@ -27,3 +27,13 @@ export function approvalView(item: InboxItem): ApprovalView {
           consequence: `Reject changes ${REJECT}.` };
   }
 }
+
+export function pendingApprovals(items: InboxItem[]): InboxItem[] {
+  return items.filter((item) => item.status === "pending").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** The request on screen stays there when the queue around it changes: its buttons must not end up under another one. */
+export function shownIndex(queue: { id: string }[], shown: { id: string; index: number } | null): number {
+  const found = queue.findIndex((item) => item.id === shown?.id);
+  return found >= 0 ? found : Math.max(0, Math.min(shown?.index ?? 0, queue.length - 1));
+}
