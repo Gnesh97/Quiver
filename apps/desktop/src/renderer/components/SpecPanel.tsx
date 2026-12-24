@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { SpecPayloadSchema } from "@acp/shared";
 import type { Artifact, SpecPayload } from "@acp/shared";
-import { afterKeys, resolvedInputs, unresolvedRedFlags } from "../lib/spec";
+import { afterKeys, pinnedSpecId, resolvedInputs, unresolvedRedFlags } from "../lib/spec";
 
 interface SpecPanelProps {
   specs: Artifact[];
@@ -30,8 +30,14 @@ function List({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function SpecReviewView({ payload, onApprove }: { payload: SpecPayload; onApprove: (resolutions: Record<string, string>) => Promise<void> }) {
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+interface SpecReviewViewProps {
+  payload: SpecPayload;
+  inputs: Record<string, string>;
+  onInput: (assumptionId: string, text: string) => void;
+  onApprove: (resolutions: Record<string, string>) => Promise<void>;
+}
+
+function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewProps) {
   const [approving, setApproving] = useState(false);
   const { draft, review, plan, status } = payload;
   const open = unresolvedRedFlags(review?.assumptions ?? [], inputs);
@@ -65,7 +71,7 @@ function SpecReviewView({ payload, onApprove }: { payload: SpecPayload; onApprov
                   <td className="p-1">
                     <input aria-label={`Resolution for ${a.statement}`} aria-required={a.redFlag} maxLength={2000}
                       disabled={!editable} value={(editable ? inputs[a.id] : payload.resolutions[a.id]) ?? ""}
-                      onChange={(e) => setInputs((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                      onChange={(e) => onInput(a.id, e.target.value)}
                       className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1" />
                   </td>
                 </tr>
@@ -94,6 +100,7 @@ function SpecReviewView({ payload, onApprove }: { payload: SpecPayload; onApprov
           Onayla ve Başlat
         </button>
       )}
+      {editable && open > 0 && <span className="ml-2 text-rose-300">{open} red flag{open > 1 ? "s" : ""} unresolved</span>}
     </div>
   );
 }
@@ -102,7 +109,11 @@ export function SpecPanel({ specs, canCreate, onCreate, onApprove }: SpecPanelPr
   const [request, setRequest] = useState("");
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const spec = specs.find((entry) => entry.id === selectedId) ?? specs.at(-1);
+  // Held here so switching specs does not lose typed resolutions.
+  const [inputsBySpec, setInputsBySpec] = useState<Record<string, Record<string, string>>>({});
+  const shownId = pinnedSpecId(selectedId, specs);
+  if (shownId !== selectedId) setSelectedId(shownId);
+  const spec = specs.find((entry) => entry.id === shownId);
   const parsed = spec ? SpecPayloadSchema.safeParse(spec.payload) : null;
 
   async function submit() {
@@ -133,7 +144,11 @@ export function SpecPanel({ specs, canCreate, onCreate, onApprove }: SpecPanelPr
       )}
       <div className="min-h-0 flex-1 overflow-auto">
         {!spec ? <p className="text-zinc-500">No specs yet.</p>
-          : parsed?.success ? <SpecReviewView key={spec.id} payload={parsed.data} onApprove={(resolutions) => onApprove(spec.id, resolutions)} />
+          : parsed?.success ? (
+            <SpecReviewView key={spec.id} payload={parsed.data} inputs={inputsBySpec[spec.id] ?? {}}
+              onInput={(id, text) => setInputsBySpec((prev) => ({ ...prev, [spec.id]: { ...prev[spec.id], [id]: text } }))}
+              onApprove={(resolutions) => onApprove(spec.id, resolutions)} />
+          )
             : <p className="text-zinc-400">Spec payload is invalid.</p>}
       </div>
     </section>

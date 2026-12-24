@@ -25,6 +25,11 @@ export function taskBadges(task: Task, tasks: Task[]): string[] {
   });
 }
 
+/** The selection sticks: a newly arrived spec must not move the approve button under the user. */
+export function pinnedSpecId(selectedId: string | null, specs: Pick<Artifact, "id">[]): string | null {
+  return specs.some((spec) => spec.id === selectedId) ? selectedId : specs.at(-1)?.id ?? null;
+}
+
 // Artifacts have no updatedAt; a spec only ever moves forward through these stages.
 function stage(spec: Artifact): number {
   const { status, taskIds } = spec.payload as SpecPayload;

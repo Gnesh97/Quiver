@@ -74,8 +74,8 @@ export function ChatSidebar(props: ChatSidebarProps) {
                     <span role="img" aria-label={task.status.replaceAll("_", " ")}
                       className={`size-1.5 shrink-0 rounded-full ${taskStatusColor[task.status]}`} />
                     <span className="truncate text-zinc-300">{task.prompt}</span>
-                    {taskBadges(task, props.tasks).map((badge) => (
-                      <span key={badge} className="max-w-[50%] shrink-0 truncate text-[10px] text-violet-300">{badge}</span>
+                    {taskBadges(task, props.tasks).map((badge, index) => (
+                      <span key={index} className="max-w-[50%] shrink-0 truncate text-[10px] text-violet-300">{badge}</span>
                     ))}
                   </button>
                 ))}

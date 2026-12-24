@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Artifact, Task } from "@acp/shared";
-import { afterKeys, resolvedInputs, taskBadges, unresolvedRedFlags, upsertSpec } from "./spec.js";
+import { afterKeys, pinnedSpecId, resolvedInputs, taskBadges, unresolvedRedFlags, upsertSpec } from "./spec.js";
 
 const spec = (status: string, taskIds: Record<string, string> = {}) =>
   ({ id: "art_1", payload: { status, taskIds } }) as unknown as Artifact;
@@ -37,6 +37,22 @@ describe("taskBadges", () => {
 
   it("flags queued and in-progress merges", () => {
     expect(taskBadges(task("t", { status: "verifying", mergeQueuedAt: "2026-01-01T00:00:00.000Z" }), [])).toEqual(["merge sırasında"]);
+  });
+});
+
+describe("pinnedSpecId", () => {
+  const list = (...ids: string[]) => ids.map((id) => ({ id }) as Artifact);
+
+  it("keeps the first shown spec when another one arrives", () => {
+    const first = pinnedSpecId(null, list("a"));
+    expect(first).toBe("a");
+    expect(pinnedSpecId(first, list("a", "b"))).toBe("a");
+  });
+
+  it("starts at the latest spec and replaces a selection that is gone", () => {
+    expect(pinnedSpecId(null, list("a", "b"))).toBe("b");
+    expect(pinnedSpecId("x", list("a"))).toBe("a");
+    expect(pinnedSpecId(null, [])).toBeNull();
   });
 });
 
