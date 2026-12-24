@@ -6,9 +6,11 @@ import type { ChatMessage, CreateMemoryInput, TaskProfileId } from "@acp/shared"
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
-import { DryRunCard } from "./components/DryRunCard";
 import { ChecksTab } from "./components/inspector/ChecksTab";
+import { AccountPill } from "./components/composer/AccountPill";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
+import { AutoPill } from "./components/composer/AutoPill";
+import { PlanDrawer } from "./components/composer/PlanDrawer";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
@@ -28,7 +30,7 @@ import { Button } from "./components/ui/button";
 import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
-import { composerMode } from "./lib/composer";
+import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
 import { toastFor } from "./lib/view";
@@ -45,7 +47,7 @@ export function App() {
     paletteOpen, setPaletteOpen, wizardOpen, setWizardOpen, settingsOpen, setSettingsOpen
   } = ui;
   const chatStore = useChatStore();
-  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, draftByChat, setDraftByChat } = chatStore;
+  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts } = chatStore;
   const onTaskChange = useCallback(() => {
     setTerminalOpen(false);
   }, []);
@@ -54,7 +56,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   // A ref keeps one listener while the handlers change every render.
@@ -140,14 +142,14 @@ export function App() {
 
   const project = workspaces.find((entry) => entry.id === selectedWs);
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
-  const draftKey = activeChat?.id ?? `new:${selectedWs}`;
-  const composerText = view === "chat" ? draftByChat[draftKey] ?? "" : mode === "guide" ? instruction : prompt;
+  const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
+  const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
   const canSubmit = Boolean(composerText.trim()) && (
-    // An open plan carries the chosen account and effort, so its Run is the only one.
+    // An open plan has its own Run, so it is the only one.
     mode === "newTask" ? canStart && !preview : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
-    if (view === "chat") setDraftByChat((prev) => ({ ...prev, [draftKey]: text }));
+    if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));
     else if (mode === "guide") setInstruction(text);
     else {
       setPrompt(text);
@@ -159,13 +161,18 @@ export function App() {
     if (mode === "newTask") return void handleStartTask();
     if (mode === "guide") return handleSteerTask();
     const content = composerText.trim();
-    const key = draftKey;
+    let key = boxKey;
     writeComposer("");
     const sent = await (activeChat && conn
       ? handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content))
-      : handleStartChat(content));
+      : handleStartChat(content, (chatId) => {
+        // The new chat takes over what was typed while it was being made.
+        const from = key;
+        key = draftKey({ mode: "chat", chatId, workspaceId: selectedWs });
+        setDrafts((prev) => moveDraft(prev, from, key));
+      }));
     // A failed send gives the text back.
-    if (!sent) setDraftByChat((prev) => ({ ...prev, [key]: prev[key] || content }));
+    if (!sent) setDrafts((prev) => restoreFailed(prev, key, content));
   }
 
   const activityRuns = runIds.map((id) => ({ id }));
@@ -272,21 +279,6 @@ export function App() {
               One agent works on it in a separate copy of {project?.name ?? "your repository"}. You review the changes before they are merged.
             </EmptyState>
           ))}
-          {view === "task" && preview && (
-            <div className="min-h-0 overflow-auto">
-              <DryRunCard
-                key={preview.revision}
-                preview={preview.result}
-                starting={starting}
-                onCancel={invalidatePreview}
-                onConfirm={(override) => handleStartTask({
-                  ...preview.input,
-                  membershipId: preview.result.selectedMembershipId ?? undefined,
-                  ...(override ? { override } : {})
-                })}
-              />
-            </div>
-          )}
           <ApprovalBar items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
             onResolve={handleResolveInbox}
             onInspect={(item) => {
@@ -297,20 +289,26 @@ export function App() {
           {view !== "specs" && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
-                <span className="min-w-0 truncate">Unsent note: {instruction}</span>
+                <span className="min-w-0 truncate" title={instruction}>Unsent note: {instruction}</span>
                 <Button size="xs" variant="outline" onClick={() => {
                   // A draft already there is kept, with the note after it.
-                  setPrompt(prompt.trim() ? `${prompt}\n\n${instruction}` : instruction);
-                  setInstruction("");
+                  setDrafts((prev) => moveDraft(prev, draftKey({ mode: "guide", taskId: activeTask.id, workspaceId: selectedWs }), boxKey));
                   invalidatePreview();
                 }}>Use as a new task</Button>
               </p>
+            )}
+            {mode === "newTask" && view === "task" && preview && (
+              <div className="min-h-0 overflow-auto">
+                <PlanDrawer key={preview.revision} input={preview.input} preview={preview.result} providers={providers}
+                  starting={starting} onCancel={invalidatePreview} onRun={(planned) => void handleStartTask(planned)} />
+              </div>
             )}
             <Composer
               view={view}
               hasProject={Boolean(project)}
               onView={setView}
               mode={mode}
+              taskId={selectedTaskId}
               value={composerText}
               onChange={writeComposer}
               onSubmit={() => void submitComposer()}
@@ -320,11 +318,8 @@ export function App() {
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
               controls={view === "chat" ? activeChat && (<>
-                <ComposerSelect label="Account that answers" value={activeChat.membershipId ?? ""} disabled={activeChat.status === "running"}
-                  onChange={(membershipId) => handleUpdateChat(activeChat.id, { membershipId })}>
-                  {!activeChat.membershipId && <option value="" disabled>Automatic account</option>}
-                  {providers.map((p) => <option key={p.membershipId} value={p.membershipId}>{p.label}</option>)}
-                </ComposerSelect>
+                <AccountPill value={activeChat.membershipId} providers={providers} disabled={activeChat.status === "running"}
+                  onChange={(membershipId) => handleUpdateChat(activeChat.id, { membershipId })} />
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
                   <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
                   Reply when finished
@@ -333,6 +328,7 @@ export function App() {
                 <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
                   {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </ComposerSelect>
+                <AutoPill pill={pill} onChange={setPill} providers={providers} input={input} onPreview={handleWizardPreview} />
                 <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={handlePreview}>
                   {previewing ? "Previewing..." : "Preview plan"}
                 </Button>

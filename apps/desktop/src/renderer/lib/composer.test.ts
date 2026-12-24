@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "@acp/shared";
-import { composerMode } from "./composer";
+import { boxSwapped, clearSent, composerMode, draftKey, moveDraft, restoreFailed } from "./composer";
 
 describe("composerMode", () => {
   it("waits while the chat is replying", () => expect(composerMode({ view: "chat", chatStatus: "running" })).toBe("chatBusy"));
@@ -10,5 +10,58 @@ describe("composerMode", () => {
     for (const taskStatus of ["queued", "done", "failed", "ready_to_merge", undefined] as (TaskStatus | undefined)[]) {
       expect(composerMode({ view: "task", taskStatus })).toBe("newTask");
     }
+  });
+});
+
+describe("drafts", () => {
+  const where = { chatId: "x", taskId: "x", workspaceId: "x" };
+
+  it("keys chat, new task and guide text apart even when the ids match", () => {
+    expect(draftKey({ mode: "chat", ...where })).toBe("chat:x");
+    expect(draftKey({ mode: "chatBusy", ...where })).toBe("chat:x");
+    expect(draftKey({ mode: "newTask", ...where })).toBe("task:x");
+    expect(draftKey({ mode: "guide", ...where })).toBe("guide:x");
+  });
+
+  it("keeps the text of a chat that does not exist yet per project", () => {
+    expect(draftKey({ mode: "chat", workspaceId: "w" })).toBe("chat:new:w");
+  });
+
+  it("clears the box after a send, but not text typed while it was on its way", () => {
+    expect(clearSent({ "guide:t": " go " }, "guide:t", "go")).toEqual({ "guide:t": "" });
+    const drafts = { "guide:t": "go on" };
+    expect(clearSent(drafts, "guide:t", "go")).toBe(drafts);
+  });
+
+  it("gives a failed send back without dropping newer text", () => {
+    expect(restoreFailed({ "chat:c": "" }, "chat:c", "first")).toEqual({ "chat:c": "first" });
+    expect(restoreFailed({ "chat:c": "second" }, "chat:c", "first")).toEqual({ "chat:c": "first\n\nsecond" });
+  });
+
+  it("moves text to another box, after what is already there", () => {
+    expect(moveDraft({ "guide:t": "note" }, "guide:t", "task:w")).toEqual({ "guide:t": "", "task:w": "note" });
+    expect(moveDraft({ "guide:t": "note", "task:w": "plan" }, "guide:t", "task:w")).toEqual({ "guide:t": "", "task:w": "plan\n\nnote" });
+    const drafts = { "task:w": "plan" };
+    expect(moveDraft(drafts, "guide:t", "task:w")).toBe(drafts);
+  });
+});
+
+describe("boxSwapped", () => {
+  const writing = { taskId: "t", mode: "guide" as const, value: "note" };
+
+  it("notices a task finishing or starting while the user writes", () => {
+    expect(boxSwapped(writing, { taskId: "t", mode: "newTask", value: "" })).toBe(true);
+    expect(boxSwapped({ taskId: "t", mode: "newTask", value: "next" }, { taskId: "t", mode: "guide", value: "" })).toBe(true);
+  });
+
+  it("notices a new task taking over the box the user is still typing in", () => {
+    expect(boxSwapped({ taskId: null, mode: "newTask", value: "next" }, { taskId: "new", mode: "guide", value: "" })).toBe(true);
+  });
+
+  it("leaves the cursor alone when the user chose the change or had typed nothing", () => {
+    expect(boxSwapped(writing, { taskId: null, mode: "newTask", value: "" })).toBe(false);
+    expect(boxSwapped(writing, { taskId: "t", mode: "chat", value: "" })).toBe(false);
+    expect(boxSwapped({ ...writing, value: " " }, { taskId: "t", mode: "newTask", value: "" })).toBe(false);
+    expect(boxSwapped(writing, writing)).toBe(false);
   });
 });

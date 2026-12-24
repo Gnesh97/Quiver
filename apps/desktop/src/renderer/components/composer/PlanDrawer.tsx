@@ -1,46 +1,40 @@
-import { planWarning } from "@/lib/copy";
-import { useState } from "react";
-import type { DryRunPreview, EffortLevel, ModelTier, RoutingOverride } from "@acp/shared";
-import { EffortLevelSchema, ModelTierSchema, TASK_PROFILES } from "@acp/shared";
+import type { CreateTaskInput, DryRunPreview, ProviderState } from "@acp/shared";
+import { TASK_PROFILES } from "@acp/shared";
 import { Button } from "@/components/ui/button";
-import { field } from "@/lib/field";
+import { planWarning } from "@/lib/copy";
+import { accountName, plannedInput } from "@/lib/plan";
 
-export interface DryRunCardProps {
+/** What would happen if the task ran now, shown before anything starts. */
+export function PlanDrawer({ input, preview, providers, starting, onRun, onCancel }: {
+  /** The request the preview was made for: Run sends exactly this. */
+  input: CreateTaskInput;
   preview: DryRunPreview;
-  onConfirm: (override?: RoutingOverride) => void;
-  onCancel: () => void;
+  providers: ProviderState[];
   starting: boolean;
-}
-
-export function DryRunCard({ preview, onConfirm, onCancel, starting }: DryRunCardProps) {
-  const [tier, setTier] = useState<ModelTier | "auto">("auto");
-  const [effort, setEffort] = useState<EffortLevel | "auto">("auto");
+  onRun: (input: CreateTaskInput) => void;
+  onCancel: () => void;
+}) {
   const { routing, contextSummary } = preview;
+  const name = (id: string) => accountName(id, providers);
+  // The service warns about uncommitted changes too; one line says it.
+  const warnings = preview.warnings.filter((warning) => !(preview.dirtyRepo && /uncommitted/i.test(warning)));
   const capabilities = preview.capabilities
     ? Object.entries(preview.capabilities)
       .filter(([, enabled]) => enabled)
       .map(([key]) => key.replace(/^supports/, "").replace(/[A-Z]/g, (letter) => ` ${letter}`).trim())
     : [];
 
-  function confirm() {
-    const override: RoutingOverride = {
-      ...(tier !== "auto" ? { tier } : {}),
-      ...(effort !== "auto" ? { effort } : {})
-    };
-    onConfirm(routing && (tier !== "auto" || effort !== "auto") ? override : undefined);
-  }
-
   return (
-    <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 text-[13px]">
+    <div className="flex animate-in flex-col gap-3 rounded-xl border bg-card p-3 text-[13px] duration-200 ease-out fade-in slide-in-from-bottom-2">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold">Plan</h2>
         <Button size="xs" variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
         <dt className="text-muted-foreground">Account</dt>
-        <dd className="break-all">{preview.selectedMembershipId ?? "Unavailable"}</dd>
+        <dd className="break-all">{preview.selectedMembershipId ? name(preview.selectedMembershipId) : "Unavailable"}</dd>
         <dt className="text-muted-foreground">Backup order</dt>
-        <dd className="break-words">{preview.fallbackOrder.join(" → ") || "None"}</dd>
+        <dd className="break-words">{preview.fallbackOrder.map(name).join(" → ") || "None"}</dd>
         <dt className="text-muted-foreground">Branch</dt>
         <dd className="break-all font-mono text-xs leading-5">{preview.branchName}</dd>
         {routing && (<>
@@ -48,8 +42,8 @@ export function DryRunCard({ preview, onConfirm, onCancel, starting }: DryRunCar
           <dd>{routing.model ?? "Default model"}, {routing.tier} level, {routing.effort} effort</dd>
         </>)}
       </dl>
-      {preview.dirtyRepo && !preview.warnings.some((warning) => /uncommitted/i.test(warning)) && <p className="text-attention">Uncommitted changes in this project. Commit or stash them first.</p>}
-      {preview.warnings.map((warning) => <p key={warning} className="text-attention">{planWarning(warning)}</p>)}
+      {preview.dirtyRepo && <p className="text-attention">Uncommitted changes in this project. Commit or stash first.</p>}
+      {warnings.map((warning) => <p key={warning} className="text-attention">{planWarning(warning)}</p>)}
       <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer text-foreground">Details</summary>
         <div className="mt-2 flex flex-col gap-2">
@@ -74,23 +68,9 @@ export function DryRunCard({ preview, onConfirm, onCancel, starting }: DryRunCar
           {capabilities.length > 0 && <p>{capabilities.join(", ")}</p>}
         </div>
       </details>
-      <div className="flex flex-wrap items-end gap-2">
-        {routing && ([
-          ["Model level", tier, setTier, ModelTierSchema.options],
-          ["Effort", effort, setEffort, EffortLevelSchema.options]
-        ] as const).map(([label, value, set, options]) => (
-          <label key={label} className="flex min-w-28 flex-col gap-1 text-xs text-muted-foreground">
-            {label}
-            <select value={value} disabled={starting} onChange={(event) => (set as (next: string) => void)(event.target.value)} className={field}>
-              <option value="auto">Automatic</option>
-              {options.map((option) => <option key={option} value={option}>{option}</option>)}
-            </select>
-          </label>
-        ))}
-        <Button size="sm" type="button" className="ml-auto" disabled={starting || !preview.selectedMembershipId} onClick={confirm}>
-          {starting ? "Starting..." : "Run"}
-        </Button>
-      </div>
+      <Button size="sm" type="button" className="self-end" disabled={starting || !preview.selectedMembershipId} onClick={() => onRun(plannedInput(input, preview))}>
+        {starting ? "Starting..." : "Run"}
+      </Button>
     </div>
   );
 }

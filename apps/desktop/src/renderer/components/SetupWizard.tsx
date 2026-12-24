@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CreateTaskInput, DryRunPreview, ProviderState, Task, TaskRun, Workspace } from "@acp/shared";
 import { CLI_HELP, isCliFound, setupState } from "../lib/setup";
-import { DryRunCard } from "./DryRunCard";
+import { PlanDrawer } from "./composer/PlanDrawer";
 import { Button } from "@/components/ui/button";
 import { field } from "@/lib/field";
 
@@ -157,15 +157,13 @@ export function SetupWizard(props: SetupWizardProps) {
               </Button>
             )}
             {current && !blocker && (
-              <DryRunCard
+              <PlanDrawer
+                input={current.input}
                 preview={current.result}
+                providers={props.providers}
                 starting={props.starting}
                 onCancel={() => { setPreview(null); props.onClearError(); }}
-                onConfirm={async (override) => setStartedId(await props.onStart({
-                  ...current.input,
-                  membershipId: current.result.selectedMembershipId ?? undefined,
-                  ...(override ? { override } : {})
-                }))}
+                onRun={async (planned) => setStartedId(await props.onStart(planned))}
               />
             )}
           </div>
