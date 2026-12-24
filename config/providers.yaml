@@ -36,7 +36,6 @@ errorRules:
     - "\\b429\\b"
     - "quota exceeded"
     - "usage limit reached"
-    - "hit your ([\\w-]+ )?limit"
   auth:
     - "unauthorized"
     - "\\b401\\b"

@@ -33,10 +33,13 @@ function parseRetryAfterSec(text: string): number | null {
   return null;
 }
 
+/** Wording of CLIs that a user's own provider file may predate; that file is never overwritten on upgrade. */
+const BUILT_IN_RATE_LIMIT = ["hit your ([\\w-]+ )?limit"];
+
 export function classifyError(text: string, rules: ErrorRules): ClassifiedError {
   const summary = text.trim().slice(0, 300);
   const categories: Array<[ErrorClass, string[]]> = [
-    ["rate_limit", rules.rate_limit],
+    ["rate_limit", [...rules.rate_limit, ...BUILT_IN_RATE_LIMIT]],
     ["auth", rules.auth],
     ["transient", rules.transient]
   ];

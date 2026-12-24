@@ -19,6 +19,11 @@ describe("classifyError with the shipped rules", () => {
     expect(classified.retryAfterSec).toBe(3600);
   });
 
+  // An upgraded install keeps the providers.yaml it was first given, which only knows the older phrases.
+  it("recognises the Codex limit with a provider file written before the message was known", () => {
+    expect(classifyError(codex, { ...rules, rate_limit: ["usage limit reached"] }).errorClass).toBe("rate_limit");
+  });
+
   it("starts the summary at the line that matched, not at the noise before it", () => {
     expect(classifyError(codex, rules).summary.startsWith("You’ve hit your usage limit.")).toBe(true);
   });
