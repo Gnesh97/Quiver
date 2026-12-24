@@ -14,7 +14,7 @@ interface ChatViewProps {
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
   onSummarizeTask: (taskId: string) => void;
-  onSuggest: (text: string) => void;
+  onSuggest?: (text: string) => void;
 }
 
 /** Only your own words get a surface; replies read as the page's text. */
