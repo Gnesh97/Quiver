@@ -57,10 +57,26 @@ describe("activityRows", () => {
     parse.mockRestore();
   });
 
-  it("handles 20,000 lines quickly", () => {
-    const many = Array.from({ length: 20_000 }, () => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "x" } }));
-    const started = performance.now();
-    rows(...many);
-    expect(performance.now() - started).toBeLessThan(500);
-  });
+  // Compares equal amounts of work on the same machine, because a fixed time limit fails on a busy runner:
+  // 40,000 lines read as one log, or as 16 logs of 2,500. Linear code takes about as long either way (a ratio of
+  // 1 to 2, from memory effects); quadratic code takes about 16 times as long for the one log. 4 is between them.
+  // Both sides last equally long, so other load slows both, and the fastest of 5 alternating runs drops pauses.
+  it("takes time in proportion to the number of lines", () => {
+    const line = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "x" } });
+    const time = (logs: number, count: number) => {
+      // New entries each time, so nothing is cached.
+      const many = Array.from({ length: logs }, () => lines(...Array<string>(count).fill(line)));
+      const started = performance.now();
+      for (const log of many) activityRows(runs, { r1: log }, []);
+      return performance.now() - started;
+    };
+    time(1, 40_000); // warm up
+    let split = Infinity;
+    let whole = Infinity;
+    for (let round = 0; round < 5; round++) {
+      split = Math.min(split, time(16, 2_500));
+      whole = Math.min(whole, time(1, 40_000));
+    }
+    expect(whole / split).toBeLessThan(4);
+  }, 60_000);
 });
