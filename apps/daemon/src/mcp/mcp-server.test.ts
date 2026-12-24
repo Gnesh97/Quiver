@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WsServerMessage } from "@acp/shared";
+import type { Task, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -159,12 +159,13 @@ describe("MCP HTTP server", () => {
   });
 
   it("dispatches with the chat session id without waiting for the run to finish", async () => {
-    orchestrator.startTask.mockResolvedValue({
-      task: { id: "task_1", status: "running", branchName: "acp/task_1" },
-      run: { id: "run_1", status: "running" }
+    // The launch never settles, like a long worktree bootstrap.
+    orchestrator.startTask.mockImplementation((_workspace, _prompt, options) => {
+      options?.onCreated?.({ id: "task_1", status: "queued" } as Task);
+      return new Promise(() => {});
     });
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it", skipVerification: true });
-    expect(result.data).toEqual({ taskId: "task_1", runId: "run_1", status: "running", branchName: "acp/task_1" });
+    expect(result.data).toEqual({ taskId: "task_1", status: "queued" });
     expect(orchestrator.startTask).toHaveBeenCalledWith(
       expect.objectContaining({ id: wsA }),
       "build it",

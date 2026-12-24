@@ -254,13 +254,26 @@ describe("Golden Trace Replay", () => {
       "--mcp-config", "/data/mcp.json",
       ...(readOnly ? ["--strict-mcp-config"] : []),
       "--allowedTools", "mcp__acp__*",
-      ...(readOnly ? ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash,PowerShell"] : [])
+      ...(readOnly ? ["--tools", "Read,Grep,Glob"] : [])
     ];
     const base = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", readOnly ? "dontAsk" : "acceptEdits"];
     expect(claude.buildCommand(input).args).toEqual([...base, ...flags, "--", "hi"]);
     expect(claude.buildResumeCommand({ ...input, sessionId: "c1" }).args).toEqual([
       ...base, "--resume", "c1", ...flags, "--", "hi"
     ]);
+  });
+
+  it("isolates read-only codex MCP turns from the user's config", () => {
+    const bridge = { serverName: "acp", command: "node", args: ["bridge.js"], env: {} };
+    const input = { cwd: "/repo", prompt: "p", mcpBridge: bridge };
+    const adapter = getAdapter("codex-cli");
+    for (const cmd of [
+      adapter.buildCommand({ ...input, readOnly: true }),
+      adapter.buildResumeCommand({ ...input, readOnly: true, sessionId: "s" })
+    ]) {
+      expect(cmd.args).toEqual(expect.arrayContaining(["--ignore-user-config", 'windows.sandbox="unelevated"']));
+    }
+    expect(adapter.buildCommand({ ...input, readOnly: false }).args).not.toContain("--ignore-user-config");
   });
 
   it("injects TOML-escaped codex MCP overrides without secret values", () => {

@@ -36,6 +36,13 @@ function codexMcpArgs(bridge: AdapterMcpBridgeConfig | undefined): string[] {
   ];
 }
 
+// --sandbox does not cover MCP servers, so read-only MCP turns load none from the user's config.
+function isolationArgs(input: AdapterRunInput): string[] {
+  if (!input.readOnly || !input.mcpBridge) return [];
+  // Without a Windows sandbox mode every shell command is rejected, even reads. Ignored on other platforms.
+  return ["--ignore-user-config", "-c", 'windows.sandbox="unelevated"'];
+}
+
 export class CodexCliAdapter implements AdapterContract {
   readonly id = "codex-cli";
   // Windows .exe/.cmd shim resolution is handled shell-free by resolveExecutable in @acp/core.
@@ -54,7 +61,7 @@ export class CodexCliAdapter implements AdapterContract {
       command: this.binary,
       args: [
         "exec", "--json", "--color", "never", "--sandbox", input.readOnly ? "read-only" : "workspace-write",
-        "-C", input.cwd, ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
+        "-C", input.cwd, ...isolationArgs(input), ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
     };
@@ -66,7 +73,7 @@ export class CodexCliAdapter implements AdapterContract {
       command: this.binary,
       args: [
         "exec", "resume", "--json", "-c", `sandbox_mode="${input.readOnly ? "read-only" : "workspace-write"}"`,
-        input.sessionId, ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
+        ...isolationArgs(input), input.sessionId, ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
     };

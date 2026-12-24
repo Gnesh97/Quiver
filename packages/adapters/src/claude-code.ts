@@ -24,7 +24,7 @@ function claudeMcpArgs(input: AdapterRunInput): string[] {
     "--mcp-config", input.mcpConfigFile,
     ...(input.readOnly ? ["--strict-mcp-config"] : []),
     "--allowedTools", "mcp__acp__*",
-    ...(input.readOnly ? ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash,PowerShell"] : [])
+    ...(input.readOnly ? ["--tools", "Read,Grep,Glob"] : [])
   ];
 }
 

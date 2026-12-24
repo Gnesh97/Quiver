@@ -179,6 +179,7 @@ export class LeadChatOrchestrator {
   }
 
   private async runExclusive<T>(sessionId: string, turn: (active: ActiveTurn) => Promise<T>): Promise<T> {
+    if (this.stopping) throw chatError("CONFLICT", "Daemon is shutting down");
     if (this.isBusy(this.requireSession(sessionId))) throw chatError("CONFLICT", "Chat session is running");
     let close: () => void = () => {};
     const active: ActiveTurn = {
@@ -199,7 +200,9 @@ export class LeadChatOrchestrator {
     } finally {
       this.activeBySession.delete(sessionId);
       close();
-      this.drainAutoWake(sessionId);
+      // A worker can settle while the process is being killed; Stop must not start another turn for it.
+      if (active.stopRequested) this.pendingAutoWake.delete(sessionId);
+      else this.drainAutoWake(sessionId);
     }
   }
 

@@ -17,6 +17,12 @@ export interface ScopedMcpTokens {
   lead: string;
 }
 
+/** Binds an MCP token to its workspace and chat, so editing the query string invalidates it. */
+export function scopeMcpToken(secret: string, query: URLSearchParams): string {
+  const scope = JSON.stringify([query.get("workspaceId"), query.get("chatSessionId")]);
+  return crypto.createHmac("sha256", secret).update(scope).digest("hex");
+}
+
 export function createSecurityMiddleware(token: string, mcpTokens?: ScopedMcpTokens): MiddlewareHandler {
   return async (c, next) => {
     const host = c.req.header("host") ?? "";
@@ -44,11 +50,12 @@ export function createSecurityMiddleware(token: string, mcpTokens?: ScopedMcpTok
     const isWsPath = c.req.path === "/ws" || c.req.path === "/ws/terminal";
     const queryToken = isWsPath ? c.req.query("token") : undefined;
     const candidate = bearer ?? queryToken;
-    const scopedToken = c.req.path === "/mcp/worker"
+    const scopeSecret = c.req.path === "/mcp/worker"
       ? mcpTokens?.worker
       : c.req.path === "/mcp/lead"
         ? mcpTokens?.lead
         : undefined;
+    const scopedToken = scopeSecret && scopeMcpToken(scopeSecret, new URL(c.req.url).searchParams);
 
     if (!verifyToken(candidate, token) && !(scopedToken && verifyToken(candidate, scopedToken))) {
       return c.json({ error: "Unauthorized" }, 401);

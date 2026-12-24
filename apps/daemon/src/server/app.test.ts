@@ -16,6 +16,7 @@ import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
+import { scopeMcpToken } from "./auth-middleware.js";
 import { buildMcpBridge, RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
@@ -549,7 +550,9 @@ function createLeadFixture(script: () => string) {
     repo: f.repo, providerPool, dataDir: f.dataDir, resolveAdapter: () => adapter
   });
   const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
-  const daemon = createDaemonApp({ ...f, orchestrator, providerPool, leadChat });
+  const daemon = createDaemonApp({
+    ...f, orchestrator, providerPool, leadChat, mcpTokens: { worker: "w".repeat(48), lead: "l".repeat(48) }
+  });
   const send = async (method: string, url: string, body?: unknown) =>
     daemon.app.request(`http://127.0.0.1:4000${url}`, {
       method,
@@ -583,11 +586,15 @@ describe("Daemon Phase 3A routes", () => {
       });
 
     // Worker token cannot reach /mcp/lead or REST APIs (e.g. /api/inbox).
-    expect((await req(`/mcp/worker`, mcpTokens.worker)).status).toBe(400);
+    const bound = scopeMcpToken(mcpTokens.worker, new URLSearchParams({ workspaceId: "ws_a" }));
+    expect((await req(`/mcp/worker?workspaceId=ws_a`, bound)).status).toBe(400);
+    expect((await req(`/mcp/worker?workspaceId=ws_b`, bound)).status).toBe(401);
+    expect((await req(`/mcp/worker?workspaceId=ws_a`, mcpTokens.worker)).status).toBe(401);
     expect((await req(`/mcp/lead`, mcpTokens.worker)).status).toBe(401);
     expect((await req(`/api/inbox`, mcpTokens.worker)).status).toBe(401);
     // Lead token cannot reach /mcp/worker or REST APIs.
-    expect((await req(`/mcp/lead`, mcpTokens.lead)).status).toBe(400);
+    const leadBound = scopeMcpToken(mcpTokens.lead, new URLSearchParams());
+    expect((await req(`/mcp/lead`, leadBound)).status).toBe(400);
     expect((await req(`/mcp/worker`, mcpTokens.lead)).status).toBe(401);
     expect((await req(`/api/inbox`, mcpTokens.lead)).status).toBe(401);
     f.db.close();
@@ -649,7 +656,7 @@ describe("Daemon Phase 3A routes", () => {
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
     const bridge = buildMcpBridge(
-      { baseUrl: `http://127.0.0.1:${port}`, token: f.token }, "lead", f.workspace.id, session.id
+      { baseUrl: `http://127.0.0.1:${port}`, token: "l".repeat(48) }, "lead", f.workspace.id, session.id
     );
     const child = spawn(bridge.command, bridge.args, { env: { ...process.env, ...bridge.env } });
     try {

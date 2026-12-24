@@ -43,6 +43,7 @@ import {
   type RoutingConfigLoader,
   type WorktreeManager
 } from "@acp/core";
+import { scopeMcpToken } from "../server/auth-middleware.js";
 import type { DaemonRepository } from "../db/repository.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
@@ -82,7 +83,7 @@ export function buildMcpBridge(
     serverName: "acp",
     command: process.env.ACP_NODE_BIN ?? process.execPath,
     args: [resolveMcpBridgeEntry()],
-    env: { ACP_MCP_URL: `${endpoint.baseUrl}/mcp/${scope}?${query}`, ACP_MCP_TOKEN: endpoint.token }
+    env: { ACP_MCP_URL: `${endpoint.baseUrl}/mcp/${scope}?${query}`, ACP_MCP_TOKEN: scopeMcpToken(endpoint.token, query) }
   };
 }
 
@@ -120,6 +121,8 @@ export interface StartTaskOptions {
   override?: RoutingOverride;
   skipVerification?: boolean;
   chatSessionId?: string;
+  /** Called once the task row exists, before the worktree is prepared. */
+  onCreated?: (task: Task) => void;
 }
 
 interface RunContext {
@@ -321,7 +324,7 @@ export class RunOrchestrator {
     let compiled: Awaited<ReturnType<RunOrchestrator["compileRouting"]>>;
     try {
       compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
-      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options.chatSessionId);
+      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
       context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
         tier: compiled?.routing.tier ?? "balanced", skipVerification: options.skipVerification ?? false };
     } catch (err: unknown) {
@@ -508,9 +511,10 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    chatSessionId?: string
+    { chatSessionId, onCreated }: StartTaskOptions = {}
   ): Promise<RunContext> {
     const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
+    onCreated?.(task);
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({

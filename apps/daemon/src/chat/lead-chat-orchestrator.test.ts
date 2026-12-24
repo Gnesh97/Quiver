@@ -221,6 +221,20 @@ describe("LeadChatOrchestrator", () => {
     expect(await lead.stopSession(session.id)).toBe(false);
   });
 
+  it("does not auto-wake for a worker that settles while the turn is being stopped", async () => {
+    const session = newSession(true);
+    scripts = [gated(path.join(dir, "never"), "late")];
+    const first = lead.sendMessage(session.id, "work");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const stopped = lead.stopSession(session.id);
+    lead.handleWorkerSettled(settledTask(session.id));
+    await stopped;
+    await first;
+    expect(calls).toHaveLength(1);
+    expect(repo.getChatSession(session.id)?.status).toBe("idle");
+  });
+
   it("auto-wakes with evidence only, queueing while a turn is running", async () => {
     const session = newSession(true);
     const release = path.join(dir, "release");

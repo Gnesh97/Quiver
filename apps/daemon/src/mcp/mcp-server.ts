@@ -183,8 +183,14 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
     },
     async ({ prompt: taskPrompt, ...options }) => {
       const workspace = requireWorkspace(deps, workspaceId);
-      const { task, run } = await deps.orchestrator.startTask(workspace, taskPrompt, { ...options, chatSessionId });
-      return jsonResult({ taskId: task.id, runId: run.id, status: task.status, branchName: task.branchName });
+      // Worktree bootstrap can outlast the MCP call timeout, so reply once the task exists.
+      // Later launch failures are recorded on the task by the orchestrator.
+      const task = await new Promise<Task>((resolve, reject) => {
+        deps.orchestrator
+          .startTask(workspace, taskPrompt, { ...options, chatSessionId, onCreated: resolve })
+          .then((started) => resolve(started.task), reject);
+      });
+      return jsonResult({ taskId: task.id, status: task.status });
     }
   );
 
