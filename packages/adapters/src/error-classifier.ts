@@ -24,24 +24,35 @@ function parseRetryAfterSec(text: string): number | null {
     const diffSec = Math.ceil((Date.parse(resetIso[1]) - Date.now()) / 1000);
     if (Number.isFinite(diffSec) && diffSec > 0) return diffSec;
   }
+  // Codex names a local date instead: "try again at Dec 27th, 2026 1:06 AM."
+  const resetDate = /try again at\s+([A-Z][a-z]{2} \d{1,2})(?:st|nd|rd|th)?(, \d{4} \d{1,2}:\d{2} [AP]M)/.exec(text);
+  if (resetDate) {
+    const diffSec = Math.ceil((Date.parse(`${resetDate[1]}${resetDate[2]}`) - Date.now()) / 1000);
+    if (diffSec > 0) return diffSec;
+  }
   return null;
 }
+
+/** Wording of CLIs that a user's own provider file may predate; that file is never overwritten on upgrade. */
+const BUILT_IN_RATE_LIMIT = ["hit your ([\\w-]+ )?limit"];
 
 export function classifyError(text: string, rules: ErrorRules): ClassifiedError {
   const summary = text.trim().slice(0, 300);
   const categories: Array<[ErrorClass, string[]]> = [
-    ["rate_limit", rules.rate_limit],
+    ["rate_limit", [...rules.rate_limit, ...BUILT_IN_RATE_LIMIT]],
     ["auth", rules.auth],
     ["transient", rules.transient]
   ];
   for (const [errorClass, patterns] of categories) {
     for (const pattern of patterns) {
-      if (new RegExp(pattern, "i").test(text)) {
+      const match = new RegExp(pattern, "i").exec(text);
+      if (match) {
         return {
           errorClass,
           retryAfterSec: errorClass === "rate_limit" ? parseRetryAfterSec(text) : null,
           matchedRule: pattern,
-          summary
+          // From the matching line on: a CLI's startup warnings would otherwise fill the summary.
+          summary: text.slice(text.lastIndexOf("\n", match.index) + 1).trim().slice(0, 300)
         };
       }
     }
