@@ -23,6 +23,7 @@ extraResources:
     to: sidecar/config
 win:
   target: nsis
+  icon: installer/icon.ico
 nsis:
   perMachine: false
   # No spaces: GitHub renames release files that have them.
@@ -32,5 +33,7 @@ mac:
   # Also the default. The bundled Node needs the JIT entitlements of electron-builder's default plist, so keep those.
   hardenedRuntime: true
   target: dmg
+  icon: installer/icon.icns
 linux:
   target: AppImage
+  icon: installer/icon.png
