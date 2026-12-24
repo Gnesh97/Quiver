@@ -49,6 +49,8 @@ stop_daemon() {
 if [ "$2" = no-keyring ]; then
   # Its token cannot be saved, so a daemon left behind would lock out the next start.
   start
+  # start passes --no-sandbox, which the app must not hide from the user.
+  xwininfo -root -tree | grep -F '"Sandbox is off"'
   close_app
   if kill -0 "$daemon" 2>/dev/null; then echo "An unreachable daemon was left behind" >&2; exit 1; fi
 else

@@ -59,7 +59,7 @@ jobs:
         timeout-minutes: 10
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfuse2t64 xvfb dbus-x11 gnome-keyring
+          sudo apt-get install -y libfuse2t64 xvfb x11-utils dbus-x11 gnome-keyring
           export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" DISPLAY=:99
           mkdir -p "$XDG_CONFIG_HOME"
           Xvfb :99 >/dev/null 2>&1 &
