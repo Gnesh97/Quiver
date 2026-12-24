@@ -23,6 +23,7 @@ import {
   type ResolveInboxInput,
   type RoutingDecision,
   type RoutingOverride,
+  type SkillRegistry,
   type Task,
   type TaskProfileId,
   type TaskRun,
@@ -36,8 +37,11 @@ import {
   computeRoutingSignals,
   killProcessTree,
   loadAcpConfig,
+  loadSkillRegistry,
   routeTask2D,
   scrubSecretsAndPii,
+  selectMcpTools,
+  selectSkills,
   spawnProcess,
   WorktreeBootstrapManager,
   type RoutingConfigLoader,
@@ -76,9 +80,14 @@ export function buildMcpBridge(
   endpoint: McpEndpoint,
   scope: "worker" | "lead",
   workspaceId: string,
-  chatSessionId?: string
+  chatSessionId?: string,
+  tools?: string[]
 ): AdapterMcpBridgeConfig {
-  const query = new URLSearchParams({ workspaceId, ...(chatSessionId ? { chatSessionId } : {}) });
+  const query = new URLSearchParams({
+    workspaceId,
+    ...(chatSessionId ? { chatSessionId } : {}),
+    ...(tools ? { tools: tools.join(",") } : {})
+  });
   return {
     serverName: "acp",
     command: process.env.ACP_NODE_BIN ?? process.execPath,
@@ -130,6 +139,7 @@ export interface RunOrchestratorDeps {
   tokenBudget?: number;
   getMcpEndpoint?: () => McpEndpoint | null;
   onTaskSettled?: (task: Task) => void;
+  skillsFile?: string;
 }
 
 export interface StartTaskOptions {
@@ -264,6 +274,10 @@ export class RunOrchestrator {
     });
   }
 
+  private skillRegistry(): SkillRegistry | null {
+    return this.deps.skillsFile ? loadSkillRegistry(this.deps.skillsFile) : null;
+  }
+
   private async compileRouting(workspace: Workspace, prompt: string, profile: TaskProfileId, adapterId: string, override?: RoutingOverride) {
     const config = this.deps.routingConfigLoader?.getConfig();
     if (!config) return null;
@@ -341,7 +355,11 @@ export class RunOrchestrator {
 
     let context: RunContext;
     let compiled: Awaited<ReturnType<RunOrchestrator["compileRouting"]>>;
+    let skills: string;
     try {
+      // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
+      const registry = this.skillRegistry();
+      skills = registry ? selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n") : "";
       compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
       context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
       context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
@@ -354,7 +372,8 @@ export class RunOrchestrator {
     for (;;) {
       try {
         const run = await this.launchRun(context, {
-          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (compiled?.compiledText ? `\n\n# Repository Context\n${compiled.compiledText}` : ""),
+          // Skills precede the context so CLI prompt clamping cuts the context first.
+          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (skills ? `\n\n# Skills\n${skills}` : "") + (compiled?.compiledText ? `\n\n# Repository Context\n${compiled.compiledText}` : ""),
           isInitial: true,
           routing: compiled ? { ...compiled.routing, model: context.model } : undefined,
           contextSummary: compiled?.summary
@@ -713,7 +732,9 @@ export class RunOrchestrator {
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
       const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
-      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id) : undefined;
+      const registry = this.skillRegistry();
+      const tools = registry ? selectMcpTools(registry, context.profile) : null;
+      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined) : undefined;
       const readOnly = context.profile === "cross_review";
       const settings = buildCliSettingsPayload(adapter.id, context.deniedAbsPaths,
         mcpBridge && { serverName: mcpBridge.serverName, readOnly });

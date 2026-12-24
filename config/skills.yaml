@@ -1,0 +1,24 @@
+# Read on every worker launch; edits apply without restarting the daemon.
+# mcpTools limits the daemon's own memory tools per profile (unlisted profile = all).
+# External MCP servers from your CLI config are not managed here.
+version: 1
+maxSkills: 3
+skills:
+  - id: minimal-diff
+    profiles: [quick_fix]
+    keywords: [fix, bug, typo]
+    instructions: Change only what the task needs. No drive-by refactors or formatting churn.
+  - id: tests-first
+    profiles: [spec_feature]
+    keywords: [feature, add, implement]
+    instructions: Write a failing test for each acceptance criterion before implementing it.
+  - id: root-cause
+    profiles: [deep_debug]
+    keywords: [crash, error, flaky, regression]
+    instructions: Reproduce the failure and identify the root cause before changing code. Fix the cause, not the symptom.
+  - id: security-review
+    profiles: [cross_review]
+    keywords: [auth, token, secret, security]
+    instructions: Check input validation, authorization, secret handling and injection risks. Cite file and line.
+mcpTools:
+  cross_review: [memory_search]

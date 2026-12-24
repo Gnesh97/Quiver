@@ -77,7 +77,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       dataDir,
       providerPool,
       routingConfigLoader: routingLoader,
-      verificationGate
+      verificationGate,
+      skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
     });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,

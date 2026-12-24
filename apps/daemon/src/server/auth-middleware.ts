@@ -17,9 +17,9 @@ export interface ScopedMcpTokens {
   lead: string;
 }
 
-/** Binds an MCP token to its workspace and chat, so editing the query string invalidates it. */
+/** Binds an MCP token to its workspace, chat and tool list, so editing the query string invalidates it. */
 export function scopeMcpToken(secret: string, query: URLSearchParams): string {
-  const scope = JSON.stringify([query.get("workspaceId"), query.get("chatSessionId")]);
+  const scope = JSON.stringify([query.get("workspaceId"), query.get("chatSessionId"), query.get("tools")]);
   return crypto.createHmac("sha256", secret).update(scope).digest("hex");
 }
 

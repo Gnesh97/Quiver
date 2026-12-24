@@ -16,11 +16,10 @@ import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
-import { scopeMcpToken } from "./auth-middleware.js";
+import { createSecurityMiddleware, scopeMcpToken } from "./auth-middleware.js";
 import { buildMcpBridge, RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
-import { createSecurityMiddleware } from "./auth-middleware.js";
 
 const tmpDirs: string[] = [];
 
@@ -600,6 +599,24 @@ describe("Daemon Phase 3A routes", () => {
     f.db.close();
   });
 
+  it("binds the tool list to the scoped token", async () => {
+    const token = scopeMcpToken("secret", new URLSearchParams("workspaceId=w&tools=memory_search"));
+    expect(scopeMcpToken("secret", new URLSearchParams("workspaceId=w&tools=memory_search,memory_add"))).not.toBe(token);
+    expect(scopeMcpToken("secret", new URLSearchParams("workspaceId=w"))).not.toBe(token);
+
+    const app = new Hono();
+    app.use("*", createSecurityMiddleware("t".repeat(48), { worker: "secret", lead: "other" }));
+    app.all("/mcp/worker", (c) => c.body(null, 204));
+    const status = async (query: string) =>
+      (await app.request(`http://127.0.0.1:4000/mcp/worker?${query}`, {
+        headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}` }
+      })).status;
+    expect(await status("workspaceId=w&tools=memory_search")).toBe(204);
+    expect(await status("workspaceId=w&tools=memory_search,memory_add")).toBe(401);
+    expect(await status("workspaceId=w&tools=memory_add&tools=memory_search")).toBe(401);
+    expect(await status("workspaceId=w")).toBe(401);
+  });
+
   it("adds, searches and supersedes workspace memory with secrets scrubbed", async () => {
     const f = createLeadFixture(() => "");
     const base = `/api/workspaces/${f.workspace.id}/memory`;
@@ -706,6 +723,40 @@ describe("Daemon Phase 3A routes", () => {
     await vi.waitFor(() => expect(settled).toEqual([`${session.id}:done`]), { timeout: 5000 });
     expect(workerUrl).toContain("/mcp/worker?");
     expect(fs.existsSync(configFile)).toBe(false);
+    f.db.close();
+  }, 20000);
+
+  it("appends the profile's skills and scopes the worker tool list from skillsFile", async () => {
+    const f = createLeadFixture(() => "");
+    const skillsFile = path.join(f.dataDir, "skills.yaml");
+    fs.writeFileSync(skillsFile, [
+      "version: 1",
+      "skills:",
+      "  - { id: s, profiles: [cross_review], keywords: [], instructions: Check the auth paths. }",
+      "mcpTools:",
+      "  cross_review: [memory_search]"
+    ].join("\n"));
+    let seen: { prompt: string; url: string } | undefined;
+    const settled: string[] = [];
+    const orchestrator = new RunOrchestrator({
+      repo: f.repo,
+      worktreeManager: f.worktreeManager,
+      dataDir: f.dataDir,
+      skillsFile,
+      resolveAdapter: () => ({
+        ...f.adapter,
+        buildCommand: (input) => {
+          seen = { prompt: input.prompt, url: input.mcpBridge!.env.ACP_MCP_URL! };
+          return { command: process.execPath, args: ["-e", ""], cwd: input.cwd };
+        }
+      }),
+      getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: f.token }),
+      onTaskSettled: (task) => settled.push(task.status)
+    });
+    await orchestrator.startTask(f.workspace, "p", { profile: "cross_review" });
+    await vi.waitFor(() => expect(settled).toEqual(["done"]), { timeout: 5000 });
+    expect(seen!.prompt).toContain("\n\n# Skills\nCheck the auth paths.");
+    expect(new URL(seen!.url).searchParams.get("tools")).toBe("memory_search");
     f.db.close();
   }, 20000);
 });

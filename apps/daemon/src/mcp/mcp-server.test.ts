@@ -90,6 +90,16 @@ describe("MCP HTTP server", () => {
     expect((await listTools("worker")).map((t) => t.name).sort()).toEqual(MEMORY_TOOLS);
   });
 
+  it("registers only the memory tools listed in the tools query", async () => {
+    const list = async (tools: string) => {
+      const response = await post("worker", { workspaceId: wsA, tools }, "tools/list");
+      const body = (await response.json()) as { result: { tools: { name: string }[] } };
+      return body.result.tools.map((t) => t.name);
+    };
+    expect(await list("memory_search")).toEqual(["memory_search"]);
+    expect((await list("memory_add,memory_search")).sort()).toEqual(["memory_add", "memory_search"]);
+  });
+
   it("exposes memory and control plane tools to the lead", async () => {
     const tools = await listTools("lead");
     expect(tools.map((t) => t.name).sort()).toEqual([

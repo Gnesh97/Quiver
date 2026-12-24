@@ -66,8 +66,10 @@ function requireWorkspace(deps: McpServerDeps, workspaceId: string): Workspace {
   return workspace;
 }
 
-function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId: string): void {
-  server.registerTool(
+function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId: string, tools?: string[]): void {
+  const listed = (name: string) => !tools || tools.includes(name);
+
+  if (listed("memory_search")) server.registerTool(
     "memory_search",
     {
       title: "Search Workspace Memory",
@@ -90,7 +92,7 @@ function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId
       })
   );
 
-  server.registerTool(
+  if (listed("memory_add")) server.registerTool(
     "memory_add",
     {
       title: "Add Workspace Memory",
@@ -120,7 +122,7 @@ function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId
     }
   );
 
-  server.registerTool(
+  if (listed("memory_supersede")) server.registerTool(
     "memory_supersede",
     {
       title: "Supersede Workspace Memory",
@@ -151,9 +153,9 @@ function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId
   );
 }
 
-export function createWorkerMcpServer(deps: McpServerDeps, workspaceId: string): McpServer {
+export function createWorkerMcpServer(deps: McpServerDeps, workspaceId: string, tools?: string[]): McpServer {
   const server = new McpServer({ name: "acp-worker-mcp-server", version: "1.0.0" });
-  registerMemoryTools(server, deps, workspaceId);
+  registerMemoryTools(server, deps, workspaceId, tools);
   return server;
 }
 
@@ -279,7 +281,8 @@ export async function handleMcpHttpRequest(
     }
     server = createLeadMcpServer(deps, workspaceId, chatSessionId);
   } else {
-    server = createWorkerMcpServer(deps, workspaceId);
+    // An empty `tools=` means no tools; only an absent parameter means all.
+    server = createWorkerMcpServer(deps, workspaceId, params.get("tools")?.split(","));
   }
 
   const transport = new WebStandardStreamableHTTPServerTransport({
