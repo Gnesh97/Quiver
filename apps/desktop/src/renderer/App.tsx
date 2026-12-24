@@ -232,14 +232,14 @@ export function App() {
                 onViewChanges={(id) => {
                   openTask(id);
                   ui.setTab("diff");
-                  if (!inspectorOpen) dispatchInspector("toggle");
                 }}
-                onSuggest={writeComposer}
+                // Only an empty composer takes an opener: a typed draft is never replaced.
+                onSuggest={composerText ? undefined : writeComposer}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
               />
             </>
           ) : (
-            <EmptyState title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project ? writeComposer : undefined}>
+            <EmptyState title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project && !composerText ? writeComposer : undefined}>
               {project
                 ? "The lead reads your repository, plans the work and starts tasks in separate copies of it."
                 : "Choose a local git repository from the project menu."}
