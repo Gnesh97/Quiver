@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
+import { LeadChatOrchestrator } from "./chat/lead-chat-orchestrator.js";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
@@ -42,9 +43,13 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     runMigrations(db);
     const repo = new DaemonRepository(db);
     const worktreeManager = new WorktreeManager();
-    await reconcileOnStartup(repo, worktreeManager);
+    await reconcileOnStartup(repo, worktreeManager, dataDir);
 
     const token = crypto.randomBytes(32).toString("hex");
+    const mcpTokens = {
+      worker: crypto.randomBytes(32).toString("hex"),
+      lead: crypto.randomBytes(32).toString("hex")
+    };
     const loader = new ProvidersConfigLoader(
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "providers.yaml")
     );
@@ -56,7 +61,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     );
     routingConfigLoader = routingLoader;
     const verificationGate = new VerificationGate({ providerPool });
+    let mcpBaseUrl: string | null = null;
+    const leadChat = new LeadChatOrchestrator({
+      repo,
+      providerPool,
+      dataDir,
+      routingConfigLoader: routingLoader,
+      getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
+    });
     const orchestrator = new RunOrchestrator({
+      getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),
+      onTaskSettled: (task) => leadChat.handleWorkerSettled(task),
       repo,
       worktreeManager,
       dataDir,
@@ -69,10 +84,13 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       orchestrator,
       worktreeManager,
       token,
+      mcpTokens,
       dataDir,
       providerPool,
-      ptyManager
+      ptyManager,
+      leadChat
     });
+    leadChat.setOnBroadcast(broadcast);
     providerPool.setOnUpdated((state) => broadcast({ kind: "provider.updated", provider: state }));
     loader.startWatching(() => {
       providerPool.syncConfig();
@@ -89,6 +107,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
 
     await once(server, "listening");
     const address = server.address() as AddressInfo;
+    mcpBaseUrl = `http://127.0.0.1:${address.port}`;
     writeRuntimeInfo(dataDir, {
       port: address.port,
       token,
@@ -103,9 +122,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
-      void orchestrator
-        .stopAll()
-        .catch(() => {})
+      void Promise.allSettled([leadChat.stopAll(), orchestrator.stopAll()])
         .finally(() => {
           server?.close();
           db?.close();

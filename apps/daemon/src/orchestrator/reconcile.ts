@@ -1,9 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
 import { isProcessAlive, killProcessTree, type WorktreeManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 
 export async function reconcileOnStartup(
   repo: DaemonRepository,
-  worktreeManager: WorktreeManager
+  worktreeManager: WorktreeManager,
+  dataDir?: string
 ): Promise<number> {
   const orphanRuns = repo.getRunningTaskRuns();
   for (const run of orphanRuns) {
@@ -38,6 +41,11 @@ export async function reconcileOnStartup(
     });
   }
 
+  for (const session of repo.getRunningChatSessions()) {
+    repo.updateChatSession(session.id, { status: "idle" });
+  }
+  if (dataDir) removeLeftoverCliConfigs(path.join(dataDir, "runs"));
+
   for (const ws of repo.listWorkspaces()) {
     try {
       await worktreeManager.pruneWorktrees(ws.rootPath);
@@ -46,4 +54,17 @@ export async function reconcileOnStartup(
     }
   }
   return orphanRuns.length + stuckTasks.length;
+}
+
+// A crash skips the per-run cleanup, and these files can hold a daemon token.
+function removeLeftoverCliConfigs(runsDir: string): void {
+  if (!fs.existsSync(runsDir)) return;
+  for (const name of fs.readdirSync(runsDir)) {
+    if (!name.endsWith("-mcp.json") && !name.endsWith("-settings.json")) continue;
+    try {
+      fs.unlinkSync(path.join(runsDir, name));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error("[acp-daemon] temp config cleanup failed:", err);
+    }
+  }
 }

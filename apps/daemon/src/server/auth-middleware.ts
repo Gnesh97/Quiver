@@ -12,7 +12,12 @@ export function verifyToken(candidate: string | undefined, expected: string): bo
   return crypto.timingSafeEqual(a, b);
 }
 
-export function createSecurityMiddleware(token: string): MiddlewareHandler {
+export interface ScopedMcpTokens {
+  worker: string;
+  lead: string;
+}
+
+export function createSecurityMiddleware(token: string, mcpTokens?: ScopedMcpTokens): MiddlewareHandler {
   return async (c, next) => {
     const host = c.req.header("host") ?? "";
     if (!LOCAL_HOST_RE.test(host)) {
@@ -38,8 +43,14 @@ export function createSecurityMiddleware(token: string): MiddlewareHandler {
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
     const isWsPath = c.req.path === "/ws" || c.req.path === "/ws/terminal";
     const queryToken = isWsPath ? c.req.query("token") : undefined;
+    const candidate = bearer ?? queryToken;
+    const scopedToken = c.req.path === "/mcp/worker"
+      ? mcpTokens?.worker
+      : c.req.path === "/mcp/lead"
+        ? mcpTokens?.lead
+        : undefined;
 
-    if (!verifyToken(bearer ?? queryToken, token)) {
+    if (!verifyToken(candidate, token) && !(scopedToken && verifyToken(candidate, scopedToken))) {
       return c.json({ error: "Unauthorized" }, 401);
     }
 

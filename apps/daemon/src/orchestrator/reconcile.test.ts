@@ -113,6 +113,28 @@ describe("reconcileOnStartup", () => {
     }
   });
 
+  it("idles running chat sessions and removes leftover CLI configs but keeps logs", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const session = repo.createChatSession({ workspaceId: ws.id });
+      repo.updateChatSession(session.id, { status: "running" });
+      const runs = path.join(dir, "runs");
+      fs.mkdirSync(runs);
+      for (const name of ["a-mcp.json", "a-settings.json", "a.jsonl"]) fs.writeFileSync(path.join(runs, name), "{}");
+
+      await reconcileOnStartup(repo, new WorktreeManager(), dir);
+      expect(repo.getChatSession(session.id)?.status).toBe("idle");
+      expect(fs.readdirSync(runs)).toEqual(["a.jsonl"]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("fails tasks left verifying without an active run after a crash", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
     tmpDirs.push(dir);

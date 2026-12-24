@@ -1,24 +1,32 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
+  CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
+  CreateMemoryInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
+  MemoryKindSchema,
   ResolveInboxInputSchema,
+  SendChatMessageInputSchema,
   SteerTaskInputSchema,
+  SupersedeMemoryInputSchema,
+  UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
   type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
-import { loadAcpConfig, type WorktreeManager } from "@acp/core";
+import { loadAcpConfig, scrubSecretsAndPii, type WorktreeManager } from "@acp/core";
+import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { DaemonRepository } from "../db/repository.js";
+import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
-import { createSecurityMiddleware } from "./auth-middleware.js";
+import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const RESYNC_INTERVAL_MS = 1000;
@@ -82,9 +90,21 @@ export interface DaemonAppDeps {
   orchestrator: RunOrchestrator;
   worktreeManager: WorktreeManager;
   token: string;
+  mcpTokens?: ScopedMcpTokens;
   dataDir: string;
   providerPool?: ProviderPool;
   ptyManager?: PtyTerminalManager;
+  leadChat?: LeadChatOrchestrator;
+}
+
+const scrub = (text: string) => scrubSecretsAndPii(text).text;
+
+const CHAT_ERROR_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as const;
+
+function chatError(c: Context, err: unknown) {
+  const code = (err as { code?: keyof typeof CHAT_ERROR_STATUS } | null)?.code;
+  const message = err instanceof Error ? err.message : "Lead Chat request failed";
+  return c.json({ error: message }, (code && CHAT_ERROR_STATUS[code]) || 500);
 }
 
 export function createDaemonApp(deps: DaemonAppDeps) {
@@ -95,7 +115,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   const broadcast = (msg: WsServerMessage) => broadcastWithBackpressure(sockets, msg);
 
   deps.orchestrator.setBroadcaster(broadcast);
-  app.use("*", createSecurityMiddleware(deps.token));
+  app.use("*", createSecurityMiddleware(deps.token, deps.mcpTokens));
 
   app.get("/health", (c) =>
     c.json({ ok: true, pid: process.pid, uptimeMs: Math.round(process.uptime() * 1000) })
@@ -329,6 +349,124 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const offset = Number.isFinite(fromOffset) ? Math.max(0, Math.trunc(fromOffset)) : 0;
     return c.json({ runId: run.id, ...readRunLogsWithOffsets(run.logPath, offset) });
   });
+
+  app.get("/api/workspaces/:id/memory", (c) => {
+    const workspaceId = c.req.param("id");
+    if (!deps.repo.getWorkspace(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+    const kind = MemoryKindSchema.optional().safeParse(c.req.query("kind") || undefined);
+    if (!kind.success) return c.json({ error: "Invalid memory kind" }, 400);
+    const opts = { kind: kind.data, includeSuperseded: c.req.query("includeSuperseded") === "true" };
+    const query = c.req.query("q")?.trim();
+    const items = query
+      ? deps.repo.searchMemoryItems(workspaceId, query, opts)
+      : deps.repo.listMemoryItems(workspaceId, opts);
+    return c.json({ items });
+  });
+
+  app.post("/api/workspaces/:id/memory", async (c) => {
+    const parsed = CreateMemoryInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const workspaceId = c.req.param("id");
+    if (!deps.repo.getWorkspace(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+    const { title, content, tags, sourceTaskId } = parsed.data;
+    if (sourceTaskId && deps.repo.getTask(sourceTaskId)?.workspaceId !== workspaceId) {
+      return c.json({ error: "Source task not found in this workspace" }, 400);
+    }
+    const item = deps.repo.createMemoryItem({
+      ...parsed.data, workspaceId, title: scrub(title), content: scrub(content), tags: tags.map(scrub)
+    });
+    broadcast({ kind: "memory.updated", item });
+    return c.json({ item }, 201);
+  });
+
+  app.post("/api/memory/:id/supersede", async (c) => {
+    const parsed = SupersedeMemoryInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const old = deps.repo.getMemoryItem(c.req.param("id"));
+    if (!old) return c.json({ error: "Memory item not found" }, 404);
+    if (old.status === "superseded") return c.json({ error: "Memory item already superseded" }, 409);
+    const { title, content, tags, sourceTaskId } = parsed.data;
+    if (sourceTaskId && deps.repo.getTask(sourceTaskId)?.workspaceId !== old.workspaceId) {
+      return c.json({ error: "Source task not found in this workspace" }, 400);
+    }
+    const result = deps.repo.supersedeMemoryItem(old.id, {
+      ...parsed.data, title: scrub(title), content: scrub(content), tags: tags.map(scrub)
+    });
+    broadcast({ kind: "memory.updated", item: result.superseded });
+    broadcast({ kind: "memory.updated", item: result.replacement });
+    return c.json(result);
+  });
+
+  const { leadChat } = deps;
+  if (leadChat) {
+    app.get("/api/workspaces/:id/chats", (c) => {
+      const workspaceId = c.req.param("id");
+      if (!deps.repo.getWorkspace(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+      return c.json({ sessions: deps.repo.listChatSessions(workspaceId) });
+    });
+
+    app.post("/api/workspaces/:id/chats", async (c) => {
+      const parsed = CreateChatSessionInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      try {
+        return c.json({ session: leadChat.createSession(workspace, parsed.data) }, 201);
+      } catch (err: unknown) {
+        return chatError(c, err);
+      }
+    });
+
+    app.get("/api/chats/:id", (c) => {
+      const session = deps.repo.getChatSession(c.req.param("id"));
+      if (!session) return c.json({ error: "Chat session not found" }, 404);
+      return c.json({
+        session,
+        messages: deps.repo.listChatMessages(session.id),
+        tasks: deps.repo.listTasksByChatSession(session.id)
+      });
+    });
+
+    app.patch("/api/chats/:id", async (c) => {
+      const parsed = UpdateChatSessionInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ session: leadChat.updateSession(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return chatError(c, err);
+      }
+    });
+
+    app.post("/api/chats/:id/messages", async (c) => {
+      const parsed = SendChatMessageInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json(await leadChat.sendMessage(c.req.param("id"), parsed.data.content));
+      } catch (err: unknown) {
+        return chatError(c, err);
+      }
+    });
+
+    app.post("/api/chats/:id/stop", async (c) => {
+      const stopped = await leadChat.stopSession(c.req.param("id"));
+      if (!stopped) return c.json({ error: "No active turn for chat session" }, 404);
+      return c.json({ ok: true });
+    });
+
+    app.post("/api/chats/:id/summarize-task", async (c) => {
+      const body = (await c.req.json().catch(() => undefined)) as { taskId?: unknown } | undefined;
+      if (typeof body?.taskId !== "string" || !body.taskId) return c.json({ error: "taskId is required" }, 400);
+      try {
+        return c.json(await leadChat.summarizeTask(c.req.param("id"), body.taskId));
+      } catch (err: unknown) {
+        return chatError(c, err);
+      }
+    });
+  }
+
+  const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast };
+  app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
+  app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));
 
   app.get(
     "/ws",

@@ -2,9 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import {
   TASK_PROFILES,
   type AcpProjectConfig,
+  type AdapterMcpBridgeConfig,
   type AdapterContract,
   type Artifact,
   type ContextSummary,
@@ -55,6 +57,45 @@ const MAX_RECENT_LINES = 25;
 const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
 
+export interface McpEndpoint {
+  baseUrl: string;
+  token: string;
+}
+
+function resolveMcpBridgeEntry(): string {
+  try {
+    return fileURLToPath(import.meta.resolve("@acp/mcp-bridge/cli"));
+  } catch {
+    // Vite-based test runners do not implement import.meta.resolve.
+    return fileURLToPath(new URL("../../node_modules/@acp/mcp-bridge/dist/index.js", import.meta.url));
+  }
+}
+
+export function buildMcpBridge(
+  endpoint: McpEndpoint,
+  scope: "worker" | "lead",
+  workspaceId: string,
+  chatSessionId?: string
+): AdapterMcpBridgeConfig {
+  const query = new URLSearchParams({ workspaceId, ...(chatSessionId ? { chatSessionId } : {}) });
+  return {
+    serverName: "acp",
+    command: process.env.ACP_NODE_BIN ?? process.execPath,
+    args: [resolveMcpBridgeEntry()],
+    env: { ACP_MCP_URL: `${endpoint.baseUrl}/mcp/${scope}?${query}`, ACP_MCP_TOKEN: endpoint.token }
+  };
+}
+
+/** For temp CLI config under dataDir/runs, which may carry the daemon token. */
+export function writePrivateJson(file: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
+}
+
+export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
+  return { mcpServers: { [serverName]: { command, args, env } } };
+}
+
 export interface RunOrchestratorDeps {
   repo: DaemonRepository;
   worktreeManager: WorktreeManager;
@@ -67,6 +108,8 @@ export interface RunOrchestratorDeps {
   routingConfigLoader?: RoutingConfigLoader;
   verificationGate?: VerificationGate;
   tokenBudget?: number;
+  getMcpEndpoint?: () => McpEndpoint | null;
+  onTaskSettled?: (task: Task) => void;
 }
 
 export interface StartTaskOptions {
@@ -76,6 +119,7 @@ export interface StartTaskOptions {
   prompt?: string;
   override?: RoutingOverride;
   skipVerification?: boolean;
+  chatSessionId?: string;
 }
 
 interface RunContext {
@@ -277,7 +321,7 @@ export class RunOrchestrator {
     let compiled: Awaited<ReturnType<RunOrchestrator["compileRouting"]>>;
     try {
       compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
-      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership);
+      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options.chatSessionId);
       context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
         tier: compiled?.routing.tier ?? "balanced", skipVerification: options.skipVerification ?? false };
     } catch (err: unknown) {
@@ -463,9 +507,10 @@ export class RunOrchestrator {
     prompt: string,
     profile: TaskProfileId,
     adapter: AdapterContract,
-    membership: ProviderMembershipConfig | null
+    membership: ProviderMembershipConfig | null,
+    chatSessionId?: string
   ): Promise<RunContext> {
-    const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile });
+    const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
@@ -594,12 +639,15 @@ export class RunOrchestrator {
     }
 
     let settingsFile: string | undefined;
+    let mcpConfigFile: string | undefined;
     const removeSettingsFile = () => {
-      if (!settingsFile) return;
-      try {
-        fs.unlinkSync(settingsFile);
-      } catch {
-        // Already gone
+      for (const file of [settingsFile, mcpConfigFile]) {
+        if (!file) continue;
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // Already gone
+        }
       }
     };
 
@@ -637,9 +685,16 @@ export class RunOrchestrator {
       const settings = buildCliSettingsPayload(adapter.id, context.deniedAbsPaths);
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
-        fs.writeFileSync(settingsFile, JSON.stringify(settings), "utf8");
+        writePrivateJson(settingsFile, settings);
+      }
+      const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
+      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id) : undefined;
+      if (mcpBridge && adapter.id === "claude-code") {
+        mcpConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-mcp.json`);
+        writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
       const input = {
+        mcpConfigFile, mcpBridge,
         cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         readOnly: context.profile === "cross_review"
@@ -650,7 +705,7 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const childEnv = { ...process.env };
+      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...mcpBridge?.env };
       delete childEnv.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env: childEnv });
@@ -854,6 +909,7 @@ export class RunOrchestrator {
     this.emitEvent(taskId, runId, "inbox.created", { inboxId: item.id, kind, summary: item.detail });
     this.broadcast({ kind: "task.updated", task });
     this.broadcast({ kind: "inbox.updated", item });
+    this.notifySettled(task);
     return item;
   }
 
@@ -1119,8 +1175,19 @@ export class RunOrchestrator {
   }
 
   private setTaskStatus(taskId: string, status: Task["status"]): void {
+    const previous = this.deps.repo.getTask(taskId)?.status;
     const task = this.deps.repo.updateTaskStatus(taskId, status)!;
     this.broadcast({ kind: "task.updated", task });
+    if (previous !== status) this.notifySettled(task);
+  }
+
+  private notifySettled(task: Task): void {
+    if (!["ready_to_merge", "done", "failed", "needs_approval"].includes(task.status)) return;
+    try {
+      this.deps.onTaskSettled?.(task);
+    } catch (err: unknown) {
+      console.error("[acp-daemon] task settled listener failed:", err);
+    }
   }
 
   private emitEvent(

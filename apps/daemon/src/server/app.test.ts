@@ -1,20 +1,22 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import readline from "node:readline";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
 import type { AdapterContract } from "@acp/shared";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
+import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
-import { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
+import { buildMcpBridge, RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
 import { createSecurityMiddleware } from "./auth-middleware.js";
@@ -514,5 +516,189 @@ describe("Daemon Phase 1A routes", () => {
       await new Promise((r) => setTimeout(r, 500));
       f.db.close();
     }
+  }, 20000);
+});
+
+function createLeadFixture(script: () => string) {
+  const f = createFixture();
+  const configPath = path.join(f.dataDir, "providers.yaml");
+  fs.writeFileSync(
+    configPath,
+    "version: 1\nmemberships:\n  - { id: claude-a, adapter: claude-code, label: a, binary: fake, priority: 1 }\nerrorRules: {}\n",
+    "utf8"
+  );
+  const providerPool = new ProviderPool(f.repo, new ProvidersConfigLoader(configPath));
+  const adapter: AdapterContract = {
+    id: "claude-code",
+    binary: "fake",
+    capabilities: {
+      supportsJsonStream: true,
+      supportsMidFlightSteering: false,
+      supportsSessionResume: false,
+      supportsMcpInjection: true,
+      supportsEffortFlag: false,
+      supportsApprovalHook: false
+    },
+    buildCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", script()], cwd }),
+    buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", script()], cwd }),
+    parseLine: (line) => ({ type: "run.output", summary: line, data: {}, highSignal: true }),
+    healthCheck: async () => ({ ok: true, version: "test", error: null }),
+    classifyError: (text) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text })
+  };
+  const leadChat = new LeadChatOrchestrator({
+    repo: f.repo, providerPool, dataDir: f.dataDir, resolveAdapter: () => adapter
+  });
+  const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+  const daemon = createDaemonApp({ ...f, orchestrator, providerPool, leadChat });
+  const send = async (method: string, url: string, body?: unknown) =>
+    daemon.app.request(`http://127.0.0.1:4000${url}`, {
+      method,
+      headers: f.headers,
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  return { ...f, ...daemon, adapter, leadChat, send };
+}
+
+describe("Daemon Phase 3A routes", () => {
+  it("requires a Bearer token on both MCP endpoints and isolates scoped MCP tokens", async () => {
+    const f = createLeadFixture(() => "");
+    for (const scope of ["worker", "lead"]) {
+      const res = await f.app.request(`http://127.0.0.1:4000/mcp/${scope}?workspaceId=${f.workspace.id}`, {
+        method: "POST",
+        headers: { Host: "127.0.0.1:4000" }
+      });
+      expect(res.status).toBe(401);
+    }
+
+    const mcpTokens = { worker: "w".repeat(48), lead: "l".repeat(48) };
+    const { app } = createDaemonApp({
+      ...f,
+      mcpTokens,
+      orchestrator: new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir })
+    });
+    const req = (url: string, bearer: string) =>
+      app.request(`http://127.0.0.1:4000${url}`, {
+        method: "POST",
+        headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" }
+      });
+
+    // Worker token cannot reach /mcp/lead or REST APIs (e.g. /api/inbox).
+    expect((await req(`/mcp/worker`, mcpTokens.worker)).status).toBe(400);
+    expect((await req(`/mcp/lead`, mcpTokens.worker)).status).toBe(401);
+    expect((await req(`/api/inbox`, mcpTokens.worker)).status).toBe(401);
+    // Lead token cannot reach /mcp/worker or REST APIs.
+    expect((await req(`/mcp/lead`, mcpTokens.lead)).status).toBe(400);
+    expect((await req(`/mcp/worker`, mcpTokens.lead)).status).toBe(401);
+    expect((await req(`/api/inbox`, mcpTokens.lead)).status).toBe(401);
+    f.db.close();
+  });
+
+  it("adds, searches and supersedes workspace memory with secrets scrubbed", async () => {
+    const f = createLeadFixture(() => "");
+    const base = `/api/workspaces/${f.workspace.id}/memory`;
+    const secret = "sk-1234567890abcdef123456";
+    const created = await f.send("POST", base, { kind: "rule", title: "Pinned zebra", content: `key ${secret}` });
+    expect(created.status).toBe(201);
+    const { item } = (await created.json()) as { item: { id: string; content: string } };
+    expect(item.content).not.toContain(secret);
+
+    const found = await f.send("GET", `${base}?q=zebra`);
+    expect(((await found.json()) as { items: Array<{ id: string }> }).items.map((i) => i.id)).toEqual([item.id]);
+
+    const url = `/api/memory/${item.id}/supersede`;
+    expect((await f.send("POST", url, { title: "Pinned okapi", content: "new" })).status).toBe(200);
+    expect((await f.send("POST", url, { title: "again", content: "new" })).status).toBe(409);
+    const all = await f.send("GET", `${base}?includeSuperseded=true`);
+    expect(((await all.json()) as { items: unknown[] }).items).toHaveLength(2);
+    expect((await f.send("GET", "/api/workspaces/nope/memory")).status).toBe(404);
+    f.db.close();
+  });
+
+  it("creates, reads and patches chats, and returns 409 for a concurrent message", async () => {
+    let release = "";
+    const f = createLeadFixture(
+      () => `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(t);console.log("hi")}},20);`
+    );
+    release = path.join(f.dataDir, "release");
+    const created = await f.send("POST", `/api/workspaces/${f.workspace.id}/chats`, { title: "One" });
+    expect(created.status).toBe(201);
+    const { session } = (await created.json()) as { session: { id: string } };
+    const url = `/api/chats/${session.id}`;
+
+    expect((await f.send("PATCH", url, { title: "Two", autoWake: true })).status).toBe(200);
+    expect((await f.send("PATCH", url, { membershipId: "nope" })).status).toBe(400);
+    expect((await f.send("PATCH", "/api/chats/nope", { title: "x" })).status).toBe(404);
+    const detail = await f.send("GET", url);
+    expect(await detail.json()).toMatchObject({ session: { title: "Two", autoWake: true }, messages: [], tasks: [] });
+
+    const first = f.send("POST", `${url}/messages`, { content: "one" });
+    await vi.waitFor(() => expect(f.repo.getChatSession(session.id)?.status).toBe("running"));
+    expect((await f.send("POST", `${url}/messages`, { content: "two" })).status).toBe(409);
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    expect((await f.send("POST", `${url}/summarize-task`, { taskId: task.id })).status).toBe(409);
+    fs.writeFileSync(release, "");
+    expect((await first).status).toBe(200);
+    expect((await f.send("POST", `${url}/stop`)).status).toBe(404);
+    f.db.close();
+  });
+
+  it("round-trips the stdio MCP bridge to /mcp/lead", async () => {
+    const f = createLeadFixture(() => "");
+    const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const server = serve({ fetch: f.app.fetch, hostname: "127.0.0.1", port: 0 });
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const bridge = buildMcpBridge(
+      { baseUrl: `http://127.0.0.1:${port}`, token: f.token }, "lead", f.workspace.id, session.id
+    );
+    const child = spawn(bridge.command, bridge.args, { env: { ...process.env, ...bridge.env } });
+    try {
+      const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      const rpc = async (id: number, method: string, params: unknown) => {
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+        return JSON.parse((await lines.next()).value as string) as { id: number; result: Record<string, unknown> };
+      };
+      const init = await rpc(1, "initialize", {
+        protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" }
+      });
+      expect(init.result).toMatchObject({ serverInfo: { name: "acp-lead-mcp-server" } });
+      const listed = await rpc(2, "tools/list", {});
+      expect((listed.result.tools as unknown[]).length).toBe(8);
+      await rpc(3, "tools/call", { name: "memory_add", arguments: { kind: "note", title: "via bridge", content: "c" } });
+      expect(f.repo.listMemoryItems(f.workspace.id).map((i) => i.title)).toEqual(["via bridge"]);
+    } finally {
+      child.kill();
+      server.close();
+      f.db.close();
+    }
+  }, 20000);
+
+  it("injects worker MCP config, removes it after the run, and reports the settled task", async () => {
+    const f = createLeadFixture(() => "");
+    let configFile = "";
+    let workerUrl = "";
+    const settled: string[] = [];
+    const orchestrator = new RunOrchestrator({
+      repo: f.repo,
+      worktreeManager: f.worktreeManager,
+      dataDir: f.dataDir,
+      resolveAdapter: () => ({
+        ...f.adapter,
+        buildCommand: (input) => {
+          configFile = input.mcpConfigFile!;
+          workerUrl = input.mcpBridge!.env.ACP_MCP_URL!;
+          expect(fs.existsSync(configFile)).toBe(true);
+          return { command: process.execPath, args: ["-e", ""], cwd: input.cwd };
+        }
+      }),
+      getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: f.token }),
+      onTaskSettled: (task) => settled.push(`${task.chatSessionId}:${task.status}`)
+    });
+    const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    await orchestrator.startTask(f.workspace, "p", { chatSessionId: session.id });
+    await vi.waitFor(() => expect(settled).toEqual([`${session.id}:done`]), { timeout: 5000 });
+    expect(workerUrl).toContain("/mcp/worker?");
+    expect(fs.existsSync(configFile)).toBe(false);
+    f.db.close();
   }, 20000);
 });

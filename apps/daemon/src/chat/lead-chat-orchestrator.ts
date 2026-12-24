@@ -1,0 +1,458 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import type {
+  AdapterContract,
+  ChatMessage,
+  ChatMessageRole,
+  ChatSession,
+  CreateChatSessionInput,
+  ProviderMembershipConfig,
+  Task,
+  UpdateChatSessionInput,
+  Workspace,
+  WsServerMessage
+} from "@acp/shared";
+import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
+import {
+  killProcessTree,
+  loadAcpConfig,
+  scrubSecretsAndPii,
+  spawnProcess,
+  WorktreeBootstrapManager,
+  type RoutingConfigLoader
+} from "@acp/core";
+import type { DaemonRepository } from "../db/repository.js";
+import type { ProviderPool } from "../orchestrator/provider-pool.js";
+import { buildMcpBridge, mcpConfigPayload, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
+import { clampCliPrompt } from "../orchestrator/verification-gate.js";
+import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
+
+const MAX_ERROR_LINES = 10;
+const WAKE_STATUSES: ReadonlySet<Task["status"]> = new Set(["ready_to_merge", "done", "failed", "needs_approval"]);
+
+const scrub = (text: string): string => scrubSecretsAndPii(text).text;
+const chatError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string): Error =>
+  Object.assign(new Error(message), { code });
+
+export interface LeadChatDeps {
+  repo: DaemonRepository;
+  providerPool: ProviderPool;
+  dataDir: string;
+  resolveAdapter?: (id: string) => AdapterContract;
+  onBroadcast?: (msg: WsServerMessage) => void;
+  routingConfigLoader?: RoutingConfigLoader;
+  getMcpEndpoint?: () => McpEndpoint | null;
+}
+
+export interface LeadTurnResult {
+  session: ChatSession;
+  message: ChatMessage;
+}
+
+interface ActiveTurn {
+  pid: number | null;
+  stopRequested: boolean;
+  closed: Promise<void>;
+}
+
+interface Attempt {
+  code: number | null;
+  text: string;
+  errorText: string;
+  externalSessionId: string | null;
+  spawnError: NodeJS.ErrnoException | null;
+}
+
+export class LeadChatOrchestrator {
+  private readonly activeBySession = new Map<string, ActiveTurn>();
+  private readonly pendingAutoWake = new Map<string, Map<string, Task>>();
+  private readonly bootstrapManager = new WorktreeBootstrapManager();
+  private readonly resolveAdapter: (id: string) => AdapterContract;
+  private broadcast: (msg: WsServerMessage) => void;
+  private stopping = false;
+
+  constructor(private readonly deps: LeadChatDeps) {
+    this.resolveAdapter = deps.resolveAdapter ?? getAdapter;
+    this.broadcast = deps.onBroadcast ?? (() => {});
+  }
+
+  setOnBroadcast(fn: (msg: WsServerMessage) => void): void {
+    this.broadcast = fn;
+  }
+
+  createSession(workspace: Workspace, input: CreateChatSessionInput): ChatSession {
+    const membership = input.membershipId ? this.requireMembership(input.membershipId) : null;
+    const session = this.deps.repo.createChatSession({
+      workspaceId: workspace.id,
+      title: input.title,
+      autoWake: input.autoWake,
+      membershipId: membership?.id ?? null,
+      adapter: membership?.adapter ?? null,
+      model: membership ? this.defaultModel(membership.adapter) : null
+    });
+    this.broadcast({ kind: "chat.session.updated", session });
+    return session;
+  }
+
+  updateSession(sessionId: string, patch: UpdateChatSessionInput): ChatSession {
+    const current = this.requireSession(sessionId);
+    const membership = patch.membershipId ? this.requireMembership(patch.membershipId) : null;
+    // A running turn writes its own membership back when it finishes, which would undo the change.
+    if (membership && this.isBusy(current)) throw chatError("CONFLICT", "Chat session is running");
+    return this.saveSession(sessionId, {
+      title: patch.title,
+      autoWake: patch.autoWake,
+      ...(membership
+        ? {
+            membershipId: membership.id,
+            adapter: membership.adapter,
+            model: this.defaultModel(membership.adapter),
+            externalSessionId: null
+          }
+        : {})
+    });
+  }
+
+  async sendMessage(sessionId: string, content: string): Promise<LeadTurnResult> {
+    return this.runExclusive(sessionId, (active) => {
+      const prior = this.deps.repo.listChatMessages(sessionId);
+      const text = scrub(content);
+      this.persistMessage(sessionId, "user", text);
+      return this.runTurn(sessionId, text, prior, "Continuing an existing conversation", active);
+    });
+  }
+
+  async summarizeTask(sessionId: string, taskId: string): Promise<LeadTurnResult> {
+    const session = this.requireSession(sessionId);
+    const task = this.deps.repo.getTask(taskId);
+    if (!task || task.workspaceId !== session.workspaceId) throw chatError("NOT_FOUND", "Task not found in this workspace");
+    return this.runEvidenceTurn(sessionId, task);
+  }
+
+  handleWorkerSettled(task: Task): void {
+    const sessionId = task.chatSessionId;
+    if (this.stopping || !sessionId || !WAKE_STATUSES.has(task.status)) return;
+    const session = this.deps.repo.getChatSession(sessionId);
+    if (!session?.autoWake) return;
+    if (this.isBusy(session)) {
+      const queue = this.pendingAutoWake.get(sessionId) ?? new Map<string, Task>();
+      this.pendingAutoWake.set(sessionId, queue.set(task.id, task));
+      return;
+    }
+    this.autoWake(sessionId, task);
+  }
+
+  async stopSession(sessionId: string): Promise<boolean> {
+    this.pendingAutoWake.delete(sessionId);
+    const active = this.activeBySession.get(sessionId);
+    if (!active) return false;
+    active.stopRequested = true;
+    if (active.pid) await killProcessTree(active.pid, 600);
+    await active.closed;
+    return true;
+  }
+
+  async stopAll(): Promise<void> {
+    this.stopping = true;
+    this.pendingAutoWake.clear();
+    await Promise.allSettled(Array.from(this.activeBySession.keys(), (id) => this.stopSession(id)));
+  }
+
+  private autoWake(sessionId: string, task: Task): void {
+    this.runEvidenceTurn(sessionId, task).catch((err: unknown) => {
+      console.error("[acp-daemon] lead auto-wake failed:", err);
+    });
+  }
+
+  private runEvidenceTurn(sessionId: string, task: Task): Promise<LeadTurnResult> {
+    return this.runExclusive(sessionId, (active) => {
+      const evidence = this.deps.repo.listArtifactsByTask(task.id).filter((a) => a.kind === "evidence_bundle").at(-1);
+      const prompt = buildAutoWakePrompt(this.deps.repo.getTask(task.id) ?? task, evidence ?? null);
+      return this.runTurn(sessionId, prompt, this.deps.repo.listChatMessages(sessionId), "Worker task report", active);
+    });
+  }
+
+  private isBusy(session: ChatSession): boolean {
+    return session.status === "running" || this.activeBySession.has(session.id);
+  }
+
+  private async runExclusive<T>(sessionId: string, turn: (active: ActiveTurn) => Promise<T>): Promise<T> {
+    if (this.isBusy(this.requireSession(sessionId))) throw chatError("CONFLICT", "Chat session is running");
+    let close: () => void = () => {};
+    const active: ActiveTurn = {
+      pid: null,
+      stopRequested: false,
+      closed: new Promise<void>((resolve) => {
+        close = resolve;
+      })
+    };
+    // Registered before the first await so two requests cannot both start a turn.
+    this.activeBySession.set(sessionId, active);
+    try {
+      this.saveSession(sessionId, { status: "running" });
+      return await turn(active);
+    } catch (err: unknown) {
+      this.saveSession(sessionId, { status: "failed" });
+      throw err;
+    } finally {
+      this.activeBySession.delete(sessionId);
+      close();
+      this.drainAutoWake(sessionId);
+    }
+  }
+
+  private drainAutoWake(sessionId: string): void {
+    const queue = this.pendingAutoWake.get(sessionId);
+    const next = queue?.values().next().value;
+    if (!queue || !next) return;
+    queue.delete(next.id);
+    if (queue.size === 0) this.pendingAutoWake.delete(sessionId);
+    if (!this.stopping && this.deps.repo.getChatSession(sessionId)?.autoWake) this.autoWake(sessionId, next);
+  }
+
+  private async runTurn(
+    sessionId: string,
+    turnText: string,
+    prior: ChatMessage[],
+    handoffReason: string,
+    active: ActiveTurn
+  ): Promise<LeadTurnResult> {
+    const { repo, providerPool: pool } = this.deps;
+    const before = new Set(repo.listTasksByChatSession(sessionId).map((t) => t.id));
+    const tried = new Set<string>();
+    let reason = handoffReason;
+    let handoffs = 0;
+
+    const finish = (role: ChatMessageRole, content: string, membershipId: string | null, status: ChatSession["status"]) => {
+      const linked = repo.listTasksByChatSession(sessionId).map((t) => t.id).filter((id) => !before.has(id));
+      const message = this.persistMessage(sessionId, role, content, linked, membershipId);
+      return { session: this.saveSession(sessionId, { status }), message };
+    };
+
+    for (;;) {
+      const session = this.requireSession(sessionId);
+      const workspace = repo.getWorkspace(session.workspaceId);
+      if (!workspace) throw chatError("NOT_FOUND", "Workspace not found");
+      if (active.stopRequested) return finish("system", "Lead turn stopped.", null, "idle");
+      const membership = this.pickMembership(session.membershipId, tried);
+      if (!membership) return finish("system", "Lead turn failed: no eligible provider membership is available.", null, "failed");
+
+      const adapter = this.resolveAdapter(membership.adapter);
+      const sameMembership = session.membershipId === membership.id;
+      const resumeId = sameMembership && adapter.capabilities.supportsSessionResume ? session.externalSessionId : null;
+      const model = (sameMembership ? session.model : null) ?? this.defaultModel(adapter.id);
+      this.saveSession(sessionId, { membershipId: membership.id, adapter: adapter.id, model, externalSessionId: resumeId });
+      pool.recordWindowUsage(membership.id);
+
+      const attempt = await this.spawnTurn({
+        session, workspace, membership, adapter, model, resumeId, active,
+        prompt: (mcpAvailable) => {
+          if (resumeId) return turnText;
+          if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable);
+          return buildLeadHandoffPrompt({
+            messages: prior,
+            tasks: repo.listTasksByChatSession(sessionId),
+            userMessage: turnText,
+            reason,
+            mcpAvailable
+          });
+        }
+      });
+
+      const succeeded = !attempt.spawnError && attempt.code === 0;
+      if (active.stopRequested || succeeded) {
+        this.saveSession(sessionId, { externalSessionId: attempt.externalSessionId ?? resumeId });
+        if (attempt.text) return finish("assistant", attempt.text, membership.id, "idle");
+        return active.stopRequested
+          ? finish("system", "Lead turn stopped.", membership.id, "idle")
+          : finish("assistant", "(no response)", membership.id, "idle");
+      }
+
+      // A failed resume id is discarded so the next turn rebuilds context from SQLite.
+      this.saveSession(sessionId, { externalSessionId: null });
+      const classified = adapter.classifyError(attempt.errorText, pool.getErrorRules());
+      const missingBinary = attempt.spawnError?.code === "ENOENT" && fs.existsSync(workspace.rootPath);
+      if (missingBinary) pool.markUnavailable(membership.id, attempt.errorText);
+      else if (classified.errorClass === "rate_limit") {
+        pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
+      }
+      tried.add(membership.id);
+      const canRetry = (missingBinary || classified.errorClass === "rate_limit") && handoffs < pool.getMaxHandoffs();
+      if (!canRetry || !this.pickMembership(null, tried)) {
+        const summary = scrub(classified.summary) || `exit code ${attempt.code}`;
+        return finish("system", `Lead turn failed: ${summary}`, membership.id, "failed");
+      }
+      handoffs += 1;
+      reason = `${missingBinary ? "CLI unavailable" : "Rate limit"} on ${membership.id}`;
+      this.saveSession(sessionId, { membershipId: null, model: null });
+    }
+  }
+
+  /** Lead turns bypass worker slots, so a task dispatched from inside a turn can always start. */
+  private pickMembership(preferredId: string | null, tried: Set<string>): ProviderMembershipConfig | null {
+    const pool = this.deps.providerPool;
+    if (preferredId && !tried.has(preferredId)) {
+      const preferred = pool.selectMembership({ preferredId, excludeIds: tried, ignoreConcurrency: true });
+      if (preferred?.id === preferredId) return preferred;
+    }
+    const skipped = new Set(tried);
+    let fallback: ProviderMembershipConfig | null = null;
+    for (;;) {
+      const next = pool.selectMembership({ excludeIds: skipped, ignoreConcurrency: true });
+      if (!next) return fallback;
+      if (this.resolveAdapter(next.adapter).capabilities.supportsMcpInjection) return next;
+      fallback ??= next;
+      skipped.add(next.id);
+    }
+  }
+
+  private async spawnTurn(turn: {
+    session: ChatSession;
+    workspace: Workspace;
+    membership: ProviderMembershipConfig;
+    adapter: AdapterContract;
+    model: string | null;
+    resumeId: string | null;
+    active: ActiveTurn;
+    prompt: (mcpAvailable: boolean) => string;
+  }): Promise<Attempt> {
+    const { session, workspace, membership, adapter, active } = turn;
+    const tempFiles: string[] = [];
+    const writeTemp = (suffix: "mcp" | "settings", data: unknown): string => {
+      const file = path.join(this.deps.dataDir, "runs", `lead-${session.id}-${crypto.randomUUID().slice(0, 8)}-${suffix}.json`);
+      tempFiles.push(file);
+      writePrivateJson(file, data);
+      return file;
+    };
+
+    try {
+      const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
+      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "lead", workspace.id, session.id) : undefined;
+      const mcpConfigFile =
+        mcpBridge && adapter.id === "claude-code" ? writeTemp("mcp", mcpConfigPayload(mcpBridge)) : undefined;
+      const denied = this.bootstrapManager.collectDeniedAbsPaths(
+        workspace.rootPath, workspace.rootPath, loadAcpConfig(workspace.rootPath)
+      );
+      const settings = buildCliSettingsPayload(adapter.id, denied);
+      const input = {
+        cwd: workspace.rootPath,
+        prompt: clampCliPrompt(turn.prompt(Boolean(mcpBridge))),
+        readOnly: true,
+        settingsFile: settings ? writeTemp("settings", settings) : undefined,
+        mcpConfigFile,
+        mcpBridge,
+        model: turn.model ?? undefined,
+        effort: session.effort ?? undefined
+      };
+      const cmd = turn.resumeId
+        ? adapter.buildResumeCommand({ ...input, sessionId: turn.resumeId })
+        : adapter.buildCommand(input);
+      const env: NodeJS.ProcessEnv = { ...process.env, ...mcpBridge?.env };
+      delete env.CLAUDECODE;
+      const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
+      return await this.collect(session.id, adapter, spawnProcess(command, cmd.args, { cwd: cmd.cwd, env }), active);
+    } catch (err: unknown) {
+      const error = err instanceof Error ? (err as NodeJS.ErrnoException) : new Error(String(err));
+      return { code: null, text: "", errorText: error.message, externalSessionId: null, spawnError: error };
+    } finally {
+      for (const file of tempFiles) fs.rmSync(file, { force: true });
+    }
+  }
+
+  private collect(
+    sessionId: string,
+    adapter: AdapterContract,
+    child: ReturnType<typeof spawnProcess>,
+    active: ActiveTurn
+  ): Promise<Attempt> {
+    const blocks: string[] = [];
+    const plain: string[] = [];
+    const errors: string[] = [];
+    let result: string | null = null;
+    let externalSessionId: string | null = null;
+    let spawnError: NodeJS.ErrnoException | null = null;
+
+    const wire = (source: "stdout" | "stderr", readable: NodeJS.ReadableStream | null) => {
+      if (!readable) return;
+      readline.createInterface({ input: readable }).on("line", (line) => {
+        const parsed = adapter.parseLine(line, source);
+        externalSessionId ??= parsed.externalSessionId ?? null;
+        if (parsed.type === "run.error" || source === "stderr") {
+          errors.push(parsed.type === "run.error" ? parsed.summary : line);
+          if (errors.length > MAX_ERROR_LINES) errors.shift();
+          return;
+        }
+        if (parsed.type !== "run.output") return;
+        if (parsed.data.type === "result" || parsed.data.event === "result") {
+          if (parsed.summary !== "completed") result = scrub(parsed.summary);
+        } else if (parsed.highSignal || parsed.data.raw !== undefined) {
+          const text = scrub(parsed.highSignal ? parsed.summary : line);
+          (parsed.highSignal ? blocks : plain).push(text);
+          this.broadcast({ kind: "chat.chunk", chatSessionId: sessionId, text });
+        }
+      });
+    };
+
+    return new Promise<Attempt>((resolve) => {
+      child.on("error", (err: NodeJS.ErrnoException) => {
+        spawnError = err;
+      });
+      child.once("spawn", () => {
+        active.pid = child.pid ?? null;
+        if (active.stopRequested && active.pid) {
+          killProcessTree(active.pid, 600).catch((err: unknown) => console.error("[acp-daemon] lead stop failed:", err));
+        }
+      });
+      child.once("close", (code) => {
+        active.pid = null;
+        resolve({
+          code,
+          text: result ?? (blocks.join("\n\n") || plain.join("\n").trim()),
+          errorText: spawnError?.message ?? errors.join("\n"),
+          externalSessionId,
+          spawnError
+        });
+      });
+      wire("stdout", child.stdout);
+      wire("stderr", child.stderr);
+    });
+  }
+
+  private persistMessage(
+    chatSessionId: string,
+    role: ChatMessageRole,
+    content: string,
+    linkedTaskIds: string[] = [],
+    membershipId: string | null = null
+  ): ChatMessage {
+    const message = this.deps.repo.createChatMessage({ chatSessionId, role, content, linkedTaskIds, membershipId });
+    this.broadcast({ kind: "chat.message.created", message });
+    this.saveSession(chatSessionId, {});
+    return message;
+  }
+
+  private saveSession(sessionId: string, patch: Parameters<DaemonRepository["updateChatSession"]>[1]): ChatSession {
+    const session = this.deps.repo.updateChatSession(sessionId, patch)!;
+    this.broadcast({ kind: "chat.session.updated", session });
+    return session;
+  }
+
+  private requireSession(sessionId: string): ChatSession {
+    const session = this.deps.repo.getChatSession(sessionId);
+    if (!session) throw chatError("NOT_FOUND", "Chat session not found");
+    return session;
+  }
+
+  private requireMembership(membershipId: string): ProviderMembershipConfig {
+    if (!this.deps.providerPool.hasMembership(membershipId)) {
+      throw chatError("BAD_REQUEST", `Unknown membership: ${membershipId}`);
+    }
+    return this.deps.providerPool.getMembership(membershipId)!;
+  }
+
+  private defaultModel(adapterId: string): string | null {
+    return this.deps.routingConfigLoader?.getConfig().tierModels[adapterId]?.balanced ?? null;
+  }
+}

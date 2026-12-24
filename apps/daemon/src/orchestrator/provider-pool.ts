@@ -61,6 +61,8 @@ export class ProviderPool {
     preferredId?: string;
     adapterFilter?: string;
     excludeIds?: Set<string>;
+    /** Lead Chat turns are not slot-bound, so a busy membership stays eligible. */
+    ignoreConcurrency?: boolean;
   }): ProviderMembershipConfig | null {
     const excludeIds = opts?.excludeIds ?? new Set<string>();
     const candidates = this.configLoader
@@ -78,7 +80,7 @@ export class ProviderPool {
       const windowActive =
         state.windowStartedAt !== null && Date.now() - Date.parse(state.windowStartedAt) < m.windowDurationSec * 1000;
       if (windowActive && state.windowCount >= m.windowLimit) return false;
-      return state.activeRuns < m.concurrencyLimit;
+      return opts?.ignoreConcurrency === true || state.activeRuns < m.concurrencyLimit;
     };
 
     if (opts?.preferredId) {
@@ -86,6 +88,21 @@ export class ProviderPool {
       if (preferred && isAvailable(preferred)) return preferred;
     }
     return candidates.find(isAvailable) ?? null;
+  }
+
+  getMembership(membershipId: string): ProviderMembershipConfig | null {
+    return this.configLoader.getMembership(membershipId) ?? null;
+  }
+
+  hasMembership(membershipId: string): boolean {
+    return Boolean(this.configLoader.getMembership(membershipId));
+  }
+
+  /** Counts a turn against the rate window without occupying a worker slot. */
+  recordWindowUsage(membershipId: string): void {
+    const cfg = this.configLoader.getMembership(membershipId);
+    if (cfg) this.repo.incrementProviderWindow(membershipId, cfg.windowDurationSec);
+    this.emit(membershipId);
   }
 
   getFallbackOrder(selectedId: string | null): string[] {
