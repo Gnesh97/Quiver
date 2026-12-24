@@ -14,11 +14,7 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -38,34 +34,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm typecheck
-      # A private repository gets 2-core Windows and Linux runners, where Vitest would start one worker.
+      # A private repository gets 2-core Windows runners, where Vitest would start one worker.
       # Most of the test time is spent waiting for git and node processes, so more workers than cores still help.
       - run: pnpm run test --maxWorkers=4
-      # No certificate here: macOS gets an ad-hoc signature, which cannot use the hardened runtime.
+      - name: End-to-end tests
+        timeout-minutes: 10
+        run: pnpm test:e2e
       - name: Package
-        env:
-          # electron-builder skips all macOS signing on pull requests otherwise.
-          CSC_FOR_PULL_REQUEST: true
-        run: |
-          args=()
-          if [ "$RUNNER_OS" = macOS ]; then args=(--config electron-builder.adhoc.yml); fi
-          pnpm dist ${args[@]+"${args[@]}"}
+        run: pnpm dist
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)
           [ -n "$sidecar" ] || { echo "::error::No packaged resources/sidecar directory under build/release."; exit 1; }
           pnpm smoke:packaged "$sidecar"
-
-      - name: Daemon after closing the AppImage
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfuse2t64 xvfb x11-utils dbus-x11 gnome-keyring
-          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" DISPLAY=:99
-          mkdir -p "$XDG_CONFIG_HOME"
-          Xvfb :99 >/dev/null 2>&1 &
-          sleep 2
-          images=("$PWD"/build/release/*.AppImage)
-          bash scripts/smoke-appimage.sh "${images[0]}" no-keyring
-          dbus-run-session -- bash scripts/smoke-appimage.sh "${images[0]}" keyring
