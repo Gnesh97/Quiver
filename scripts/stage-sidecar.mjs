@@ -2,6 +2,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,9 @@ import { chmodSpawnHelper } from "./chmod-spawn-helper.mjs";
 import pinToLockfile from "./pin-to-lockfile.cjs";
 
 const NODE_VERSION = "v24.19.0";
+// A commit of nodejs/release-keys, so that a change there cannot add a signer here. It needs the key that signed NODE_VERSION.
+const NODE_KEYRING_URL =
+  "https://raw.githubusercontent.com/nodejs/release-keys/aa9c60e03ede6da1e133786ee621a6083b3a5e71/gpg-only-active-keys/pubring.kbx";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sidecar = path.join(root, "build/sidecar");
 const isWindows = process.platform === "win32";
@@ -39,17 +43,34 @@ function deploy(app, target) {
   }
 }
 
-async function download(name) {
-  const res = await fetch(`https://nodejs.org/dist/${NODE_VERSION}/${name}`);
+async function download(name, url = `https://nodejs.org/dist/${NODE_VERSION}/${name}`) {
+  const res = await fetch(url);
   if (!res.ok) throw new Error(`Downloading ${name} failed: ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
+}
+
+/** The workflows build what users install, so there the list must carry the signature of a Node.js releaser. */
+async function readChecksums() {
+  if (!process.env.CI) {
+    console.warn("Not in CI: the signature of SHASUMS256.txt is not verified.");
+    return (await download("SHASUMS256.txt")).toString("utf8");
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-keys-"));
+  try {
+    fs.writeFileSync(path.join(dir, "keyring.kbx"), await download("the Node.js release keys", NODE_KEYRING_URL));
+    // Prints only the signed text and fails on a bad signature or an unknown key. gpgv takes "C:" for a URL scheme, hence cwd.
+    return execFileSync("gpgv", ["--keyring", "./keyring.kbx", "--output", "-"],
+      { cwd: dir, input: await download("SHASUMS256.txt.asc"), encoding: "utf8", stdio: ["pipe", "pipe", "inherit"] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** For the platform and architecture of this machine, like the native modules. */
 async function stageNode() {
   const target = `${isWindows ? "win" : process.platform}-${process.arch}`;
   const name = isWindows ? `${target}/node.exe` : `node-${NODE_VERSION}-${target}.tar.gz`;
-  const sums = (await download("SHASUMS256.txt")).toString("utf8");
+  const sums = await readChecksums();
   const expected = sums.split("\n").map((line) => line.trim().split(/\s+/)).find(([, file]) => file === name)?.[0];
   if (!expected) throw new Error(`Node ${NODE_VERSION} has no build for ${target}`);
 
