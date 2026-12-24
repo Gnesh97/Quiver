@@ -79,7 +79,8 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
               </label>
             </>) : <p className="text-muted-foreground">Add a project to change its settings.</p>}
           </TabsContent>
-          <TabsContent value="notes" className="flex max-h-96 min-h-0 flex-col">{notes}</TabsContent>
+          {/* Stays mounted, so a note being written survives a look at another tab. */}
+          <TabsContent value="notes" forceMount className="flex max-h-96 min-h-0 flex-col data-[state=inactive]:hidden">{notes}</TabsContent>
           <TabsContent value="service" className="flex flex-col gap-3">
             <p>{!connected ? "Not connected." : serviceOutdated ? "Running, from another version of the app." : "Running."}</p>
             <p className="text-xs text-muted-foreground">It keeps running after you close the window, so tasks can finish. Stop it before you update or uninstall the app.</p>
