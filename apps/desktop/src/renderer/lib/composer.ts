@@ -6,3 +6,39 @@ export function composerMode(state: { view: "chat" | "task"; chatStatus?: ChatSe
   if (state.view === "chat") return state.chatStatus === "running" ? "chatBusy" : "chat";
   return state.taskStatus === "running" ? "guide" : "newTask";
 }
+
+/** One box per thing being written, so text for one is never shown or sent as another. */
+export function draftKey({ mode, chatId, taskId, workspaceId }: { mode: ComposerMode; chatId?: string; taskId?: string | null; workspaceId: string }): string {
+  if (mode === "guide") return `guide:${taskId}`;
+  if (mode === "newTask") return `task:${workspaceId}`;
+  return `chat:${chatId ?? `new:${workspaceId}`}`;
+}
+
+export type Drafts = Record<string, string>;
+
+const join = (first: string, second: string) => second.trim() ? `${first}\n\n${second}` : first;
+
+/** Empties a box after its text went out, unless the user has typed something else meanwhile. */
+export function clearSent(drafts: Drafts, key: string, sent: string): Drafts {
+  return drafts[key]?.trim() === sent.trim() ? { ...drafts, [key]: "" } : drafts;
+}
+
+export function restoreFailed(drafts: Drafts, key: string, sent: string): Drafts {
+  return { ...drafts, [key]: join(sent, drafts[key] ?? "") };
+}
+
+export function moveDraft(drafts: Drafts, from: string, to: string): Drafts {
+  const text = drafts[from] ?? "";
+  if (!text.trim()) return drafts;
+  const there = drafts[to] ?? "";
+  return { ...drafts, [from]: "", [to]: there.trim() ? join(there, text) : text };
+}
+
+/** The task changed state under a user who was writing: the box now means something else. */
+export function boxSwapped(before: BoxState, after: BoxState): boolean {
+  const kinds: ComposerMode[] = ["guide", "newTask"];
+  return before.taskId === after.taskId && before.mode !== after.mode && kinds.includes(before.mode) &&
+    kinds.includes(after.mode) && before.value.trim() !== "";
+}
+
+type BoxState = { taskId: string | null; mode: ComposerMode; value: string };

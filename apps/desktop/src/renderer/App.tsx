@@ -8,6 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { DryRunCard } from "./components/DryRunCard";
 import { ChecksTab } from "./components/inspector/ChecksTab";
+import { AccountPill } from "./components/composer/AccountPill";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { ActivityView } from "./components/feed/ActivityView";
@@ -28,7 +29,7 @@ import { Button } from "./components/ui/button";
 import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
-import { composerMode } from "./lib/composer";
+import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
 import { toastFor } from "./lib/view";
@@ -45,7 +46,7 @@ export function App() {
     paletteOpen, setPaletteOpen, wizardOpen, setWizardOpen, settingsOpen, setSettingsOpen
   } = ui;
   const chatStore = useChatStore();
-  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, draftByChat, setDraftByChat } = chatStore;
+  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts } = chatStore;
   const onTaskChange = useCallback(() => {
     setTerminalOpen(false);
   }, []);
@@ -140,14 +141,14 @@ export function App() {
 
   const project = workspaces.find((entry) => entry.id === selectedWs);
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
-  const draftKey = activeChat?.id ?? `new:${selectedWs}`;
-  const composerText = view === "chat" ? draftByChat[draftKey] ?? "" : mode === "guide" ? instruction : prompt;
+  const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
+  const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
   const canSubmit = Boolean(composerText.trim()) && (
     // An open plan carries the chosen account and effort, so its Run is the only one.
     mode === "newTask" ? canStart && !preview : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
-    if (view === "chat") setDraftByChat((prev) => ({ ...prev, [draftKey]: text }));
+    if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));
     else if (mode === "guide") setInstruction(text);
     else {
       setPrompt(text);
@@ -159,13 +160,18 @@ export function App() {
     if (mode === "newTask") return void handleStartTask();
     if (mode === "guide") return handleSteerTask();
     const content = composerText.trim();
-    const key = draftKey;
+    let key = boxKey;
     writeComposer("");
     const sent = await (activeChat && conn
       ? handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content))
-      : handleStartChat(content));
+      : handleStartChat(content, (chatId) => {
+        // The new chat takes over what was typed while it was being made.
+        const from = key;
+        key = draftKey({ mode: "chat", chatId, workspaceId: selectedWs });
+        setDrafts((prev) => moveDraft(prev, from, key));
+      }));
     // A failed send gives the text back.
-    if (!sent) setDraftByChat((prev) => ({ ...prev, [key]: prev[key] || content }));
+    if (!sent) setDrafts((prev) => restoreFailed(prev, key, content));
   }
 
   const activityRuns = runIds.map((id) => ({ id }));
@@ -297,11 +303,10 @@ export function App() {
           {view !== "specs" && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
-                <span className="min-w-0 truncate">Unsent note: {instruction}</span>
+                <span className="min-w-0 truncate" title={instruction}>Unsent note: {instruction}</span>
                 <Button size="xs" variant="outline" onClick={() => {
                   // A draft already there is kept, with the note after it.
-                  setPrompt(prompt.trim() ? `${prompt}\n\n${instruction}` : instruction);
-                  setInstruction("");
+                  setDrafts((prev) => moveDraft(prev, draftKey({ mode: "guide", taskId: activeTask.id, workspaceId: selectedWs }), boxKey));
                   invalidatePreview();
                 }}>Use as a new task</Button>
               </p>
@@ -311,6 +316,7 @@ export function App() {
               hasProject={Boolean(project)}
               onView={setView}
               mode={mode}
+              taskId={selectedTaskId}
               value={composerText}
               onChange={writeComposer}
               onSubmit={() => void submitComposer()}
@@ -320,11 +326,8 @@ export function App() {
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
               controls={view === "chat" ? activeChat && (<>
-                <ComposerSelect label="Account that answers" value={activeChat.membershipId ?? ""} disabled={activeChat.status === "running"}
-                  onChange={(membershipId) => handleUpdateChat(activeChat.id, { membershipId })}>
-                  {!activeChat.membershipId && <option value="" disabled>Automatic account</option>}
-                  {providers.map((p) => <option key={p.membershipId} value={p.membershipId}>{p.label}</option>)}
-                </ComposerSelect>
+                <AccountPill value={activeChat.membershipId} providers={providers} disabled={activeChat.status === "running"}
+                  onChange={(membershipId) => handleUpdateChat(activeChat.id, { membershipId })} />
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
                   <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
                   Reply when finished

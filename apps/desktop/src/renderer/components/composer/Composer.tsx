@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArrowUp, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
-import type { ComposerMode } from "@/lib/composer";
+import { boxSwapped, type ComposerMode } from "@/lib/composer";
 import { cn } from "@/lib/utils";
 
 const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: string; limit?: number }> = {
@@ -15,10 +15,12 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, value, onChange, onSubmit, canSubmit, busyLabel, onStop, controls, hasProject }: {
+export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit, canSubmit, busyLabel, onStop, controls, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
+  /** The selected task, whose state can change the mode by itself. */
+  taskId: string | null;
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -32,11 +34,19 @@ export function Composer({ view, onView, mode, value, onChange, onSubmit, canSub
   hasProject: boolean;
 }) {
   const text = MODE[mode];
+  const box = useRef<HTMLTextAreaElement>(null);
+  const before = useRef({ taskId, mode, value });
+  // Further keys, Enter above all, must not land in a box the user did not choose.
+  useLayoutEffect(() => {
+    if (boxSwapped(before.current, { taskId, mode, value })) box.current?.blur();
+    before.current = { taskId, mode, value };
+  });
   return (
     <form
       className="shrink-0 rounded-xl border bg-card transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30"
       onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
       <textarea
+        ref={box}
         aria-label={text.label}
         placeholder={hasProject ? text.placeholder : "Add a project first"}
         disabled={!hasProject}

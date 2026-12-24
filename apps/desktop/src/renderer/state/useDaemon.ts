@@ -4,6 +4,7 @@ import type { Artifact, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInp
 import { daemonApi, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
+import { clearSent, draftKey } from "../lib/composer";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
 import { upsertSpec } from "../lib/spec";
@@ -37,7 +38,7 @@ export interface DaemonOptions {
 }
 
 export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
-  const { chats, setChats, selectedChatId, setSelectedChatId, setMessagesByChat, setStreamingByChat, updateChatSession, addChatMessage } = chatStore;
+  const { chats, setChats, selectedChatId, setSelectedChatId, setMessagesByChat, setStreamingByChat, updateChatSession, addChatMessage, drafts, setDrafts } = chatStore;
   const onTaskChangeRef = useRef(options.onTaskChange);
   onTaskChangeRef.current = options.onTaskChange;
   const onNoWorkspaceRef = useRef(options.onNoWorkspace);
@@ -56,8 +57,6 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
   const nextOffsetByRunRef = useRef<Record<string, number>>({});
   const [profile, setProfile] = useState<TaskProfileId>("quick_fix");
-  // One quick-task draft per project, so a project switch cannot run it somewhere else.
-  const [promptByWs, setPromptByWs] = useState<Record<string, string>>({});
   const [logsByRun, setLogsByRun] = useState<Record<string, LogLine[]>>({});
   const [observedRunsByTask, setObservedRunsByTask] = useState<Record<string, string[]>>({});
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -70,8 +69,6 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [starting, setStarting] = useState(false);
   const [steering, setSteering] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
-  // Notes are kept per task, so one typed for a finished task is not lost.
-  const [noteByTask, setNoteByTask] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   // A task whose detail could not be read stops showing as loading.
@@ -83,11 +80,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
 
-  const prompt = promptByWs[selectedWs] ?? "";
-  const setPrompt = (text: string) => setPromptByWs((prev) => ({ ...prev, [selectedWs]: text }));
-  const instruction = selectedTaskId ? noteByTask[selectedTaskId] ?? "" : "";
+  // Kept per project and per task, so a switch cannot send text somewhere else.
+  const promptKey = draftKey({ mode: "newTask", workspaceId: selectedWs });
+  const noteKey = selectedTaskId ? draftKey({ mode: "guide", taskId: selectedTaskId, workspaceId: selectedWs }) : null;
+  const prompt = drafts[promptKey] ?? "";
+  const setPrompt = (text: string) => setDrafts((prev) => ({ ...prev, [promptKey]: text }));
+  const instruction = noteKey ? drafts[noteKey] ?? "" : "";
   const setInstruction = (text: string) => {
-    if (selectedTaskId) setNoteByTask((prev) => ({ ...prev, [selectedTaskId]: text }));
+    if (noteKey) setDrafts((prev) => ({ ...prev, [noteKey]: text }));
   };
   const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -392,12 +392,13 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }
 
   /** The first message of a new chat. */
-  async function handleStartChat(content: string): Promise<boolean> {
+  async function handleStartChat(content: string, onCreated: (chatId: string) => void): Promise<boolean> {
     if (!conn || !selectedWs) return false;
     return runAction(async () => {
       const { session } = await daemonApi.createChat(conn, selectedWs, { title: content.slice(0, 60), autoWake: false });
       updateChatSession(session);
       setSelectedChatId(session.id);
+      onCreated(session.id);
       const sent = await daemonApi.sendChatMessage(conn, session.id, content);
       addChatMessage(sent.message);
       updateChatSession(sent.session);
@@ -517,9 +518,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
       selectTask(task.id);
       if (run) rememberRun(task.id, run.id);
-      setPromptByWs((prev) => prev[taskInput.workspaceId]?.trim() === taskInput.prompt
-        ? { ...prev, [taskInput.workspaceId]: "" }
-        : prev);
+      setDrafts((prev) => clearSent(prev, draftKey({ mode: "newTask", workspaceId: taskInput.workspaceId }), taskInput.prompt));
       invalidatePreview();
       return task.id;
     } catch (e: unknown) {
@@ -547,12 +546,12 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }
 
   async function handleSteerTask() {
-    if (!conn || !selectedTaskId || !instruction.trim() || steering) return;
+    if (!conn || !selectedTaskId || !noteKey || !instruction.trim() || steering) return;
     setSteering(true);
     try {
       const { runId } = await daemonApi.steerTask(conn, selectedTaskId, instruction.trim());
       rememberRun(selectedTaskId, runId);
-      setNoteByTask((prev) => ({ ...prev, [selectedTaskId]: "" }));
+      setDrafts((prev) => clearSent(prev, noteKey, instruction));
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
