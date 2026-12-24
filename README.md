@@ -27,7 +27,7 @@ The plan of a task before it runs, with the AI accounts:
 
 ## Commands
 
-Requires Node.js >= 22 and `pnpm`.
+Requires Node.js >= 22.12 and `pnpm`.
 
 ```bash
 pnpm install

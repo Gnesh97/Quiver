@@ -2,7 +2,7 @@
 
 ## Setup
 
-You need Node.js 22 or newer, `pnpm` and `git`.
+You need Node.js 22.12 or newer, `pnpm` and `git`.
 
 ```bash
 pnpm install
