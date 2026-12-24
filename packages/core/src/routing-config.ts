@@ -13,8 +13,11 @@ export class RoutingConfigLoader {
   }
 
   private readAndValidate(): RoutingFile {
-    const raw = fs.readFileSync(this.filePath, "utf8");
-    return RoutingFileSchema.parse(parse(raw) as unknown);
+    try {
+      return RoutingFileSchema.parse(parse(fs.readFileSync(this.filePath, "utf8")) as unknown);
+    } catch (err: unknown) {
+      throw new Error(`Invalid routing file ${this.filePath}: ${(err as Error).message}`, { cause: err });
+    }
   }
 
   getConfig(): RoutingFile {

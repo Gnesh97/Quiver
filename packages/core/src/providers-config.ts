@@ -13,9 +13,11 @@ export class ProvidersConfigLoader {
   }
 
   private readAndValidate(): ProvidersFile {
-    const raw = fs.readFileSync(this.filePath, "utf8");
-    const parsed = parse(raw) as unknown;
-    return ProvidersFileSchema.parse(parsed);
+    try {
+      return ProvidersFileSchema.parse(parse(fs.readFileSync(this.filePath, "utf8")) as unknown);
+    } catch (err: unknown) {
+      throw new Error(`Invalid providers file ${this.filePath}: ${(err as Error).message}`, { cause: err });
+    }
   }
 
   getConfig(): ProvidersFile {
