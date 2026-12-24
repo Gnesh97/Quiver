@@ -38,7 +38,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm typecheck
-      - run: pnpm test
+      # A private repository gets 2-core Windows and Linux runners, where Vitest would start one worker.
+      # Most of the test time is spent waiting for git and node processes, so more workers than cores still help.
+      - run: pnpm run test --maxWorkers=4
       # No certificate here: macOS gets an ad-hoc signature, which cannot use the hardened runtime.
       - name: Package
         env:
