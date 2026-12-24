@@ -22,16 +22,24 @@ pnpm test
 pnpm build
 ```
 
+`pnpm test:adapters` checks the installed CLIs with your own subscription, and with your own CLI settings, MCP servers and hooks. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Run the desktop app after building:
 
 ```bash
 pnpm --filter @acp/desktop start
 ```
 
+## Upgrading and uninstalling
+
+The daemon keeps running after you close the window, so tasks can finish. On Windows, choose **File > Stop Daemon & Quit** before you upgrade or uninstall. The installer and the uninstaller do not end a running daemon: they ask you to stop it first, and with `/S` they exit with code 2.
+
 ## Notes
 
-- Development follows the phased roadmap referenced in `AGENTS.md`.
+- If the daemon does not start, read `daemon.log` in its data directory: `data/` in this repository, or `data` in the app's user data directory when installed (`%APPDATA%\gnsh-orchestrator` on Windows).
+- Development is phased. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Orchestration targets existing local CLI subscriptions rather than raw third-party HTTP API keys.
+- Agent workers run as the same OS user as the daemon, so they are not isolated from it beyond each CLI's own sandbox and deny rules.
 
 ## License
 

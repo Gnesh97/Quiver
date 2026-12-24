@@ -1,6 +1,6 @@
 # AGENTS.md — Agent Control Plane Geliştirme ve Skill Rehberi
 
-> **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve faz kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_3.md` (v1.3) belgesi esastır. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
+> **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve faz kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_3.md` (v1.3) belgesi esastır. Bu belge repoda **yoktur** (`.gitignore`); yalnız proje sahibinin yerel kopyasında bulunur. Belge yoksa bu dosyadaki kurallar ve [CONTRIBUTING.md](CONTRIBUTING.md) geçerlidir. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
 
 ---
 

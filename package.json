@@ -4,12 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/chmod-spawn-helper.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "build": "pnpm -r build"
+    "test:adapters": "vitest run --config vitest.live.config.ts",
+    "build": "pnpm -r build",
+    "dist": "pnpm build && node scripts/stage-sidecar.mjs && electron-builder --publish never",
+    "smoke:packaged": "node scripts/smoke-packaged.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"
   },

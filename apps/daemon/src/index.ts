@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { once } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,7 @@ import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
+import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
 import { SpecEngine } from "./spec/spec-engine.js";
@@ -66,15 +68,14 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       worker: crypto.randomBytes(32).toString("hex"),
       lead: crypto.randomBytes(32).toString("hex")
     };
-    const loader = new ProvidersConfigLoader(
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "providers.yaml")
-    );
+    const defaultsDir = resolveDefaultsDir(process.env);
+    const configDir = resolveConfigDir(process.env, defaultsDir);
+    seedConfig(configDir, defaultsDir);
+    const loader = new ProvidersConfigLoader(path.join(configDir, "providers.yaml"));
     configLoader = loader;
     const providerPool = new ProviderPool(repo, loader);
     const ptyManager = new PtyTerminalManager();
-    const routingLoader = new RoutingConfigLoader(
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "routing.yaml")
-    );
+    const routingLoader = new RoutingConfigLoader(path.join(configDir, "routing.yaml"));
     routingConfigLoader = routingLoader;
     const verificationGate = new VerificationGate({ providerPool });
     let mcpBaseUrl: string | null = null;
@@ -97,7 +98,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       providerPool,
       routingConfigLoader: routingLoader,
       verificationGate,
-      skillsFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config", "skills.yaml")
+      skillsFile: path.join(configDir, "skills.yaml")
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
@@ -114,7 +115,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       leadChat,
       specEngine,
       scheduler,
-      mergeQueue
+      mergeQueue,
+      onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);
     providerPool.setOnUpdated((state) => {
@@ -145,6 +147,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     // Queued DAG tasks survive a restart; started only now that the MCP endpoint is known.
     scheduler.tickAll();
+    // Finds out which CLIs are installed. Not awaited: probing them takes a while.
+    void providerPool.runHealthChecks().catch((err: unknown) => console.error("[acp-daemon] CLI health check failed:", err));
     // A repo turning clean or a cooldown expiring emits no event.
     const wake = setInterval(() => scheduler.tickAll(), 30_000);
     wake.unref();
@@ -161,9 +165,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       void Promise.allSettled([scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
         .finally(() => {
           server?.close();
-          db?.close();
-          cleanupDaemonFiles(dataDir);
-          process.exit(0);
+          // The response to /api/shutdown still has to leave. Waiting for the close would hang on open WebSockets.
+          setTimeout(() => {
+            db?.close();
+            cleanupDaemonFiles(dataDir);
+            process.exit(0);
+          }, 200);
         });
     };
     process.once("SIGINT", shutdown);
@@ -180,7 +187,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
   }
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// realpath: Node resolves links in import.meta.url but not in argv, and a mismatch would end the process without a word.
+const isDirectRun = process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   readApiToken(process.stdin).then((token) => startDaemon({ token })).catch((err) => {
     console.error("[acp-daemon] fatal startup error:", err);

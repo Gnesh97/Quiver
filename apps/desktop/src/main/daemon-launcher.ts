@@ -9,6 +9,9 @@ const execFileAsync = promisify(execFile);
 const REQUEST_TIMEOUT_MS = 2000;
 /** How long the daemon of another app instance may take after ours gave way to it. */
 const OTHER_DAEMON_TIMEOUT_MS = 8000;
+const STOP_TIMEOUT_MS = 10_000;
+const MAX_LOG_BYTES = 1024 * 1024;
+const MAX_REPORTED_CHARS = 1500;
 
 /** Keeps the connection of the running daemon, including its token, across restarts of the app. */
 export interface ConnectionStore {
@@ -16,18 +19,62 @@ export interface ConnectionStore {
   save(info: DaemonConnectionInfo): void;
 }
 
-async function checkHealth(info: DaemonConnectionInfo): Promise<boolean> {
+/** Null when the daemon does not answer. */
+async function checkHealth(info: DaemonConnectionInfo): Promise<{ version?: unknown } | null> {
   try {
     const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
       headers: { Authorization: `Bearer ${info.token}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
-    if (!res.ok) return false;
-    const body = (await res.json()) as { ok?: unknown; pid?: unknown };
-    return body.ok === true && body.pid === info.pid;
+    if (!res.ok) return null;
+    const body = (await res.json()) as { ok?: unknown; pid?: unknown; version?: unknown };
+    return body.ok === true && body.pid === info.pid ? body : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch (err: unknown) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export interface StopResult {
+  stopped: boolean;
+  /** The HTTP status of a refusal, 409 while tasks are active. Null when the daemon runs on without having answered. */
+  status: number | null;
+}
+
+/** Resolves once the daemon has exited or is known to keep running. */
+export async function stopDaemon(connection: DaemonConnectionInfo): Promise<StopResult> {
+  const { port, pid, token } = connection;
+  let isRefused = false;
+  try {
+    const { status } = await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    });
+    // 503: another instance of the app asked first.
+    if (status !== 200 && status !== 503) return { stopped: false, status };
+  } catch (err: unknown) {
+    isRefused = ((err as Error).cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED";
+    if (!isRefused && (await checkHealth(connection))) return { stopped: false, status: null };
+  }
+  // The next daemon is locked out for as long as this process exists. It exits right after it stops listening, so a
+  // process that is there long after a refused connection only has the same PID.
+  const deadline = Date.now() + (isRefused ? REQUEST_TIMEOUT_MS : STOP_TIMEOUT_MS);
+  while (isAlive(pid)) {
+    if (Date.now() > deadline) {
+      if (isRefused) break;
+      throw new Error(`The daemon (PID ${pid}) does not stop. End that process, then start the app again.`);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { stopped: true, status: null };
 }
 
 function readRuntimeInfo(dataDir: string): RuntimeInfo | null {
@@ -59,33 +106,61 @@ async function resolveNode(nodeBin: string, cwd: string): Promise<string> {
   }
 }
 
+/** What the daemon wrote since `offset`, without stack traces. */
+function readLogTail(logFile: string, offset: number): string {
+  try {
+    const lines = fs.readFileSync(logFile).subarray(offset).toString("utf8").split(/\r?\n/);
+    return lines.filter((line) => !/^\s+at /.test(line)).join("\n").trim().slice(-MAX_REPORTED_CHARS);
+  } catch {
+    return "";
+  }
+}
+
 export async function ensureDaemonRunning(
   dataDir: string,
   daemonEntry: string,
   store: ConnectionStore,
-  timeoutMs = 30_000
+  timeoutMs = 30_000,
+  expectedVersion?: string,
+  resolveLoginPath?: () => Promise<string | null>
 ): Promise<DaemonConnectionInfo> {
   // Not runtime.json: a worker can write that file and would be sent the token.
   const existing = store.load();
-  if (existing && (await checkHealth(existing))) return existing;
+  const health = existing && (await checkHealth(existing));
+  if (existing && health) {
+    if (expectedVersion === undefined || health.version === expectedVersion) return existing;
+    if (!(await stopDaemon(existing)).stopped) return { ...existing, outdated: true };
+  }
 
   const token = crypto.randomBytes(32).toString("hex");
   const cwd = path.resolve(dataDir, "..");
   const nodeBin = await resolveNode(process.env.ACP_NODE_BIN ?? "node", cwd);
+  const env: NodeJS.ProcessEnv = { ...process.env, ACP_DATA_DIR: dataDir };
+  // The daemon finds the CLIs on this PATH.
+  const loginPath = await resolveLoginPath?.();
+  // Windows calls it "Path", and a second spelling would leave it open which one wins.
+  if (loginPath) env[Object.keys(env).find((k) => process.platform === "win32" && k.toUpperCase() === "PATH") ?? "PATH"] = loginPath;
+  fs.mkdirSync(dataDir, { recursive: true });
+  const logFile = path.join(dataDir, "daemon.log");
+  // shortcut: the size is only limited here, at the start of a daemon; rotate in the daemon if it ever logs a lot.
+  if ((fs.statSync(logFile, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) fs.truncateSync(logFile);
+  const log = fs.openSync(logFile, "a", 0o600);
+  const logStart = fs.fstatSync(log).size;
   const child = spawn(nodeBin, [daemonEntry], {
     cwd,
-    env: { ...process.env, ACP_DATA_DIR: dataDir },
+    env,
     detached: true,
     // The token goes through stdin: the CLIs the daemon starts would inherit it from the environment.
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: ["pipe", "ignore", log],
     windowsHide: true
   });
+  fs.closeSync(log);
   let spawnErr: Error | null = null;
   child.once("error", (err) => {
     spawnErr = err;
   });
   // A process that exits early closes the pipe; the timeout below reports it.
-  child.stdin.on("error", () => {}).end(token);
+  child.stdin!.on("error", () => {}).end(token);
   child.unref();
 
   let deadline = Date.now() + timeoutMs;
@@ -96,7 +171,7 @@ export async function ensureDaemonRunning(
     }
     const info = readRuntimeInfo(dataDir);
     // The file may be stale or written by a worker, and whoever listens on its port would be sent the token.
-    const connection = info && info.pid === child.pid ? { ...info, token } : null;
+    const connection = info && info.pid === child.pid ? { ...info, token, outdated: false } : null;
     if (connection && (await checkHealth(connection))) {
       try {
         store.save(connection);
@@ -113,12 +188,13 @@ export async function ensureDaemonRunning(
   }
   // Nobody has the token of a daemon that finishes starting after this, and it would lock out the next one.
   if (child.exitCode === null && child.signalCode === null && child.kill()) {
-    throw new Error(`Timed out waiting for sidecar daemon to start after ${timeoutMs / 1000}s, so it was stopped. Start the app again.`);
+    throw new Error(`Timed out waiting for sidecar daemon to start after ${timeoutMs / 1000}s, so it was stopped. Start the app again.\n\nLog file: ${logFile}`);
   }
   const running = readRuntimeInfo(dataDir);
   if (running && (await isForeignDaemon(running))) {
     throw new Error(`A daemon is already running (PID ${running.pid}), but this app does not have its access token. ` +
       "End that process, then start the app again. Its running tasks will be interrupted.");
   }
-  throw new Error("Timed out waiting for sidecar daemon to start");
+  throw new Error(`The daemon stopped while it was starting (${child.signalCode ?? `exit code ${child.exitCode}`}).\n\n` +
+    `${readLogTail(logFile, logStart)}\n\nLog file: ${logFile}`);
 }

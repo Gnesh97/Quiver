@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
+import { childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
 
 const tmpDirs: string[] = [];
 
@@ -27,6 +27,24 @@ describe("processStartTime", () => {
       await closed;
     }
     expect(await processStartTime(2 ** 30)).toBeNull();
+  });
+});
+
+describe("childEnv", () => {
+  it("keeps the daemon's own settings from what it starts, but not the values meant for it", async () => {
+    vi.stubEnv("ACP_CONFIG_DIR", "daemon");
+    vi.stubEnv("GNSH_OTHER", "inherited");
+    try {
+      const env = childEnv({ ACP_PORT: "42000" });
+      expect(env).toMatchObject({ GNSH_OTHER: "inherited", ACP_PORT: "42000" });
+      expect(env).not.toHaveProperty("ACP_CONFIG_DIR");
+      // Also without an explicit env.
+      const { stdout } = await runProcess(process.execPath, ["-p", "process.env.ACP_CONFIG_DIR + process.env.GNSH_OTHER"],
+        { cwd: os.tmpdir(), timeoutMs: 60_000 });
+      expect(stdout.trim()).toBe("undefinedinherited");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -76,9 +94,9 @@ describe("ProcessTreeManager", () => {
   });
 
   it("kills a grandchild that outlived its parent and holds its pipes, but no process of a stranger", async () => {
-    // detached: node ends its other children on Windows when it exits.
+    // detached: node ends its other children on Windows when it exits. On POSIX it would move the child out of the group.
     const orphaning = (stdio: string) => `
-      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ${JSON.stringify(stdio)}, detached: true });
+      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ${JSON.stringify(stdio)}, detached: process.platform === "win32" });
       child.unref();
       console.log(child.pid);
     `;

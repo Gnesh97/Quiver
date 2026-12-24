@@ -15,7 +15,7 @@ import {
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
+import { childEnv, loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
@@ -74,6 +74,10 @@ export class SpecEngine {
 
   constructor(private readonly deps: SpecEngineDeps) {
     this.resolveAdapter = deps.resolveAdapter ?? getAdapter;
+  }
+
+  get isActive(): boolean {
+    return this.pending.size > 0;
   }
 
   start(workspace: Workspace, input: CreateSpecInput): Artifact {
@@ -175,7 +179,7 @@ export class SpecEngine {
         writePrivateJson(settingsFile, settings);
       }
       const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile });
-      const env = { ...process.env };
+      const env = childEnv();
       delete env.CLAUDECODE;
       const { stdout, stderr } = await runProcess(command.command === adapter.binary ? membership.binary : command.command, command.args, {
         cwd: command.cwd, env, timeoutMs: this.deps.timeoutMs ?? 300_000, signal: this.shutdown.signal

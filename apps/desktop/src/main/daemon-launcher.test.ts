@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonConnectionInfo } from "@acp/shared";
-import { ensureDaemonRunning, type ConnectionStore } from "./daemon-launcher.js";
+import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
 
 // Stands in for the daemon: token on stdin, port in runtime.json, a lock against a second instance.
 const FAKE_DAEMON = `
@@ -16,11 +16,19 @@ const FAKE_DAEMON = `
   let token = ""; for await (const chunk of process.stdin) token += chunk;
   fs.writeFileSync(path.join(dir, "daemon.lock"), String(process.pid), { flag: "wx" });
   await new Promise((resolve) => setTimeout(resolve, Number(process.env.ACP_TEST_START_DELAY ?? 0)));
+  if (process.env.ACP_TEST_START_ERROR) throw new Error(process.env.ACP_TEST_START_ERROR);
   const server = http.createServer((req, res) => {
     const ok = req.headers.authorization === "Bearer " + token;
-    res.writeHead(ok ? 200 : 401).end(JSON.stringify(ok ? { ok, pid: process.pid } : { error: "Unauthorized" }));
+    const status = !ok ? 401 : req.url === "/api/shutdown" ? Number(process.env.ACP_TEST_SHUTDOWN_STATUS ?? 200) : 200;
+    if (status === 0) return;
+    res.writeHead(status).end(JSON.stringify(ok ? { ok, pid: process.pid, version: "1.0.0" } : { error: "Unauthorized" }));
+    if (req.url === "/api/shutdown" && status === 200) setTimeout(() => {
+      fs.rmSync(path.join(dir, "daemon.lock"));
+      process.exit(0);
+    }, 300);
   }).listen(0, "127.0.0.1", () => fs.writeFileSync(path.join(dir, "runtime.json"),
     JSON.stringify({ port: server.address().port, pid: process.pid, startedAt: new Date().toISOString() })));
+  fs.writeFileSync(path.join(dir, "path.txt"), process.env.PATH ?? "");
   setTimeout(() => process.exit(0), 60_000);
 `;
 
@@ -94,6 +102,14 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     expect(await ensureDaemonRunning(dataDir, entry, store)).toEqual(first);
   });
 
+  it("starts the daemon with the login shell PATH", async () => {
+    for (const loginPath of ["/opt/homebrew/bin", null]) {
+      const { dataDir, entry } = setup();
+      await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, async () => loginPath);
+      await vi.waitFor(() => expect(fs.readFileSync(path.join(dataDir, "path.txt"), "utf8")).toBe(loginPath ?? process.env.PATH));
+    }
+  });
+
   it("names the running daemon when its token is lost", async () => {
     const { dataDir, entry } = setup();
     const { pid } = await ensureDaemonRunning(dataDir, entry, memoryStore());
@@ -111,6 +127,18 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     fs.rmSync(path.join(dataDir, "daemon.lock"));
     vi.stubEnv("ACP_TEST_START_DELAY", "0");
     expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
+  });
+
+  it("reports why the daemon stopped while starting, and keeps it in the log", async () => {
+    const { dataDir, entry } = setup();
+    const logFile = path.join(dataDir, "daemon.log");
+    fs.writeFileSync(logFile, "from an earlier start\n");
+    vi.stubEnv("ACP_TEST_START_ERROR", "providers.yaml is broken");
+    const error = await ensureDaemonRunning(dataDir, entry, memoryStore()).then(() => null, (err: Error) => err);
+    expect(error?.message).toMatch(/exit code 1[^]*providers\.yaml is broken/);
+    expect(error?.message).toContain(logFile);
+    expect(error?.message).not.toMatch(/earlier start|Timed out|\n\s+at /);
+    expect(fs.readFileSync(logFile, "utf8")).toMatch(/earlier start[^]*providers\.yaml is broken/);
   });
 
   it("stops the daemon when its token cannot be saved", async () => {
@@ -141,8 +169,50 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     const { dataDir, entry } = setup();
     const silent = await otherServer(() => {});
     const store = memoryStore();
-    store.saved = { port: silent.port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64) };
+    store.saved = { port: silent.port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64), outdated: false };
     expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
+  });
+
+  it("keeps a daemon of another version while it is busy, and says so", async () => {
+    const { dataDir, entry } = setup();
+    const store = memoryStore();
+    vi.stubEnv("ACP_TEST_SHUTDOWN_STATUS", "409");
+    const old = await ensureDaemonRunning(dataDir, entry, store);
+    expect(old.outdated).toBe(false);
+    expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "1.0.0")).toEqual(old);
+    expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0")).toEqual({ ...old, outdated: true });
+    expect(await stopDaemon(old)).toEqual({ stopped: false, status: 409 });
+    expect(isAlive(old.pid)).toBe(true);
+    // Saved, the flag would survive the replacement.
+    expect(store.saved).toEqual(old);
+  });
+
+  it("reports a daemon that runs on after an unanswered shutdown request instead of asking to end it", async () => {
+    const { dataDir, entry } = setup();
+    vi.stubEnv("ACP_TEST_SHUTDOWN_STATUS", "0");
+    const daemon = await ensureDaemonRunning(dataDir, entry, memoryStore());
+    expect(await stopDaemon(daemon)).toEqual({ stopped: false, status: null });
+    expect(isAlive(daemon.pid)).toBe(true);
+  });
+
+  it("takes a refused connection for a stopped daemon, even when its PID is in use again", async () => {
+    const server = http.createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    const gone = { port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64), outdated: false };
+    expect(await stopDaemon(gone)).toEqual({ stopped: true, status: null });
+  });
+
+  it("replaces an idle daemon of another version", async () => {
+    const { dataDir, entry } = setup();
+    const store = memoryStore();
+    const old = await ensureDaemonRunning(dataDir, entry, store);
+    const next = await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0");
+    expect(isAlive(old.pid)).toBe(false);
+    expect(next).toMatchObject({ pid: lockedBy(dataDir), outdated: false });
+    expect(next.pid).not.toBe(old.pid);
+    expect(store.saved).toEqual(next);
   });
 
   it("connects two apps that start at the same moment to the same daemon", async () => {

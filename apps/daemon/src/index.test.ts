@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readApiToken, startDaemon } from "./index.js";
 import { DaemonRepository } from "./db/repository.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
+import { ProviderPool } from "./orchestrator/provider-pool.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -31,10 +32,14 @@ describe("startDaemon", () => {
     const signals = ["SIGINT", "SIGTERM"] as const;
     const before = signals.map((signal) => process.listeners(signal));
 
+    // Never settles: startup must not wait for it, and the real CLIs must not run in a test.
+    const healthChecks = vi.spyOn(ProviderPool.prototype, "runHealthChecks").mockReturnValue(new Promise(() => {}));
+
     const token = "d".repeat(64);
     const { port, db } = await startDaemon({ dataDir, port: 0, token });
     const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` } });
     expect(health.status).toBe(200);
+    expect(healthChecks).toHaveBeenCalledTimes(1);
     // Workers run below this directory and could read the token from any file in it.
     for (const entry of fs.readdirSync(dataDir, { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) expect(fs.readFileSync(path.join(entry.parentPath, entry.name)).includes(token), entry.name).toBe(false);
@@ -58,8 +63,8 @@ describe("startDaemon", () => {
     vi.advanceTimersByTime(30_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);
 
-    // Called directly: emitting the signal would also reach the test runner's handlers.
-    (process.listeners("SIGTERM").at(-1) as () => void)();
+    // The same shutdown as for a signal, which would also reach the test runner's handlers.
+    expect((await post("/api/shutdown")).status).toBe(200);
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());
     vi.advanceTimersByTime(60_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);

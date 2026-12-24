@@ -13,8 +13,11 @@ export class RoutingConfigLoader {
   }
 
   private readAndValidate(): RoutingFile {
-    const raw = fs.readFileSync(this.filePath, "utf8");
-    return RoutingFileSchema.parse(parse(raw) as unknown);
+    try {
+      return RoutingFileSchema.parse(parse(fs.readFileSync(this.filePath, "utf8")) as unknown);
+    } catch (err: unknown) {
+      throw new Error(`Invalid routing file ${this.filePath}: ${(err as Error).message}`, { cause: err });
+    }
   }
 
   getConfig(): RoutingFile {
@@ -32,7 +35,8 @@ export class RoutingConfigLoader {
 
   startWatching(onReload?: (config: RoutingFile) => void): void {
     this.close();
-    const dir = path.dirname(this.filePath);
+    // The long name: on Windows a change in a folder watched by its 8.3 short name aborts the whole process.
+    const dir = fs.realpathSync.native(path.dirname(this.filePath));
     const base = path.basename(this.filePath);
     this.watcher = fs.watch(dir, (_event, filename) => {
       if (filename && String(filename) !== base) return;

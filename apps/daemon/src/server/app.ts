@@ -35,6 +35,7 @@ import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middlewar
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const RESYNC_INTERVAL_MS = 1000;
+const { version } = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 const SyncConfigInputSchema = CreateWorkspaceInputSchema.pick({ allowBootstrapCommands: true }).optional();
 
 export interface BroadcastSocket {
@@ -103,6 +104,8 @@ export interface DaemonAppDeps {
   specEngine?: SpecEngine;
   scheduler?: DagScheduler;
   mergeQueue?: MergeQueue;
+  /** Must stop everything that starts work by itself before it returns. */
+  onShutdown?: () => void;
 }
 
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
@@ -125,8 +128,31 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   deps.orchestrator.setBroadcaster(broadcast);
   app.use("*", createSecurityMiddleware(deps.token, deps.mcpTokens));
 
+  // A request can be about to start work that no component knows of yet.
+  let openWrites = 0;
+  let shuttingDown = false;
+  app.use("*", async (c, next) => {
+    if (shuttingDown) return c.json({ error: "Daemon is shutting down" }, 503);
+    if (c.req.method === "GET") return next();
+    openWrites++;
+    try {
+      await next();
+    } finally {
+      openWrites--;
+    }
+  });
+
+  app.post("/api/shutdown", (c) => {
+    const isBusy = openWrites > 1 || deps.orchestrator.isActive || deps.leadChat?.isActive ||
+      deps.specEngine?.isActive || deps.mergeQueue?.isActive || deps.ptyManager?.isActive;
+    if (isBusy) return c.json({ error: "Tasks or terminals are still open" }, 409);
+    shuttingDown = true;
+    deps.onShutdown?.();
+    return c.json({ ok: true });
+  });
+
   app.get("/health", (c) =>
-    c.json({ ok: true, pid: process.pid, uptimeMs: Math.round(process.uptime() * 1000) })
+    c.json({ ok: true, pid: process.pid, version, uptimeMs: Math.round(process.uptime() * 1000) })
   );
 
   app.get("/api/workspaces", (c) => c.json({ workspaces: deps.repo.listWorkspaces() }));

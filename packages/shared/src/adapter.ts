@@ -42,6 +42,8 @@ export interface AdapterHealthResult {
   ok: boolean;
   version: string | null;
   error: string | null;
+  /** The CLI did not answer in time, which is not the same as not being there. */
+  timedOut?: boolean;
 }
 
 export interface ParsedAdapterEvent {

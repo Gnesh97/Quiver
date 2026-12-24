@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProvidersConfigLoader } from "./providers-config.js";
+import { RoutingConfigLoader } from "./routing-config.js";
 
 const tmpDirs: string[] = [];
 
@@ -31,6 +32,15 @@ errorRules:
 `;
 
 describe("ProvidersConfigLoader", () => {
+  it("names the broken file, for providers.yaml and routing.yaml", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-prov-cfg-"));
+    tmpDirs.push(dir);
+    const filePath = path.join(dir, "broken.yaml");
+    fs.writeFileSync(filePath, "bad: [", "utf8");
+    expect(() => new ProvidersConfigLoader(filePath)).toThrow(filePath);
+    expect(() => new RoutingConfigLoader(filePath)).toThrow(filePath);
+  });
+
   it("loads YAML, hot-reloads valid edits, and preserves last known-good config on invalid edits", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-prov-cfg-"));
     tmpDirs.push(dir);

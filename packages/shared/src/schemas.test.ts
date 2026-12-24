@@ -161,6 +161,7 @@ describe("@acp/shared schemas", () => {
       startedAt: "2026-12-23T19:00:00.000Z"
     });
     expect(runtime.port).toBe(43120);
+    expect(runtime.outdated).toBe(false);
     // runtime.json is readable by workers, so the token is not part of it.
     expect(RuntimeInfoSchema.parse(runtime)).not.toHaveProperty("token");
   });

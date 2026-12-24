@@ -35,6 +35,7 @@ import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter } from "@acp/adapters
 import {
   allocatePortBlock,
   buildTaskEnv,
+  childEnv,
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
@@ -52,6 +53,7 @@ import {
 } from "@acp/core";
 import { scopeMcpToken } from "../server/auth-middleware.js";
 import type { DaemonRepository } from "../db/repository.js";
+import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
@@ -109,16 +111,17 @@ const START_CONFIG_SUFFIX = ".acp.json";
 
 /**
  * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
- * and the start configs say how to clean up a worktree.
+ * the start configs say how to clean up a worktree, and providers.yaml in the config dir names the binaries it executes.
  */
 export function daemonPrivatePaths(dataDir: string): string[] {
   const worktrees = path.resolve(dataDir, "worktrees");
   const dirs = fs.existsSync(worktrees) ? fs.readdirSync(worktrees, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
   const startConfigs = dirs.flatMap(({ name }) => fs.readdirSync(path.join(worktrees, name))
     .filter((file) => file.endsWith(START_CONFIG_SUFFIX)).map((file) => path.join(worktrees, name, file)));
-  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "desktop-connection.bin", "runs"]
+  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "daemon.log", "desktop-connection.bin", "runs"]
     .map((name) => path.resolve(dataDir, name));
-  return [...files, ...startConfigs];
+  const configDir = path.resolve(resolveConfigDir(process.env, resolveDefaultsDir(process.env)));
+  return [...files, configDir, ...startConfigs];
 }
 
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
@@ -292,6 +295,10 @@ export class RunOrchestrator {
 
   setBroadcaster(fn: (msg: WsServerMessage) => void): void {
     this.broadcast = fn;
+  }
+
+  get isActive(): boolean {
+    return this.activeByTask.size > 0 || this.transitioning.size > 0;
   }
 
   private get tokenBudget(): number {
@@ -750,8 +757,8 @@ export class RunOrchestrator {
     return portBase ? buildTaskEnv({ taskId, portBase, dataDir: this.deps.dataDir }) : {};
   }
 
-  /** For a landed task: its worktree, branch, port and temp files are no longer needed. */
-  async removeTaskWorktree(taskId: string, acpConfig: AcpProjectConfig): Promise<void> {
+  /** For a finished task: its worktree, branch, port and temp files are no longer needed. */
+  async removeTaskWorktree(taskId: string, acpConfig: AcpProjectConfig | null): Promise<void> {
     const task = this.deps.repo.getTask(taskId)!;
     if (!task.worktreePath) return;
     const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
@@ -952,10 +959,10 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...this.taskEnv(taskId), ...mcpBridge?.env };
-      delete childEnv.CLAUDECODE;
+      const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env });
+      delete env.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
-      child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env: childEnv });
+      child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
     } catch (err: unknown) {
       const error = toError(err);
       await failRun(error);
@@ -1338,6 +1345,12 @@ export class RunOrchestrator {
       const task = this.deps.repo.getTask(taskId)!;
       const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
       const diff = await this.deps.worktreeManager.getDiff(worktreePath, workspace.mainBranch);
+      if (context.profile === "cross_review" && !diff) {
+        // The answer is the result: there is nothing to verify or merge.
+        this.setTaskStatus(taskId, "done");
+        await this.removeTaskWorktree(taskId, context.acpConfig);
+        return;
+      }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
       const trip = context.circuitBreaker?.checkDiffLines(evidence.diffLineCount);
       if (trip?.tripped) {

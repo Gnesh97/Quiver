@@ -134,6 +134,10 @@ export class MergeQueue {
 
   constructor(private readonly deps: MergeQueueDeps) {}
 
+  get isActive(): boolean {
+    return this.draining.size > 0;
+  }
+
   /** Why no task of the workspace can be merged at the moment, or null. */
   blocker(workspaceId: string): string | null {
     try {

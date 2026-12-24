@@ -570,7 +570,11 @@ export const RuntimeInfoSchema = z.object({
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfoSchema>;
 
-export const DaemonConnectionInfoSchema = RuntimeInfoSchema.extend({ token: z.string().min(32) });
+export const DaemonConnectionInfoSchema = RuntimeInfoSchema.extend({
+  token: z.string().min(32),
+  /** The daemon belongs to another version of the app and could not be replaced yet because it is busy. */
+  outdated: z.boolean().default(false)
+});
 export type DaemonConnectionInfo = z.infer<typeof DaemonConnectionInfoSchema>;
 
 export const MemoryKindSchema = z.enum(["decision", "error_fix", "rule", "note"]);

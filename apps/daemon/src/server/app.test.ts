@@ -12,6 +12,7 @@ import { WebSocket } from "ws";
 import type { AdapterContract } from "@acp/shared";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
+import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -299,6 +300,62 @@ describe("Daemon Phase 1A routes", () => {
     expect(await created.json()).toEqual({ spec });
     expect(await (await send(base)).json()).toEqual({ specs: [] });
     expect((await send("/api/specs/art_1/approve", { resolutions: {} })).status).toBe(409);
+    f.db.close();
+  });
+
+  it("shuts down only for the API token and only while nothing is running", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const specEngine = { isActive: false };
+    const leadChat = { isActive: false };
+    const mergeQueue = { isActive: false };
+    const ptyManager = { isActive: false };
+    const mcpTokens = { worker: "a".repeat(64), lead: "b".repeat(64) };
+    const onShutdown = vi.fn();
+    const { app } = createDaemonApp({ ...f, orchestrator, mcpTokens, onShutdown,
+      specEngine: specEngine as unknown as SpecEngine,
+      leadChat: leadChat as unknown as LeadChatOrchestrator,
+      mergeQueue: mergeQueue as unknown as MergeQueue,
+      ptyManager: ptyManager as unknown as PtyTerminalManager });
+    const send = (url: string, method = "POST", headers: Record<string, string> = f.headers) =>
+      app.request(`http://127.0.0.1:4000${url}`, { method, headers });
+
+    const { version } = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+    expect(await (await send("/health", "GET")).json()).toMatchObject({ ok: true, version });
+
+    for (const secret of Object.values(mcpTokens)) {
+      const scoped = scopeMcpToken(secret, new URLSearchParams());
+      expect((await send("/api/shutdown", "POST", { ...f.headers, Authorization: `Bearer ${scoped}` })).status).toBe(401);
+    }
+
+    let finish = () => {};
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const running = orchestrator.runExclusive(task.id, () => new Promise<void>((resolve) => { finish = resolve; }));
+    expect((await send("/api/shutdown")).status).toBe(409);
+    finish();
+    await running;
+    for (const component of [specEngine, leadChat, mergeQueue, ptyManager]) {
+      component.isActive = true;
+      expect((await send("/api/shutdown")).status).toBe(409);
+      component.isActive = false;
+    }
+
+    // A task start has no row yet while it is being prepared.
+    let started = () => {};
+    vi.spyOn(orchestrator, "startTask").mockReturnValue(new Promise((_, reject) => { started = () => reject(new Error("x")); }));
+    const start = app.request("http://127.0.0.1:4000/api/tasks", {
+      method: "POST", headers: f.headers, body: JSON.stringify({ workspaceId: f.workspace.id, prompt: "p" })
+    });
+    await vi.waitFor(() => expect(orchestrator.startTask).toHaveBeenCalled());
+    expect((await send("/api/shutdown")).status).toBe(409);
+    started();
+    await start;
+    expect(onShutdown).not.toHaveBeenCalled();
+
+    expect((await send("/api/shutdown")).status).toBe(200);
+    expect(onShutdown).toHaveBeenCalledOnce();
+    // Work accepted from here on would be killed.
+    expect((await send("/api/tasks")).status).toBe(503);
     f.db.close();
   });
 

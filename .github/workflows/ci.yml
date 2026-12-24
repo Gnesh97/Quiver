@@ -1,0 +1,69 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      # No certificate here: macOS gets an ad-hoc signature, which cannot use the hardened runtime.
+      - name: Package
+        env:
+          # electron-builder skips all macOS signing on pull requests otherwise.
+          CSC_FOR_PULL_REQUEST: true
+        run: |
+          args=()
+          if [ "$RUNNER_OS" = macOS ]; then args=(--config electron-builder.adhoc.yml); fi
+          pnpm dist ${args[@]+"${args[@]}"}
+      - name: Smoke test the packaged daemon
+        run: |
+          sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)
+          [ -n "$sidecar" ] || { echo "::error::No packaged resources/sidecar directory under build/release."; exit 1; }
+          pnpm smoke:packaged "$sidecar"
+
+      - name: Daemon after closing the AppImage
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 xvfb dbus-x11 gnome-keyring
+          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" DISPLAY=:99
+          mkdir -p "$XDG_CONFIG_HOME"
+          Xvfb :99 >/dev/null 2>&1 &
+          sleep 2
+          images=("$PWD"/build/release/*.AppImage)
+          bash scripts/smoke-appimage.sh "${images[0]}" no-keyring
+          dbus-run-session -- bash scripts/smoke-appimage.sh "${images[0]}" keyring

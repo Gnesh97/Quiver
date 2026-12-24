@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import pty, { type IPty } from "node-pty";
+import { childEnv } from "@acp/core";
 
 const MAX_PTY_PER_TASK = 1;
 const MAX_PTY_TOTAL = 4;
@@ -12,6 +13,10 @@ export interface PtySessionHandle {
 
 export class PtyTerminalManager {
   private readonly sessions = new Map<string, { taskId: string; term: IPty }>();
+
+  get isActive(): boolean {
+    return this.sessions.size > 0;
+  }
 
   createSession(
     taskId: string,
@@ -37,7 +42,7 @@ export class PtyTerminalManager {
       cols: 100,
       rows: 24,
       cwd,
-      env: process.env as Record<string, string>
+      env: childEnv()
     });
     term.onData(onData);
     term.onExit(({ exitCode }) => {

@@ -10,6 +10,7 @@ import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
 import { InboxPanel } from "./components/InboxPanel";
 import { LeadChatPanel } from "./components/LeadChatPanel";
 import { MemoryPanel, type MemoryFilter } from "./components/MemoryPanel";
+import { SetupWizard } from "./components/SetupWizard";
 import { SpecPanel } from "./components/SpecPanel";
 import { TaskSidebar } from "./components/TaskSidebar";
 import { TopBar } from "./components/TopBar";
@@ -109,6 +110,7 @@ export function App() {
   const [submittingComment, setSubmittingComment] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("chats");
@@ -232,9 +234,19 @@ export function App() {
         setInboxItems(pendingInbox);
         taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
+        else {
+          setPaletteOpen(false);
+          setWizardOpen(true);
+        }
         if (taskList[0]) selectTask(taskList[0].id);
 
         ws = new WebSocket(c.wsUrl);
+        // A health check that finished before the socket opened was not broadcast to it.
+        ws.onopen = () => {
+          daemonApi.listProviders(c)
+            .then(({ providers: list }) => { if (!cancelled) setProviders(list); })
+            .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+        };
         ws.onerror = () => {
           if (!cancelled) setError("WebSocket connection to daemon failed");
         };
@@ -387,12 +399,12 @@ export function App() {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!wizardOpen) setPaletteOpen((prev) => !prev);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [wizardOpen]);
 
   function invalidatePreview() {
     previewRevisionRef.current += 1;
@@ -458,12 +470,15 @@ export function App() {
 
   async function handleAddWorkspace() {
     if (!conn) return;
+    setError(null);
     try {
       const folder = await window.acpBridge.selectFolder();
       if (!folder) return;
       const name = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
-      const created = await daemonApi.createWorkspace(conn, { name, rootPath: folder });
-      setWorkspaces((prev) => [created, ...prev]);
+      const samePath = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+      const known = workspaces.find((workspace) => samePath(workspace.rootPath) === samePath(folder));
+      const created = known ?? await daemonApi.createWorkspace(conn, { name, rootPath: folder });
+      if (!known) setWorkspaces((prev) => [created, ...prev]);
       selectWorkspace(created.id);
     } catch (e: unknown) {
       setError(errorMessage(e));
@@ -487,6 +502,7 @@ export function App() {
 
   async function handleCheckHealth() {
     if (!conn) return;
+    setError(null);
     try {
       const { providers: updated } = await daemonApi.runHealthCheck(conn);
       setProviders(updated);
@@ -523,8 +539,8 @@ export function App() {
     }
   }
 
-  async function handleStartTask(taskInput: CreateTaskInput = input) {
-    if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return;
+  async function handleStartTask(taskInput: CreateTaskInput = input): Promise<string | null> {
+    if (!conn || !taskInput.workspaceId || !taskInput.prompt.trim() || starting) return null;
     setError(null);
     setStarting(true);
     try {
@@ -536,11 +552,20 @@ export function App() {
       if (run) rememberRun(task.id, run.id);
       setPrompt((current) => current.trim() === taskInput.prompt ? "" : current);
       invalidatePreview();
+      return task.id;
     } catch (e: unknown) {
       setError(errorMessage(e));
+      return null;
     } finally {
       setStarting(false);
     }
+  }
+
+  async function handleWizardPreview(taskInput: CreateTaskInput): Promise<DryRunPreview | null> {
+    if (!conn) return null;
+    let result: DryRunPreview | null = null;
+    await runAction(async () => { result = await daemonApi.previewDryRun(conn, taskInput); });
+    return result;
   }
 
   async function handleStopTask() {
@@ -702,6 +727,11 @@ export function App() {
         onCheckHealth={handleCheckHealth}
         onResetCooldown={handleResetCooldown}
       />
+      {conn?.outdated && (
+        <div role="status" className="mx-3 mt-2 rounded border border-amber-700 bg-amber-950 px-3 py-2 text-amber-200">
+          The daemon is from another version of the app. When running tasks are finished, choose File &gt; Stop Daemon &amp; Quit, then start the app again.
+        </div>
+      )}
       {error && (
         <div role="alert" className="mx-3 mt-2 flex items-center gap-2 rounded border border-rose-700 bg-rose-950 px-3 py-2 text-rose-200">
           <span className="flex-1 break-all">{error}</span>
@@ -887,6 +917,23 @@ export function App() {
           )}
         </aside>
       </div>
+      {wizardOpen && (
+        <SetupWizard
+          providers={providers}
+          workspaces={workspaces}
+          workspaceId={selectedWs}
+          tasks={tasks}
+          detail={activeDetail}
+          error={error}
+          starting={starting}
+          onClearError={() => setError(null)}
+          onCheckHealth={handleCheckHealth}
+          onAddWorkspace={handleAddWorkspace}
+          onPreview={handleWizardPreview}
+          onStart={handleStartTask}
+          onClose={() => setWizardOpen(false)}
+        />
+      )}
       {paletteOpen && (
         <CommandPalette
           workspaces={workspaces}
