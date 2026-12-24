@@ -277,6 +277,8 @@ function normalizeToolEvent(event: ParsedAdapterEvent): ParsedAdapterEvent {
 
 export class RunOrchestrator {
   private readonly activeByTask = new Map<string, ActiveRun>();
+  /** Cleanup of each task's last run. Its worktree is removed only after it. */
+  private readonly leftovers = new Map<string, Promise<void>>();
   private readonly transitioning = new Set<string>();
   private readonly transitions = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
@@ -784,6 +786,9 @@ export class RunOrchestrator {
     const { workspace, worktreePath, branchName } = target;
     const configFile = this.startConfigFile(workspace.id, taskId);
     let failure: Error | null = null;
+    // A leftover still working in the folder would make Windows refuse the removal.
+    await this.leftovers.get(taskId);
+    this.leftovers.delete(taskId);
     try {
       // First: a refused removal must not have run the cleanup commands, as a waiting task is retried again and again.
       await this.deps.worktreeManager.assertRemovable(workspace.rootPath, worktreePath, branchName);
@@ -1049,11 +1054,15 @@ export class RunOrchestrator {
     wireStream("stdout", child.stdout);
     wireStream("stderr", child.stderr);
 
+    // On "exit", not "close": a helper that inherited the output keeps "close" from ever coming.
+    child.once("exit", () => {
+      this.leftovers.set(taskId, killLeftovers(child.pid ?? 0, spawnedAt)
+        .catch((err: unknown) => console.error("[acp-daemon] leftover cleanup failed:", err)));
+    });
+
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
-      // Not awaited: the run's result does not depend on it, and it only ever touches this run's own processes.
-      void killLeftovers(child.pid ?? 0, spawnedAt).catch((err: unknown) => console.error("[acp-daemon] leftover cleanup failed:", err));
       this.activeByTask.delete(taskId);
       try {
         log.close();
