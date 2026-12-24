@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveConfigDir, seedConfig } from "./paths.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { daemonPrivatePaths } from "./orchestrator/run-orchestrator.js";
+import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
 
 const names = ["providers.yaml", "routing.yaml", "skills.yaml"];
 
@@ -23,6 +24,26 @@ describe("config paths", () => {
   it("uses ACP_CONFIG_DIR when set, else the defaults", () => {
     expect(resolveConfigDir({ ACP_CONFIG_DIR: cfg }, defaults)).toBe(cfg);
     expect(resolveConfigDir({}, defaults)).toBe(defaults);
+  });
+
+  it("is private to the daemon, by its own absolute path only", () => {
+    const repoConfig = resolveDefaultsDir({});
+    expect(fs.existsSync(path.join(repoConfig, "providers.yaml"))).toBe(true);
+    const dataDir = path.join(root, "data");
+    try {
+      for (const [env, expected] of [["", repoConfig], [cfg, cfg]] as const) {
+        vi.stubEnv("ACP_CONFIG_DIR", env);
+        vi.stubEnv("ACP_DEFAULTS_DIR", "");
+        expect(daemonPrivatePaths(dataDir)).toContain(expected);
+      }
+      // An agent working on this repo edits config/ in its worktree, which no deny rule covers.
+      vi.stubEnv("ACP_CONFIG_DIR", "");
+      const worktreeConfig = path.join(path.dirname(repoConfig), "data", "worktrees", "ws", "task", "config");
+      const covers = (denied: string) => worktreeConfig === denied || worktreeConfig.startsWith(denied + path.sep);
+      expect(daemonPrivatePaths(path.join(path.dirname(repoConfig), "data")).filter(covers)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("seeds missing files and never overwrites user edits", () => {

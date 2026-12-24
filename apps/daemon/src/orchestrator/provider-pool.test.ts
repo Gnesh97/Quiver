@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader } from "@acp/core";
 import type { ProviderState } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
@@ -51,6 +52,20 @@ describe("ProviderPool", () => {
 
     pool.resetCooldown("m1");
     expect(pool.selectMembership()?.id).toBe("m1");
+    close();
+  });
+
+  it("keeps the previous status when a health check only times out", async () => {
+    const { pool, close } = setup();
+    const probes = ["codex-cli", "claude-code"].map((id) => vi.spyOn(getAdapter(id), "healthCheck"));
+    probes.forEach((probe) => probe.mockResolvedValue({ ok: true, version: "1", error: null }));
+    await pool.runHealthChecks();
+    probes[0]!.mockResolvedValue({ ok: false, version: null, error: "slow", timedOut: true });
+    probes[1]!.mockResolvedValue({ ok: false, version: null, error: "missing" });
+
+    const states = await pool.runHealthChecks();
+    expect(states.map((state) => [state.membershipId, state.healthStatus])).toEqual([["m1", "healthy"], ["m2", "unavailable"]]);
+    probes.forEach((probe) => probe.mockRestore());
     close();
   });
 

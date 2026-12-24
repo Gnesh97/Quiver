@@ -52,6 +52,7 @@ import {
 } from "@acp/core";
 import { scopeMcpToken } from "../server/auth-middleware.js";
 import type { DaemonRepository } from "../db/repository.js";
+import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
@@ -109,7 +110,7 @@ const START_CONFIG_SUFFIX = ".acp.json";
 
 /**
  * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
- * and the start configs say how to clean up a worktree.
+ * the start configs say how to clean up a worktree, and providers.yaml in the config dir names the binaries it executes.
  */
 export function daemonPrivatePaths(dataDir: string): string[] {
   const worktrees = path.resolve(dataDir, "worktrees");
@@ -118,7 +119,8 @@ export function daemonPrivatePaths(dataDir: string): string[] {
     .filter((file) => file.endsWith(START_CONFIG_SUFFIX)).map((file) => path.join(worktrees, name, file)));
   const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "desktop-connection.bin", "runs"]
     .map((name) => path.resolve(dataDir, name));
-  return [...files, ...startConfigs];
+  const configDir = path.resolve(resolveConfigDir(process.env, resolveDefaultsDir(process.env)));
+  return [...files, configDir, ...startConfigs];
 }
 
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {

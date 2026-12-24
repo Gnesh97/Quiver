@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const CONFIG_FILES = ["providers.yaml", "routing.yaml", "skills.yaml"];
+
+/** ACP_DEFAULTS_DIR in the packaged app, else the repo's config/. */
+export function resolveDefaultsDir(env: NodeJS.ProcessEnv): string {
+  return env.ACP_DEFAULTS_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config");
+}
 
 export function resolveConfigDir(env: NodeJS.ProcessEnv, defaultsDir: string): string {
   return env.ACP_CONFIG_DIR || defaultsDir;

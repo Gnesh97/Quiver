@@ -159,7 +159,8 @@ export class ProviderPool {
       const existing = this.getState(m.id);
       const inCooldown = existing?.cooldownUntil && Date.parse(existing.cooldownUntil) > Date.now();
       const status = !health.ok ? "unavailable" : inCooldown ? "cooldown" : "healthy";
-      this.repo.updateProviderHealth(m.id, status, health.error);
+      // A slow probe says nothing about the CLI, so the previous status stays.
+      if (!health.timedOut) this.repo.updateProviderHealth(m.id, status, health.error);
       const updated = this.getState(m.id);
       if (updated) {
         this.onUpdated?.(updated);

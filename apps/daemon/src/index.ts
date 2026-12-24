@@ -16,7 +16,7 @@ import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
-import { resolveConfigDir, seedConfig } from "./paths.js";
+import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
 import { SpecEngine } from "./spec/spec-engine.js";
@@ -67,7 +67,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       worker: crypto.randomBytes(32).toString("hex"),
       lead: crypto.randomBytes(32).toString("hex")
     };
-    const defaultsDir = process.env.ACP_DEFAULTS_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", "config");
+    const defaultsDir = resolveDefaultsDir(process.env);
     const configDir = resolveConfigDir(process.env, defaultsDir);
     seedConfig(configDir, defaultsDir);
     const loader = new ProvidersConfigLoader(path.join(configDir, "providers.yaml"));

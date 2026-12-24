@@ -94,6 +94,10 @@ export function SetupWizard(props: SetupWizardProps) {
                   : provider.healthStatus === "unknown" ? <span className="text-zinc-400">Checking...</span>
                   : <span className="text-amber-300">Not found</span>}
               </div>
+              {provider.healthStatus === "unavailable" && (
+                // The daemon keeps the PATH it was started with.
+                <p className="mt-1 text-xs text-zinc-400">Just installed it? Choose File &gt; Stop Daemon &amp; Quit, then open the app again.</p>
+              )}
               {provider.healthStatus === "unavailable" && CLI_HELP[provider.adapter] && (
                 <p className="mt-1 text-xs text-zinc-400">
                   Install: <code className="select-all break-all text-zinc-300">{CLI_HELP[provider.adapter]!.install}</code>

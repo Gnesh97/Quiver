@@ -39,7 +39,15 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm dist
+      # No certificate here: macOS gets an ad-hoc signature, which cannot use the hardened runtime.
+      - name: Package
+        env:
+          # electron-builder skips all macOS signing on pull requests otherwise.
+          CSC_FOR_PULL_REQUEST: true
+        run: |
+          args=()
+          if [ "$RUNNER_OS" = macOS ]; then args=(--config electron-builder.adhoc.yml); fi
+          pnpm dist ${args[@]+"${args[@]}"}
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)

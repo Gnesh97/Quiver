@@ -238,6 +238,12 @@ export function App() {
         if (taskList[0]) selectTask(taskList[0].id);
 
         ws = new WebSocket(c.wsUrl);
+        // A health check that finished before the socket opened was not broadcast to it.
+        ws.onopen = () => {
+          daemonApi.listProviders(c)
+            .then(({ providers: list }) => { if (!cancelled) setProviders(list); })
+            .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+        };
         ws.onerror = () => {
           if (!cancelled) setError("WebSocket connection to daemon failed");
         };

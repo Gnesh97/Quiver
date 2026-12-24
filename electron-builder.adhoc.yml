@@ -1,0 +1,6 @@
+# macOS without a certificate (CI, unsigned releases). Ad-hoc signing cannot use the hardened runtime:
+# library validation would reject Electron's frameworks. A file, because -c.mac.hardenedRuntime=false arrives as a string.
+extends: ./electron-builder.yml
+mac:
+  identity: "-"
+  hardenedRuntime: false

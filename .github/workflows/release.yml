@@ -52,12 +52,15 @@ jobs:
             source="S_$name"
             if [ -n "${!source}" ]; then export "$name=${!source}"; fi
           done
+          # Without a certificate macOS still needs an ad-hoc signature, and ad-hoc cannot use the hardened runtime.
+          args=()
+          if [ "$RUNNER_OS" = macOS ] && [ -z "${CSC_LINK:-}" ]; then args=(--config electron-builder.adhoc.yml); fi
           if [ "$RUNNER_OS" != Linux ] && [ -z "${CSC_LINK:-}" ]; then
             echo "::warning title=Unsigned build::No signing certificate for $RUNNER_OS: the installer is unsigned."
           elif [ "$RUNNER_OS" = macOS ] && [ -z "${APPLE_ID:-}" ]; then
             echo "::warning title=Not notarized::APPLE_ID is not set: the app is signed but not notarized."
           fi
-          pnpm exec electron-builder --publish never
+          pnpm exec electron-builder --publish never ${args[@]+"${args[@]}"}
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)

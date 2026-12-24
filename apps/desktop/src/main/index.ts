@@ -81,7 +81,8 @@ async function boot() {
   const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion(),
     () => loginShellPath(process.platform, process.env));
   Menu.setApplicationMenu(buildMenu(runtime));
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  // An environment variable must not point the packaged app, and its token, at another page.
+  const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
   const csp = buildDynamicCsp(runtime.port, devUrl);
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -126,6 +127,12 @@ async function boot() {
       nodeIntegration: false
     }
   });
+
+  // The preload bridge hands out the daemon token, so the window stays on the app page. A reload is still allowed.
+  win.webContents.on("will-navigate", (event, url) => {
+    if (url !== win.webContents.getURL()) event.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
   if (devUrl) {
     await win.loadURL(devUrl);

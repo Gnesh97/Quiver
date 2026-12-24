@@ -38,6 +38,7 @@ The daemon keeps running after you close the window, so tasks can finish. On Win
 
 - Development follows the phased roadmap referenced in `AGENTS.md`.
 - Orchestration targets existing local CLI subscriptions rather than raw third-party HTTP API keys.
+- Agent workers run as the same OS user as the daemon, so they are not isolated from it beyond each CLI's own sandbox and deny rules.
 
 ## License
 
