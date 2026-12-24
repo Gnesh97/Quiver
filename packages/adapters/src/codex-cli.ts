@@ -7,19 +7,21 @@ import type {
   AdapterResumeInput,
   AdapterRunInput,
   ClassifiedError,
+  EffortLevel,
   ErrorRules,
   ParsedAdapterEvent
 } from "@acp/shared";
 import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 
+function effectiveEffort(model: string | null | undefined, effort: EffortLevel): EffortLevel {
+  return clampEffort(effort, model === "gpt-6-luna" || model === "gpt-6.3-astra" ? EFFORT_ORDER.slice(0, -1) : EFFORT_ORDER);
+}
+
 function modelEffortArgs(input: AdapterRunInput): string[] {
-  const supported = input.model === "gpt-6-luna" || input.model === "gpt-6.3-astra"
-    ? EFFORT_ORDER.slice(0, -1)
-    : EFFORT_ORDER;
   return [
     ...(input.model ? ["-m", input.model] : []),
-    ...(input.effort ? ["-c", `model_reasoning_effort="${clampEffort(input.effort, supported)}"`] : [])
+    ...(input.effort ? ["-c", `model_reasoning_effort="${effectiveEffort(input.model, input.effort)}"`] : [])
   ];
 }
 
@@ -128,6 +130,10 @@ export class CodexCliAdapter implements AdapterContract {
 
   healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {
     return probeCliVersion(binaryOverride ?? this.binary);
+  }
+
+  effectiveEffort(model: string | null, effort: EffortLevel): EffortLevel {
+    return effectiveEffort(model, effort);
   }
 
   classifyError(text: string, rules: ErrorRules): ClassifiedError {

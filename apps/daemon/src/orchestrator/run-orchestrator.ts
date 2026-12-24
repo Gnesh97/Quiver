@@ -332,6 +332,14 @@ export class RunOrchestrator {
     return { ...compiled, routing: routeTask2D({ config, adapterId, signals, override }) };
   }
 
+  /** The plan shows what will really run, not what was asked for. */
+  private asItRuns(routing: RoutingDecision, adapterId: string): RoutingDecision {
+    const effort = this.resolveAdapter(adapterId).effectiveEffort?.(routing.model, routing.effort) ?? routing.effort;
+    if (effort === routing.effort) return routing;
+    const reason = `${routing.effort} effort is not available on ${routing.model}, so it runs as ${effort}.`;
+    return { ...routing, effort, rationale: [...routing.rationale, reason] };
+  }
+
   async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}): Promise<DryRunPreview> {
     const pool = this.deps.providerPool;
     const membership = pool?.selectMembership({ preferredId: input.membershipId, adapterFilter: input.provider }) ?? null;
@@ -374,7 +382,7 @@ export class RunOrchestrator {
       dirtyRepo,
       capabilities,
       warnings,
-      routing: compiled?.routing ?? null,
+      routing: compiled ? this.asItRuns(compiled.routing, adapterId ?? DEFAULT_ADAPTER_ID) : null,
       contextSummary: compiled?.summary ?? null
     };
   }
@@ -860,7 +868,8 @@ export class RunOrchestrator {
         membershipId: membership?.id ?? null,
         handoffFromRunId: request.handoffFromRunId ?? null,
         model: context.model,
-        effort: context.effort
+        // What really runs. The context keeps what was asked for, which a later adapter may be able to honour.
+        effort: context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort)
       });
       this.deps.repo.setMergeQueuedAt(taskId, null);
       const t = this.deps.repo.updateTaskStatus(taskId, "running")!;

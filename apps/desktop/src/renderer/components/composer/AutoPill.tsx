@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { accountLabel } from "@/lib/copy";
 import { field } from "@/lib/field";
-import { pillLabel, type Pill } from "@/lib/plan";
+import { accountProblem, pillLabel, type Pill } from "@/lib/plan";
 
 type Preview = (input: CreateTaskInput) => Promise<DryRunPreview | null>;
 
@@ -47,13 +47,13 @@ export function AutoPill({ pill, onChange, providers, input, onPreview }: {
         {why && (!input.workspaceId || !input.prompt
           ? <p className="text-xs text-muted-foreground">Write the task first.</p>
           // A new request is a new question, so an old answer is never shown.
-          : <Rationale key={JSON.stringify(input)} input={input} onPreview={onPreview} />)}
+          : <Rationale key={JSON.stringify(input)} input={input} providers={providers} onPreview={onPreview} />)}
       </PopoverContent>
     </Popover>
   );
 }
 
-function Rationale({ input, onPreview }: { input: CreateTaskInput; onPreview: Preview }) {
+function Rationale({ input, providers, onPreview }: { input: CreateTaskInput; providers: ProviderState[]; onPreview: Preview }) {
   const [result, setResult] = useState<DryRunPreview | null>();
   useEffect(() => {
     let current = true;
@@ -62,6 +62,9 @@ function Rationale({ input, onPreview }: { input: CreateTaskInput; onPreview: Pr
     // Asked once: the key above remounts this for another request.
   }, []);
   if (result === undefined) return <p role="status" className="text-xs text-muted-foreground">Checking...</p>;
+  const problem = result && accountProblem(input.membershipId, result.selectedMembershipId, providers);
+  // The reasons would describe another account's model, so the problem stands alone.
+  if (problem) return <p role="status" className="text-xs text-attention">{problem}</p>;
   const reasons = result?.routing?.rationale ?? [];
   if (!reasons.length) return <p role="status" className="text-xs text-muted-foreground">No reason is available for this task.</p>;
   return (
