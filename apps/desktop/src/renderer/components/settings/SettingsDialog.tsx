@@ -15,7 +15,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
   const failure = error ? toastFor(error) : null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Settings</DialogTitle>
           <DialogDescription>Project settings and the background service.</DialogDescription>

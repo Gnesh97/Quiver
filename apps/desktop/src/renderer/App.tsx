@@ -110,7 +110,11 @@ export function App() {
   function openTask(id: string) {
     // The inbox lists every project: show the task's own one.
     const task = tasks.find((entry) => entry.id === id);
-    if (task && task.workspaceId !== selectedWs) selectWorkspace(task.workspaceId);
+    if (task && task.workspaceId !== selectedWs) {
+      selectWorkspace(task.workspaceId);
+      // The open chat or spec belongs to the project being left.
+      setView("task");
+    }
     selectTask(id);
     dispatchInspector("userSelectsTask");
   }

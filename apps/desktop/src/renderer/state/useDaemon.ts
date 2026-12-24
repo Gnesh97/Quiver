@@ -50,7 +50,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
   const nextOffsetByRunRef = useRef<Record<string, number>>({});
   const [profile, setProfile] = useState<TaskProfileId>("quick_fix");
-  const [prompt, setPrompt] = useState("");
+  // One quick-task draft per project, so a project switch cannot run it somewhere else.
+  const [promptByWs, setPromptByWs] = useState<Record<string, string>>({});
   const [logsByRun, setLogsByRun] = useState<Record<string, LogLine[]>>({});
   const [observedRunsByTask, setObservedRunsByTask] = useState<Record<string, string[]>>({});
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -72,6 +73,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
 
+  const prompt = promptByWs[selectedWs] ?? "";
+  const setPrompt = (text: string) => setPromptByWs((prev) => ({ ...prev, [selectedWs]: text }));
   const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeChat = workspaceChats.find((chat) => chat.id === selectedChatId);
@@ -472,7 +475,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
       selectTask(task.id);
       if (run) rememberRun(task.id, run.id);
-      setPrompt((current) => current.trim() === taskInput.prompt ? "" : current);
+      setPromptByWs((prev) => prev[taskInput.workspaceId]?.trim() === taskInput.prompt
+        ? { ...prev, [taskInput.workspaceId]: "" }
+        : prev);
       invalidatePreview();
       return task.id;
     } catch (e: unknown) {
