@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("acpBridge", {
+  platform: process.platform,
+  stopServiceAndQuit: () => ipcRenderer.invoke("acp:stop-and-quit") as Promise<void>,
   getDaemonConnection: () =>
     ipcRenderer.invoke("acp:get-daemon-connection") as Promise<{
       baseUrl: string;

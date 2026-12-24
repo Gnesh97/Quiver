@@ -12,6 +12,8 @@ export interface DaemonConnection {
 declare global {
   interface Window {
     acpBridge: {
+      platform: NodeJS.Platform;
+      stopServiceAndQuit(): Promise<void>;
       getDaemonConnection(): Promise<DaemonConnection>;
       selectFolder(): Promise<string | null>;
       openInVsCode(targetPath: string): Promise<void>;

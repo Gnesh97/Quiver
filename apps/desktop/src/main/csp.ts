@@ -11,6 +11,7 @@ export function buildDynamicCsp(port: number, devOrigin?: string): string {
     "style-src 'self' 'unsafe-inline'",
     `connect-src ${connectSources.join(" ")}`,
     "img-src 'self' data:",
+    "font-src 'self' data:",
     "object-src 'none'",
     "base-uri 'none'"
   ].join("; ");

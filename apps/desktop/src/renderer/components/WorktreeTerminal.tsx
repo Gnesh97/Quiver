@@ -17,7 +17,7 @@ export function WorktreeTerminal({ conn, taskId }: WorktreeTerminalProps) {
     const host = hostRef.current;
     if (!host) return;
     setError(null);
-    const terminal = new Terminal({ convertEol: true, cursorBlink: true, theme: { background: "#09090b", foreground: "#d4d4d8" } });
+    const terminal = new Terminal({ convertEol: true, cursorBlink: true, theme: { background: "#171717", foreground: "#FAFAFA" } });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
@@ -68,9 +68,9 @@ export function WorktreeTerminal({ conn, taskId }: WorktreeTerminalProps) {
   }, [conn.wsUrl, conn.token, taskId]);
 
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded border border-zinc-800 bg-zinc-950">
-      <div className="border-b border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-400">Worktree terminal</div>
-      {error && <div className="border-b border-rose-900 bg-rose-950/40 px-3 py-1 text-xs text-rose-200">{error}</div>}
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background">
+      <div className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">Worktree terminal</div>
+      {error && <div className="border-b border-failed/40 bg-failed/10 px-3 py-1 text-xs text-failed">{error}</div>}
       <div ref={hostRef} className="min-h-0 flex-1 p-2" />
     </section>
   );

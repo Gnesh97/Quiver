@@ -8,6 +8,7 @@ import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
 import { openDirectoryInVsCode } from "./vscode.js";
+import { windowChrome } from "./window-options.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../..");
@@ -60,13 +61,13 @@ async function stopDaemonAndQuit(connection: DaemonConnectionInfo) {
     if (stopped) return app.exit();
     await dialog.showMessageBox(status === 409
       ? { type: "info", message: "Tasks or terminals are still open",
-          detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, close open terminals, then try again." }
-      : { type: "warning", message: "The daemon was not stopped",
+          detail: "The background service was not stopped. Wait for the tasks to finish or stop them, close open terminals, then try again." }
+      : { type: "warning", message: "The background service was not stopped",
           detail: status === null ? "It is running but did not answer in time. Try again."
             : status === 404 ? `It is from an older version that has no stop command. When its tasks are finished, end the process with PID ${connection.pid}, then start the app again.`
             : `It answered with status ${status}.` });
   } catch (err: unknown) {
-    dialog.showErrorBox("The daemon could not be stopped", err instanceof Error ? err.message : String(err));
+    dialog.showErrorBox("The background service could not be stopped", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -75,7 +76,7 @@ async function closeWithDaemon(win: BrowserWindow, connection: DaemonConnectionI
   const result = await stopDaemon(connection).catch(() => null);
   if (!result?.stopped) {
     const { response } = await dialog.showMessageBox(win, { type: "warning", message: "Tasks or terminals may still be open",
-      detail: "This system has no keyring, so the app cannot connect to its daemon again after you close it. " +
+      detail: "This system has no keyring, so the app cannot connect to its background service again after you close it. " +
         `If you quit anyway, end the process with PID ${connection.pid} before you start the app again.`,
       buttons: ["Keep Open", "Quit Anyway"], defaultId: 0, cancelId: 0 });
     if (response === 0) return;
@@ -90,7 +91,7 @@ function buildMenu(connection: DaemonConnectionInfo): Menu {
   return Menu.buildFromTemplate([
     ...(isMac ? [{ role: "appMenu" as const }] : []),
     { label: "File", submenu: [
-      { label: "Stop Daemon && Quit", click: () => void stopDaemonAndQuit(connection) },
+      { label: "Stop Background Service && Quit", click: () => void stopDaemonAndQuit(connection) },
       { role: isMac ? "close" : "quit" }
     ] },
     { role: "editMenu" },
@@ -145,9 +146,14 @@ async function boot() {
     if (Notification.isSupported()) new Notification({ title: input.title, body: input.body }).show();
   });
 
+  // The menu bar is hidden on Windows and Linux, so the app offers this itself.
+  ipcMain.handle("acp:stop-and-quit", () => stopDaemonAndQuit(runtime));
+
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
+    backgroundColor: "#0A0A0A",
+    ...windowChrome(process.platform),
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
@@ -181,7 +187,7 @@ async function boot() {
   if (isPathUnknown) {
     void dialog.showMessageBox(win, { type: "warning", message: "The PATH of your login shell could not be read",
       detail: "Your shell profile failed or took too long. Coding CLIs outside the system PATH may not be found. " +
-        "Fix the profile, choose File > Stop Daemon & Quit, then start the app again." });
+        "Fix the profile, open Settings, choose Stop background service and quit, then start the app again." });
   }
 }
 

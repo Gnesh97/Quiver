@@ -1,0 +1,29 @@
+import type { InboxItem } from "@acp/shared";
+
+export interface ApprovalView {
+  title: string;
+  approve: string;
+  reject: string;
+  /** What each button does to the task. */
+  consequence: string;
+}
+
+const REJECT = "marks the task failed";
+
+export function approvalView(item: InboxItem): ApprovalView {
+  switch (item.kind) {
+    case "permission":
+      return { title: "The agent is asking for permission", approve: "Allow", reject: "Deny", consequence: `Deny ${REJECT}.` };
+    case "doom_loop":
+      return { title: "Stuck on the same error", approve: "Try again", reject: "Stop task", consequence: `Stop task ${REJECT}.` };
+    case "verification_failed":
+      return { title: "Checks did not pass", approve: "Accept anyway", reject: "Reject changes",
+        consequence: `Accept anyway makes the task ready to merge. Reject changes ${REJECT}.` };
+    case "merge_conflict":
+      return item.payload.retry === true
+        ? { title: "The merge could not run", approve: "Back to merge queue", reject: "Reject changes",
+          consequence: `Fix it in your checkout first. Reject changes ${REJECT}.` }
+        : { title: "The changes conflict with your branch", approve: "Let the agent fix it", reject: "Reject changes",
+          consequence: `Reject changes ${REJECT}.` };
+  }
+}

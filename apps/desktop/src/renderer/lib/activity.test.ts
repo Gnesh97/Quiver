@@ -1,0 +1,66 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import type { Event, TaskRun } from "@acp/shared";
+import { activityRows } from "./activity";
+import type { LogLine } from "./log-merge";
+
+const runs = [{ id: "r1", membershipId: "codex-primary", provider: "codex-cli", handoffFromRunId: null }] as unknown as TaskRun[];
+const lines = (...texts: string[]): LogLine[] => texts.map((line, offset) => ({ offset, stream: "stdout", line }));
+const rows = (...texts: string[]) => activityRows(runs, { r1: lines(...texts) }, []);
+const fixture = (name: string) => readFileSync(new URL(`../../../../../packages/adapters/fixtures/${name}-success.jsonl`, import.meta.url), "utf8").trim().split("\n");
+const brief = (texts: string[]) => rows(...texts).map((row) => row.text);
+
+describe("activityRows", () => {
+  it("reads the three CLIs' own output", () => {
+    expect(brief(fixture("codex"))).toEqual(["Used exec", "Updated README.md with phase 1a note."]);
+    expect(brief(fixture("claude"))).toEqual(["Used Edit", "Edited target file.", "All checks passed."]);
+    expect(brief(fixture("agy"))).toEqual(["Ran pnpm test", "Updated README.md", "Updated README.md and tests passed."]);
+  });
+
+  it("does not repeat a closing answer that says nothing new", () => {
+    const said = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Done." }] } });
+    expect(brief([said, JSON.stringify({ type: "result", result: "Done." })])).toEqual(["Done."]);
+  });
+
+  it("names a command and whether it passed", () => {
+    const [row] = rows(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "pnpm test", exit_code: 0, aggregated_output: "PASS" } }));
+    expect(row).toMatchObject({ kind: "command", text: "Ran pnpm test", ok: true, detail: "PASS" });
+  });
+
+  it("names the edited file and marks a failed tool from its result", () => {
+    const use = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: "src/auth.ts" } }] } });
+    const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "not found" }] } });
+    expect(rows(use, result)).toMatchObject([{ kind: "edit", text: "Edited src/auth.ts", ok: false, detail: "not found" }]);
+  });
+
+  it("keeps lines it cannot read as output, without throwing", () => {
+    expect(rows("{broken", "noise")).toMatchObject([{ kind: "other", text: "Output", detail: "{broken\nnoise" }]);
+  });
+
+  it("shows handoffs and your notes from the events", () => {
+    const event = (type: string, payload: Record<string, unknown>) => ({ id: 1, runId: "r1", type, payload }) as unknown as Event;
+    const out = activityRows(runs, {}, [
+      event("run.handoff", { fromMembershipId: "a", toMembershipId: "b" }),
+      { ...event("run.steered", { summary: "use pnpm" }), id: 2 }
+    ]);
+    expect(out.map((row) => [row.kind, row.text])).toEqual([["handoff", "a hit its usage limit. b is continuing the task."], ["guide", "You: use pnpm"]]);
+  });
+
+  it("parses only what is new and keeps a late backfill in order", () => {
+    const message = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } });
+    const first = { offset: 5, stream: "stdout", line: message("second") };
+    activityRows(runs, { r1: [first] }, []);
+    const parse = vi.spyOn(JSON, "parse");
+    const out = activityRows(runs, { r1: [{ offset: 0, stream: "stdout", line: message("first") }, first] }, []);
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(out.map((row) => row.text)).toEqual(["first", "second"]);
+    parse.mockRestore();
+  });
+
+  it("handles 20,000 lines quickly", () => {
+    const many = Array.from({ length: 20_000 }, () => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "x" } }));
+    const started = performance.now();
+    rows(...many);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});

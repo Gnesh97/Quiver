@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CreateTaskInput, DryRunPreview, ProviderState, Task, TaskRun, Workspace } from "@acp/shared";
 import { CLI_HELP, isCliFound, setupState } from "../lib/setup";
 import { DryRunCard } from "./DryRunCard";
+import { Button } from "@/components/ui/button";
+import { field } from "@/lib/field";
 
 const FIRST_PROMPT = "Give me a short tour of this repository: what it does, how it is laid out, and the three most likely sources of bugs.";
 
@@ -23,7 +25,7 @@ export interface SetupWizardProps {
   onClose: () => void;
 }
 
-const button = "rounded border border-zinc-700 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-40";
+const button = "rounded-md border border-border px-3 py-1.5 text-foreground hover:bg-secondary disabled:opacity-40";
 
 const STEP_HEADING = { detect: "setup-clis", workspace: "setup-workspace", task: "setup-task", done: "setup-task" } as const;
 
@@ -82,79 +84,79 @@ export function SetupWizard(props: SetupWizardProps) {
     <dialog
       ref={dialogRef}
       aria-labelledby="setup-title"
-      className="m-auto max-h-[90vh] w-11/12 max-w-2xl overflow-auto rounded-lg border border-zinc-700 bg-zinc-950 p-5 text-sm text-zinc-200 shadow-2xl backdrop:bg-black/70"
+      className="m-auto max-h-[90vh] w-11/12 max-w-2xl overflow-auto rounded-lg border border-border bg-background p-5 text-sm text-foreground shadow-2xl backdrop:bg-black/70"
       onCancel={(event) => { event.preventDefault(); props.onClose(); }}
     >
       <div className="flex items-center justify-between gap-3">
-        <h2 id="setup-title" className="text-base font-semibold text-zinc-100">Set up ACP cockpit</h2>
-        <button className="text-zinc-400 hover:text-zinc-100" onClick={props.onClose}>Close</button>
+        <h2 id="setup-title" className="text-base font-semibold text-foreground">Set up ACP cockpit</h2>
+        <Button size="sm" variant="ghost" type="button" onClick={props.onClose}>Close</Button>
       </div>
 
       {props.error && (
-        <p role="alert" className="mt-3 break-all rounded border border-rose-700 bg-rose-950 px-3 py-2 text-rose-200">{props.error}</p>
+        <p role="alert" className="mt-3 break-all rounded-md border border-failed/40 bg-failed/10 px-3 py-2 text-failed">{props.error}</p>
       )}
 
       <section className="mt-4" aria-labelledby="setup-clis">
         <div className="flex items-center justify-between gap-2">
-          <h3 id="setup-clis" tabIndex={-1} className="font-medium text-zinc-100">1. Coding CLIs</h3>
-          <button className={button} disabled={busy !== null} onClick={() => during("health", props.onCheckHealth)}>
+          <h3 id="setup-clis" tabIndex={-1} className="font-medium text-foreground">1. Coding CLIs</h3>
+          <Button size="sm" variant="outline" type="button" disabled={busy !== null} onClick={() => during("health", props.onCheckHealth)}>
             {busy === "health" ? "Checking..." : "Check again"}
-          </button>
+          </Button>
         </div>
         <ul className="mt-2 space-y-1.5">
           {props.providers.filter((provider) => provider.enabled).map((provider) => (
-            <li key={provider.membershipId} className="rounded border border-zinc-800 px-3 py-2">
+            <li key={provider.membershipId} className="rounded-md border border-border px-3 py-2">
               <div className="flex justify-between gap-2">
                 <span>{provider.label}</span>
-                {isCliFound(provider) ? <span className="text-emerald-300">Found</span>
-                  : provider.healthStatus === "unknown" ? <span className="text-zinc-400">Checking...</span>
-                  : <span className="text-amber-300">Not found</span>}
+                {isCliFound(provider) ? <span className="text-ready">Found</span>
+                  : provider.healthStatus === "unknown" ? <span className="text-muted-foreground">Checking...</span>
+                  : <span className="text-attention">Not found</span>}
               </div>
               {provider.healthStatus === "unavailable" && (
                 // The daemon keeps the PATH it was started with.
-                <p className="mt-1 text-xs text-zinc-400">Just installed it? Choose File &gt; Stop Daemon &amp; Quit, then open the app again.</p>
+                <p className="mt-1 text-xs text-muted-foreground">Just installed it? Open Settings, choose Stop background service and quit, then open the app again.</p>
               )}
               {provider.healthStatus === "unavailable" && CLI_HELP[provider.adapter] && (
-                <p className="mt-1 text-xs text-zinc-400">
-                  Install: <code className="select-all break-all text-zinc-300">{CLI_HELP[provider.adapter]!.install}</code>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Install: <code className="select-all break-all text-foreground">{CLI_HELP[provider.adapter]!.install}</code>
                 </p>
               )}
             </li>
           ))}
         </ul>
-        {step === "detect" && <p role="status" className="mt-2 text-amber-300">{blocker}</p>}
+        {step === "detect" && <p role="status" className="mt-2 text-attention">{blocker}</p>}
       </section>
 
-      <section className="mt-4 border-t border-zinc-800 pt-4" aria-labelledby="setup-workspace">
-        <h3 id="setup-workspace" tabIndex={-1} className="font-medium text-zinc-100">2. Repository</h3>
-        <p className="mt-2 break-all text-zinc-400">
+      <section className="mt-4 border-t border-border pt-4" aria-labelledby="setup-workspace">
+        <h3 id="setup-workspace" tabIndex={-1} className="font-medium text-foreground">2. Repository</h3>
+        <p className="mt-2 break-all text-muted-foreground">
           {workspace ? `${workspace.name} (${workspace.rootPath})` : "Choose a local git repository. Tasks run in separate worktrees of it."}
         </p>
         {step !== "done" && (
-          <button className={`mt-2 ${button}`} disabled={step === "detect" || busy !== null || props.starting}
+          <Button size="sm" variant="outline" type="button" className="mt-2 self-start" disabled={step === "detect" || busy !== null || props.starting}
             onClick={() => during("workspace", props.onAddWorkspace)}>
             {busy === "workspace" ? "Adding..." : workspace ? "Choose another folder..." : "Choose folder..."}
-          </button>
+          </Button>
         )}
       </section>
 
-      <section className="mt-4 border-t border-zinc-800 pt-4" aria-labelledby="setup-task">
-        <h3 id="setup-task" tabIndex={-1} className="font-medium text-zinc-100">3. First task (read-only)</h3>
-        {(step === "detect" || step === "workspace") && <p className="mt-2 text-zinc-400">Available after steps 1 and 2.</p>}
+      <section className="mt-4 border-t border-border pt-4" aria-labelledby="setup-task">
+        <h3 id="setup-task" tabIndex={-1} className="font-medium text-foreground">3. First task (read-only)</h3>
+        {(step === "detect" || step === "workspace") && <p className="mt-2 text-muted-foreground">Available after steps 1 and 2.</p>}
         {step === "task" && (
           <div className="mt-2 space-y-2">
             <textarea
               aria-label="First task prompt"
-              className="min-h-20 w-full resize-y rounded border border-zinc-700 bg-zinc-900 px-3 py-2"
+              className={`min-h-20 resize-y ${field}`}
               value={prompt}
               disabled={busy !== null || props.starting}
               onChange={(event) => { setPrompt(event.target.value); props.onClearError(); }}
             />
-            {blocker && <p role="status" className="text-amber-300">{blocker}</p>}
+            {blocker && <p role="status" className="text-attention">{blocker}</p>}
             {(!current || blocker) && (
-              <button className={button} disabled={!input.workspaceId || !input.prompt || busy !== null} onClick={runPreview}>
+              <Button size="sm" variant="outline" type="button" disabled={!input.workspaceId || !input.prompt || busy !== null} onClick={runPreview}>
                 {busy === "preview" ? "Previewing..." : blocker ? "Check again" : "Preview"}
-              </button>
+              </Button>
             )}
             {current && !blocker && (
               <DryRunCard
@@ -174,19 +176,19 @@ export function SetupWizard(props: SetupWizardProps) {
           <div className="mt-2 space-y-2" role="status">
             {login ? (
               <>
-                <p className="text-rose-300">
-                  The CLI is not logged in. Run <code className="select-all text-rose-100">{login}</code> in a terminal, then try again.
+                <p className="text-failed">
+                  The CLI is not logged in. Run <code className="select-all text-failed">{login}</code> in a terminal, then try again.
                 </p>
-                <button className={button} onClick={() => { setStartedId(null); setPreview(null); props.onClearError(); }}>Try again</button>
+                <Button size="sm" variant="outline" type="button" onClick={() => { setStartedId(null); setPreview(null); props.onClearError(); }}>Try again</Button>
               </>
             ) : task?.status === "failed" ? (
-              <p className="text-rose-300">The task failed. Finish to read its live log.</p>
+              <p className="text-failed">The task failed. Finish to read its live log.</p>
             ) : (
-              <p className="text-zinc-300">The task has started{task ? ` (${task.status.replaceAll("_", " ")})` : ""}. You can follow it in the cockpit.</p>
+              <p className="text-foreground">The task has started{task ? ` (${task.status.replaceAll("_", " ")})` : ""}. You can follow it in the cockpit.</p>
             )}
-            <button className="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500" onClick={props.onClose}>
+            <Button size="sm" type="button" onClick={props.onClose}>
               Finish
-            </button>
+            </Button>
           </div>
         )}
       </section>

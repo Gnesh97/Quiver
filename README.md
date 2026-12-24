@@ -32,7 +32,7 @@ pnpm --filter @acp/desktop start
 
 ## Upgrading and uninstalling
 
-The daemon keeps running after you close the window, so tasks can finish. On Windows, choose **File > Stop Daemon & Quit** before you upgrade or uninstall. The installer and the uninstaller do not end a running daemon: they ask you to stop it first, and with `/S` they exit with code 2.
+The background service (the daemon) keeps running after you close the window, so tasks can finish. Before you upgrade or uninstall, open **Settings** and choose **Stop background service and quit** (on macOS it is also in the File menu). The installer and the uninstaller do not end a running service: they ask you to stop it first, and with `/S` they exit with code 2.
 
 ## Notes
 
