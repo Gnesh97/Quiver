@@ -24,7 +24,7 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
           <DialogTitle>{label}</DialogTitle>
           <DialogDescription>
             {merged ? "The work folder will be deleted, including any files that were not merged. This cannot be undone."
-              : "The files this task changed will be deleted. This cannot be undone."}
+              : "The files this task changed will be deleted. This cannot be undone. Anything you added or edited in its work folder is deleted too."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

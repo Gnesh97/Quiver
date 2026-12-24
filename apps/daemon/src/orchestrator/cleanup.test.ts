@@ -354,4 +354,42 @@ describe("discarding a task", () => {
     expect((await discard(h, task.id)).status).toBe(200);
     expect(fs.existsSync(task.worktreePath!)).toBe(false);
   });
+
+  it("can be repeated when the branch could not be deleted and the folder is already gone", async () => {
+    const h = await setup({ bootstrap: { link: ["shared"] } });
+    const task = await h.task({ "work.txt": "x" });
+    commit(task);
+    const lock = path.join(h.root, ".git", "refs", "heads", `${task.branchName}.lock`);
+    fs.writeFileSync(lock, "");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await discard(h, task.id)).status).toBe(409);
+    expect(fs.existsSync(task.worktreePath!)).toBe(false);
+    expect(h.repo.getTask(task.id)).toMatchObject({ worktreePath: task.worktreePath, branchName: task.branchName });
+    fs.rmSync(lock);
+    expect((await discard(h, task.id)).status).toBe(200);
+    expect(git(h.root, "branch", "--list", "acp/*")).toBe("");
+  });
+
+  it("is finished as a discard after the daemon stopped in the middle of it", async () => {
+    const h = await setup();
+    const task = await h.task({ "work.txt": "x" });
+    commit(task);
+    const item = h.orchestrator.openInbox(task.id, null, "verification_failed", "Checks failed", "tests", {});
+    // Never settles, like a daemon that is gone.
+    let release!: () => void;
+    const stopped = vi.spyOn(h.worktreeManager, "removeWorktree")
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const abandoned = h.orchestrator.discardTask(task.id).catch(() => {});
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalled());
+    await new RunOrchestrator({ repo: h.repo, worktreeManager: h.worktreeManager, dataDir: h.dataDir }).retryPendingRemovals();
+    expect(fs.existsSync(task.worktreePath!)).toBe(false);
+    expect(git(h.root, "branch", "--list", "acp/*")).toBe("");
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "failed", worktreePath: null });
+    expect(h.repo.getInboxItem(item.id)!.status).toBe("rejected");
+    expect(h.repo.listEventsByTask(task.id).map((event) => event.type)).toContain("task.discarded");
+    expect(fs.existsSync(marker(h, task))).toBe(false);
+    // Only for the teardown, which waits for the first daemon's work.
+    release();
+    await abandoned;
+  });
 });

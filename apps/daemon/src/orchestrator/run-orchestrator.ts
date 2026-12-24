@@ -115,6 +115,8 @@ const WORKSPACE_DIR_RE = /^ws_[0-9a-f]{8}$/;
 const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
 /** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
 const REMOVE_SUFFIX = ".remove";
+// Starts the mark of a removal the user asked for, which a restart must finish with the same policy.
+const DISCARD_INTENT = "discard";
 
 /**
  * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
@@ -815,47 +817,51 @@ export class RunOrchestrator {
    * Rejects with code CONFLICT while the task is at work, and when anything of the folder is left.
    */
   async discardTask(taskId: string): Promise<Task> {
-    const discardable = () => {
-      const task = this.deps.repo.getTask(taskId);
-      if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
-      if (["queued", "running", "verifying"].includes(task.status) || this.activeByTask.get(taskId)?.stopMode === "none") {
-        throw conflict("The task is still working. Stop it first.");
-      }
-      if (task.mergeQueuedAt) throw conflict("The task is waiting to be merged. Stop it first.");
-      if (!task.worktreePath) throw conflict("The task has no files to delete.");
-      return { ...task, worktreePath: task.worktreePath };
-    };
-    discardable();
+    this.discardableTask(taskId);
     // A run paused for approval may still be on its way out. Not inside runExclusive: this waits for transitions itself.
     await this.waitForPausedRun(taskId);
-    return this.runExclusive(taskId, async () => {
-      const task = discardable();
-      if (this.activeByTask.has(taskId)) throw conflict("The task is still working. Stop it first.");
-      const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
-      let acpConfig: AcpProjectConfig | null = null;
-      try {
-        acpConfig = loadAcpConfig(workspace.rootPath);
-      } catch (err: unknown) {
-        // Only a fallback for the config the task was started with; a broken file must not keep the folder.
-        console.error("[acp-daemon] .acp.yaml cannot be read:", err);
-      }
-      const failure = await this.rollbackWorktree(taskId, { workspace, worktreePath: task.worktreePath,
-        branchName: task.branchName ?? "", acpConfig }, true);
-      this.pausedByTask.delete(taskId);
-      // Also after a failure: part of the folder may be gone, so nothing may merge or continue it.
-      for (const item of this.deps.repo.listInboxItems({ taskId, status: "pending" })) {
-        const closed = this.deps.repo.resolveInboxItem(item.id, "rejected", "Task changes deleted")!;
-        this.emitEvent(taskId, item.runId, "inbox.resolved", { inboxId: item.id, decision: "rejected", kind: item.kind });
-        this.broadcast({ kind: "inbox.updated", item: closed });
-      }
-      // Not setTaskStatus: its listeners would wake the lead, which could start the deleted work again.
-      const current = this.deps.repo.getTask(taskId)!;
-      const updated = task.status === "done" ? current : this.deps.repo.updateTaskStatus(taskId, "failed")!;
-      this.broadcast({ kind: "task.updated", task: updated });
-      if (failure) throw conflict("The task's files could not be deleted. Close any program that uses them and try again.");
-      this.emitEvent(taskId, null, "task.discarded", { summary: "Task changes deleted" });
-      return updated;
-    });
+    return this.runExclusive(taskId, () => this.finishDiscard(taskId));
+  }
+
+  private discardableTask(taskId: string): Task & { worktreePath: string } {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
+    if (["queued", "running", "verifying"].includes(task.status) || this.activeByTask.get(taskId)?.stopMode === "none") {
+      throw conflict("The task is still working. Stop it first.");
+    }
+    if (task.mergeQueuedAt) throw conflict("The task is waiting to be merged. Stop it first.");
+    if (!task.worktreePath) throw conflict("The task has no files to delete.");
+    return { ...task, worktreePath: task.worktreePath };
+  }
+
+  /** The part of discardTask that a restart repeats. Runs inside runExclusive. */
+  private async finishDiscard(taskId: string): Promise<Task> {
+    const task = this.discardableTask(taskId);
+    if (this.activeByTask.has(taskId)) throw conflict("The task is still working. Stop it first.");
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+    let acpConfig: AcpProjectConfig | null = null;
+    try {
+      acpConfig = loadAcpConfig(workspace.rootPath);
+    } catch (err: unknown) {
+      // Only a fallback for the config the task was started with; a broken file must not keep the folder.
+      console.error("[acp-daemon] .acp.yaml cannot be read:", err);
+    }
+    const failure = await this.rollbackWorktree(taskId, { workspace, worktreePath: task.worktreePath,
+      branchName: task.branchName ?? "", acpConfig }, true);
+    this.pausedByTask.delete(taskId);
+    // Also after a failure: part of the folder may be gone, so nothing may merge or continue it.
+    for (const item of this.deps.repo.listInboxItems({ taskId, status: "pending" })) {
+      const closed = this.deps.repo.resolveInboxItem(item.id, "rejected", "Task changes deleted")!;
+      this.emitEvent(taskId, item.runId, "inbox.resolved", { inboxId: item.id, decision: "rejected", kind: item.kind });
+      this.broadcast({ kind: "inbox.updated", item: closed });
+    }
+    // Not setTaskStatus: its listeners would wake the lead, which could start the deleted work again.
+    const current = this.deps.repo.getTask(taskId)!;
+    const updated = task.status === "done" ? current : this.deps.repo.updateTaskStatus(taskId, "failed")!;
+    this.broadcast({ kind: "task.updated", task: updated });
+    if (failure) throw conflict("The task's files could not be deleted. Close any program that uses them and try again.");
+    this.emitEvent(taskId, null, "task.discarded", { summary: "Task changes deleted" });
+    return updated;
   }
 
   /**
@@ -876,7 +882,8 @@ export class RunOrchestrator {
             console.warn(`[acp-daemon] ${task.worktreePath} changed after its removal failed; it is kept`);
             return;
           }
-          await this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
+          if (fs.readFileSync(mark, "utf8").startsWith(DISCARD_INTENT)) await this.finishDiscard(task.id);
+          else await this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
         });
       } catch (err: unknown) {
         console.error(`[acp-daemon] could not remove the work folder of ${task.id}:`, err);
@@ -937,9 +944,10 @@ export class RunOrchestrator {
     await this.leftovers.get(taskId);
     this.leftovers.delete(taskId);
     const mark = this.removeMarkFile(workspace.id, taskId);
+    const intent = discardCommits ? DISCARD_INTENT : "";
     try {
       fs.mkdirSync(path.dirname(mark), { recursive: true });
-      fs.writeFileSync(mark, "");
+      fs.writeFileSync(mark, intent);
       // First: a refused removal must not have run the cleanup commands, as a waiting task is retried again and again.
       await this.deps.worktreeManager.assertRemovable(workspace.rootPath, worktreePath, branchName, discardCommits);
       await this.deps.closeTerminals?.(taskId);
@@ -975,7 +983,7 @@ export class RunOrchestrator {
         // Kept for its commits, and from here on the user's to remove.
         if ((err as { code?: string }).code === "UNLANDED") fs.rmSync(mark, { force: true });
         // Dates the mark at the failure: what changes in the folder later is not this removal's doing.
-        else fs.writeFileSync(mark, new Date().toISOString());
+        else fs.writeFileSync(mark, `${intent} ${new Date().toISOString()}`.trim());
       } catch (markErr: unknown) {
         console.error("[acp-daemon] could not update the removal mark:", markErr);
       }

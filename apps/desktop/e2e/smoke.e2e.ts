@@ -169,6 +169,7 @@ describe("first run to approved change", () => {
     await button("Delete task changes").click();
     const dialog = page.getByRole("dialog", { name: "Delete task changes" });
     await dialog.getByText("The files this task changed will be deleted. This cannot be undone.").waitFor();
+    await dialog.getByText("Anything you added or edited in its work folder is deleted too.").waitFor();
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.waitFor({ state: "detached" });
     expect(folders()).toBe(before);

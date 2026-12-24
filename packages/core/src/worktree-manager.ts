@@ -608,8 +608,9 @@ export class WorktreeManager {
     if (branch) {
       try {
         await runGit(["branch", "-D", "--", branch], repoPath);
-      } catch {
-        // Branch may already be removed or merged
+      } catch (err: unknown) {
+        // The user is told the commits are deleted, so only a branch that is gone anyway may be ignored.
+        if (discardCommits && (await runGit(["for-each-ref", `refs/heads/${branch}`], repoPath)).trim()) throw err;
       }
     }
   }

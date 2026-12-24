@@ -341,3 +341,16 @@ describe("removeWorktree with discardCommits", () => {
     expect(git(repo, "branch", "--list", branch)).toBe("");
   });
 });
+
+describe("removeWorktree when git refuses to delete the branch", () => {
+  it("reports it only when told to discard commits", async () => {
+    const { repo, wt, branch } = await repoWithWorktree();
+    const lock = path.join(repo, ".git", "refs", "heads", `${branch}.lock`);
+    fs.writeFileSync(lock, "");
+    await expect(manager.removeWorktree(repo, wt, branch, true, true)).rejects.toThrow(branch);
+    await manager.removeWorktree(repo, wt, branch);
+    fs.rmSync(lock);
+    await manager.removeWorktree(repo, wt, branch, true, true);
+    expect(git(repo, "branch", "--list", branch)).toBe("");
+  });
+});
