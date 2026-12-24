@@ -62,39 +62,39 @@
   }
 }
 
-/* Dark only, built on the owner's palette: #635985, #443C68, #393053 and #18122B. The names follow shadcn so its components need no changes. */
+/* Dark only: shadcn's neutral theme, as it comes. The state colors are added for task status. */
 :root {
   color-scheme: dark;
 
-  --sidebar: #393053;
-  --background: #18122B;
-  --card: #393053;
-  --popover: #393053;
-  --muted: #393053;
-  --secondary: #443C68;
-  --accent: #443C68;
-  --border: #4D4378;
-  --input: #635985;
+  --sidebar: #171717;
+  --background: #0A0A0A;
+  --card: #171717;
+  --popover: #171717;
+  --muted: #262626;
+  --secondary: #262626;
+  --accent: #262626;
+  --border: #FFFFFF1A;
+  --input: #FFFFFF26;
 
-  --foreground: #F4F2FA;
-  --card-foreground: #F4F2FA;
-  --popover-foreground: #F4F2FA;
-  --secondary-foreground: #F4F2FA;
-  --accent-foreground: #F4F2FA;
-  --sidebar-foreground: #F4F2FA;
-  --muted-foreground: #CDC8E0;
-  --subtle-foreground: #BBB4D4;
+  --foreground: #FAFAFA;
+  --card-foreground: #FAFAFA;
+  --popover-foreground: #FAFAFA;
+  --secondary-foreground: #FAFAFA;
+  --accent-foreground: #FAFAFA;
+  --sidebar-foreground: #FAFAFA;
+  --muted-foreground: #A1A1A1;
+  --subtle-foreground: #969696;
 
-  --primary: #635985;
-  --primary-foreground: #F4F2FA;
-  --ring: #B7AEE0;
-  --selection: #B7AEE0;
+  --primary: #E5E5E5;
+  --primary-foreground: #171717;
+  --ring: #737373;
+  --selection: #737373;
 
-  --working: #8CC4FF;
-  --attention: #F5BC62;
-  --ready: #6FD9A6;
-  --failed: #FFA3AE;
-  --destructive: #FFA3AE;
+  --working: #51A2FF;
+  --attention: #FFB900;
+  --ready: #00D492;
+  --failed: #FF6467;
+  --destructive: #FF6467;
 
   --radius: 0.5rem;
 }

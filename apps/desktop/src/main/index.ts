@@ -152,7 +152,7 @@ async function boot() {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
-    backgroundColor: "#18122B",
+    backgroundColor: "#0A0A0A",
     ...windowChrome(process.platform),
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.cjs"),

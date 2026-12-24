@@ -99,8 +99,8 @@ export function DiffViewer({
           ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono)", fontSize: "12px", lineHeight: "1.6" },
           ".cm-content": { padding: "8px 0" },
           ".cm-line": { padding: "0 12px" },
-          ".cm-diff-add": { backgroundColor: "color-mix(in srgb, var(--ready) 20%, transparent)", color: "var(--foreground)" },
-          ".cm-diff-remove": { backgroundColor: "color-mix(in srgb, var(--failed) 20%, transparent)", color: "var(--foreground)" },
+          ".cm-diff-add": { backgroundColor: "color-mix(in srgb, var(--ready) 14%, transparent)", color: "var(--foreground)" },
+          ".cm-diff-remove": { backgroundColor: "color-mix(in srgb, var(--failed) 14%, transparent)", color: "var(--foreground)" },
           ".cm-diff-hunk": { color: "var(--working)" },
           ".cm-diff-file": { color: "var(--foreground)", fontWeight: "600" }
         })
