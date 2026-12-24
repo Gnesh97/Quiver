@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { once } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -186,7 +187,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
   }
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// realpath: Node resolves links in import.meta.url but not in argv, and a mismatch would end the process without a word.
+const isDirectRun = process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   readApiToken(process.stdin).then((token) => startDaemon({ token })).catch((err) => {
     console.error("[acp-daemon] fatal startup error:", err);
