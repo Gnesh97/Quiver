@@ -19,10 +19,11 @@ export function afterKeys({ dependsOn, serializedAfter }: Pick<DagNode, "depends
 export function taskBadges(task: Task, tasks: Task[]): string[] {
   if (task.mergeQueuedAt) return ["merge sırasında"];
   if (task.status !== "queued") return [];
-  return task.dependsOn.flatMap((id) => {
+  const waiting = task.dependsOn.flatMap((id) => {
     const dep = tasks.find((entry) => entry.id === id);
     return dep?.status === "done" ? [] : [`bekliyor: ${dep?.prompt.split("\n")[0] ?? id}`];
   });
+  return waiting.length === 0 && task.specArtifactId ? ["bekliyor: commit edilmemiş değişiklik veya boş slot yok"] : waiting;
 }
 
 /** The selection sticks: a newly arrived spec must not move the approve button under the user. */

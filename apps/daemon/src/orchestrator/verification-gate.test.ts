@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AcpProjectConfigSchema, type AdapterContract, type AdapterRunInput, type ProviderMembershipConfig, type Task, type Workspace } from "@acp/shared";
+import { getAdapter } from "@acp/adapters";
 import { clampCliPrompt, VerificationGate } from "./verification-gate.js";
 import type { ProviderPool } from "./provider-pool.js";
 
@@ -34,6 +35,30 @@ describe("VerificationGate", () => {
     const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool, resolveAdapter: () => fake });
     const result = await gate.run({ task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b", primaryMembershipId: "primary" });
     expect(result.audit).toMatchObject({ summary: "bad", findings: [{ severity: "high", summary: "leak" }] });
+  });
+
+  it.each([
+    ["an empty agy result", "antigravity-cli", '{"event":"result","result":{"status":"SUCCESS","response":""}}', false],
+    ["no output", "antigravity-cli", "", false],
+    ["prose without a verdict", "codex-cli", "I could not read the repository.", false],
+    ["a clean JSON verdict", "codex-cli", '{"summary":"ok","findings":[]}', true]
+  ])("requires a verdict for a clean audit: %s", async (_name, adapterId, output, clean) => {
+    const real = getAdapter(adapterId);
+    const fake = {
+      id: adapterId, binary: process.execPath,
+      buildCommand: (input: AdapterRunInput) => ({ command: process.execPath, args: ["-e", `console.log(${JSON.stringify(output)})`], cwd: input.cwd }),
+      parseLine: (line: string, stream: "stdout" | "stderr") => real.parseLine(line, stream)
+    } as unknown as AdapterContract;
+    const pool = { selectMembership: vi.fn().mockReturnValue(membership), acquireSlot: vi.fn(), releaseSlot: vi.fn() };
+    const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool, resolveAdapter: () => fake });
+    const result = await gate.run({ task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b", primaryMembershipId: "primary" });
+    expect(result.audit?.findings).toEqual(clean ? [] : [{ severity: "high", summary: "Audit returned no parseable verdict" }]);
+  });
+
+  it("flags a change to .acp.yaml as risky", async () => {
+    const diff = ["pkg/.acp.yaml", ".acp.yaml", "docs/my.acp.yaml"].map((file) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+b`).join("\n");
+    const result = await new VerificationGate().run({ task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff, primaryMembershipId: null });
+    expect(result.riskyFiles).toEqual(["pkg/.acp.yaml", ".acp.yaml"]);
   });
 
   it("runs approved checks and sends read-only audit to a different membership", async () => {

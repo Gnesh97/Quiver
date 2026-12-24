@@ -1,4 +1,4 @@
-import type { Artifact, SpecPayload, Task, WsServerMessage } from "@acp/shared";
+import type { Artifact, DagNode, SpecPayload, Task, WsServerMessage } from "@acp/shared";
 import type { WorktreeManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { RunOrchestrator } from "./run-orchestrator.js";
@@ -10,13 +10,16 @@ export interface DagSchedulerDeps {
   onBroadcast?: (msg: WsServerMessage) => void;
 }
 
-function taskPrompt(nodePrompt: string, payload: SpecPayload): string {
+function taskPrompt(node: DagNode, payload: SpecPayload): string {
   const statements = new Map(payload.review!.assumptions.map((a) => [a.id, a.statement]));
   const section = (title: string, lines: string[]) =>
     lines.length ? `\n\n# ${title}\n${lines.map((line) => `- ${line}`).join("\n")}` : "";
-  return `${nodePrompt}\n\n# Spec\n${payload.review!.finalSpec}` +
-    section("Acceptance Criteria", payload.draft!.acceptanceCriteria) +
-    section("Resolutions", Object.entries(payload.resolutions).map(([id, answer]) => `${statements.get(id) ?? id}: ${answer}`));
+  // The prompt is cut at the end when it is too long, so the spec comes after the user's answers.
+  return `${node.prompt}\n\nDo only this task. Other tasks of this spec are handled separately; the spec below is context.` +
+    section("Files", node.files) +
+    section("Resolutions", Object.entries(payload.resolutions).map(([id, answer]) => `${statements.get(id) ?? id}: ${answer}`)) +
+    `\n\n# Spec\n${payload.review!.finalSpec}` +
+    section("Acceptance Criteria", payload.draft!.acceptanceCriteria);
 }
 
 export class DagScheduler {
@@ -38,7 +41,7 @@ export class DagScheduler {
       if (existing) return { artifact: current, tasks: nodes.map((node) => repo.getTask(payload.taskIds[node.key]!)!) };
 
       const ids = new Map(nodes.map((node) => [node.key, repo.createTask({
-        workspaceId: current.workspaceId, prompt: taskPrompt(node.prompt, payload), profile: node.profile,
+        workspaceId: current.workspaceId, prompt: taskPrompt(node, payload), profile: node.profile,
         chatSessionId: payload.chatSessionId, specArtifactId: current.id
       }).id]));
       const tasks = nodes.map((node) => repo.updateTaskDependsOn(ids.get(node.key)!, node.dependsOn.map((key) => ids.get(key)!))!);

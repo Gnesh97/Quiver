@@ -30,6 +30,15 @@ function List({ title, items }: { title: string; items: string[] }) {
   );
 }
 
+function Text({ title, text }: { title: string; text: string }) {
+  return (
+    <details>
+      <summary className="cursor-pointer font-medium text-zinc-300">{title}</summary>
+      <p className="mt-1 whitespace-pre-wrap break-words text-zinc-400">{text}</p>
+    </details>
+  );
+}
+
 interface SpecReviewViewProps {
   payload: SpecPayload;
   inputs: Record<string, string>;
@@ -48,6 +57,8 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
       <p role="status" className="text-zinc-300">{statusText[status]}</p>
       {payload.error && <p className="whitespace-pre-wrap break-words text-rose-300">{payload.error}</p>}
       {payload.sameMembershipFallback && <p className="text-amber-200">Same membership fallback: one account wrote and reviewed this spec.</p>}
+      {review && <Text title="Final spec" text={review.finalSpec} />}
+      {draft && <Text title="Design" text={draft.design} />}
       {draft && <List title="Acceptance criteria" items={draft.acceptanceCriteria} />}
       {review && (
         <>
@@ -86,8 +97,10 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
           <ul className="space-y-1">
             {plan.nodes.map((node) => (
               <li key={node.key} className="rounded border border-zinc-800 p-2">
-                <span className="font-mono text-cyan-300">{node.key}</span> {node.title}
+                <span className="font-mono text-cyan-300">{node.key}</span> {node.title} <span className="text-zinc-400">({node.profile})</span>
                 {node.dependsOn.length > 0 && <p className="text-zinc-400">{afterKeys(node)}</p>}
+                <p className="break-words text-zinc-400">Files: {node.files.join(", ") || "none listed"}</p>
+                <Text title="Prompt" text={node.prompt} />
               </li>
             ))}
           </ul>

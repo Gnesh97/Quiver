@@ -40,6 +40,11 @@ function describeError(err: unknown): string {
   return [message ?? String(err), stdout].filter(Boolean).join("\n");
 }
 
+/** A failure outside the task's content: approving its inbox item retries the merge without starting an agent. */
+function retryError(message: string): Error {
+  return Object.assign(new Error(message), { retry: true });
+}
+
 /** Lands finished task branches on the main branch, one at a time per workspace. */
 export class MergeQueue {
   private readonly draining = new Map<string, Promise<void>>();
@@ -105,7 +110,11 @@ export class MergeQueue {
       } catch (err: unknown) {
         repo.setMergeQueuedAt(taskId, null);
         const runId = repo.listTaskRuns(taskId).at(-1)?.id ?? null;
-        const item = orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge failed", describeError(err), {});
+        const retry = (err as { retry?: unknown }).retry === true;
+        const item = retry
+          ? orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge needs your action", "No agent will work on this. Deal with the " +
+            `problem below yourself, then approve this item and enqueue the merge again.\n\n${describeError(err)}`, { retry: true })
+          : orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge failed", describeError(err), {});
         orchestrator.emitEvent(taskId, null, "merge.failed", { inboxId: item.id, summary: item.detail });
         return;
       }
@@ -131,12 +140,17 @@ export class MergeQueue {
     const worktreePath = task.worktreePath!;
     const taskEnv = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
     for (let attempt = 0; ; attempt++) {
-      const config = loadAcpConfig(rootPath);
+      let config: AcpProjectConfig | null;
+      try {
+        config = loadAcpConfig(rootPath);
+      } catch (err: unknown) {
+        throw retryError(`The .acp.yaml in ${rootPath} cannot be read:\n${describeError(err)}`);
+      }
       if (!config || !Object.values(config.verify).some((commands) => commands.length > 0)) {
-        throw new Error("The workspace has no verify commands in .acp.yaml, so the merge cannot be tested.");
+        throw retryError("The workspace has no verify commands in .acp.yaml, so the merge cannot be tested. Add them, sync the workspace config and allow its commands.");
       }
       if (!verificationCommandsApproved(workspace, config)) {
-        throw new Error("The commands in .acp.yaml are not approved. Sync the workspace config and allow its commands.");
+        throw retryError("The commands in .acp.yaml are not approved. Sync the workspace config and allow its commands.");
       }
 
       const blocked = blockedPathMatcher(config);
@@ -166,13 +180,16 @@ export class MergeQueue {
       try {
         await worktreeManager.land(rootPath, mainBranch, tested);
       } catch (err: unknown) {
-        if ((err as { code?: unknown }).code !== "MAIN_MOVED" || attempt > 0) throw err;
+        if ((err as { code?: unknown }).code !== "MAIN_MOVED" || attempt > 0) {
+          throw retryError(`The tested branch could not be landed on ${mainBranch} in ${rootPath}. If git names files there, ` +
+            `commit, stash or move them:\n${describeError(err)}`);
+        }
         continue;
       }
       // The caller deletes the worktree and its branch next.
       if (await worktreeManager.hasUnlandedCommits(worktreePath, mainBranch, task.branchName!)) {
-        throw new Error(`The tested commit ${tested} is on ${mainBranch}, but the task has commits that were added while it was tested ` +
-          "or are on another branch. The worktree and branch are kept; enqueue the task again to land the rest.");
+        throw retryError(`The tested commit ${tested} is on ${mainBranch}, but the task has commits that were added while it was tested ` +
+          "or are on another branch. The worktree and branch are kept; approve and enqueue again to land the rest.");
       }
       return config;
     }

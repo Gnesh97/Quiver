@@ -1073,7 +1073,9 @@ export class RunOrchestrator {
     if (!initial) throw new Error(`Inbox item ${inboxId} not found`);
     if (initial.status !== "pending") throw inboxConflict();
     const taskId = initial.taskId;
-    if (decision === "approved" && initial.kind !== "verification_failed") {
+    // The user fixed the cause in their own checkout; no agent may be started for that.
+    const backToMerge = initial.kind === "verification_failed" || (initial.kind === "merge_conflict" && initial.payload.retry === true);
+    if (decision === "approved" && !backToMerge) {
       // Keep the item pending if the paused process cannot be stopped or no
       // membership is available yet. A later resolve request can safely retry.
       await this.waitForPausedRun(taskId);
@@ -1094,7 +1096,7 @@ export class RunOrchestrator {
       this.pausedByTask.delete(taskId);
       const task = repo.getTask(taskId)!;
       if (task.status !== "done" && task.status !== "ready_to_merge") this.setTaskStatus(taskId, "failed");
-    } else if (item.kind === "verification_failed") {
+    } else if (backToMerge) {
       this.setTaskStatus(taskId, "ready_to_merge");
     } else {
       await this.withTransition(taskId, () => this.continueInboxRun(item)).catch((err: unknown) => {

@@ -35,6 +35,16 @@ describe("taskBadges", () => {
     expect(taskBadges(task("t3", { status: "running", dependsOn: ["t2"] }), tasks)).toEqual([]);
   });
 
+  it("explains a queued spec task that nothing in the graph holds back", () => {
+    const idle = ["bekliyor: commit edilmemiş değişiklik veya boş slot yok"];
+    const parent = task("t1", { status: "done" });
+    expect(taskBadges(task("t2", { specArtifactId: "art_1" }), [])).toEqual(idle);
+    expect(taskBadges(task("t2", { specArtifactId: "art_1", dependsOn: ["t1"] }), [parent])).toEqual(idle);
+    expect(taskBadges(task("t2", { specArtifactId: "art_1", dependsOn: ["t1"] }), [{ ...parent, status: "failed" }])).toEqual(["bekliyor: t1 title"]);
+    expect(taskBadges(task("t2", { specArtifactId: null }), [])).toEqual([]);
+    expect(taskBadges(task("t2", { specArtifactId: "art_1", status: "running" }), [])).toEqual([]);
+  });
+
   it("flags queued and in-progress merges", () => {
     expect(taskBadges(task("t", { status: "verifying", mergeQueuedAt: "2026-01-01T00:00:00.000Z" }), [])).toEqual(["merge sırasında"]);
   });

@@ -102,6 +102,10 @@ describe("DagScheduler", { timeout: 30_000 }, () => {
     const [a, b, c] = scheduler.materialize(spec);
     expect(c!.dependsOn).toEqual([a!.id, b!.id]);
     for (const part of ["do c", "THE FINAL SPEC", "exports CSV", "format?", "CSV only"]) expect(c!.prompt).toContain(part);
+    // Long specs are cut at the end, so the task's scope and the user's answers come first.
+    const order = ["do c", "Do only this task.", "c.ts", "CSV only", "# Spec", "THE FINAL SPEC"].map((part) => c!.prompt.indexOf(part));
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    expect(order).not.toContain(-1);
     expect(c).toMatchObject({ status: "queued", specArtifactId: spec.id, profile: "spec_feature" });
     expect(repo.getArtifact(spec.id)!.payload.taskIds).toEqual({ a: a!.id, b: b!.id, c: c!.id });
     // `spec` is now stale; the stored payload decides.

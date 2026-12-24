@@ -64,6 +64,25 @@ describe("loadAcpConfig & matchDenyPath", () => {
     expect(matchDenyPath("certs/nested/prod.pem", ["**/*.pem"])).toBe(true);
     expect(matchDenyPath("apps/api/secret.txt", ["apps/**/secret.?xt", "!apps/api/secret.txt"])).toBe(false);
   });
+
+  it.each(["secrets/", "./secrets", "./secrets/", ".\\secrets\\"])("matches the directory for the pattern %s", (pattern) => {
+    expect(matchDenyPath("secrets", [pattern])).toBe(true);
+    expect(matchDenyPath("secrets/", [pattern])).toBe(true);
+    expect(matchDenyPath("secrets2", [pattern])).toBe(false);
+    expect(matchDenyPath("secrets", ["secrets", `!${pattern}`])).toBe(false);
+  });
+
+  it("copies nothing from a directory denied with a trailing slash and reports it as denied", async () => {
+    const repoPath = tempDir("acp-deny-repo-");
+    const worktreePath = tempDir("acp-deny-wt-");
+    writeFile(repoPath, "conf/a.txt", "a");
+    writeFile(repoPath, "conf/secrets/k.txt", "S");
+    const config = AcpProjectConfigSchema.parse({ version: 1, bootstrap: { copy: ["conf"] }, env: { denyPaths: ["conf/secrets/"] } });
+    const res = await new WorktreeBootstrapManager().apply({ repoPath, worktreePath, config });
+    expect(fs.existsSync(path.join(worktreePath, "conf/a.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(worktreePath, "conf/secrets"))).toBe(false);
+    expect(res.deniedAbsPaths).toContain(path.join(repoPath, "conf", "secrets"));
+  });
 });
 
 describe("WorktreeBootstrapManager", () => {

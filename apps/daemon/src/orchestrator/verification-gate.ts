@@ -78,7 +78,7 @@ function riskyFiles(diff: string): string[] {
     .map((match) => (match[1] ?? match[2] ?? match[3] ?? match[4])!);
   for (const filePath of paths) {
     const file = filePath.replace(/\\/g, "/");
-    if (/auth|middleware|security|migration|(?:^|\/)\.env(?:\.|$)|\.pem$|\.key$|process-tree|worktree-bootstrap/i.test(file)) found.add(file);
+    if (/auth|middleware|security|migration|(?:^|\/)\.env(?:\.|$)|(?:^|\/)\.acp\.yaml$|\.pem$|\.key$|process-tree|worktree-bootstrap/i.test(file)) found.add(file);
   }
   return [...found];
 }
@@ -204,7 +204,9 @@ function parseAuditOutput(adapter: AdapterContract, output: string): { summary: 
   const summary = scrubSecretsAndPii(messages.join("\n") || output).text.trim().slice(0, MAX_OUTPUT_TAIL);
   const findings = Array.from(summary.matchAll(/^\s*(?:[-*]\s*)?(?:\[|\*\*)?(high|medium|low)(?:\s+severity)?(?:\]|\*\*)?\s*[:\-]\s*(.+)$/gim),
     (match): AuditFinding => ({ severity: match[1]!.toLowerCase() as AuditFinding["severity"], summary: match[2]! }));
-  return { summary: summary || "Audit produced no findings or summary", findings: summary ? findings : [{ severity: "high", summary: "Audit produced no output" }] };
+  // No verdict means nothing was reviewed, which must not pass as a clean audit.
+  if (findings.length === 0) findings.push({ severity: "high", summary: "Audit returned no parseable verdict" });
+  return { summary: summary || "Audit produced no output", findings };
 }
 
 export class VerificationGate {

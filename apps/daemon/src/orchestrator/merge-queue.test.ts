@@ -165,6 +165,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     await queue.whenIdle(workspace.id);
     expect(mainHead()).toBe(before);
     expect(repo.listInboxItems({ taskId: bad.id })[0]).toMatchObject({ kind: "merge_conflict", detail: expect.stringContaining("BOOM-42") });
+    expect(repo.listInboxItems({ taskId: bad.id })[0]!.payload).toEqual({});
     queue.enqueue(good.id);
     await queue.whenIdle(workspace.id);
     expect(mainFiles()).toContain("good.txt");
@@ -180,7 +181,9 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     const a = await task({ "a.txt": "a\n" });
     await land(a);
     expect(mainHead()).toBe(before);
-    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ kind: "merge_conflict", detail: expect.stringMatching(reason) });
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({
+      kind: "merge_conflict", detail: expect.stringMatching(reason), payload: { retry: true }
+    });
   });
 
   it("merges and tests again when main moves during verification", async () => {
@@ -237,8 +240,8 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(repo.getTask(b.id)!.status).toBe("needs_approval");
   });
 
-  it("neither commits nor lands anything below a denied directory", async () => {
-    const { repo, root, task, mainFiles, mainHead, land } = await setup({ denyPaths: ["secrets"] });
+  it.each(["secrets", "secrets/", "./secrets"])("neither commits nor lands anything below a denied directory (%s)", async (denied) => {
+    const { repo, root, task, mainFiles, mainHead, land } = await setup({ denyPaths: [denied] });
     const a = await task({ "a.txt": "a\n" });
     fs.mkdirSync(path.join(a.worktreePath!, "secrets", "deep"), { recursive: true });
     fs.writeFileSync(path.join(a.worktreePath!, "secrets", "deep", "k.txt"), "S");
@@ -285,7 +288,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(mainFiles()).not.toContain("late.txt");
     expect(repo.getTask(a.id)).toMatchObject({ status: "needs_approval", worktreePath: a.worktreePath });
     expect(git(root, "log", "--format=%s", a.branchName!)).toContain("late");
-    expect(repo.listInboxItems({ taskId: a.id })[0]!.detail).toMatch(/added while/);
+    expect(repo.listInboxItems({ taskId: a.id })[0]).toMatchObject({ detail: expect.stringMatching(/added while/), payload: { retry: true } });
   });
 
   it("rejects conflict markers the worker committed itself", async () => {
@@ -299,8 +302,8 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(repo.listInboxItems({ taskId: a.id })[0]!.detail).toContain("a.txt");
   });
 
-  it("keeps the user's uncommitted edit and reports it", async () => {
-    const { repo, root, task, mainHead, land } = await setup();
+  it("keeps the user's uncommitted edit, and an approval retries without an agent", async () => {
+    const { repo, root, orchestrator, prompts, task, mainHead, land } = await setup();
     const a = await task({ "README.md": "a\n" });
     const before = mainHead();
     fs.writeFileSync(path.join(root, "README.md"), "mine\n");
@@ -308,6 +311,17 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(mainHead()).toBe(before);
     expect(fs.readFileSync(path.join(root, "README.md"), "utf8")).toBe("mine\n");
     expect(repo.getTask(a.id)!.status).toBe("needs_approval");
+    const item = repo.listInboxItems({ taskId: a.id })[0]!;
+    expect(item.payload).toEqual({ retry: true });
+    for (const part of ["README.md", "approve", root]) expect(item.detail).toContain(part);
+
+    git(root, "checkout", "README.md");
+    const { task: approved } = await orchestrator.resolveInboxItem(item.id, "approved");
+    expect(approved.status).toBe("ready_to_merge");
+    expect(prompts).toEqual([]);
+    expect(repo.listTaskRuns(a.id)).toEqual([]);
+    await land(a);
+    expect(repo.getTask(a.id)!.status).toBe("done");
   });
 
   it("hands an approved conflict to the agent, then lands on a second enqueue", async () => {

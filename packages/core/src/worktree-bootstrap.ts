@@ -59,12 +59,12 @@ function hasDeniedDescendant(
 }
 
 export function matchDenyPath(relPath: string, patterns: string[]): boolean {
-  const norm = path.posix.normalize(relPath.replace(/\\/g, "/"));
+  const norm = path.posix.normalize(relPath.replace(/\\/g, "/")).replace(/\/$/, "");
   const base = path.posix.basename(norm);
   let denied = false;
   for (const raw of patterns) {
     const isNegated = raw.startsWith("!");
-    const pat = (isNegated ? raw.slice(1) : raw).replace(/\\/g, "/");
+    const pat = (isNegated ? raw.slice(1) : raw).replace(/\\/g, "/").replace(/^(?:\.\/)+|\/+$/g, "");
     const re = globToRegExp(pat);
     if (re.test(norm) || re.test(base)) denied = !isNegated;
   }
