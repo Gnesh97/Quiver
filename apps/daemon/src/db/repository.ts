@@ -138,7 +138,6 @@ const CHAT_SESSION_COLUMNS: Record<keyof ChatSessionPatch, string> = {
   status: "status"
 };
 
-const FTS_OPERATORS = new Set(["AND", "OR", "NOT", "NEAR"]);
 
 export function escapeFtsQuery(raw: string): string {
   return (
@@ -146,7 +145,7 @@ export function escapeFtsQuery(raw: string): string {
       .replace(/["*^:(){}[\]\\\-\0]/g, " ")
       .split(/\s+/)
       // A punctuation-only token becomes an empty phrase that would make the whole AND match nothing.
-      .filter((t) => /[\p{L}\p{N}]/u.test(t) && !FTS_OPERATORS.has(t.toUpperCase()))
+      .filter((t) => /[\p{L}\p{N}]/u.test(t))
       .map((t) => `"${t}"`)
       .join(" AND ")
   );
@@ -893,7 +892,7 @@ export class DaemonRepository {
   searchMemoryItems(workspaceId: string, query: string, opts: MemoryQueryOptions = {}): MemoryItem[] {
     const match = escapeFtsQuery(query);
     const limit = opts.limit ?? 20;
-    if (!match) return this.listMemoryItems(workspaceId, { ...opts, limit });
+    if (!match) return query.trim() ? [] : this.listMemoryItems(workspaceId, { ...opts, limit });
     const kind = opts.kind ?? null;
     const rows = this.db
       .prepare(

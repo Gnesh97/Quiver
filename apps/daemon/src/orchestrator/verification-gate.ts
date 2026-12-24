@@ -112,7 +112,17 @@ async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "li
   }
 }
 
+/** Reviewers often wrap the JSON in prose, so fenced blocks are tried (last first) before the whole text. */
 function parseAuditJson(output: string): { summary: string; findings: AuditFinding[] } | null {
+  const fenced = [...output.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)].map((match) => match[1]!);
+  for (const block of fenced.reverse()) {
+    const parsed = parseAuditBlock(block);
+    if (parsed) return parsed;
+  }
+  return parseAuditBlock(output);
+}
+
+function parseAuditBlock(output: string): { summary: string; findings: AuditFinding[] } | null {
   const findings: AuditFinding[] = [];
   let parsed: unknown;
   try { parsed = JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); } catch { return null; }

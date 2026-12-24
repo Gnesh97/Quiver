@@ -29,6 +29,7 @@ export interface McpServerDeps {
     ) => Promise<{ task: Task; run: TaskRun }>;
   };
   onBroadcast: (msg: WsServerMessage) => void;
+  isReportTurn?: (chatSessionId: string) => boolean;
 }
 
 // zod is not a daemon dependency, so tool inputs are composed from @acp/shared schemas.
@@ -173,7 +174,10 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
       jsonResult(await deps.orchestrator.previewDryRun(requireWorkspace(deps, workspaceId), input))
   );
 
-  server.registerTool(
+  // Worker evidence is untrusted text, so a report turn gets no tool that acts on it.
+  const report = deps.isReportTurn?.(chatSessionId) ?? false;
+
+  if (!report) server.registerTool(
     "acp_dispatch_task",
     {
       title: "Dispatch Async Worker Task",
@@ -194,7 +198,7 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
     }
   );
 
-  server.registerTool(
+  if (!report) server.registerTool(
     "acp_steer_task",
     {
       title: "Steer Running Worker Task",

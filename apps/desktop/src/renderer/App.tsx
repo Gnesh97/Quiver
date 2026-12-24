@@ -113,6 +113,7 @@ export function App() {
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [messagesByChat, setMessagesByChat] = useState<Record<string, ChatMessage[]>>({});
   const [streamingByChat, setStreamingByChat] = useState<Record<string, string>>({});
+  const [draftByChat, setDraftByChat] = useState<Record<string, string>>({});
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
@@ -167,7 +168,8 @@ export function App() {
 
   const updateChatSession = useCallback((session: ChatSession) => {
     setChats((prev) => upsertNewest(prev, session));
-    if (session.status !== "running") setStreamingByChat((prev) => withoutKey(prev, session.id));
+    // No membership while running means a failover: drop the failed attempt's partial text.
+    if (session.status !== "running" || !session.membershipId) setStreamingByChat((prev) => withoutKey(prev, session.id));
   }, []);
 
   const addChatMessage = useCallback((message: ChatMessage) => {
@@ -665,6 +667,8 @@ export function App() {
               <LeadChatPanel
                 key={activeChat.id}
                 session={activeChat}
+                draft={draftByChat[activeChat.id] ?? ""}
+                onDraftChange={(update) => setDraftByChat((prev) => ({ ...prev, [activeChat.id]: update(prev[activeChat.id] ?? "") }))}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 tasks={tasks}
                 providers={providers}

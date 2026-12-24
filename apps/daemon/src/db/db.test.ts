@@ -418,19 +418,18 @@ function openRepo(prefix: string) {
 
 describe("escapeFtsQuery", () => {
   it("strips FTS5 syntax characters and quotes each remaining token", () => {
-    expect(escapeFtsQuery('foo" OR bar* -baz:qux')).toBe('"foo" AND "bar" AND "baz" AND "qux"');
+    expect(escapeFtsQuery('foo" bar* -baz:qux')).toBe('"foo" AND "bar" AND "baz" AND "qux"');
     expect(escapeFtsQuery("^a (b) {c} [d] e\\f g-h")).toBe(
       '"a" AND "b" AND "c" AND "d" AND "e" AND "f" AND "g" AND "h"'
     );
   });
 
-  it("drops operators in any case but keeps words that merely contain them", () => {
-    expect(escapeFtsQuery("x and y Or z NOT w near v")).toBe('"x" AND "y" AND "z" AND "w" AND "v"');
-    expect(escapeFtsQuery("android order nothing nearby")).toBe('"android" AND "order" AND "nothing" AND "nearby"');
+  it("quotes operator words so they are searched as plain text", () => {
+    expect(escapeFtsQuery("x or NOT")).toBe('"x" AND "or" AND "NOT"');
   });
 
   it("returns an empty string when nothing searchable remains", () => {
-    for (const raw of ["", "   ", '"""', "AND OR NOT NEAR", "*-:()", ". , ; ' !"]) {
+    for (const raw of ["", "   ", '"""', "*-:()", ". , ; ' !"]) {
       expect(escapeFtsQuery(raw)).toBe("");
     }
   });
@@ -464,7 +463,9 @@ describe("Phase 3A memory repository", () => {
     expect(repo.searchMemoryItems(ws.id, "journal", { limit: 1 })).toHaveLength(1);
     expect(repo.searchMemoryItems(ws.id, "absent")).toEqual([]);
     expect(() => repo.searchMemoryItems(ws.id, 'writer" OR (NEAR* . \u0000')).not.toThrow();
-    expect(repo.searchMemoryItems(ws.id, "***")).toEqual(repo.listMemoryItems(ws.id));
+    expect(repo.searchMemoryItems(ws.id, "***")).toEqual([]);
+    expect(repo.searchMemoryItems(ws.id, "or not")).toEqual([]);
+    expect(repo.searchMemoryItems(ws.id, " ")).toEqual(repo.listMemoryItems(ws.id));
     expect(repo.listMemoryItems(ws.id)).toHaveLength(2);
     expect(repo.listMemoryItems(ws.id, { kind: "rule" })).toEqual([rule]);
     expect(repo.listMemoryItems(ws.id, { limit: 1 })).toHaveLength(1);

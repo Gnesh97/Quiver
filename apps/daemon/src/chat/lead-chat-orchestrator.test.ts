@@ -228,17 +228,32 @@ describe("LeadChatOrchestrator", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
     const stopped = lead.stopSession(session.id);
-    lead.handleWorkerSettled(settledTask(session.id));
+    const task = settledTask(session.id);
+    lead.handleWorkerSettled(task);
     await stopped;
     await first;
     expect(calls).toHaveLength(1);
+    expect(repo.listChatMessages(session.id).at(-1)).toMatchObject({ role: "system", linkedTaskIds: [task.id] });
     expect(repo.getChatSession(session.id)?.status).toBe("idle");
+  });
+
+  it("tells the fallback membership which tasks were already dispatched", async () => {
+    const session = newSession();
+    scripts = [rateLimited, reply("ok")];
+    let dispatched = "";
+    onCall = () => {
+      dispatched ||= repo.createTask({ workspaceId: workspace.id, prompt: "p", chatSessionId: session.id }).id;
+    };
+    await lead.sendMessage(session.id, "start it");
+    expect(calls[1]!.input.prompt).toContain(`do not dispatch again: ${dispatched}`);
   });
 
   it("auto-wakes with evidence only, queueing while a turn is running", async () => {
     const session = newSession(true);
     const release = path.join(dir, "release");
     scripts = [gated(release, "done"), reply("report")];
+    const reportTurns: boolean[] = [];
+    onCall = () => reportTurns.push(lead.isReportTurn(session.id));
     const first = lead.sendMessage(session.id, "work");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     lead.handleWorkerSettled(settledTask(session.id));
@@ -247,6 +262,7 @@ describe("LeadChatOrchestrator", () => {
     await first;
 
     await vi.waitFor(() => expect(repo.listChatMessages(session.id).at(-1)?.content).toBe("report"));
+    expect(reportTurns).toEqual([false, true]);
     expect(calls[1]!.input.prompt).toContain("marker.ts");
     expect(repo.listChatMessages(session.id).filter((m) => m.role === "user")).toHaveLength(1);
   });

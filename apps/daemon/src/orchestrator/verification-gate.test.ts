@@ -23,6 +23,19 @@ describe("VerificationGate", () => {
     expect(pool.selectMembership).not.toHaveBeenCalled();
   });
 
+  it("reads findings from fenced JSON surrounded by reviewer prose", async () => {
+    const answer = 'Facts:\n```json\n{"summary":"bad","findings":[{"severity":"high","summary":"leak"}]}\n```\nDid not check: CI.';
+    const fake = {
+      id: "fake", binary: process.execPath,
+      buildCommand: (input: AdapterRunInput) => ({ command: process.execPath, args: ["-e", `console.log(${JSON.stringify(answer)})`], cwd: input.cwd }),
+      parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
+    } as unknown as AdapterContract;
+    const pool = { selectMembership: vi.fn().mockReturnValue(membership), acquireSlot: vi.fn(), releaseSlot: vi.fn() };
+    const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool, resolveAdapter: () => fake });
+    const result = await gate.run({ task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b", primaryMembershipId: "primary" });
+    expect(result.audit).toMatchObject({ summary: "bad", findings: [{ severity: "high", summary: "leak" }] });
+  });
+
   it("runs approved checks and sends read-only audit to a different membership", async () => {
     const calls: AdapterRunInput[] = [];
     const fake: AdapterContract = {

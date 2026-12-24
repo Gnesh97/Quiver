@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { ChatMessage, ChatSession, ProviderState, Task, UpdateChatSessionInput } from "@acp/shared";
 import { taskStatusColor } from "./ChatSidebar";
 
@@ -9,6 +9,9 @@ interface LeadChatPanelProps {
   providers: ProviderState[];
   streamingText: string;
   selectedTaskId: string | null;
+  /** Kept by the parent so a failed send is not lost when this panel unmounts. */
+  draft: string;
+  onDraftChange: (update: (current: string) => string) => void;
   onSend: (content: string) => Promise<boolean>;
   onStop: () => void;
   onUpdateSession: (patch: UpdateChatSessionInput) => void;
@@ -25,8 +28,7 @@ const bubbleClasses: Record<ChatMessage["role"], string> = {
 const summarizable: ReadonlySet<Task["status"]> = new Set(["ready_to_merge", "done", "failed", "needs_approval"]);
 
 export function LeadChatPanel(props: LeadChatPanelProps) {
-  const { session, messages, streamingText } = props;
-  const [draft, setDraft] = useState("");
+  const { session, messages, streamingText, draft } = props;
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
   const running = session.status === "running";
@@ -40,9 +42,9 @@ export function LeadChatPanel(props: LeadChatPanelProps) {
   async function send() {
     if (!canSend) return;
     const content = draft.trim();
-    setDraft("");
+    props.onDraftChange(() => "");
     stickToBottomRef.current = true;
-    if (!(await props.onSend(content))) setDraft((current) => current || content);
+    if (!(await props.onSend(content))) props.onDraftChange((current) => current || content);
   }
 
   return (
@@ -118,7 +120,7 @@ export function LeadChatPanel(props: LeadChatPanelProps) {
           placeholder="Message the lead..."
           value={draft}
           maxLength={8000}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => { const value = e.target.value; props.onDraftChange(() => value); }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();

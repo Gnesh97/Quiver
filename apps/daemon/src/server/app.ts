@@ -464,7 +464,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     });
   }
 
-  const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast };
+  const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast,
+    isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false };
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));
 

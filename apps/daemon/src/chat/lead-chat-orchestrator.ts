@@ -54,6 +54,8 @@ export interface LeadTurnResult {
 interface ActiveTurn {
   pid: number | null;
   stopRequested: boolean;
+  /** A worker report turn, which must not start or steer tasks. */
+  report: boolean;
   closed: Promise<void>;
 }
 
@@ -144,8 +146,11 @@ export class LeadChatOrchestrator {
     this.autoWake(sessionId, task);
   }
 
+  isReportTurn(sessionId: string): boolean {
+    return this.activeBySession.get(sessionId)?.report ?? false;
+  }
+
   async stopSession(sessionId: string): Promise<boolean> {
-    this.pendingAutoWake.delete(sessionId);
     const active = this.activeBySession.get(sessionId);
     if (!active) return false;
     active.stopRequested = true;
@@ -168,6 +173,7 @@ export class LeadChatOrchestrator {
 
   private runEvidenceTurn(sessionId: string, task: Task): Promise<LeadTurnResult> {
     return this.runExclusive(sessionId, (active) => {
+      active.report = true;
       const evidence = this.deps.repo.listArtifactsByTask(task.id).filter((a) => a.kind === "evidence_bundle").at(-1);
       const prompt = buildAutoWakePrompt(this.deps.repo.getTask(task.id) ?? task, evidence ?? null);
       return this.runTurn(sessionId, prompt, this.deps.repo.listChatMessages(sessionId), "Worker task report", active);
@@ -185,6 +191,7 @@ export class LeadChatOrchestrator {
     const active: ActiveTurn = {
       pid: null,
       stopRequested: false,
+      report: false,
       closed: new Promise<void>((resolve) => {
         close = resolve;
       })
@@ -201,9 +208,16 @@ export class LeadChatOrchestrator {
       this.activeBySession.delete(sessionId);
       close();
       // A worker can settle while the process is being killed; Stop must not start another turn for it.
-      if (active.stopRequested) this.pendingAutoWake.delete(sessionId);
+      if (active.stopRequested) this.cancelAutoWake(sessionId);
       else this.drainAutoWake(sessionId);
     }
+  }
+
+  private cancelAutoWake(sessionId: string): void {
+    const queued = [...(this.pendingAutoWake.get(sessionId)?.keys() ?? [])];
+    this.pendingAutoWake.delete(sessionId);
+    if (this.stopping || queued.length === 0) return;
+    this.persistMessage(sessionId, "system", `Stop cancelled the worker report for: ${queued.join(", ")}`, queued);
   }
 
   private drainAutoWake(sessionId: string): void {
@@ -289,6 +303,8 @@ export class LeadChatOrchestrator {
       }
       handoffs += 1;
       reason = `${missingBinary ? "CLI unavailable" : "Rate limit"} on ${membership.id}`;
+      const dispatched = repo.listTasksByChatSession(sessionId).map((t) => t.id).filter((id) => !before.has(id));
+      if (dispatched.length > 0) reason += `. Already dispatched for this request, do not dispatch again: ${dispatched.join(", ")}`;
       this.saveSession(sessionId, { membershipId: null, model: null });
     }
   }

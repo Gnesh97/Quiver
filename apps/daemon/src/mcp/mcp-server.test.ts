@@ -173,6 +173,13 @@ describe("MCP HTTP server", () => {
     );
   });
 
+  it("offers no dispatch or steer tool during a worker report turn", async () => {
+    deps.isReportTurn = () => true;
+    const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
+    expect(result.isError).toBe(true);
+    expect(orchestrator.startTask).not.toHaveBeenCalled();
+  });
+
   it("reports orchestrator failures as tool errors", async () => {
     orchestrator.startTask.mockRejectedValue(new Error("No eligible provider membership is available"));
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
