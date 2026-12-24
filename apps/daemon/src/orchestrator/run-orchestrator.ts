@@ -757,8 +757,8 @@ export class RunOrchestrator {
     return portBase ? buildTaskEnv({ taskId, portBase, dataDir: this.deps.dataDir }) : {};
   }
 
-  /** For a landed task: its worktree, branch, port and temp files are no longer needed. */
-  async removeTaskWorktree(taskId: string, acpConfig: AcpProjectConfig): Promise<void> {
+  /** For a finished task: its worktree, branch, port and temp files are no longer needed. */
+  async removeTaskWorktree(taskId: string, acpConfig: AcpProjectConfig | null): Promise<void> {
     const task = this.deps.repo.getTask(taskId)!;
     if (!task.worktreePath) return;
     const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
@@ -1348,6 +1348,7 @@ export class RunOrchestrator {
       if (context.profile === "cross_review" && !diff) {
         // The answer is the result: there is nothing to verify or merge.
         this.setTaskStatus(taskId, "done");
+        await this.removeTaskWorktree(taskId, context.acpConfig);
         return;
       }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);

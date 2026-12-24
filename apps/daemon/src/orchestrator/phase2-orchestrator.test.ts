@@ -49,6 +49,8 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
   vi.spyOn(worktrees, "isDirty").mockResolvedValue(false);
   vi.spyOn(worktrees, "createWorktree").mockResolvedValue({ worktreePath: worktree, branchName: "acp/test" });
   vi.spyOn(worktrees, "getDiff").mockResolvedValue("");
+  vi.spyOn(worktrees, "assertRemovable").mockResolvedValue({ present: true, branch: "acp/test" });
+  vi.spyOn(worktrees, "removeWorktree").mockResolvedValue(undefined);
   const builds: AdapterRunInput[] = [];
   const resumes: string[] = [];
   const command = (cwd: string, lines: string[]) => ({ command: process.execPath, args: ["-e", `for (const line of ${JSON.stringify(lines)}) console.log(line);`], cwd });
@@ -180,12 +182,14 @@ describe("Phase 2 orchestrator", () => {
     expect(h.verify).toHaveBeenLastCalledWith(expect.objectContaining({ skipVerification: false }));
   }, 20_000);
 
-  it("finishes a read-only task that changed nothing without verification or a merge", async () => {
+  it("finishes a read-only task that changed nothing without verification or a merge and frees its worktree and port", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     const { task } = await h.orchestrator.startTask(h.workspace, "tour of README.md", { profile: "cross_review" });
     await waitFor(() => h.repo.getTask(task.id)?.status === "done");
     expect(h.verify).not.toHaveBeenCalled();
     expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
+    await waitFor(() => h.repo.getTask(task.id)?.worktreePath === null);
+    expect(h.repo.listPortBases()).toEqual([]);
   }, 20_000);
 
   it("requires approval when verification reports a high finding", async () => {
