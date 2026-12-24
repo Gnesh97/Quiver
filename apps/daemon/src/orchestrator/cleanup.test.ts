@@ -84,19 +84,19 @@ describe("work folder cleanup", () => {
   it("never removes a workspace folder, even an empty one", async () => {
     const h = await setup();
     const root = path.join(h.dataDir, "worktrees");
-    fs.mkdirSync(path.join(root, "ws_empty"), { recursive: true });
-    fs.mkdirSync(path.join(root, "ws_old", "task_orphan"), { recursive: true });
+    fs.mkdirSync(path.join(root, "ws_0000000a"), { recursive: true });
+    fs.mkdirSync(path.join(root, "ws_0000000b", "task_0000000b"), { recursive: true });
     await h.orchestrator.retryPendingRemovals();
-    expect(fs.existsSync(path.join(root, "ws_empty"))).toBe(true);
-    expect(fs.existsSync(path.join(root, "ws_old"))).toBe(true);
-    expect(fs.existsSync(path.join(root, "ws_old", "task_orphan"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "ws_0000000a"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "ws_0000000b"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "ws_0000000b", "task_0000000b"))).toBe(false);
   });
 
   it("keeps unknown folders that are a repository, and every folder a task points at", async () => {
     const h = await setup();
     const task = await h.task({ "work.txt": "x" });
     fs.rmSync(path.join(task.worktreePath!, ".git"));
-    const stray = path.join(h.dataDir, "worktrees", h.workspace.id, "task_stray");
+    const stray = path.join(h.dataDir, "worktrees", h.workspace.id, "task_0000000c");
     fs.mkdirSync(path.join(stray, ".git"), { recursive: true });
     await h.orchestrator.retryPendingRemovals();
     expect(fs.existsSync(path.join(task.worktreePath!, "work.txt"))).toBe(true);
@@ -106,11 +106,11 @@ describe("work folder cleanup", () => {
   it("does not sweep through a linked workspace folder", async () => {
     const h = await setup();
     const elsewhere = path.join(h.dir, "elsewhere");
-    fs.mkdirSync(path.join(elsewhere, "docs"), { recursive: true });
+    fs.mkdirSync(path.join(elsewhere, "task_0000000d"), { recursive: true });
     fs.mkdirSync(path.join(h.dataDir, "worktrees"), { recursive: true });
-    fs.symlinkSync(elsewhere, path.join(h.dataDir, "worktrees", "ws_link"), "junction");
+    fs.symlinkSync(elsewhere, path.join(h.dataDir, "worktrees", "ws_0000000d"), "junction");
     await h.orchestrator.retryPendingRemovals();
-    expect(fs.existsSync(path.join(elsewhere, "docs"))).toBe(true);
+    expect(fs.existsSync(path.join(elsewhere, "task_0000000d"))).toBe(true);
   });
 
   it("finishes a marked removal on the next start", async () => {
@@ -123,6 +123,59 @@ describe("work folder cleanup", () => {
     await h.orchestrator.retryPendingRemovals();
     expect(fs.existsSync(task.worktreePath!)).toBe(false);
     expect(fs.existsSync(marker(h, task))).toBe(false);
+  });
+
+  it("only sweeps folders named like the ones it creates", async () => {
+    const h = await setup();
+    const root = path.join(h.dataDir, "worktrees");
+    const foreign = [["ws_0000000a", "src"], ["ws_0000000a", "task_notes"], ["my-project", "task_0000000a"]]
+      .map((parts) => path.join(root, ...parts));
+    for (const dir of foreign) fs.mkdirSync(dir, { recursive: true });
+    await h.orchestrator.retryPendingRemovals();
+    expect(foreign.filter((dir) => !fs.existsSync(dir))).toEqual([]);
+  });
+
+  it("never sweeps a registered checkout or anything inside one", async () => {
+    const h = await setup();
+    const root = path.join(h.dataDir, "worktrees");
+    const checkout = path.join(root, "ws_0000000a", "task_0000000a");
+    const inside = path.join(root, "ws_0000000b", "task_0000000b");
+    for (const dir of [checkout, inside]) fs.mkdirSync(dir, { recursive: true });
+    h.repo.createWorkspace({ name: "a", rootPath: checkout });
+    h.repo.createWorkspace({ name: "b", rootPath: path.dirname(inside) });
+    await h.orchestrator.retryPendingRemovals();
+    expect([checkout, inside].filter((dir) => !fs.existsSync(dir))).toEqual([]);
+  });
+
+  it("keeps a folder with a file changed after its removal failed", async () => {
+    const h = await setup();
+    const task = await h.task({});
+    vi.spyOn(h.worktreeManager, "removeWorktree").mockRejectedValueOnce(new Error("Permission denied"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await remove(h, task);
+    const edited = path.join(task.worktreePath!, "src", "new.txt");
+    fs.mkdirSync(path.dirname(edited));
+    fs.writeFileSync(edited, "mine");
+    const later = new Date(fs.statSync(marker(h, task)).mtimeMs + 60_000);
+    fs.utimesSync(edited, later, later);
+    await h.orchestrator.retryPendingRemovals();
+    expect(fs.readFileSync(edited, "utf8")).toBe("mine");
+    expect(fs.existsSync(marker(h, task))).toBe(false);
+  });
+
+  it("dates the removal mark at the failure, so what the removal itself touched does not count", async () => {
+    const h = await setup();
+    const task = await h.task({ "left.txt": "x" });
+    vi.spyOn(h.worktreeManager, "removeWorktree").mockImplementationOnce(async () => {
+      // As if the removal had started long before the file was written.
+      fs.utimesSync(marker(h, task), new Date(0), new Date(0));
+      throw new Error("Permission denied");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await remove(h, task);
+    await h.orchestrator.retryPendingRemovals();
+    expect(fs.existsSync(task.worktreePath!)).toBe(false);
   });
 
   it("keeps a folder that was kept on purpose", async () => {

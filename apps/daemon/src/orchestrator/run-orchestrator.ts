@@ -110,6 +110,9 @@ export function writePrivateJson(file: string, data: unknown): void {
 }
 
 const START_CONFIG_SUFFIX = ".acp.json";
+/** The folders the sweep may delete: <workspace id>/<task id>, as the repository creates them. */
+const WORKSPACE_DIR_RE = /^ws_[0-9a-f]{8}$/;
+const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
 /** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
 const REMOVE_SUFFIX = ".remove";
 
@@ -126,6 +129,28 @@ export function daemonPrivatePaths(dataDir: string): string[] {
     .map((name) => path.resolve(dataDir, name));
   const configDir = path.resolve(resolveConfigDir(process.env, resolveDefaultsDir(process.env)));
   return [...files, configDir, ...startConfigs];
+}
+
+/** Whether a file or link below dir is newer than the time. Links are not followed. */
+async function hasNewerFile(dir: string, mtimeMs: number): Promise<boolean> {
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return [];
+    throw err;
+  });
+  for (const entry of entries) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory() ? await hasNewerFile(file, mtimeMs) : (await fs.promises.lstat(file)).mtimeMs > mtimeMs) return true;
+  }
+  return false;
+}
+
+/** Whether dir is one of the roots or lies inside one, also when either is reached through a link. */
+function isWithin(dir: string, roots: string[]): boolean {
+  const real = (file: string) => fs.existsSync(file) ? fs.realpathSync.native(file) : path.resolve(file);
+  return roots.some((root) => {
+    const rel = path.relative(real(root), real(dir));
+    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  });
 }
 
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
@@ -834,7 +859,7 @@ export class RunOrchestrator {
   }
 
   /**
-   * At startup: finishes the marked removals and deletes work folders that no task points at. Never throws.
+   * At startup: finishes the marked removals and deletes task folders that no task points at. Never throws.
    * A folder with a .git may hold work, so only a marked one is removed.
    */
   async retryPendingRemovals(): Promise<void> {
@@ -844,7 +869,14 @@ export class RunOrchestrator {
       try {
         await this.runExclusive(task.id, async () => {
           const workspace = this.deps.repo.getWorkspace(task.workspaceId);
-          if (workspace && fs.existsSync(mark)) await this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
+          if (!workspace || !fs.existsSync(mark)) return;
+          // Somebody worked in the folder after the removal failed; replaying it would delete that.
+          if (await hasNewerFile(task.worktreePath!, fs.statSync(mark).mtimeMs)) {
+            fs.rmSync(mark, { force: true });
+            console.warn(`[acp-daemon] ${task.worktreePath} changed after its removal failed; it is kept`);
+            return;
+          }
+          await this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
         });
       } catch (err: unknown) {
         console.error(`[acp-daemon] could not remove the work folder of ${task.id}:`, err);
@@ -857,7 +889,11 @@ export class RunOrchestrator {
       ? fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name))
       : [];
     try {
-      for (const dir of folders(root).flatMap(folders)) {
+      const checkouts = this.deps.repo.listWorkspaces().map((workspace) => workspace.rootPath);
+      const named = (dir: string, pattern: RegExp) => folders(dir).filter((child) => pattern.test(path.basename(child)));
+      for (const dir of named(root, WORKSPACE_DIR_RE).flatMap((child) => named(child, TASK_DIR_RE))) {
+        // The user may have put a checkout of their own here.
+        if (isWithin(dir, checkouts)) continue;
         // By name, not by path: the data folder may have been moved since the task recorded it.
         const name = path.basename(dir).toLowerCase();
         const owned = this.deps.repo.listTasks().some((task) =>
@@ -934,9 +970,15 @@ export class RunOrchestrator {
       fs.rmSync(mark, { force: true });
     } catch (err: unknown) {
       failure = toError(err);
-      // Kept for its commits, and from here on the user's to remove.
-      if ((err as { code?: string }).code === "UNLANDED") fs.rmSync(mark, { force: true });
       console.error("[acp-daemon] worktree rollback failed:", err);
+      try {
+        // Kept for its commits, and from here on the user's to remove.
+        if ((err as { code?: string }).code === "UNLANDED") fs.rmSync(mark, { force: true });
+        // Dates the mark at the failure: what changes in the folder later is not this removal's doing.
+        else fs.writeFileSync(mark, new Date().toISOString());
+      } catch (markErr: unknown) {
+        console.error("[acp-daemon] could not update the removal mark:", markErr);
+      }
     }
     try {
       // Released even when the worktree is still held open. Port first: a locked test database must not keep it reserved.
