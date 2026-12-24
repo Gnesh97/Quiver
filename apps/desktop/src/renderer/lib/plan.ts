@@ -26,6 +26,12 @@ export function accountName(id: string, providers: Pick<ProviderState, "membersh
   return providers.find((provider) => provider.membershipId === id)?.label ?? id;
 }
 
+/** Why Run would refuse: a picked account is never swapped for another one without a plan. */
+export function accountProblem(picked: string | undefined, selected: string | null, providers: Pick<ProviderState, "membershipId" | "label">[]): string | null {
+  if (picked && picked !== selected) return `${accountName(picked, providers)} cannot take a task right now, so Run will not start. Pick another account or Auto.`;
+  return selected ? null : "No AI account is ready, so Run will not start.";
+}
+
 export function pillLabel(pill: Pill, providers: Pick<ProviderState, "membershipId" | "label">[]): string {
   return [pill.membershipId && accountName(pill.membershipId, providers), pill.tier, pill.effort && `${pill.effort} effort`].filter(Boolean).join(", ") || "Auto";
 }

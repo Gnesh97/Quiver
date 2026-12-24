@@ -329,7 +329,12 @@ export class RunOrchestrator {
       prompt, profile, hasOracle: Boolean(acpConfig?.verify.build.length || acpConfig?.verify.test.length),
       matchedFileCount: compiled.files.length, estimatedTokens: compiled.summary.totalTokensEstimate
     });
-    return { ...compiled, routing: routeTask2D({ config, adapterId, signals, override }) };
+    const routing = routeTask2D({ config, adapterId, signals, override });
+    // The plan and the run record show what will really run, not what was asked for.
+    const effort = this.resolveAdapter(adapterId).effectiveEffort?.(routing.model, routing.effort) ?? routing.effort;
+    if (effort === routing.effort) return { ...compiled, routing };
+    const reason = `${routing.effort} effort is not available on ${routing.model}, so it runs as ${effort}.`;
+    return { ...compiled, routing: { ...routing, effort, rationale: [...routing.rationale, reason] } };
   }
 
   async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}): Promise<DryRunPreview> {

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { CodexCliAdapter, getAdapter } from "./index.js";
 
+describe("codex effort", () => {
+  it("says which effort a model will really run with", () => {
+    const codex = getAdapter("codex-cli");
+    expect(codex.effectiveEffort?.("gpt-6-luna", "max")).toBe("xhigh");
+    expect(codex.effectiveEffort?.("gpt-6.2-sol", "max")).toBe("max");
+    expect(codex.effectiveEffort?.(null, "max")).toBe("max");
+  });
+});
+
 describe("CodexCliAdapter", () => {
   it("builds non-interactive codex exec JSONL command without shell interpolation", () => {
     const adapter = new CodexCliAdapter();
