@@ -6,10 +6,11 @@ import type { ChatMessage, CreateMemoryInput, TaskProfileId } from "@acp/shared"
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
-import { DryRunCard } from "./components/DryRunCard";
 import { ChecksTab } from "./components/inspector/ChecksTab";
 import { AccountPill } from "./components/composer/AccountPill";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
+import { AutoPill } from "./components/composer/AutoPill";
+import { PlanDrawer } from "./components/composer/PlanDrawer";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
@@ -55,7 +56,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   // A ref keeps one listener while the handlers change every render.
@@ -144,7 +145,7 @@ export function App() {
   const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
   const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
   const canSubmit = Boolean(composerText.trim()) && (
-    // An open plan carries the chosen account and effort, so its Run is the only one.
+    // An open plan has its own Run, so it is the only one.
     mode === "newTask" ? canStart && !preview : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
@@ -278,21 +279,6 @@ export function App() {
               One agent works on it in a separate copy of {project?.name ?? "your repository"}. You review the changes before they are merged.
             </EmptyState>
           ))}
-          {view === "task" && preview && (
-            <div className="min-h-0 overflow-auto">
-              <DryRunCard
-                key={preview.revision}
-                preview={preview.result}
-                starting={starting}
-                onCancel={invalidatePreview}
-                onConfirm={(override) => handleStartTask({
-                  ...preview.input,
-                  membershipId: preview.result.selectedMembershipId ?? undefined,
-                  ...(override ? { override } : {})
-                })}
-              />
-            </div>
-          )}
           <ApprovalBar items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
             onResolve={handleResolveInbox}
             onInspect={(item) => {
@@ -310,6 +296,12 @@ export function App() {
                   invalidatePreview();
                 }}>Use as a new task</Button>
               </p>
+            )}
+            {mode === "newTask" && view === "task" && preview && (
+              <div className="min-h-0 overflow-auto">
+                <PlanDrawer key={preview.revision} input={preview.input} preview={preview.result} providers={providers}
+                  starting={starting} onCancel={invalidatePreview} onRun={(planned) => void handleStartTask(planned)} />
+              </div>
             )}
             <Composer
               view={view}
@@ -336,6 +328,7 @@ export function App() {
                 <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
                   {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </ComposerSelect>
+                <AutoPill pill={pill} onChange={setPill} providers={providers} input={input} onPreview={handleWizardPreview} />
                 <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={handlePreview}>
                   {previewing ? "Previewing..." : "Preview plan"}
                 </Button>

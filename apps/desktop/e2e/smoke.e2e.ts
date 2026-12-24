@@ -98,9 +98,21 @@ describe("first run to approved change", () => {
   it("runs a quick task and shows its steps and changes", async () => {
     await button("Quick task").click();
     await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README");
+    await page.getByRole("button", { name: "Account and model: Auto" }).click();
+    await button("Why this model?").click();
+    await page.getByText(/^Score \d+\/10/).waitFor();
+    await page.getByRole("combobox", { name: "Effort" }).selectOption("high");
+    await page.getByText(/^Manual override/).waitFor();
+    await page.getByRole("combobox", { name: "Effort" }).selectOption("");
+    await page.keyboard.press("Escape");
     await button("Preview plan").click();
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await picture("plan-preview");
+    // A preview of another request closes by itself.
+    await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README.");
+    await page.getByRole("heading", { name: "Plan", exact: true }).waitFor({ state: "detached" });
+    await button("Preview plan").click();
+    await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await button("Cancel").click();
     await page.getByRole("textbox", { name: "Task prompt" }).press("Enter");
     await page.getByText("Edited README.md").waitFor();
