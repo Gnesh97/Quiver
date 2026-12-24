@@ -702,6 +702,11 @@ export function App() {
         onCheckHealth={handleCheckHealth}
         onResetCooldown={handleResetCooldown}
       />
+      {conn?.outdated && (
+        <div role="status" className="mx-3 mt-2 rounded border border-amber-700 bg-amber-950 px-3 py-2 text-amber-200">
+          The daemon is from another version of the app. Restart after running tasks finish.
+        </div>
+      )}
       {error && (
         <div role="alert" className="mx-3 mt-2 flex items-center gap-2 rounded border border-rose-700 bg-rose-950 px-3 py-2 text-rose-200">
           <span className="flex-1 break-all">{error}</span>

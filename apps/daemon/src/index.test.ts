@@ -58,8 +58,8 @@ describe("startDaemon", () => {
     vi.advanceTimersByTime(30_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);
 
-    // Called directly: emitting the signal would also reach the test runner's handlers.
-    (process.listeners("SIGTERM").at(-1) as () => void)();
+    // The same shutdown as for a signal, which would also reach the test runner's handlers.
+    expect((await post("/api/shutdown")).status).toBe(200);
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());
     vi.advanceTimersByTime(60_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);

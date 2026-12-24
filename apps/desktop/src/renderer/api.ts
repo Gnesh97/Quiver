@@ -5,6 +5,8 @@ export interface DaemonConnection {
   baseUrl: string;
   wsUrl: string;
   token: string;
+  /** The daemon belongs to another version of the app. */
+  outdated: boolean;
 }
 
 declare global {

@@ -1,0 +1,31 @@
+# Run through `pnpm dist`, which fills build/ first (scripts/stage-sidecar.mjs).
+appId: io.github.gnesh97.gnsh-orchestrator
+productName: gnsh-orchestrator
+# build/desktop has no devDependencies, so the version cannot be read from there. Keep in step with apps/desktop.
+electronVersion: 35.7.5
+# The only native modules belong to the daemon and must match its Node, not Electron.
+npmRebuild: false
+directories:
+  app: build/desktop
+  output: build/release
+  buildResources: build/resources
+extraMetadata:
+  # Name the user data and install directories; "@acp/desktop" would become part of both paths.
+  name: gnsh-orchestrator
+  productName: gnsh-orchestrator
+extraResources:
+  - from: build/sidecar
+    to: sidecar
+    filter:
+      - "**/*"
+      - "!**/*.pdb"
+  - from: config
+    to: sidecar/config
+win:
+  target: nsis
+nsis:
+  perMachine: false
+mac:
+  target: dmg
+linux:
+  target: AppImage

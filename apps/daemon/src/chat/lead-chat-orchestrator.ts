@@ -84,6 +84,10 @@ export class LeadChatOrchestrator {
     this.broadcast = fn;
   }
 
+  get isActive(): boolean {
+    return this.activeBySession.size > 0;
+  }
+
   createSession(workspace: Workspace, input: CreateChatSessionInput): ChatSession {
     const membership = input.membershipId ? this.requireMembership(input.membershipId) : null;
     const session = this.deps.repo.createChatSession({

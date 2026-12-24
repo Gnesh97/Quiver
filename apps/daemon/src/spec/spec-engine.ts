@@ -76,6 +76,10 @@ export class SpecEngine {
     this.resolveAdapter = deps.resolveAdapter ?? getAdapter;
   }
 
+  get isActive(): boolean {
+    return this.pending.size > 0;
+  }
+
   start(workspace: Workspace, input: CreateSpecInput): Artifact {
     const request = scrub(input.request);
     const payload: SpecPayload = {

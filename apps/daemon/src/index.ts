@@ -114,7 +114,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       leadChat,
       specEngine,
       scheduler,
-      mergeQueue
+      mergeQueue,
+      onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);
     providerPool.setOnUpdated((state) => {
@@ -161,9 +162,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       void Promise.allSettled([scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
         .finally(() => {
           server?.close();
-          db?.close();
-          cleanupDaemonFiles(dataDir);
-          process.exit(0);
+          // The response to /api/shutdown still has to leave. Waiting for the close would hang on open WebSockets.
+          setTimeout(() => {
+            db?.close();
+            cleanupDaemonFiles(dataDir);
+            process.exit(0);
+          }, 200);
         });
     };
     process.once("SIGINT", shutdown);

@@ -302,6 +302,53 @@ describe("Daemon Phase 1A routes", () => {
     f.db.close();
   });
 
+  it("shuts down only for the API token and only while nothing is running", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const specEngine = { isActive: false };
+    const mcpTokens = { worker: "a".repeat(64), lead: "b".repeat(64) };
+    const onShutdown = vi.fn();
+    const { app } = createDaemonApp({ ...f, orchestrator, mcpTokens, specEngine: specEngine as unknown as SpecEngine, onShutdown });
+    const send = (url: string, method = "POST", headers: Record<string, string> = f.headers) =>
+      app.request(`http://127.0.0.1:4000${url}`, { method, headers });
+
+    const { version } = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+    expect(await (await send("/health", "GET")).json()).toMatchObject({ ok: true, version });
+
+    for (const secret of Object.values(mcpTokens)) {
+      const scoped = scopeMcpToken(secret, new URLSearchParams());
+      expect((await send("/api/shutdown", "POST", { ...f.headers, Authorization: `Bearer ${scoped}` })).status).toBe(401);
+    }
+
+    let finish = () => {};
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const running = orchestrator.runExclusive(task.id, () => new Promise<void>((resolve) => { finish = resolve; }));
+    expect((await send("/api/shutdown")).status).toBe(409);
+    finish();
+    await running;
+    specEngine.isActive = true;
+    expect((await send("/api/shutdown")).status).toBe(409);
+    specEngine.isActive = false;
+
+    // A task start has no row yet while it is being prepared.
+    let started = () => {};
+    vi.spyOn(orchestrator, "startTask").mockReturnValue(new Promise((_, reject) => { started = () => reject(new Error("x")); }));
+    const start = app.request("http://127.0.0.1:4000/api/tasks", {
+      method: "POST", headers: f.headers, body: JSON.stringify({ workspaceId: f.workspace.id, prompt: "p" })
+    });
+    await vi.waitFor(() => expect(orchestrator.startTask).toHaveBeenCalled());
+    expect((await send("/api/shutdown")).status).toBe(409);
+    started();
+    await start;
+    expect(onShutdown).not.toHaveBeenCalled();
+
+    expect((await send("/api/shutdown")).status).toBe(200);
+    expect(onShutdown).toHaveBeenCalledOnce();
+    // Work accepted from here on would be killed.
+    expect((await send("/api/tasks")).status).toBe(503);
+    f.db.close();
+  });
+
   it("lists inbox items, returns task artifacts in detail, and rejects double resolution", async () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });

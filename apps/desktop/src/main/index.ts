@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, session } from "electron";
-import { DaemonConnectionInfoSchema } from "@acp/shared";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session } from "electron";
+import { DaemonConnectionInfoSchema, type DaemonConnectionInfo } from "@acp/shared";
 import { buildDynamicCsp } from "./csp.js";
-import { ensureDaemonRunning, type ConnectionStore } from "./daemon-launcher.js";
+import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,8 +47,34 @@ const connectionStore: ConnectionStore = {
   }
 };
 
+async function stopDaemonAndQuit(connection: DaemonConnectionInfo) {
+  try {
+    if (await stopDaemon(connection)) return app.quit();
+    await dialog.showMessageBox({ type: "info", message: "Tasks are still running",
+      detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, then try again." });
+  } catch (err: unknown) {
+    dialog.showErrorBox("The daemon could not be stopped", err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** Electron's default menu plus one item. */
+function buildMenu(connection: DaemonConnectionInfo): Menu {
+  const isMac = process.platform === "darwin";
+  return Menu.buildFromTemplate([
+    ...(isMac ? [{ role: "appMenu" as const }] : []),
+    { label: "File", submenu: [
+      { label: "Stop Daemon && Quit", click: () => void stopDaemonAndQuit(connection) },
+      { role: isMac ? "close" : "quit" }
+    ] },
+    { role: "editMenu" },
+    { role: "viewMenu" },
+    { role: "windowMenu" }
+  ]);
+}
+
 async function boot() {
-  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore);
+  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion());
+  Menu.setApplicationMenu(buildMenu(runtime));
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const csp = buildDynamicCsp(runtime.port, devUrl);
 
@@ -64,7 +90,8 @@ async function boot() {
   ipcMain.handle("acp:get-daemon-connection", () => ({
     baseUrl: `http://127.0.0.1:${runtime.port}`,
     wsUrl: `ws://127.0.0.1:${runtime.port}/ws?token=${encodeURIComponent(runtime.token)}`,
-    token: runtime.token
+    token: runtime.token,
+    outdated: runtime.outdated
   }));
 
   ipcMain.handle("acp:select-folder", async () => {

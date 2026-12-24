@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 const REQUEST_TIMEOUT_MS = 2000;
 /** How long the daemon of another app instance may take after ours gave way to it. */
 const OTHER_DAEMON_TIMEOUT_MS = 8000;
+const STOP_TIMEOUT_MS = 10_000;
 
 /** Keeps the connection of the running daemon, including its token, across restarts of the app. */
 export interface ConnectionStore {
@@ -16,18 +17,47 @@ export interface ConnectionStore {
   save(info: DaemonConnectionInfo): void;
 }
 
-async function checkHealth(info: DaemonConnectionInfo): Promise<boolean> {
+/** Null when the daemon does not answer. */
+async function checkHealth(info: DaemonConnectionInfo): Promise<{ version?: unknown } | null> {
   try {
     const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
       headers: { Authorization: `Bearer ${info.token}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
-    if (!res.ok) return false;
-    const body = (await res.json()) as { ok?: unknown; pid?: unknown };
-    return body.ok === true && body.pid === info.pid;
+    if (!res.ok) return null;
+    const body = (await res.json()) as { ok?: unknown; pid?: unknown; version?: unknown };
+    return body.ok === true && body.pid === info.pid ? body : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch (err: unknown) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Resolves once the daemon has exited, or with false when it keeps running because tasks are active. */
+export async function stopDaemon({ port, pid, token }: DaemonConnectionInfo): Promise<boolean> {
+  try {
+    const { status } = await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    });
+    // 503: another instance of the app asked first.
+    if (status !== 200 && status !== 503) return false;
+  } catch {
+    // It may be gone already, which the loop below finds out.
+  }
+  // The next daemon is locked out for as long as this process exists.
+  for (const deadline = Date.now() + STOP_TIMEOUT_MS; isAlive(pid); await new Promise((r) => setTimeout(r, 100))) {
+    if (Date.now() > deadline) throw new Error(`The daemon (PID ${pid}) does not stop. End that process, then start the app again.`);
+  }
+  return true;
 }
 
 function readRuntimeInfo(dataDir: string): RuntimeInfo | null {
@@ -63,11 +93,16 @@ export async function ensureDaemonRunning(
   dataDir: string,
   daemonEntry: string,
   store: ConnectionStore,
-  timeoutMs = 30_000
+  timeoutMs = 30_000,
+  expectedVersion?: string
 ): Promise<DaemonConnectionInfo> {
   // Not runtime.json: a worker can write that file and would be sent the token.
   const existing = store.load();
-  if (existing && (await checkHealth(existing))) return existing;
+  const health = existing && (await checkHealth(existing));
+  if (existing && health) {
+    if (expectedVersion === undefined || health.version === expectedVersion) return existing;
+    if (!(await stopDaemon(existing))) return { ...existing, outdated: true };
+  }
 
   const token = crypto.randomBytes(32).toString("hex");
   const cwd = path.resolve(dataDir, "..");
@@ -96,7 +131,7 @@ export async function ensureDaemonRunning(
     }
     const info = readRuntimeInfo(dataDir);
     // The file may be stale or written by a worker, and whoever listens on its port would be sent the token.
-    const connection = info && info.pid === child.pid ? { ...info, token } : null;
+    const connection = info && info.pid === child.pid ? { ...info, token, outdated: false } : null;
     if (connection && (await checkHealth(connection))) {
       try {
         store.save(connection);

@@ -294,6 +294,10 @@ export class RunOrchestrator {
     this.broadcast = fn;
   }
 
+  get isActive(): boolean {
+    return this.activeByTask.size > 0 || this.transitioning.size > 0;
+  }
+
   private get tokenBudget(): number {
     return this.deps.tokenBudget ?? this.deps.routingConfigLoader?.getConfig().contextTokenBudget ?? 6000;
   }

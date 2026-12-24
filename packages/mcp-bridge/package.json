@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist",
+    "!dist/**/*.test.*"
+  ],
   "main": "./dist/bridge.js",
   "types": "./dist/bridge.d.ts",
   "bin": {
