@@ -31,15 +31,15 @@ export function setupState(input: {
     return {
       step: "detect",
       blocker: enabled.some((provider) => provider.healthStatus === "unknown")
-        ? "Still checking for installed CLIs..."
-        : "No CLI was found. Install one, then check again."
+        ? "Still checking your AI accounts..."
+        : "No AI account was found. Install one of the tools below, then check again."
     };
   }
   if (workspaces.length === 0) return { step: "workspace", blocker: null };
   // createWorktree rejects dirty repositories.
   if (preview?.dirtyRepo) return { step: "task", blocker: "The repository has uncommitted changes: commit or stash first." };
   if (preview && !preview.selectedMembershipId) {
-    return { step: "task", blocker: "No CLI is free to run the task right now." };
+    return { step: "task", blocker: "No AI account is free to run the task right now." };
   }
   return { step: "task", blocker: null };
 }

@@ -7,7 +7,7 @@ import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { DryRunCard } from "./components/DryRunCard";
-import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
+import { ChecksTab } from "./components/inspector/ChecksTab";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { ActivityView } from "./components/feed/ActivityView";
@@ -169,6 +169,19 @@ export function App() {
   }
 
   const activityRuns = runIds.map((id) => ({ id }));
+
+  const notesPanel = selectedWs ? (
+    <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
+      <MemoryPanel
+        key={selectedWs}
+        items={memory.workspaceId === selectedWs ? memory.items : []}
+        filter={memoryFilter}
+        onFilterChange={setMemoryFilter}
+        onAdd={(body) => handleMemoryWrite((c) => daemonApi.addMemory(c, selectedWs, body))}
+        onSupersede={(id, body: CreateMemoryInput) => handleMemoryWrite((c) => daemonApi.supersedeMemory(c, id, body))}
+      />
+    </div>
+  ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>;
 
   return (
     <div className="flex h-screen flex-col bg-background font-sans text-sm text-foreground">
@@ -343,36 +356,16 @@ export function App() {
                 onResolveComment={handleResolveComment}
               />
             ),
-            checks: (<>
-              {notices.length > 0 && (
-                <section aria-label="Task notices" className="max-h-40 shrink-0 space-y-2 overflow-auto rounded-md border border-attention/40 bg-card p-2 text-xs text-attention">
-                  {notices.map(({ id, text }) => <p key={id} className="whitespace-pre-wrap break-words">{text}</p>)}
-                </section>
-              )}
-              {selectedTaskId ? (
-                <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
-                  <EvidenceBundlePanel artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify}
-                    verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
-                    onVerify={handleVerifyTask}
-                    canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
-                    mergeBlocker={activeDetail?.mergeBlocker ?? null}
-                    enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
-                </div>
-              ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>}
-            </>),
+            checks: selectedTaskId ? (
+              <ChecksTab artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
+                verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
+                onVerify={handleVerifyTask}
+                canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
+                mergeBlocker={activeDetail?.mergeBlocker ?? null}
+                enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
+            ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>,
             history: <HistoryTab runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []} />,
-            notes: selectedWs ? (
-              <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
-                <MemoryPanel
-                  key={selectedWs}
-                  items={memory.workspaceId === selectedWs ? memory.items : []}
-                  filter={memoryFilter}
-                  onFilterChange={setMemoryFilter}
-                  onAdd={(body) => handleMemoryWrite((c) => daemonApi.addMemory(c, selectedWs, body))}
-                  onSupersede={(id, body: CreateMemoryInput) => handleMemoryWrite((c) => daemonApi.supersedeMemory(c, id, body))}
-                />
-              </div>
-            ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>
+            notes: notesPanel
           }}
           drawer={terminalOpen && conn && selectedTaskId && canOpenWorktree && (
             <div className="flex h-2/5 min-h-0 shrink-0">
@@ -381,7 +374,9 @@ export function App() {
           )}
         />
       </div>
-      <SettingsDialog open={settingsOpen} workspace={workspaces.find((entry) => entry.id === selectedWs)}
+      <SettingsDialog open={settingsOpen} workspace={project}
+        providers={providers} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
+        serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
         onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
         error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
       <Toaster position="bottom-right" />
@@ -410,6 +405,10 @@ export function App() {
           onOpenVsCode={handleOpenVsCode}
           onToggleTerminal={toggleTerminal}
           onCheckHealth={handleCheckHealth}
+          onNewChat={conn && selectedWs ? newChat : undefined}
+          onToggleChanges={() => dispatchInspector("toggle")}
+          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          onOpenSettings={() => setSettingsOpen(true)}
           canOpenWorktree={canOpenWorktree}
           onClose={() => setPaletteOpen(false)}
         />

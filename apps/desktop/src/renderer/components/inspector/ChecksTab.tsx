@@ -1,8 +1,9 @@
 import { EvidenceBundlePayloadSchema } from "@acp/shared";
 import type { Artifact, EvidenceBundlePayload } from "@acp/shared";
 import { Button } from "@/components/ui/button";
+import { checksSummary } from "@/lib/checks";
 
-interface EvidenceBundlePanelProps {
+interface ChecksTabProps {
   artifacts: Artifact[];
   canVerify: boolean;
   verifying: boolean;
@@ -12,6 +13,8 @@ interface EvidenceBundlePanelProps {
   mergeBlocker: string | null;
   enqueuing: boolean;
   onEnqueueMerge: () => Promise<void>;
+  /** What happened to this task that needs saying, newest last. */
+  notices: { id: number; text: string }[];
 }
 
 const severityClasses = {
@@ -22,10 +25,10 @@ const severityClasses = {
 
 function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   return (
-    <div className="space-y-3 text-xs">
-      <div className="flex flex-wrap gap-x-3 text-muted-foreground">
-        <span>{bundle.diffLineCount} diff lines</span>
-        <span>{bundle.riskyFiles.length} risky files</span>
+    <div className="flex flex-col gap-3 text-xs">
+      <div>
+        <p className={`text-sm font-medium ${checksSummary(bundle).ok ? "text-ready" : "text-failed"}`}>{checksSummary(bundle).text}</p>
+        <p className="text-muted-foreground">{bundle.diffLineCount} diff lines, {bundle.riskyFiles.length} risky files</p>
       </div>
       <div className="space-y-1">
         <h3 className="font-medium text-foreground">Checks</h3>
@@ -84,14 +87,14 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge }: EvidenceBundlePanelProps) {
+export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices }: ChecksTabProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
   const parsed = latest ? EvidenceBundlePayloadSchema.safeParse(latest.payload) : null;
 
   return (
-    <section aria-label="Evidence bundle" className="flex max-h-[40%] shrink-0 flex-col overflow-hidden ">
+    <section aria-label="Checks and review" className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
         <h2 className="text-xs font-medium text-muted-foreground">Checks and review</h2>
         {canEnqueueMerge && (
@@ -107,6 +110,11 @@ export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify,
         )}
       </div>
       <div className="min-h-0 overflow-auto p-3">
+        {notices.length > 0 && (
+          <ul aria-label="Task notices" className="mb-3 flex flex-col gap-1 rounded-md border border-attention/40 p-2 text-xs text-attention">
+            {notices.map(({ id, text }) => <li key={id} className="whitespace-pre-wrap break-words">{text}</li>)}
+          </ul>
+        )}
         {latest && parsed?.success ? (
           <EvidenceContent key={latest.id} bundle={parsed.data} />
         ) : (

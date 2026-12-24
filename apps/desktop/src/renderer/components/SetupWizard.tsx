@@ -25,8 +25,6 @@ export interface SetupWizardProps {
   onClose: () => void;
 }
 
-const button = "rounded-md border border-border px-3 py-1.5 text-foreground hover:bg-secondary disabled:opacity-40";
-
 const STEP_HEADING = { detect: "setup-clis", workspace: "setup-workspace", task: "setup-task", done: "setup-task" } as const;
 
 export function SetupWizard(props: SetupWizardProps) {
@@ -88,7 +86,7 @@ export function SetupWizard(props: SetupWizardProps) {
       onCancel={(event) => { event.preventDefault(); props.onClose(); }}
     >
       <div className="flex items-center justify-between gap-3">
-        <h2 id="setup-title" className="text-base font-semibold text-foreground">Set up ACP cockpit</h2>
+        <h2 id="setup-title" className="text-base font-semibold text-foreground">Set up GNSH Orchestrator</h2>
         <Button size="sm" variant="ghost" type="button" onClick={props.onClose}>Close</Button>
       </div>
 
@@ -98,7 +96,7 @@ export function SetupWizard(props: SetupWizardProps) {
 
       <section className="mt-4" aria-labelledby="setup-clis">
         <div className="flex items-center justify-between gap-2">
-          <h3 id="setup-clis" tabIndex={-1} className="font-medium text-foreground">1. Coding CLIs</h3>
+          <h3 id="setup-clis" tabIndex={-1} className="font-medium text-foreground">1. Check your AI accounts</h3>
           <Button size="sm" variant="outline" type="button" disabled={busy !== null} onClick={() => during("health", props.onCheckHealth)}>
             {busy === "health" ? "Checking..." : "Check again"}
           </Button>
@@ -110,7 +108,7 @@ export function SetupWizard(props: SetupWizardProps) {
                 <span>{provider.label}</span>
                 {isCliFound(provider) ? <span className="text-ready">Found</span>
                   : provider.healthStatus === "unknown" ? <span className="text-muted-foreground">Checking...</span>
-                  : <span className="text-attention">Not found</span>}
+                  : <span className="text-attention">Not installed</span>}
               </div>
               {provider.healthStatus === "unavailable" && (
                 // The daemon keeps the PATH it was started with.
@@ -128,9 +126,9 @@ export function SetupWizard(props: SetupWizardProps) {
       </section>
 
       <section className="mt-4 border-t border-border pt-4" aria-labelledby="setup-workspace">
-        <h3 id="setup-workspace" tabIndex={-1} className="font-medium text-foreground">2. Repository</h3>
+        <h3 id="setup-workspace" tabIndex={-1} className="font-medium text-foreground">2. Pick a project folder</h3>
         <p className="mt-2 break-all text-muted-foreground">
-          {workspace ? `${workspace.name} (${workspace.rootPath})` : "Choose a local git repository. Tasks run in separate worktrees of it."}
+          {workspace ? `${workspace.name} (${workspace.rootPath})` : "Choose a local git repository. Tasks work in separate copies of it."}
         </p>
         {step !== "done" && (
           <Button size="sm" variant="outline" type="button" className="mt-2 self-start" disabled={step === "detect" || busy !== null || props.starting}
@@ -141,7 +139,7 @@ export function SetupWizard(props: SetupWizardProps) {
       </section>
 
       <section className="mt-4 border-t border-border pt-4" aria-labelledby="setup-task">
-        <h3 id="setup-task" tabIndex={-1} className="font-medium text-foreground">3. First task (read-only)</h3>
+        <h3 id="setup-task" tabIndex={-1} className="font-medium text-foreground">3. Run your first safe check</h3>
         {(step === "detect" || step === "workspace") && <p className="mt-2 text-muted-foreground">Available after steps 1 and 2.</p>}
         {step === "task" && (
           <div className="mt-2 space-y-2">
@@ -177,14 +175,14 @@ export function SetupWizard(props: SetupWizardProps) {
             {login ? (
               <>
                 <p className="text-failed">
-                  The CLI is not logged in. Run <code className="select-all text-failed">{login}</code> in a terminal, then try again.
+                  This account is not signed in. Run <code className="select-all text-failed">{login}</code> in a terminal, then try again.
                 </p>
                 <Button size="sm" variant="outline" type="button" onClick={() => { setStartedId(null); setPreview(null); props.onClearError(); }}>Try again</Button>
               </>
             ) : task?.status === "failed" ? (
-              <p className="text-failed">The task failed. Finish to read its live log.</p>
+              <p className="text-failed">The task failed. Finish to see what happened.</p>
             ) : (
-              <p className="text-foreground">The task has started{task ? ` (${task.status.replaceAll("_", " ")})` : ""}. You can follow it in the cockpit.</p>
+              <p className="text-foreground">The task has started{task ? ` (${task.status.replaceAll("_", " ")})` : ""}. You can follow it in the app.</p>
             )}
             <Button size="sm" type="button" onClick={props.onClose}>
               Finish

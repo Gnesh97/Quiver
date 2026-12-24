@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { EditorState } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CreateDiffCommentInput, DiffComment } from "@acp/shared";
-import { parseDiffSelection, type DiffSelection } from "../lib/diff-parse";
+import { changedFiles, parseDiffSelection, type DiffSelection } from "../lib/diff-parse";
 import { Button } from "@/components/ui/button";
 import { field } from "@/lib/field";
 
@@ -137,17 +137,18 @@ export function DiffViewer({
   }
 
   const commentSelection = draftSelection ?? selection;
+  const fileCount = changedFiles(diff).length;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <span className="text-xs font-medium text-muted-foreground">Changed lines</span>
+        <span className="text-xs font-medium text-muted-foreground">{fileCount === 1 ? "1 file changed" : `${fileCount} files changed`}</span>
         <div className="flex gap-2">
           <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onOpenVsCode}>
             Open in VS Code
           </Button>
           <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onToggleTerminal}>
-            {terminalOpen ? "Hide Terminal" : "Terminal"}
+            {terminalOpen ? "Hide terminal" : "Terminal"}
           </Button>
         </div>
       </div>
@@ -161,7 +162,7 @@ export function DiffViewer({
             </span>
             {!draftSelection && (
               <Button size="sm" variant="outline" type="button" disabled={submittingComment} onClick={() => setDraftSelection(commentSelection)} className="shrink-0">
-                Add Comment
+                Add comment
               </Button>
             )}
           </div>
@@ -172,10 +173,10 @@ export function DiffViewer({
                 className={field} />
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" type="button" disabled={submittingComment || !body.trim()} onClick={() => void submitComment(true)}>
-                  Fix with Agent
+                  Ask agent to fix
                 </Button>
                 <Button size="sm" variant="outline" type="button" disabled={submittingComment || !body.trim()} onClick={() => void submitComment(false)}>
-                  Save Only
+                  Save note
                 </Button>
                 <Button size="sm" variant="ghost" type="button" disabled={submittingComment} onClick={closeComment}>
                   Cancel
@@ -196,7 +197,7 @@ export function DiffViewer({
                 <span className={`rounded-md border px-1.5 py-0.5 ${commentStatusClasses[comment.status]}`}>{comment.status}</span>
                 {comment.status !== "resolved" && (
                   <Button size="sm" variant="outline" type="button" disabled={submittingComment} onClick={() => void onResolveComment(comment.id)}>
-                    Resolve
+                    Mark resolved
                   </Button>
                 )}
               </div>

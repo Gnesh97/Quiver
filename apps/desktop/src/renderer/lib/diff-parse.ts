@@ -63,3 +63,11 @@ export function parseDiffSelection(diff: string, fromDocLine: number, toDocLine:
     codeSnippet: matchedLines.map((m) => m.text).join("\n").slice(0, 4000)
   };
 }
+
+/** The files a unified diff touches, each once. A renamed file counts under its new name. */
+export function changedFiles(diff: string): string[] {
+  const files = new Set<string>();
+  // Only "diff --git" lines name files: inside a hunk "+++" can be content.
+  for (const match of diff.matchAll(/^diff --git a\/.+ b\/(.+?)\r?$/gm)) files.add(match[1]!);
+  return [...files];
+}

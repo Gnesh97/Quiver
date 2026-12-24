@@ -3,6 +3,7 @@ import { ArrowRightLeft, ChevronRight, CircleAlert, CornerDownRight, FilePen, Fi
 import { Button } from "@/components/ui/button";
 import type { ActivityKind, ActivityRow } from "@/lib/activity";
 import { cn } from "@/lib/utils";
+import { Markdown } from "./Markdown";
 
 const PAGE = 500;
 
@@ -11,7 +12,7 @@ const ICONS: Record<Exclude<ActivityKind, "message">, LucideIcon> = {
 };
 
 function Row({ row }: { row: ActivityRow }) {
-  if (row.kind === "message") return <p className="whitespace-pre-wrap break-words py-1.5 text-sm leading-6">{row.text}</p>;
+  if (row.kind === "message") return <div className="py-1.5"><Markdown text={row.text} /></div>;
   const Icon = ICONS[row.kind];
   const failed = row.ok === false;
   const line = (
