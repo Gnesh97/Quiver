@@ -19,8 +19,8 @@ export class AntigravityCliAdapter implements AdapterContract {
     supportsJsonStream: true,
     supportsMidFlightSteering: false,
     supportsSessionResume: true,
-    // agy 1.6.3 rejects mcpServers in --settings and offers no session-only MCP flag.
-    supportsMcpInjection: false,
+    // agy 1.6.3 rejects mcpServers in --settings; the daemon writes <cwd>/.agents/mcp_config.json instead.
+    supportsMcpInjection: true,
     supportsEffortFlag: true,
     supportsApprovalHook: true
   };
@@ -42,7 +42,9 @@ export class AntigravityCliAdapter implements AdapterContract {
         "--output-format",
         "stream-json",
         "--mode",
-        input.readOnly ? "plan" : "accept-edits",
+        // Plan mode stops at MCP writes to ask for approval, so read-only MCP turns rely on the deny rules in settings.
+        input.readOnly && !(input.mcpBridge && input.settingsFile) ? "plan" : "accept-edits",
+        ...(input.addDirs ?? []).flatMap((dir) => ["--add-dir", dir]),
         ...extra,
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
         ...(input.model ? ["--model", input.model] : []),

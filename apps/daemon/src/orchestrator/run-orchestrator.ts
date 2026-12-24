@@ -97,6 +97,25 @@ export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpB
   return { mcpServers: { [serverName]: { command, args, env } } };
 }
 
+/**
+ * agy reads MCP servers from <cwd>/.agents/mcp_config.json. The file holds no secret: the bridge
+ * inherits its URL and token from the CLI's environment. Returns a function that puts the file back.
+ */
+export function writeAgyMcpConfig(cwd: string, { serverName, command, args }: AdapterMcpBridgeConfig): () => void {
+  const dir = path.join(cwd, ".agents");
+  const file = path.join(dir, "mcp_config.json");
+  const hadDir = fs.existsSync(dir);
+  const original = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  const config = original ? (JSON.parse(original) as { mcpServers?: Record<string, unknown> }) : {};
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...config, mcpServers: { ...config.mcpServers, [serverName]: { command, args } } }));
+  return () => {
+    if (original !== null) fs.writeFileSync(file, original);
+    else fs.rmSync(file, { force: true });
+    if (!hadDir && fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+  };
+}
+
 export interface RunOrchestratorDeps {
   repo: DaemonRepository;
   worktreeManager: WorktreeManager;
@@ -644,7 +663,14 @@ export class RunOrchestrator {
 
     let settingsFile: string | undefined;
     let mcpConfigFile: string | undefined;
+    let restoreAgyMcp: (() => void) | undefined;
     const removeSettingsFile = () => {
+      try {
+        restoreAgyMcp?.();
+      } catch (err: unknown) {
+        console.error("[acp-daemon] restoring agy MCP config failed:", err);
+      }
+      restoreAgyMcp = undefined;
       for (const file of [settingsFile, mcpConfigFile]) {
         if (!file) continue;
         try {
@@ -686,13 +712,16 @@ export class RunOrchestrator {
     let child;
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
-      const settings = buildCliSettingsPayload(adapter.id, context.deniedAbsPaths);
+      const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
+      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id) : undefined;
+      const readOnly = context.profile === "cross_review";
+      const settings = buildCliSettingsPayload(adapter.id, context.deniedAbsPaths,
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly });
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         writePrivateJson(settingsFile, settings);
       }
-      const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
-      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id) : undefined;
+      if (mcpBridge && adapter.id === "antigravity-cli") restoreAgyMcp = writeAgyMcpConfig(worktreePath, mcpBridge);
       if (mcpBridge && adapter.id === "claude-code") {
         mcpConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-mcp.json`);
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
@@ -701,7 +730,7 @@ export class RunOrchestrator {
         mcpConfigFile, mcpBridge,
         cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
         model: context.model ?? undefined, effort: context.effort ?? undefined,
-        readOnly: context.profile === "cross_review"
+        readOnly
       };
       cmd =
         request.resumeSessionId && adapter.capabilities.supportsSessionResume

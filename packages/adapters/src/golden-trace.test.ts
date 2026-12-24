@@ -292,8 +292,23 @@ describe("Golden Trace Replay", () => {
     expect(codex.buildCommand({ ...input, mcpBridge: { ...bridge, env: {} } }).args.join(" ")).not.toContain("env_vars");
   });
 
-  it("marks agy supportsMcpInjection false because --settings rejects mcpServers", () => {
-    expect(getAdapter("antigravity-cli").capabilities.supportsMcpInjection).toBe(false);
+  it("gives agy MCP allow rules and keeps read-only MCP turns from writing", async () => {
+    const { buildCliSettingsPayload } = await import("./index.js");
+    expect(buildCliSettingsPayload("antigravity-cli", [], { serverName: "acp", readOnly: false })).toEqual({
+      permissions: { allow: ["mcp(acp/*)"] }
+    });
+    expect(buildCliSettingsPayload("antigravity-cli", [], { serverName: "acp", readOnly: true })).toEqual({
+      permissions: { allow: ["mcp(acp/*)"], deny: ["write_file(*)", "command(*)", "unsandboxed(*)"] }
+    });
+    const agy = getAdapter("antigravity-cli");
+    const input = { cwd: "c", prompt: "p", readOnly: true };
+    const mcpBridge = { serverName: "acp", command: "node", args: [], env: {} };
+    expect(agy.buildCommand(input).args).toContain("plan");
+    expect(agy.buildCommand({ ...input, mcpBridge }).args).toContain("plan");
+    const args = agy.buildCommand({ ...input, mcpBridge, settingsFile: "s.json", addDirs: ["repo"] }).args;
+    expect(args).not.toContain("plan");
+    expect(args.join(" ")).toContain("--add-dir repo");
+    expect(agy.capabilities.supportsMcpInjection).toBe(true);
     expect(getAdapter("claude-code").capabilities.supportsMcpInjection).toBe(true);
     expect(getAdapter("codex-cli").capabilities.supportsMcpInjection).toBe(true);
   });

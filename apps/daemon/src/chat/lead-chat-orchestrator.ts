@@ -25,7 +25,7 @@ import {
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
-import { buildMcpBridge, mcpConfigPayload, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
+import { buildMcpBridge, mcpConfigPayload, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
 import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 
@@ -354,10 +354,20 @@ export class LeadChatOrchestrator {
       const denied = this.bootstrapManager.collectDeniedAbsPaths(
         workspace.rootPath, workspace.rootPath, loadAcpConfig(workspace.rootPath)
       );
-      const settings = buildCliSettingsPayload(adapter.id, denied);
+      const settings = buildCliSettingsPayload(adapter.id, denied,
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly: true });
+      // agy's MCP config lives in its cwd, so it runs outside the user's repo (which must stay clean) and adds it.
+      let cwd = workspace.rootPath;
+      let prompt = turn.prompt(Boolean(mcpBridge));
+      if (mcpBridge && adapter.id === "antigravity-cli") {
+        cwd = path.join(this.deps.dataDir, "agy-lead", workspace.id);
+        writeAgyMcpConfig(cwd, mcpBridge);
+        prompt = `Project directory: ${workspace.rootPath}\n\n${prompt}`;
+      }
       const input = {
-        cwd: workspace.rootPath,
-        prompt: clampCliPrompt(turn.prompt(Boolean(mcpBridge))),
+        cwd,
+        addDirs: cwd === workspace.rootPath ? undefined : [workspace.rootPath],
+        prompt: clampCliPrompt(prompt),
         readOnly: true,
         settingsFile: settings ? writeTemp("settings", settings) : undefined,
         mcpConfigFile,

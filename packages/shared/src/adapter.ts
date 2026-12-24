@@ -11,6 +11,7 @@ export interface AdapterRunInput {
   cwd: string;
   prompt: string;
   settingsFile?: string;
+  addDirs?: string[];
   mcpConfigFile?: string;
   mcpBridge?: AdapterMcpBridgeConfig;
   model?: string;
@@ -23,6 +24,7 @@ export interface AdapterResumeInput {
   sessionId: string;
   prompt: string;
   settingsFile?: string;
+  addDirs?: string[];
   mcpConfigFile?: string;
   mcpBridge?: AdapterMcpBridgeConfig;
   model?: string;

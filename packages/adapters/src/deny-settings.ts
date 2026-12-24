@@ -17,9 +17,18 @@ function denyRules(adapterId: string, paths: string[]): string[] {
 
 export function buildCliSettingsPayload(
   adapterId: string,
-  deniedAbsPaths: string[]
+  deniedAbsPaths: string[],
+  mcp?: { serverName: string; readOnly: boolean }
 ): Record<string, unknown> | null {
   const deny = denyRules(adapterId, deniedAbsPaths.map((p) => p.trim()).filter(Boolean));
-  if (deny.length === 0) return null;
-  return { permissions: { deny: Array.from(new Set(deny)) } };
+  // Headless agy auto-denies MCP tools without an allow rule.
+  const agyMcp = adapterId === "antigravity-cli" ? mcp : undefined;
+  if (agyMcp?.readOnly) deny.push("write_file(*)", "command(*)", "unsandboxed(*)");
+  if (deny.length === 0 && !agyMcp) return null;
+  return {
+    permissions: {
+      ...(agyMcp ? { allow: [`mcp(${agyMcp.serverName}/*)`] } : {}),
+      ...(deny.length > 0 ? { deny: Array.from(new Set(deny)) } : {})
+    }
+  };
 }

@@ -33,7 +33,7 @@ const rateLimited = `console.error("429 rate limit"); process.exitCode = 1;`;
 const gated = (file: string, text: string) =>
   `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(t);${reply(text)}}},20);`;
 
-function fakeAdapter(id: string): AdapterContract {
+function fakeAdapter(id: string, agyMcp = false): AdapterContract {
   const build = (kind: Call["kind"], input: Call["input"]) => {
     const call: Call = {
       kind,
@@ -52,7 +52,7 @@ function fakeAdapter(id: string): AdapterContract {
       supportsJsonStream: true,
       supportsMidFlightSteering: false,
       supportsSessionResume: true,
-      supportsMcpInjection: id !== "antigravity-cli",
+      supportsMcpInjection: agyMcp || id !== "antigravity-cli",
       supportsEffortFlag: false,
       supportsApprovalHook: false
     },
@@ -73,7 +73,7 @@ function fakeAdapter(id: string): AdapterContract {
   };
 }
 
-function createLead(memberships: Array<[string, string]>): void {
+function createLead(memberships: Array<[string, string]>, resolveAdapter = fakeAdapter as (id: string) => AdapterContract): void {
   const file = path.join(dir, "providers.yaml");
   const rows = memberships.map(
     ([id, adapter], i) =>
@@ -85,7 +85,7 @@ function createLead(memberships: Array<[string, string]>): void {
     repo,
     providerPool: pool,
     dataDir: dir,
-    resolveAdapter: fakeAdapter,
+    resolveAdapter,
     onBroadcast: (msg) => broadcasts.push(msg),
     getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) })
   });
@@ -154,6 +154,18 @@ describe("LeadChatOrchestrator", () => {
     await lead.sendMessage(newSession().id, "hi");
     expect(calls[1]!.input.mcpBridge).toBeUndefined();
     expect(calls[1]!.input.mcpConfigFile).toBeUndefined();
+  });
+
+  it("runs an agy lead outside the repo with a secret-free MCP config", async () => {
+    createLead([["agy-a", "antigravity-cli"]], (id) => fakeAdapter(id, true));
+    await lead.sendMessage(newSession().id, "hi");
+    const { input } = calls[0]!;
+    expect(input.cwd).not.toBe(workspace.rootPath);
+    expect(input.addDirs).toEqual([workspace.rootPath]);
+    expect(input.prompt).toContain(workspace.rootPath);
+    const config = fs.readFileSync(path.join(input.cwd, ".agents", "mcp_config.json"), "utf8");
+    expect(config).not.toContain(input.mcpBridge!.env.ACP_MCP_TOKEN);
+    expect(fs.existsSync(path.join(workspace.rootPath, ".agents"))).toBe(false);
   });
 
   it("resumes the captured external session on the second turn", async () => {
