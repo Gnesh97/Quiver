@@ -1,0 +1,46 @@
+import type { ProviderState, TaskStatus } from "@acp/shared";
+
+/** Every label for a state the daemon reports. Screens do not spell these out themselves. */
+export type Tone = "working" | "attention" | "ready" | "failed" | "idle";
+
+const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
+  queued: { label: "Waiting to start", tone: "idle" },
+  running: { label: "Working", tone: "working" },
+  needs_approval: { label: "Needs your approval", tone: "attention" },
+  verifying: { label: "Running checks", tone: "working" },
+  ready_to_merge: { label: "Ready to merge", tone: "ready" },
+  done: { label: "Done", tone: "ready" },
+  failed: { label: "Failed", tone: "failed" }
+};
+
+export function taskStatusLabel(status: TaskStatus): { label: string; tone: Tone } {
+  return TASK_STATUS[status];
+}
+
+function timeLeft(until: string, now: number): string {
+  const seconds = Math.max(0, Math.ceil((Date.parse(until) - now) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`;
+}
+
+export function accountState(account: ProviderState, now: number): { label: string; tone: Tone } {
+  if (!account.enabled) return { label: "Off", tone: "idle" };
+  if (account.healthStatus === "healthy") return { label: "Ready", tone: "ready" };
+  if (account.healthStatus === "unavailable") return { label: "Not available", tone: "failed" };
+  if (account.healthStatus === "unknown") return { label: "Checking", tone: "idle" };
+  return { label: account.cooldownUntil ? `Limit resets in ${timeLeft(account.cooldownUntil, now)}` : "Limit reached", tone: "attention" };
+}
+
+export function accountLabel(account: ProviderState, now: number): string {
+  return `${account.label} · ${accountState(account, now).label}`;
+}
+
+export function handoffText(from: string, to: string): string {
+  return `${from} hit its usage limit. ${to} is continuing the task.`;
+}
+
+export function errorText(raw: string): { title: string; action: string; details: string } {
+  if (/failed to fetch|websocket/i.test(raw)) {
+    return { title: "The background service did not answer", action: "Restart the app. Running tasks are not affected.", details: raw };
+  }
+  return { title: "Something went wrong", action: "Try again. If it keeps happening, see the details.", details: raw };
+}

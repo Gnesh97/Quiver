@@ -13,6 +13,7 @@ import { MemoryPanel } from "./components/MemoryPanel";
 import { SetupWizard } from "./components/SetupWizard";
 import { SpecPanel } from "./components/SpecPanel";
 import { TaskSidebar } from "./components/TaskSidebar";
+import { TitleBar } from "./components/shell/TitleBar";
 import { TopBar } from "./components/TopBar";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { useChatStore } from "./state/useChats";
@@ -70,6 +71,7 @@ export function App() {
 
   return (
     <div className="flex h-screen flex-col bg-zinc-950 font-sans text-sm text-zinc-200">
+      <TitleBar onOpenPalette={() => setPaletteOpen(true)} />
       <TopBar
         workspaces={workspaces}
         selectedWorkspaceId={selectedWs}
@@ -84,7 +86,7 @@ export function App() {
       />
       {conn?.outdated && (
         <div role="status" className="mx-3 mt-2 rounded border border-amber-700 bg-amber-950 px-3 py-2 text-amber-200">
-          The daemon is from another version of the app. When running tasks are finished, choose File &gt; Stop Daemon &amp; Quit, then start the app again.
+          The background service is from another version of the app. When running tasks are finished, open Settings, choose Stop background service and quit, then start the app again.
         </div>
       )}
       {error && (

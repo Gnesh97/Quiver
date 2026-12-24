@@ -112,7 +112,7 @@ export function SetupWizard(props: SetupWizardProps) {
               </div>
               {provider.healthStatus === "unavailable" && (
                 // The daemon keeps the PATH it was started with.
-                <p className="mt-1 text-xs text-zinc-400">Just installed it? Choose File &gt; Stop Daemon &amp; Quit, then open the app again.</p>
+                <p className="mt-1 text-xs text-zinc-400">Just installed it? Open Settings, choose Stop background service and quit, then open the app again.</p>
               )}
               {provider.healthStatus === "unavailable" && CLI_HELP[provider.adapter] && (
                 <p className="mt-1 text-xs text-zinc-400">

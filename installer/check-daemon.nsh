@@ -15,7 +15,7 @@ Var pid
     ; Windows refuses write access to a running program. Nothing is written.
     FileOpen $0 "${DIR}\resources\sidecar\node.exe" a
     ${if} ${errors}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "The ${PRODUCT_NAME} daemon is still running and may have active tasks.$\r$\n$\r$\nOpen ${PRODUCT_NAME}, choose File > Stop Daemon & Quit, then click Retry. Cancel leaves everything as it is." /SD IDCANCEL IDRETRY checkDaemon${DAEMON_CHECK_ID}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "The ${PRODUCT_NAME} background service is still running and may have active tasks.$\r$\n$\r$\nOpen ${PRODUCT_NAME}, go to Settings, choose Stop background service and quit, then click Retry. Cancel leaves everything as it is." /SD IDCANCEL IDRETRY checkDaemon${DAEMON_CHECK_ID}
       SetErrorLevel 2
       Quit
     ${endif}
