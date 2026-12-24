@@ -53,8 +53,8 @@ async function stopDaemonAndQuit(connection: DaemonConnectionInfo) {
     const { stopped, status } = await stopDaemon(connection);
     if (stopped) return app.quit();
     await dialog.showMessageBox(status === 409
-      ? { type: "info", message: "Tasks are still running",
-          detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, then try again." }
+      ? { type: "info", message: "Tasks or terminals are still open",
+          detail: "The daemon was not stopped. Wait for the tasks to finish or stop them, close open terminals, then try again." }
       : { type: "warning", message: "The daemon was not stopped",
           detail: status === null ? "It is running but did not answer in time. Try again." : `It answered with status ${status}.` });
   } catch (err: unknown) {
@@ -78,8 +78,13 @@ function buildMenu(connection: DaemonConnectionInfo): Menu {
 }
 
 async function boot() {
-  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion(),
-    () => loginShellPath(process.platform, process.env));
+  let isPathUnknown = false;
+  const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion(), async () => {
+    const loginPath = await loginShellPath(process.platform, process.env);
+    // Windows gives a desktop app the user's PATH.
+    isPathUnknown = loginPath === null && process.platform !== "win32";
+    return loginPath;
+  });
   Menu.setApplicationMenu(buildMenu(runtime));
   // An environment variable must not point the packaged app, and its token, at another page.
   const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
@@ -138,6 +143,11 @@ async function boot() {
     await win.loadURL(devUrl);
   } else {
     await win.loadFile(path.join(__dirname, "../renderer/index.html"));
+  }
+  if (isPathUnknown) {
+    void dialog.showMessageBox(win, { type: "warning", message: "The PATH of your login shell could not be read",
+      detail: "Your shell profile failed or took too long. Coding CLIs outside the system PATH may not be found. " +
+        "Fix the profile, choose File > Stop Daemon & Quit, then start the app again." });
   }
 }
 
