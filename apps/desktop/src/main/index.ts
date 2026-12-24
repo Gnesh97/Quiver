@@ -172,6 +172,12 @@ async function boot() {
   } else {
     await win.loadFile(path.join(__dirname, "../renderer/index.html"));
   }
+  // The AppImage launcher adds this switch where the system forbids the namespaces the sandbox needs.
+  if (app.commandLine.hasSwitch("no-sandbox")) {
+    void dialog.showMessageBox(win, { type: "warning", title: "Sandbox is off", message: "The app runs without Chromium's sandbox",
+      detail: "This system does not allow the sandbox, or the app was started with --no-sandbox. Everything works, but a flaw in the " +
+        "app's window would not be contained. To turn the sandbox on, allow unprivileged user namespaces and start the app without that option." });
+  }
   if (isPathUnknown) {
     void dialog.showMessageBox(win, { type: "warning", message: "The PATH of your login shell could not be read",
       detail: "Your shell profile failed or took too long. Coding CLIs outside the system PATH may not be found. " +
