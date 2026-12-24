@@ -12,6 +12,22 @@ import type {
 import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 
+// Plan mode blocks non-read-only MCP tools even when allowed, so read-only MCP turns use dontAsk.
+function claudePermissionMode(input: AdapterRunInput): string {
+  if (!input.readOnly) return "acceptEdits";
+  return input.mcpConfigFile ? "dontAsk" : "plan";
+}
+
+function claudeMcpArgs(input: AdapterRunInput): string[] {
+  if (!input.mcpConfigFile) return [];
+  return [
+    "--mcp-config", input.mcpConfigFile,
+    ...(input.readOnly ? ["--strict-mcp-config"] : []),
+    "--allowedTools", "mcp__acp__*",
+    ...(input.readOnly ? ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash,PowerShell"] : [])
+  ];
+}
+
 export class ClaudeCodeAdapter implements AdapterContract {
   readonly id = "claude-code";
   // Windows .exe/.cmd shim resolution is handled shell-free by resolveExecutable in @acp/core.
@@ -34,7 +50,8 @@ export class ClaudeCodeAdapter implements AdapterContract {
         "stream-json",
         "--verbose",
         "--permission-mode",
-        input.readOnly ? "plan" : "acceptEdits",
+        claudePermissionMode(input),
+        ...claudeMcpArgs(input),
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
         ...(input.model ? ["--model", input.model] : []),
         ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : []),
@@ -54,9 +71,10 @@ export class ClaudeCodeAdapter implements AdapterContract {
         "stream-json",
         "--verbose",
         "--permission-mode",
-        input.readOnly ? "plan" : "acceptEdits",
+        claudePermissionMode(input),
         "--resume",
         input.sessionId,
+        ...claudeMcpArgs(input),
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
         ...(input.model ? ["--model", input.model] : []),
         ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : []),

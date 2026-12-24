@@ -1,0 +1,25 @@
+{
+  "name": "@acp/mcp-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/bridge.js",
+  "types": "./dist/bridge.d.ts",
+  "bin": {
+    "acp-mcp-bridge": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/bridge.d.ts",
+      "import": "./dist/bridge.js"
+    },
+    "./cli": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  }
+}

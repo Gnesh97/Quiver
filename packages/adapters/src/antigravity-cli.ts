@@ -19,7 +19,8 @@ export class AntigravityCliAdapter implements AdapterContract {
     supportsJsonStream: true,
     supportsMidFlightSteering: false,
     supportsSessionResume: true,
-    supportsMcpInjection: true,
+    // agy 1.6.3 rejects mcpServers in --settings and offers no session-only MCP flag.
+    supportsMcpInjection: false,
     supportsEffortFlag: true,
     supportsApprovalHook: true
   };

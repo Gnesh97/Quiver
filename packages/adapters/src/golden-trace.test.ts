@@ -240,6 +240,51 @@ describe("Golden Trace Replay", () => {
     expect(claude.buildCommand({ cwd: "/repo", prompt: "hi" }).args).not.toContain("--settings");
   });
 
+  const bridge = {
+    serverName: "acp",
+    command: "C:\\Program Files\\nodejs\\node.exe",
+    args: ["C:\\acp\\mcp-bridge\\dist\\index.js"],
+    env: { ACP_MCP_URL: "http://127.0.0.1:1/mcp/lead", ACP_MCP_TOKEN: "super-secret-token" }
+  };
+
+  it.each([true, false])("injects claude MCP flags (readOnly: %s)", (readOnly) => {
+    const claude = getAdapter("claude-code");
+    const input = { cwd: "/repo", prompt: "hi", readOnly, mcpConfigFile: "/data/mcp.json" };
+    const flags = [
+      "--mcp-config", "/data/mcp.json",
+      ...(readOnly ? ["--strict-mcp-config"] : []),
+      "--allowedTools", "mcp__acp__*",
+      ...(readOnly ? ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash,PowerShell"] : [])
+    ];
+    const base = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", readOnly ? "dontAsk" : "acceptEdits"];
+    expect(claude.buildCommand(input).args).toEqual([...base, ...flags, "--", "hi"]);
+    expect(claude.buildResumeCommand({ ...input, sessionId: "c1" }).args).toEqual([
+      ...base, "--resume", "c1", ...flags, "--", "hi"
+    ]);
+  });
+
+  it("injects TOML-escaped codex MCP overrides without secret values", () => {
+    const codex = getAdapter("codex-cli");
+    const input = { cwd: "/repo", prompt: "hi", mcpBridge: bridge };
+    const flags = [
+      "-c", 'mcp_servers.acp.command="C:\\\\Program Files\\\\nodejs\\\\node.exe"',
+      "-c", 'mcp_servers.acp.args=["C:\\\\acp\\\\mcp-bridge\\\\dist\\\\index.js"]',
+      "-c", 'mcp_servers.acp.env_vars=["ACP_MCP_URL","ACP_MCP_TOKEN"]',
+      "--", "hi"
+    ];
+    for (const { args } of [codex.buildCommand(input), codex.buildResumeCommand({ ...input, sessionId: "c1" })]) {
+      expect(args.slice(-flags.length)).toEqual(flags);
+      expect(args.join(" ")).not.toContain("super-secret-token");
+    }
+    expect(codex.buildCommand({ ...input, mcpBridge: { ...bridge, env: {} } }).args.join(" ")).not.toContain("env_vars");
+  });
+
+  it("marks agy supportsMcpInjection false because --settings rejects mcpServers", () => {
+    expect(getAdapter("antigravity-cli").capabilities.supportsMcpInjection).toBe(false);
+    expect(getAdapter("claude-code").capabilities.supportsMcpInjection).toBe(true);
+    expect(getAdapter("codex-cli").capabilities.supportsMcpInjection).toBe(true);
+  });
+
   it("builds CLI deny-list settings payloads per adapter", async () => {
     const { buildCliSettingsPayload } = await import("./index.js");
     const rulesFor = (p: string) => [`Read(${p})`, `Edit(${p})`, `Write(${p})`];

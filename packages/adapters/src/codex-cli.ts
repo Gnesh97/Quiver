@@ -3,6 +3,7 @@ import type {
   AdapterCommand,
   AdapterContract,
   AdapterHealthResult,
+  AdapterMcpBridgeConfig,
   AdapterResumeInput,
   AdapterRunInput,
   ClassifiedError,
@@ -19,6 +20,19 @@ function modelEffortArgs(input: AdapterRunInput): string[] {
   return [
     ...(input.model ? ["-m", input.model] : []),
     ...(input.effort ? ["-c", `model_reasoning_effort="${clampEffort(input.effort, supported)}"`] : [])
+  ];
+}
+
+// JSON string/array literals are valid TOML, including escaped Windows backslashes.
+function codexMcpArgs(bridge: AdapterMcpBridgeConfig | undefined): string[] {
+  if (!bridge) return [];
+  const prefix = `mcp_servers.${bridge.serverName}`;
+  // Only env names go into argv; Codex forwards the values from its own environment.
+  const envKeys = Object.keys(bridge.env);
+  return [
+    "-c", `${prefix}.command=${JSON.stringify(bridge.command)}`,
+    "-c", `${prefix}.args=${JSON.stringify(bridge.args)}`,
+    ...(envKeys.length > 0 ? ["-c", `${prefix}.env_vars=${JSON.stringify(envKeys)}`] : [])
   ];
 }
 
@@ -40,7 +54,7 @@ export class CodexCliAdapter implements AdapterContract {
       command: this.binary,
       args: [
         "exec", "--json", "--color", "never", "--sandbox", input.readOnly ? "read-only" : "workspace-write",
-        "-C", input.cwd, ...modelEffortArgs(input), "--", input.prompt
+        "-C", input.cwd, ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
     };
@@ -52,7 +66,7 @@ export class CodexCliAdapter implements AdapterContract {
       command: this.binary,
       args: [
         "exec", "resume", "--json", "-c", `sandbox_mode="${input.readOnly ? "read-only" : "workspace-write"}"`,
-        input.sessionId, ...modelEffortArgs(input), "--", input.prompt
+        input.sessionId, ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
     };

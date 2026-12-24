@@ -5,21 +5,21 @@ function claudePathForms(absPath: string): string[] {
   return rooted.startsWith("/") ? [`/${rooted}`, rooted] : [rooted];
 }
 
+function denyRules(adapterId: string, paths: string[]): string[] {
+  if (adapterId === "antigravity-cli") {
+    return paths.flatMap((p) => [`read_file(${p})`, `write_file(${p})`]);
+  }
+  if (adapterId === "claude-code") {
+    return paths.flatMap(claudePathForms).flatMap((p) => [`Read(${p})`, `Edit(${p})`, `Write(${p})`]);
+  }
+  return [];
+}
+
 export function buildCliSettingsPayload(
   adapterId: string,
   deniedAbsPaths: string[]
 ): Record<string, unknown> | null {
-  const paths = deniedAbsPaths.map((p) => p.trim()).filter(Boolean);
-  if (paths.length === 0) return null;
-
-  let deny: string[];
-  if (adapterId === "antigravity-cli") {
-    deny = paths.flatMap((p) => [`read_file(${p})`, `write_file(${p})`]);
-  } else if (adapterId === "claude-code") {
-    deny = paths.flatMap(claudePathForms).flatMap((p) => [`Read(${p})`, `Edit(${p})`, `Write(${p})`]);
-  } else {
-    return null;
-  }
-
+  const deny = denyRules(adapterId, deniedAbsPaths.map((p) => p.trim()).filter(Boolean));
+  if (deny.length === 0) return null;
   return { permissions: { deny: Array.from(new Set(deny)) } };
 }
