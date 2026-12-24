@@ -1,0 +1,40 @@
+import type { Artifact, DagNode, SpecAssumption, SpecPayload, Task } from "@acp/shared";
+
+export function unresolvedRedFlags(
+  assumptions: Pick<SpecAssumption, "id" | "redFlag">[],
+  inputs: Record<string, string>
+): number {
+  return assumptions.filter((a) => a.redFlag && !inputs[a.id]?.trim()).length;
+}
+
+export function resolvedInputs(inputs: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(inputs).map(([id, text]) => [id, text.trim()]).filter(([, text]) => text));
+}
+
+export function afterKeys({ dependsOn, serializedAfter }: Pick<DagNode, "dependsOn" | "serializedAfter">): string {
+  if (dependsOn.length === 0) return "";
+  return `after: ${dependsOn.map((key) => serializedAfter.includes(key) ? `${key} (serialized)` : key).join(", ")}`;
+}
+
+export function taskBadges(task: Task, tasks: Task[]): string[] {
+  if (task.mergeQueuedAt) return ["merge sırasında"];
+  if (task.status !== "queued") return [];
+  return task.dependsOn.flatMap((id) => {
+    const dep = tasks.find((entry) => entry.id === id);
+    return dep?.status === "done" ? [] : [`bekliyor: ${dep?.prompt.split("\n")[0] ?? id}`];
+  });
+}
+
+// Artifacts have no updatedAt; a spec only ever moves forward through these stages.
+function stage(spec: Artifact): number {
+  const { status, taskIds } = spec.payload as SpecPayload;
+  if (status === "running") return 0;
+  if (status !== "approved") return 1;
+  return Object.keys(taskIds).length > 0 ? 3 : 2;
+}
+
+export function upsertSpec(specs: Artifact[], spec: Artifact): Artifact[] {
+  const existing = specs.find((entry) => entry.id === spec.id);
+  if (!existing) return [...specs, spec];
+  return stage(existing) > stage(spec) ? specs : specs.map((entry) => entry.id === spec.id ? spec : entry);
+}

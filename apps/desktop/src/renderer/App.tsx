@@ -10,10 +10,12 @@ import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
 import { InboxPanel } from "./components/InboxPanel";
 import { LeadChatPanel } from "./components/LeadChatPanel";
 import { MemoryPanel, type MemoryFilter } from "./components/MemoryPanel";
+import { SpecPanel } from "./components/SpecPanel";
 import { TaskSidebar } from "./components/TaskSidebar";
 import { TopBar } from "./components/TopBar";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { mergeRunLogs, type LogLine } from "./lib/log-merge";
+import { upsertSpec } from "./lib/spec";
 
 type TaskDetail = Awaited<ReturnType<typeof daemonApi.getTaskDetail>>;
 
@@ -117,6 +119,8 @@ export function App() {
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
+  const [specs, setSpecs] = useState<Artifact[]>([]);
+  const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
 
   const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -156,7 +160,8 @@ export function App() {
   }, []);
 
   const updateArtifact = useCallback((artifact: Artifact) => {
-    if (artifact.taskId !== selectedTaskIdRef.current) return;
+    // Taskless artifacts (specs) must not match an empty selection.
+    if (artifact.taskId === null || artifact.taskId !== selectedTaskIdRef.current) return;
     detailUpdatesRef.current = {
       ...detailUpdatesRef.current,
       artifacts: upsertById(detailUpdatesRef.current.artifacts, artifact)
@@ -260,8 +265,9 @@ export function App() {
               setDetail((prev) => upsertComment(prev, msg.comment));
             } else if (msg.kind === "inbox.updated") {
               updateInbox(msg.item);
-            } else if (msg.kind === "artifact.created") {
-              updateArtifact(msg.artifact);
+            } else if (msg.kind === "artifact.created" || msg.kind === "artifact.updated") {
+              if (msg.artifact.kind === "spec") setSpecs((prev) => upsertSpec(prev, msg.artifact));
+              else updateArtifact(msg.artifact);
             } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
               rememberRun(msg.taskId, msg.runId);
               setLogsByRun((prev) => mergeRunLogs(prev, msg.runId, [
@@ -328,6 +334,15 @@ export function App() {
     let cancelled = false;
     daemonApi.listChats(conn, selectedWs)
       .then(({ sessions }) => { if (!cancelled) setChats((prev) => sessions.reduce(upsertNewest, prev)); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs]);
+
+  useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listSpecs(conn, selectedWs)
+      .then((result) => { if (!cancelled) setSpecs((prev) => result.specs.reduce(upsertSpec, prev)); })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
     return () => { cancelled = true; };
   }, [conn, selectedWs]);
@@ -603,6 +618,36 @@ export function App() {
     }
   }
 
+  async function handleCreateSpec(request: string): Promise<Artifact | null> {
+    if (!conn || !selectedWs) return null;
+    let created: Artifact | null = null;
+    await runAction(async () => {
+      const { spec } = await daemonApi.createSpec(conn, selectedWs, { request });
+      setSpecs((prev) => upsertSpec(prev, spec));
+      created = spec;
+    });
+    return created;
+  }
+
+  async function handleApproveSpec(specId: string, resolutions: Record<string, string>) {
+    if (!conn) return;
+    await runAction(async () => {
+      const { spec } = await daemonApi.approveSpec(conn, specId, resolutions);
+      setSpecs((prev) => upsertSpec(prev, spec));
+    });
+  }
+
+  async function handleEnqueueMerge() {
+    if (!conn || !selectedTaskId || enqueuingTaskId) return;
+    setEnqueuingTaskId(selectedTaskId);
+    await runAction(async () => {
+      const { task } = await daemonApi.enqueueMerge(conn, selectedTaskId);
+      // The WebSocket may already have delivered a later state of this task.
+      setTasks((prev) => prev.some((entry) => entry.id === task.id && entry.updatedAt >= task.updatedAt) ? prev : upsertById(prev, task));
+    });
+    setEnqueuingTaskId(null);
+  }
+
   async function handleOpenVsCode() {
     if (!worktreePath) return;
     try {
@@ -662,7 +707,12 @@ export function App() {
           </ChatSidebar>
         </div>
         <main className="flex min-h-0 min-w-0 flex-col gap-3 border-r border-zinc-800 p-3">
-          {sidebarMode === "chats" ? (
+          {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
+          <div className={sidebarMode === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <SpecPanel key={selectedWs} specs={specs.filter((spec) => spec.workspaceId === selectedWs)}
+              canCreate={Boolean(conn && selectedWs)} onCreate={handleCreateSpec} onApprove={handleApproveSpec} />
+          </div>
+          {sidebarMode === "specs" ? null : sidebarMode === "chats" ? (
             activeChat && conn ? (
               <LeadChatPanel
                 key={activeChat.id}
@@ -794,7 +844,9 @@ export function App() {
           {selectedTaskId && (
             <EvidenceBundlePanel artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify}
               verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
-              onVerify={handleVerifyTask} />
+              onVerify={handleVerifyTask}
+              canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
+              enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
           )}
           {selectedWs && (
             <MemoryPanel

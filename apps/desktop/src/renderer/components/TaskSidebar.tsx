@@ -1,5 +1,6 @@
 import type { Task } from "@acp/shared";
 import { TASK_PROFILES } from "@acp/shared";
+import { taskBadges } from "../lib/spec";
 
 export interface TaskSidebarProps {
   tasks: Task[];
@@ -38,6 +39,9 @@ export function TaskSidebar({ tasks, selectedTaskId, onSelectTask }: TaskSidebar
             </span>
           </div>
           <p className="mt-1 truncate text-sm text-zinc-200">{task.prompt}</p>
+          {taskBadges(task, tasks).map((badge) => (
+            <span key={badge} className="mt-1 block truncate text-[10px] text-violet-300">{badge}</span>
+          ))}
           {(task.runCount > 1 || task.handoffCount > 0) && (
             <div className="mt-1 flex gap-1 text-[10px]">
               {task.runCount > 1 && <span className="rounded bg-cyan-950 px-1.5 py-0.5 text-cyan-300">{task.runCount} runs</span>}

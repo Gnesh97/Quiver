@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import type { Artifact, Task } from "@acp/shared";
+import { afterKeys, resolvedInputs, taskBadges, unresolvedRedFlags, upsertSpec } from "./spec.js";
+
+const spec = (status: string, taskIds: Record<string, string> = {}) =>
+  ({ id: "art_1", payload: { status, taskIds } }) as unknown as Artifact;
+const task = (id: string, patch: Partial<Task>) =>
+  ({ id, prompt: `${id} title\n\n# Spec`, status: "queued", dependsOn: [], mergeQueuedAt: null, ...patch }) as Task;
+
+describe("red flags", () => {
+  const assumptions = [{ id: "a", redFlag: true }, { id: "b", redFlag: false }, { id: "c", redFlag: true }];
+
+  it("stays unresolved until every red row has non-blank text", () => {
+    expect(unresolvedRedFlags(assumptions, {})).toBe(2);
+    expect(unresolvedRedFlags(assumptions, { a: "yes", c: "  " })).toBe(1);
+    expect(unresolvedRedFlags(assumptions, { a: "yes", c: "no" })).toBe(0);
+  });
+
+  it("does not send blank resolutions, which the daemon rejects", () => {
+    expect(resolvedInputs({ a: " yes ", b: "  " })).toEqual({ a: "yes" });
+  });
+});
+
+describe("afterKeys", () => {
+  it("marks serialized edges", () => {
+    expect(afterKeys({ dependsOn: ["api", "ui"], serializedAfter: ["ui"] })).toBe("after: api, ui (serialized)");
+    expect(afterKeys({ dependsOn: [], serializedAfter: [] })).toBe("");
+  });
+});
+
+describe("taskBadges", () => {
+  it("names unfinished dependencies of a queued task", () => {
+    const tasks = [task("t1", { status: "done" }), task("t2", { status: "running" })];
+    expect(taskBadges(task("t3", { dependsOn: ["t1", "t2"] }), tasks)).toEqual(["bekliyor: t2 title"]);
+    expect(taskBadges(task("t3", { status: "running", dependsOn: ["t2"] }), tasks)).toEqual([]);
+  });
+
+  it("flags queued and in-progress merges", () => {
+    expect(taskBadges(task("t", { status: "verifying", mergeQueuedAt: "2026-01-01T00:00:00.000Z" }), [])).toEqual(["merge sırasında"]);
+  });
+});
+
+describe("upsertSpec", () => {
+  it("never lets a late HTTP response move a spec backwards", () => {
+    expect(upsertSpec([spec("failed")], spec("running"))).toEqual([spec("failed")]);
+    expect(upsertSpec([spec("approved", { a: "t1" })], spec("approved"))).toEqual([spec("approved", { a: "t1" })]);
+    expect(upsertSpec([spec("running")], spec("awaiting_approval"))).toEqual([spec("awaiting_approval")]);
+    expect(upsertSpec([], spec("running"))).toEqual([spec("running")]);
+  });
+});

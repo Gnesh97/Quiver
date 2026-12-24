@@ -6,6 +6,9 @@ interface EvidenceBundlePanelProps {
   canVerify: boolean;
   verifying: boolean;
   onVerify: () => Promise<void>;
+  canEnqueueMerge: boolean;
+  enqueuing: boolean;
+  onEnqueueMerge: () => Promise<void>;
 }
 
 const severityClasses = {
@@ -78,7 +81,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify }: EvidenceBundlePanelProps) {
+export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, enqueuing, onEnqueueMerge }: EvidenceBundlePanelProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
@@ -88,6 +91,12 @@ export function EvidenceBundlePanel({ artifacts, canVerify, verifying, onVerify 
     <section aria-label="Evidence bundle" className="flex max-h-[40%] shrink-0 flex-col overflow-hidden rounded border border-zinc-800">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
         <h2 className="text-xs font-medium text-zinc-400">Evidence bundle</h2>
+        {canEnqueueMerge && (
+          <button type="button" disabled={enqueuing} onClick={() => void onEnqueueMerge()}
+            className="ml-auto rounded border border-blue-700 bg-blue-950 px-2 py-1 text-xs text-blue-100 hover:bg-blue-900 disabled:opacity-40">
+            Merge Queue'ya Al
+          </button>
+        )}
         <button type="button" disabled={!canVerify || verifying} onClick={() => void onVerify()}
           className="rounded border border-cyan-700 bg-cyan-950 px-2 py-1 text-xs text-cyan-100 hover:bg-cyan-900 disabled:opacity-40">
           {verifying ? "Verifying..." : "Verify Now"}

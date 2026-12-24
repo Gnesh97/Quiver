@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, Artifact, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -109,6 +109,14 @@ export const daemonApi = {
     req<{ item: MemoryItem }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/memory`, { method: "POST", body: JSON.stringify(body) }),
   supersedeMemory: (c: DaemonConnection, id: string, body: SupersedeMemoryInput) =>
     req<{ superseded: MemoryItem; replacement: MemoryItem }>(c, `/api/memory/${encodeURIComponent(id)}/supersede`, { method: "POST", body: JSON.stringify(body) }),
+  listSpecs: (c: DaemonConnection, workspaceId: string) =>
+    req<{ specs: Artifact[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/specs`),
+  createSpec: (c: DaemonConnection, workspaceId: string, input: CreateSpecInput) =>
+    req<{ spec: Artifact }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/specs`, { method: "POST", body: JSON.stringify(input) }),
+  approveSpec: (c: DaemonConnection, specId: string, resolutions: ApproveSpecInput["resolutions"]) =>
+    req<{ spec: Artifact }>(c, `/api/specs/${encodeURIComponent(specId)}/approve`, { method: "POST", body: JSON.stringify({ resolutions }) }),
+  enqueueMerge: (c: DaemonConnection, taskId: string) =>
+    req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/enqueue-merge`, { method: "POST" }),
   listChats: (c: DaemonConnection, workspaceId: string) =>
     req<{ sessions: ChatSession[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/chats`),
   createChat: (c: DaemonConnection, workspaceId: string, body: CreateChatSessionInput) =>

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { ChatSession, Task } from "@acp/shared";
+import { taskBadges } from "../lib/spec";
 
-export type SidebarMode = "chats" | "direct";
+export type SidebarMode = "chats" | "direct" | "specs";
 
 export const taskStatusColor: Record<Task["status"], string> = {
   queued: "bg-zinc-500",
@@ -24,11 +25,11 @@ interface ChatSidebarProps {
   onNewChat: () => void;
   onSelectChat: (id: string) => void;
   onSelectTask: (id: string) => void;
-  /** Shown in Direct Run mode. */
+  /** Shown in Direct Run and Specs mode. */
   children: ReactNode;
 }
 
-const modes: [SidebarMode, string][] = [["chats", "Lead Chats"], ["direct", "Direct Run"]];
+const modes: [SidebarMode, string][] = [["chats", "Lead Chats"], ["direct", "Direct Run"], ["specs", "Specs"]];
 
 export function ChatSidebar(props: ChatSidebarProps) {
   return (
@@ -41,7 +42,7 @@ export function ChatSidebar(props: ChatSidebarProps) {
           </button>
         ))}
       </div>
-      {props.mode === "direct" ? (
+      {props.mode !== "chats" ? (
         <div className="flex min-h-0 flex-1 flex-col [&>aside]:flex-1">{props.children}</div>
       ) : (
         <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto border-r border-zinc-800 p-2" aria-label="Lead chats">
@@ -73,6 +74,9 @@ export function ChatSidebar(props: ChatSidebarProps) {
                     <span role="img" aria-label={task.status.replaceAll("_", " ")}
                       className={`size-1.5 shrink-0 rounded-full ${taskStatusColor[task.status]}`} />
                     <span className="truncate text-zinc-300">{task.prompt}</span>
+                    {taskBadges(task, props.tasks).map((badge) => (
+                      <span key={badge} className="max-w-[50%] shrink-0 truncate text-[10px] text-violet-300">{badge}</span>
+                    ))}
                   </button>
                 ))}
               </div>
