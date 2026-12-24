@@ -10,7 +10,14 @@ pnpm build
 pnpm --filter @acp/desktop start
 ```
 
-The repository layout is described in [README.md](README.md). Working rules for code, including the architecture limits of the desktop app and the daemon, are in [AGENTS.md](AGENTS.md).
+The repository layout is described in [README.md](README.md). [AGENTS.md](AGENTS.md) holds the working rules for coding agents. It is written in Turkish; these are the limits every change has to respect:
+
+- The desktop app is a thin client. Business logic, SQLite, git worktrees, CLI processes and `node-pty` belong in `apps/daemon`, never in Electron's main or renderer process.
+- Keep `contextIsolation: true`, `sandbox: true` and `nodeIntegration: false`. IPC is only for local desktop tasks, such as starting the daemon or picking a folder.
+- The API token reaches the daemon through stdin. Never write it to disk in plain text or put it in arguments or the environment.
+- The daemon uses one synchronous `better-sqlite3` connection, prepared statements, and transactions for writes with several steps. Migrations are numbered SQL files that only go forward.
+- Raw CLI output goes to `data/runs/<run_id>.jsonl`. SQLite only holds event summaries and offsets.
+- Ending a process ends its whole tree, and a restarted daemon cleans up what a crash left behind.
 
 ## Checks
 
@@ -24,7 +31,7 @@ pnpm test
 
 Build first: packages import each other's compiled output.
 
-Tests must be deterministic and must not call a language model. If you change an adapter's command line or parser, also run `pnpm test:adapters`. It calls the installed CLIs with your own subscription; see the [adapter guide](packages/adapters/README.md), which also explains how to add a new adapter.
+Tests must be deterministic and must not call a language model. If you change an adapter's command line or parser, also run `pnpm test:adapters`. It calls the installed CLIs with your own subscription and loads your own CLI settings, MCP servers and hooks; see the [adapter guide](packages/adapters/README.md), which also explains how to add a new adapter.
 
 ## Phase rule
 

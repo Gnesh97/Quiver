@@ -94,6 +94,8 @@ Parser tests replay recorded output, so they need neither the CLI nor a subscrip
    codex exec --json --color never --sandbox read-only -- "Reply with OK" < /dev/null > example-success.jsonl
    ```
 
+   These are POSIX shell commands. On Windows run them in Git Bash; PowerShell has no `<` redirection and Windows PowerShell saves `>` as UTF-16, which the tests cannot read.
+
    The second line shows Codex; use your CLI's own arguments. Record a failure as well, such as a rate limit, when you can get one.
 
 2. **Mask.** Read every line before you commit it. Replace session IDs with made-up ones, directories with `/workspace`, and remove tokens, account names, email addresses, host names, the contents of private files and lists of your own tools, plugins or MCP servers. Delete lines the test does not need.
@@ -113,3 +115,5 @@ pnpm test:adapters
 ```
 
 This sends one short read-only prompt through each installed CLI in a temporary git repository, using your own login and a little of your subscription quota. A CLI that is not installed is skipped by name; one that is logged out or out of quota fails with its output. It is not part of `pnpm test`.
+
+The CLIs run as they do for you in a terminal: they load your own settings, MCP servers, plugins and hooks. Hooks and MCP servers therefore start during the test and can have side effects, and the read-only prompt does not limit them. A failure can also come from your configuration rather than from the adapter.
