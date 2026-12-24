@@ -180,6 +180,14 @@ describe("Phase 2 orchestrator", () => {
     expect(h.verify).toHaveBeenLastCalledWith(expect.objectContaining({ skipVerification: false }));
   }, 20_000);
 
+  it("finishes a read-only task that changed nothing without verification or a merge", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    const { task } = await h.orchestrator.startTask(h.workspace, "tour of README.md", { profile: "cross_review" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(h.verify).not.toHaveBeenCalled();
+    expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
+  }, 20_000);
+
   it("requires approval when verification reports a high finding", async () => {
     const h = setup(["done"], undefined, { ...emptyEvidence, audit: { reviewerMembershipId: "audit", reviewerAdapter: "claude-code", sameMembershipFallback: false, summary: "risk", findings: [{ severity: "high", summary: "bug" }] } });
     const { task } = await h.orchestrator.startTask(h.workspace, "review parser");

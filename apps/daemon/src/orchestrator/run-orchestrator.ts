@@ -1345,6 +1345,11 @@ export class RunOrchestrator {
       const task = this.deps.repo.getTask(taskId)!;
       const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
       const diff = await this.deps.worktreeManager.getDiff(worktreePath, workspace.mainBranch);
+      if (context.profile === "cross_review" && !diff) {
+        // The answer is the result: there is nothing to verify or merge.
+        this.setTaskStatus(taskId, "done");
+        return;
+      }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
       const trip = context.circuitBreaker?.checkDiffLines(evidence.diffLineCount);
       if (trip?.tripped) {
