@@ -1,0 +1,222 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WsServerMessage } from "@acp/shared";
+import { openDatabase } from "../db/connection.js";
+import { runMigrations } from "../db/migrate.js";
+import { DaemonRepository } from "../db/repository.js";
+import { handleMcpHttpRequest, type McpServerDeps } from "./mcp-server.js";
+
+const SECRET = "sk-1234567890abcdef123456";
+const MEMORY_TOOLS = ["memory_add", "memory_search", "memory_supersede"];
+
+let dir: string;
+let db: ReturnType<typeof openDatabase>;
+let repo: DaemonRepository;
+let broadcasts: WsServerMessage[];
+let orchestrator: {
+  previewDryRun: ReturnType<typeof vi.fn>;
+  startTask: ReturnType<typeof vi.fn>;
+  steerTask: ReturnType<typeof vi.fn>;
+};
+let deps: McpServerDeps;
+let wsA: string;
+let wsB: string;
+let chatA: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-mcp-"));
+  db = openDatabase(path.join(dir, "acp.sqlite"));
+  runMigrations(db);
+  repo = new DaemonRepository(db);
+  broadcasts = [];
+  orchestrator = { previewDryRun: vi.fn(), startTask: vi.fn(), steerTask: vi.fn() };
+  deps = { repo, orchestrator, onBroadcast: (msg) => broadcasts.push(msg) };
+  wsA = repo.createWorkspace({ name: "a", rootPath: path.join(dir, "a") }).id;
+  wsB = repo.createWorkspace({ name: "b", rootPath: path.join(dir, "b") }).id;
+  chatA = repo.createChatSession({ workspaceId: wsA }).id;
+});
+
+afterEach(() => {
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+type Scope = "worker" | "lead";
+
+function post(scope: Scope, query: Record<string, string>, method: string, params: unknown = {}) {
+  const url = `http://127.0.0.1/mcp/${scope}?${new URLSearchParams(query)}`;
+  const request = new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+  });
+  return handleMcpHttpRequest(scope, request, deps);
+}
+
+const queryFor = (scope: Scope, workspaceId: string): Record<string, string> =>
+  scope === "lead" ? { workspaceId, chatSessionId: chatA } : { workspaceId };
+
+async function listTools(scope: Scope) {
+  const response = await post(scope, queryFor(scope, wsA), "tools/list");
+  const body = (await response.json()) as { result: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] } };
+  return body.result.tools;
+}
+
+async function call(scope: Scope, name: string, args: Record<string, unknown>, workspaceId = wsA) {
+  const response = await post(scope, queryFor(scope, workspaceId), "tools/call", { name, arguments: args });
+  expect(response.status).toBe(200);
+  const { result } = (await response.json()) as { result: { isError?: boolean; content: { text: string }[] } };
+  const text = result.content[0]!.text;
+  return { isError: result.isError ?? false, text, data: result.isError ? null : JSON.parse(text) };
+}
+
+const addNote = (title: string, workspaceId = wsA) =>
+  call("worker", "memory_add", { kind: "note", title, content: `${title} body` }, workspaceId);
+
+describe("MCP HTTP server", () => {
+  it("completes initialize", async () => {
+    const response = await post("worker", { workspaceId: wsA }, "initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" }
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: { serverInfo: { name: "acp-worker-mcp-server" } } });
+  });
+
+  it("exposes only memory tools to workers", async () => {
+    expect((await listTools("worker")).map((t) => t.name).sort()).toEqual(MEMORY_TOOLS);
+  });
+
+  it("exposes memory and control plane tools to the lead", async () => {
+    const tools = await listTools("lead");
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "acp_dispatch_task",
+      "acp_get_evidence",
+      "acp_list_inbox",
+      "acp_preview_task",
+      "acp_steer_task",
+      ...MEMORY_TOOLS
+    ]);
+    expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual([
+      "acp_get_evidence",
+      "acp_list_inbox",
+      "acp_preview_task",
+      "memory_search"
+    ]);
+  });
+
+  it("scrubs secrets, broadcasts, and isolates memory by workspace", async () => {
+    const added = await call("worker", "memory_add", {
+      kind: "rule",
+      title: `deploy ${SECRET}`,
+      content: `deploy with ${SECRET}`,
+      tags: [SECRET]
+    });
+    expect(added.isError).toBe(false);
+    expect(JSON.stringify(repo.getMemoryItem(added.data.item.id))).not.toContain(SECRET);
+    expect(broadcasts).toEqual([{ kind: "memory.updated", item: added.data.item }]);
+    expect((await call("worker", "memory_search", { query: "deploy" })).data.items).toHaveLength(1);
+    expect((await call("worker", "memory_search", { query: "deploy" }, wsB)).data.items).toEqual([]);
+  });
+
+  it("rejects a sourceTaskId from another workspace", async () => {
+    const foreign = repo.createTask({ workspaceId: wsB, prompt: "x" });
+    const result = await call("worker", "memory_add", { kind: "note", title: "t", content: "c", sourceTaskId: foreign.id });
+    expect(result.isError).toBe(true);
+    expect(repo.listMemoryItems(wsA)).toEqual([]);
+  });
+
+  it("supersedes own items with scrubbed text and rejects foreign ones", async () => {
+    const own = (await addNote("own")).data.item.id;
+    const foreign = (await addNote("foreign", wsB)).data.item.id;
+    broadcasts.length = 0;
+
+    const rejected = await call("worker", "memory_supersede", { oldId: foreign, title: "t", content: "c" });
+    expect(rejected.isError).toBe(true);
+    expect(repo.getMemoryItem(foreign)?.status).toBe("active");
+    expect(broadcasts).toEqual([]);
+
+    const ok = await call("worker", "memory_supersede", { oldId: own, title: SECRET, content: SECRET });
+    expect(ok.data.superseded.status).toBe("superseded");
+    expect(JSON.stringify(ok.data.replacement)).not.toContain(SECRET);
+    expect(broadcasts).toHaveLength(2);
+
+    const again = await call("worker", "memory_supersede", { oldId: own, title: "t", content: "c" });
+    expect(again.isError).toBe(true);
+  });
+
+  it("previews a task against the scoped workspace", async () => {
+    orchestrator.previewDryRun.mockResolvedValue({ branchName: "acp/x" });
+    const result = await call("lead", "acp_preview_task", { prompt: "fix it", profile: "deep_debug" });
+    expect(result.data).toEqual({ branchName: "acp/x" });
+    expect(orchestrator.previewDryRun).toHaveBeenCalledWith(
+      expect.objectContaining({ id: wsA }),
+      expect.objectContaining({ prompt: "fix it", profile: "deep_debug" })
+    );
+  });
+
+  it("dispatches with the chat session id without waiting for the run to finish", async () => {
+    orchestrator.startTask.mockResolvedValue({
+      task: { id: "task_1", status: "running", branchName: "acp/task_1" },
+      run: { id: "run_1", status: "running" }
+    });
+    const result = await call("lead", "acp_dispatch_task", { prompt: "build it", skipVerification: true });
+    expect(result.data).toEqual({ taskId: "task_1", runId: "run_1", status: "running", branchName: "acp/task_1" });
+    expect(orchestrator.startTask).toHaveBeenCalledWith(
+      expect.objectContaining({ id: wsA }),
+      "build it",
+      expect.objectContaining({ chatSessionId: chatA, skipVerification: true })
+    );
+  });
+
+  it("reports orchestrator failures as tool errors", async () => {
+    orchestrator.startTask.mockRejectedValue(new Error("No eligible provider membership is available"));
+    const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
+    expect(result).toMatchObject({ isError: true, text: "No eligible provider membership is available" });
+  });
+
+  it("steers only tasks of the scoped workspace", async () => {
+    const own = repo.createTask({ workspaceId: wsA, prompt: "a" });
+    const foreign = repo.createTask({ workspaceId: wsB, prompt: "b" });
+    orchestrator.steerTask.mockResolvedValue({ runId: "run_2" });
+
+    expect((await call("lead", "acp_steer_task", { taskId: foreign.id, instruction: "stop" })).isError).toBe(true);
+    expect(orchestrator.steerTask).not.toHaveBeenCalled();
+    expect((await call("lead", "acp_steer_task", { taskId: own.id, instruction: "go" })).data).toEqual({ ok: true, runId: "run_2" });
+  });
+
+  it("returns the latest artifact only for tasks of the scoped workspace", async () => {
+    const own = repo.createTask({ workspaceId: wsA, prompt: "private prompt" });
+    const foreign = repo.createTask({ workspaceId: wsB, prompt: "b" });
+    repo.createArtifact({ taskId: own.id, kind: "evidence_bundle", title: "e", payload: { checks: [] } });
+
+    const result = await call("lead", "acp_get_evidence", { taskId: own.id });
+    expect(result.data.task).toMatchObject({ id: own.id, status: "queued" });
+    expect(result.data.task).not.toHaveProperty("prompt");
+    expect(result.data.evidence).toMatchObject({ kind: "evidence_bundle", payload: { checks: [] } });
+    expect((await call("lead", "acp_get_evidence", { taskId: foreign.id })).isError).toBe(true);
+  });
+
+  it("lists inbox items of the scoped workspace only", async () => {
+    for (const workspaceId of [wsA, wsB]) {
+      const task = repo.createTask({ workspaceId, prompt: "p" });
+      repo.createInboxItem({ taskId: task.id, kind: "permission", title: workspaceId, detail: "d" });
+    }
+    const all = await call("lead", "acp_list_inbox", {});
+    expect(all.data.items.map((i: { title: string }) => i.title)).toEqual([wsA]);
+    expect((await call("lead", "acp_list_inbox", { status: "approved" })).data.items).toEqual([]);
+  });
+
+  it.each<[string, Scope, () => Record<string, string>]>([
+    ["missing workspaceId", "worker", () => ({})],
+    ["unknown workspaceId", "worker", () => ({ workspaceId: "ws_nope" })],
+    ["missing chatSessionId", "lead", () => ({ workspaceId: wsA })],
+    ["unknown chatSessionId", "lead", () => ({ workspaceId: wsA, chatSessionId: "chat_nope" })],
+    ["foreign chatSessionId", "lead", () => ({ workspaceId: wsB, chatSessionId: chatA })]
+  ])("returns 400 for %s", async (_label, scope, query) => {
+    expect((await post(scope, query(), "tools/list")).status).toBe(400);
+  });
+});

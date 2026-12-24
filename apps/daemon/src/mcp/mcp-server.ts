@@ -1,0 +1,286 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { scrubSecretsAndPii } from "@acp/core";
+import {
+  CreateMemoryInputSchema,
+  InboxItemSchema,
+  InboxItemStatusSchema,
+  MemoryKindSchema,
+  RoutingOverrideSchema,
+  RuntimeInfoSchema,
+  SendChatMessageInputSchema,
+  TaskProfileIdSchema,
+  UpdateChatSessionInputSchema,
+  type Task,
+  type TaskRun,
+  type Workspace,
+  type WsServerMessage
+} from "@acp/shared";
+import type { DaemonRepository } from "../db/repository.js";
+import type { RunOrchestrator, StartTaskOptions } from "../orchestrator/run-orchestrator.js";
+
+export interface McpServerDeps {
+  repo: DaemonRepository;
+  orchestrator: Pick<RunOrchestrator, "previewDryRun" | "steerTask"> & {
+    startTask: (
+      workspace: Workspace,
+      prompt: string,
+      options?: StartTaskOptions & { chatSessionId?: string }
+    ) => Promise<{ task: Task; run: TaskRun }>;
+  };
+  onBroadcast: (msg: WsServerMessage) => void;
+}
+
+// zod is not a daemon dependency, so tool inputs are composed from @acp/shared schemas.
+const memoryFields = CreateMemoryInputSchema.shape;
+const id = InboxItemSchema.shape.id;
+const prompt = SendChatMessageInputSchema.shape.content;
+const optionalFlag = UpdateChatSessionInputSchema.shape.autoWake;
+const routingFields = {
+  prompt,
+  profile: TaskProfileIdSchema.optional(),
+  membershipId: UpdateChatSessionInputSchema.shape.membershipId,
+  override: RoutingOverrideSchema.optional()
+};
+
+const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
+// Errors thrown inside a tool handler are returned by the SDK as `isError` results.
+function jsonResult(data: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
+}
+
+const scrub = (text: string) => scrubSecretsAndPii(text).text;
+
+function requireTask(deps: McpServerDeps, workspaceId: string, taskId: string): Task {
+  const task = deps.repo.getTask(taskId);
+  if (!task || task.workspaceId !== workspaceId) throw new Error("Task not found in this workspace");
+  return task;
+}
+
+function requireWorkspace(deps: McpServerDeps, workspaceId: string): Workspace {
+  const workspace = deps.repo.getWorkspace(workspaceId);
+  if (!workspace) throw new Error("Workspace not found");
+  return workspace;
+}
+
+function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId: string): void {
+  server.registerTool(
+    "memory_search",
+    {
+      title: "Search Workspace Memory",
+      description: "Full-text search active project decisions, rules, error fixes, and notes.",
+      inputSchema: {
+        query: memoryFields.title.describe("Keywords to search in workspace memory"),
+        kind: MemoryKindSchema.optional(),
+        includeSuperseded: optionalFlag,
+        limit: RuntimeInfoSchema.shape.pid.optional().describe("Maximum results (default 10, capped at 50)")
+      },
+      annotations: READ_ONLY
+    },
+    async ({ query, kind, includeSuperseded, limit }) =>
+      jsonResult({
+        items: deps.repo.searchMemoryItems(workspaceId, query, {
+          kind,
+          includeSuperseded,
+          limit: Math.min(limit ?? 10, 50)
+        })
+      })
+  );
+
+  server.registerTool(
+    "memory_add",
+    {
+      title: "Add Workspace Memory",
+      description:
+        "Persist an architectural decision, error-fix pair, rule, or note for this workspace. Secrets are scrubbed automatically.",
+      inputSchema: {
+        kind: MemoryKindSchema,
+        title: memoryFields.title,
+        content: memoryFields.content,
+        tags: memoryFields.tags,
+        sourceTaskId: id.optional()
+      },
+      annotations: WRITE
+    },
+    async ({ kind, title, content, tags, sourceTaskId }) => {
+      if (sourceTaskId) requireTask(deps, workspaceId, sourceTaskId);
+      const item = deps.repo.createMemoryItem({
+        workspaceId,
+        kind,
+        title: scrub(title),
+        content: scrub(content),
+        tags: tags.map(scrub),
+        sourceTaskId: sourceTaskId ?? null
+      });
+      deps.onBroadcast({ kind: "memory.updated", item });
+      return jsonResult({ item });
+    }
+  );
+
+  server.registerTool(
+    "memory_supersede",
+    {
+      title: "Supersede Workspace Memory",
+      description: "Replace an existing active memory item with a newer version while preserving audit history.",
+      inputSchema: {
+        oldId: id,
+        title: memoryFields.title,
+        content: memoryFields.content,
+        kind: MemoryKindSchema.optional(),
+        tags: memoryFields.tags
+      },
+      annotations: WRITE
+    },
+    async ({ oldId, title, content, kind, tags }) => {
+      if (deps.repo.getMemoryItem(oldId)?.workspaceId !== workspaceId) {
+        throw new Error("Memory item not found in this workspace");
+      }
+      const { superseded, replacement } = deps.repo.supersedeMemoryItem(oldId, {
+        kind,
+        title: scrub(title),
+        content: scrub(content),
+        tags: tags.map(scrub)
+      });
+      deps.onBroadcast({ kind: "memory.updated", item: superseded });
+      deps.onBroadcast({ kind: "memory.updated", item: replacement });
+      return jsonResult({ superseded, replacement });
+    }
+  );
+}
+
+export function createWorkerMcpServer(deps: McpServerDeps, workspaceId: string): McpServer {
+  const server = new McpServer({ name: "acp-worker-mcp-server", version: "1.0.0" });
+  registerMemoryTools(server, deps, workspaceId);
+  return server;
+}
+
+export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, chatSessionId: string): McpServer {
+  const server = new McpServer({ name: "acp-lead-mcp-server", version: "1.0.0" });
+  registerMemoryTools(server, deps, workspaceId);
+
+  server.registerTool(
+    "acp_preview_task",
+    {
+      title: "Preview Worker Task (Dry-Run)",
+      description:
+        "Compute deterministic 2D model/effort routing, fallback order, and context summary without starting a worker.",
+      inputSchema: routingFields,
+      annotations: READ_ONLY
+    },
+    async (input) =>
+      jsonResult(await deps.orchestrator.previewDryRun(requireWorkspace(deps, workspaceId), input))
+  );
+
+  server.registerTool(
+    "acp_dispatch_task",
+    {
+      title: "Dispatch Async Worker Task",
+      description: "Start an isolated git worktree worker task linked to this Lead Chat. Returns without waiting for it to finish.",
+      inputSchema: { ...routingFields, skipVerification: optionalFlag },
+      annotations: WRITE
+    },
+    async ({ prompt: taskPrompt, ...options }) => {
+      const workspace = requireWorkspace(deps, workspaceId);
+      const { task, run } = await deps.orchestrator.startTask(workspace, taskPrompt, { ...options, chatSessionId });
+      return jsonResult({ taskId: task.id, runId: run.id, status: task.status, branchName: task.branchName });
+    }
+  );
+
+  server.registerTool(
+    "acp_steer_task",
+    {
+      title: "Steer Running Worker Task",
+      description: "Send mid-flight steering instructions to an active worker task in this workspace.",
+      inputSchema: { taskId: id, instruction: prompt },
+      annotations: WRITE
+    },
+    async ({ taskId, instruction }) => {
+      requireTask(deps, workspaceId, taskId);
+      return jsonResult({ ok: true, ...(await deps.orchestrator.steerTask(taskId, instruction)) });
+    }
+  );
+
+  server.registerTool(
+    "acp_get_evidence",
+    {
+      title: "Get Task Evidence Summary",
+      description:
+        "Fetch compact task status and latest Evidence Bundle (verify checks, cross-model audit, risky files). Never returns raw full logs.",
+      inputSchema: { taskId: id },
+      annotations: READ_ONLY
+    },
+    async ({ taskId }) => {
+      const task = requireTask(deps, workspaceId, taskId);
+      const latest = deps.repo.listArtifactsByTask(taskId).at(-1);
+      return jsonResult({
+        task: {
+          id: task.id,
+          status: task.status,
+          profile: task.profile,
+          branchName: task.branchName,
+          runCount: task.runCount
+        },
+        evidence: latest
+          ? { id: latest.id, kind: latest.kind, payload: latest.payload, createdAt: latest.createdAt }
+          : null
+      });
+    }
+  );
+
+  server.registerTool(
+    "acp_list_inbox",
+    {
+      title: "List Workspace Inbox Items",
+      description: "List Permission Bridge, circuit breaker, and verification failure approvals for this workspace.",
+      inputSchema: { status: InboxItemStatusSchema.optional() },
+      annotations: READ_ONLY
+    },
+    async ({ status }) => {
+      const taskIds = new Set(deps.repo.listTasks().filter((t) => t.workspaceId === workspaceId).map((t) => t.id));
+      return jsonResult({ items: deps.repo.listInboxItems({ status }).filter((item) => taskIds.has(item.taskId)) });
+    }
+  );
+
+  return server;
+}
+
+function badRequest(error: string): Response {
+  return Response.json({ error }, { status: 400 });
+}
+
+export async function handleMcpHttpRequest(
+  scope: "worker" | "lead",
+  request: Request,
+  deps: McpServerDeps
+): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const workspaceId = params.get("workspaceId");
+  if (!workspaceId || !deps.repo.getWorkspace(workspaceId)) {
+    return badRequest("Valid workspaceId query parameter required");
+  }
+
+  let server: McpServer;
+  if (scope === "lead") {
+    const chatSessionId = params.get("chatSessionId");
+    if (!chatSessionId || deps.repo.getChatSession(chatSessionId)?.workspaceId !== workspaceId) {
+      return badRequest("Valid chatSessionId query parameter required");
+    }
+    server = createLeadMcpServer(deps, workspaceId, chatSessionId);
+  } else {
+    server = createWorkerMcpServer(deps, workspaceId);
+  }
+
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true
+  });
+  try {
+    await server.connect(transport);
+    return await transport.handleRequest(request);
+  } finally {
+    await transport.close().catch(() => {});
+    await server.close().catch(() => {});
+  }
+}

@@ -12,9 +12,11 @@
   "dependencies": {
     "@acp/adapters": "workspace:*",
     "@acp/core": "workspace:*",
+    "@acp/mcp-bridge": "workspace:*",
     "@acp/shared": "workspace:*",
     "@hono/node-server": "^1.14.1",
     "@hono/node-ws": "^1.1.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "better-sqlite3": "^12.11.1",
     "hono": "^4.7.6",
     "node-pty": "^1.1.0"
