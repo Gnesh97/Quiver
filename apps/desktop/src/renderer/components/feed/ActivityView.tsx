@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, ChevronRight, CircleAlert, CornerDownRight, FilePen, FileText, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SkeletonLines } from "@/components/ui/skeleton";
 import type { ActivityKind, ActivityRow } from "@/lib/activity";
 import { cn } from "@/lib/utils";
+import { Markdown } from "./Markdown";
 
 const PAGE = 500;
 
@@ -11,7 +13,7 @@ const ICONS: Record<Exclude<ActivityKind, "message">, LucideIcon> = {
 };
 
 function Row({ row }: { row: ActivityRow }) {
-  if (row.kind === "message") return <p className="whitespace-pre-wrap break-words py-1.5 text-sm leading-6">{row.text}</p>;
+  if (row.kind === "message") return <div className="py-1.5"><Markdown text={row.text} /></div>;
   const Icon = ICONS[row.kind];
   const failed = row.ok === false;
   const line = (
@@ -31,7 +33,7 @@ function Row({ row }: { row: ActivityRow }) {
 }
 
 /** What the agent did, one line per step. The raw text stays one click away. */
-export function ActivityView({ rows, raw, running }: { rows: ActivityRow[]; raw: string; running: boolean }) {
+export function ActivityView({ rows, raw, running, loading }: { rows: ActivityRow[]; raw: string; running: boolean; loading: boolean }) {
   const [showRaw, setShowRaw] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const feedRef = useRef<HTMLDivElement | null>(null);
@@ -63,7 +65,9 @@ export function ActivityView({ rows, raw, running }: { rows: ActivityRow[]; raw:
         ) : (<>
           {rows.length > shown && <Button type="button" size="xs" variant="outline" onClick={() => setShown(shown + PAGE)}>Show earlier</Button>}
           {rows.slice(-shown).map((row) => <Row key={row.id} row={row} />)}
-          {rows.length === 0 && <p className="text-[13px] text-muted-foreground">{running ? "Starting up..." : "Nothing to show for this task."}</p>}
+          {rows.length === 0 && (loading
+            ? <SkeletonLines label="Loading the activity" className="py-2" />
+            : <p className="text-[13px] text-muted-foreground">{running ? "Starting up..." : "Nothing to show for this task."}</p>)}
           {running && rows.length > 0 && <p className="py-1 text-xs text-muted-foreground motion-safe:animate-pulse">Working...</p>}
         </>)}
       </div>

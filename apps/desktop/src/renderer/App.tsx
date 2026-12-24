@@ -7,7 +7,7 @@ import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { DryRunCard } from "./components/DryRunCard";
-import { EvidenceBundlePanel } from "./components/EvidenceBundlePanel";
+import { ChecksTab } from "./components/inspector/ChecksTab";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { ActivityView } from "./components/feed/ActivityView";
@@ -54,7 +54,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   // A ref keeps one listener while the handlers change every render.
@@ -169,10 +169,24 @@ export function App() {
   }
 
   const activityRuns = runIds.map((id) => ({ id }));
+  const detailLoading = Boolean(selectedTaskId) && !activeDetail && detailFailed !== selectedTaskId;
+
+  const notesPanel = selectedWs ? (
+    <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
+      <MemoryPanel
+        key={selectedWs}
+        items={memory.workspaceId === selectedWs ? memory.items : []}
+        filter={memoryFilter}
+        onFilterChange={setMemoryFilter}
+        onAdd={(body) => handleMemoryWrite((c) => daemonApi.addMemory(c, selectedWs, body))}
+        onSupersede={(id, body: CreateMemoryInput) => handleMemoryWrite((c) => daemonApi.supersedeMemory(c, id, body))}
+      />
+    </div>
+  ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>;
 
   return (
     <div className="flex h-screen flex-col bg-background font-sans text-sm text-foreground">
-      <TitleBar onOpenPalette={() => setPaletteOpen(true)}>
+      <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
         <Button variant={inspectorOpen ? "secondary" : "ghost"} size="xs" aria-pressed={inspectorOpen} onClick={() => dispatchInspector("toggle")}>
           <PanelRight aria-hidden="true" />Changes
         </Button>
@@ -194,7 +208,7 @@ export function App() {
               openTask(task.id);
             }}
             onOpenSpecs={() => setView("specs")} onOpenSettings={() => setSettingsOpen(true)}
-            accounts={<AccountsStrip providers={providers} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
+            accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
         )}
         <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 px-4 pt-3 pb-4">
@@ -211,6 +225,7 @@ export function App() {
               <ChatView
                 key={activeChat.id}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
+                loading={!messagesByChat[activeChat.id]}
                 tasks={tasks}
                 streamingText={streamingByChat[activeChat.id] ?? ""}
                 selectedTaskId={selectedTaskId}
@@ -248,6 +263,7 @@ export function App() {
                 key={activeTask.id}
                 rows={activityRows(activityRuns, logsByRun, activeDetail?.events ?? [])}
                 raw={logText}
+                loading={detailLoading}
                 running={activeTask.status === "running"}
               />
             </>
@@ -332,6 +348,7 @@ export function App() {
               <DiffViewer
                 key={selectedTaskId}
                 diff={activeDetail?.diff ?? ""}
+                loading={detailLoading}
                 canOpenWorktree={canOpenWorktree}
                 terminalOpen={terminalOpen && canOpenWorktree}
                 comments={activeDetail?.comments ?? []}
@@ -343,36 +360,16 @@ export function App() {
                 onResolveComment={handleResolveComment}
               />
             ),
-            checks: (<>
-              {notices.length > 0 && (
-                <section aria-label="Task notices" className="max-h-40 shrink-0 space-y-2 overflow-auto rounded-md border border-attention/40 bg-card p-2 text-xs text-attention">
-                  {notices.map(({ id, text }) => <p key={id} className="whitespace-pre-wrap break-words">{text}</p>)}
-                </section>
-              )}
-              {selectedTaskId ? (
-                <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
-                  <EvidenceBundlePanel artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify}
-                    verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
-                    onVerify={handleVerifyTask}
-                    canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
-                    mergeBlocker={activeDetail?.mergeBlocker ?? null}
-                    enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
-                </div>
-              ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>}
-            </>),
+            checks: selectedTaskId ? (
+              <ChecksTab artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
+                verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
+                onVerify={handleVerifyTask}
+                canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
+                mergeBlocker={activeDetail?.mergeBlocker ?? null}
+                enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
+            ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>,
             history: <HistoryTab runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []} />,
-            notes: selectedWs ? (
-              <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
-                <MemoryPanel
-                  key={selectedWs}
-                  items={memory.workspaceId === selectedWs ? memory.items : []}
-                  filter={memoryFilter}
-                  onFilterChange={setMemoryFilter}
-                  onAdd={(body) => handleMemoryWrite((c) => daemonApi.addMemory(c, selectedWs, body))}
-                  onSupersede={(id, body: CreateMemoryInput) => handleMemoryWrite((c) => daemonApi.supersedeMemory(c, id, body))}
-                />
-              </div>
-            ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>
+            notes: notesPanel
           }}
           drawer={terminalOpen && conn && selectedTaskId && canOpenWorktree && (
             <div className="flex h-2/5 min-h-0 shrink-0">
@@ -381,7 +378,9 @@ export function App() {
           )}
         />
       </div>
-      <SettingsDialog open={settingsOpen} workspace={workspaces.find((entry) => entry.id === selectedWs)}
+      <SettingsDialog open={settingsOpen} workspace={project}
+        providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
+        serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
         onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
         error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
       <Toaster position="bottom-right" />
@@ -410,6 +409,10 @@ export function App() {
           onOpenVsCode={handleOpenVsCode}
           onToggleTerminal={toggleTerminal}
           onCheckHealth={handleCheckHealth}
+          onNewChat={conn && selectedWs ? newChat : undefined}
+          onToggleChanges={() => dispatchInspector("toggle")}
+          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          onOpenSettings={() => setSettingsOpen(true)}
           canOpenWorktree={canOpenWorktree}
           onClose={() => setPaletteOpen(false)}
         />

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { Command } from "cmdk";
+import { keys } from "@/components/Hint";
 import { TASK_PROFILES } from "@acp/shared";
 import type { TaskProfileId, Workspace } from "@acp/shared";
 
@@ -9,17 +11,20 @@ export interface CommandPaletteProps {
   onOpenVsCode: () => void;
   onToggleTerminal: () => void;
   onCheckHealth: () => void;
+  /** Absent while there is no project to chat about. */
+  onNewChat?: () => void;
+  onToggleChanges: () => void;
+  onToggleSidebar: () => void;
+  onOpenSettings: () => void;
   canOpenWorktree: boolean;
   onClose: () => void;
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
-  const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const actions = [
+    ...(props.onNewChat ? [{ key: "new-chat", label: "New chat", run: props.onNewChat }] : []),
     ...props.workspaces.map((workspace) => ({
       key: `workspace:${workspace.id}`,
       label: `Project: ${workspace.name} (${workspace.rootPath})`,
@@ -32,13 +37,13 @@ export function CommandPalette(props: CommandPaletteProps) {
     })),
     ...(props.canOpenWorktree ? [
       { label: "Open in VS Code", run: props.onOpenVsCode, key: "vscode" },
-      { label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal" }
+      { label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal", shortcut: keys("J") }
     ] : []),
+    { label: "Show or hide changes", run: props.onToggleChanges, key: "changes" },
+    { label: "Show or hide the sidebar", run: props.onToggleSidebar, key: "sidebar", shortcut: keys("B") },
+    { label: "Open settings", run: props.onOpenSettings, key: "settings" },
     { label: "Check AI accounts again", run: props.onCheckHealth, key: "health" }
   ];
-  const filtered = actions.filter((action) => action.label.toLowerCase().includes(query.toLowerCase()));
-  const activeIndex = Math.min(index, Math.max(0, filtered.length - 1));
-
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -47,58 +52,28 @@ export function CommandPalette(props: CommandPaletteProps) {
     return () => dialog.close();
   }, []);
 
-  useEffect(() => {
-    listRef.current?.children[activeIndex]?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex]);
-
-  function execute(action: (typeof actions)[number]) {
-    action.run();
-    props.onClose();
-  }
-
   return (
     <dialog
       ref={dialogRef}
       aria-label="Command palette"
-      className="fixed top-24 left-1/2 m-0 w-11/12 max-w-lg -translate-x-1/2 rounded-lg border border-border bg-background text-foreground shadow-2xl backdrop:bg-black/60"
+      className="fixed top-24 left-1/2 m-0 w-11/12 max-w-lg -translate-x-1/2 rounded-lg border bg-popover text-popover-foreground shadow-2xl backdrop:bg-black/60"
       onCancel={(event) => { event.preventDefault(); props.onClose(); }}
       onMouseDown={(event) => { if (event.target === event.currentTarget) props.onClose(); }}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          const next = Math.max(0, Math.min(filtered.length - 1, activeIndex + (event.key === "ArrowDown" ? 1 : -1)));
-          setIndex(next);
-          if (event.target !== inputRef.current) (listRef.current?.children[next] as HTMLElement | undefined)?.focus();
-        } else if (event.key === "Enter" && event.target === inputRef.current) {
-          event.preventDefault();
-          const action = filtered[activeIndex];
-          if (action) execute(action);
-        }
-      }}
     >
-      <div className="p-3">
-        <input
-          ref={inputRef}
-          aria-label="Search commands"
-          value={query}
-          onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
-          placeholder="Search commands..."
-          className="mb-2 w-full rounded-md border border-border bg-card px-3 py-2 text-foreground outline-none focus:border-border"
-        />
-        <div ref={listRef} className="max-h-72 overflow-y-auto">
-          {filtered.map((action, actionIndex) => (
-            <button
-              key={action.key}
-              className={`block w-full break-words rounded-md px-3 py-2 text-left text-sm ${actionIndex === activeIndex ? "bg-secondary text-foreground" : "text-foreground hover:bg-card"}`}
-              onFocus={() => setIndex(actionIndex)}
-              onClick={() => execute(action)}
-            >
-              {action.label}
-            </button>
+      <Command label="Commands">
+        <Command.Input ref={inputRef} aria-label="Search commands" placeholder="Search commands..."
+          className="w-full border-b bg-transparent px-4 py-3 outline-none focus-visible:border-ring placeholder:text-muted-foreground" />
+        <Command.List className="max-h-72 overflow-y-auto p-2">
+          <Command.Empty className="px-3 py-2 text-muted-foreground">No commands found.</Command.Empty>
+          {actions.map((action) => (
+            <Command.Item key={action.key} value={action.label} onSelect={() => { action.run(); props.onClose(); }}
+              className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 data-[selected=true]:bg-accent">
+              <span className="min-w-0 flex-1 break-words">{action.label}</span>
+              {"shortcut" in action && <kbd className="shrink-0 font-sans text-xs text-muted-foreground">{action.shortcut}</kbd>}
+            </Command.Item>
           ))}
-          {filtered.length === 0 && <p className="px-3 py-2 text-sm text-muted-foreground">No commands found.</p>}
-        </div>
-      </div>
+        </Command.List>
+      </Command>
     </dialog>
   );
 }

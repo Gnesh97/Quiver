@@ -13,10 +13,10 @@ describe("setupState", () => {
     for (const providers of [[], [provider("unavailable")], [provider("healthy", false)]]) {
       const state = setupState({ providers, workspaces, preview: null });
       expect(state.step).toBe("detect");
-      expect(state.blocker).toMatch(/No CLI/);
+      expect(state.blocker).toMatch(/No AI account was found/);
     }
     expect(setupState({ providers: [provider("unknown")], workspaces: [], preview: null }))
-      .toEqual({ step: "detect", blocker: "Still checking for installed CLIs..." });
+      .toEqual({ step: "detect", blocker: "Still checking your AI accounts..." });
   });
 
   it("asks for a workspace once a CLI is found, also one that is cooling down", () => {
@@ -33,7 +33,7 @@ describe("setupState", () => {
     const dirty = setupState({ providers, workspaces, preview: preview({ dirtyRepo: true }) });
     expect(dirty.step).toBe("task");
     expect(dirty.blocker).toMatch(/commit or stash first/i);
-    expect(setupState({ providers, workspaces, preview: preview({ selectedMembershipId: null }) }).blocker).toMatch(/No CLI is free/);
+    expect(setupState({ providers, workspaces, preview: preview({ selectedMembershipId: null }) }).blocker).toMatch(/No AI account is free/);
   });
 
   it("is done once the first task has started, whatever the CLIs do next", () => {

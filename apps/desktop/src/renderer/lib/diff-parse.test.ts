@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDiffSelection } from "./diff-parse";
+import { changedFiles, parseDiffSelection } from "./diff-parse";
 
 const SAMPLE_DIFF = [
   "diff --git a/src/a.ts b/src/a.ts",
@@ -83,5 +83,14 @@ describe("parseDiffSelection", () => {
   it("returns null for empty or out-of-range selections", () => {
     expect(parseDiffSelection("", 1, 1)).toBeNull();
     expect(parseDiffSelection(SAMPLE_DIFF, 20, 21)).toBeNull();
+  });
+});
+
+describe("changedFiles", () => {
+  it("counts a rename once and ignores header look-alikes inside hunks", () => {
+    const diff = ["diff --git a/old.ts b/new.ts", "rename from old.ts", "rename to new.ts",
+      "diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1 +1 @@", "+++ b/not-a-file"].join("\n");
+    expect(changedFiles(diff)).toEqual(["new.ts", "a.ts"]);
+    expect(changedFiles("")).toEqual([]);
   });
 });

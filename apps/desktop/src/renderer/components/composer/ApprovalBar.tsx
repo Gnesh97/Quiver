@@ -14,6 +14,8 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, onResolve, 
 }) {
   const pending = items.filter((item) => item.status === "pending").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const [index, setIndex] = useState(0);
+  // Rejecting cannot be undone, so it takes a second click on the same request.
+  const [rejecting, setRejecting] = useState<string | null>(null);
   const at = Math.min(index, pending.length - 1);
   const item = pending[at];
   if (!item) return null;
@@ -41,7 +43,17 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, onResolve, 
         <Button size="sm" disabled={resolvingId !== null} onClick={() => void onResolve(item.id, "approved")}>
           {resolvingId === item.id ? "Working..." : view.approve}
         </Button>
-        <Button size="sm" variant="destructive" disabled={resolvingId !== null} onClick={() => void onResolve(item.id, "rejected")}>{view.reject}</Button>
+        <Button size="sm" variant="destructive" disabled={resolvingId !== null}
+          // A held Enter repeats the click, which must not count as the second one.
+          onKeyDown={(event) => { if (event.key === "Enter" && event.repeat) event.preventDefault(); }}
+          onClick={() => {
+            if (rejecting !== item.id) return setRejecting(item.id);
+            setRejecting(null);
+            void onResolve(item.id, "rejected");
+          }}>
+          {rejecting === item.id ? "Click again to reject" : view.reject}
+        </Button>
+        {rejecting === item.id && <Button size="sm" variant="outline" onClick={() => setRejecting(null)}>Cancel</Button>}
         <Button size="sm" variant="ghost" onClick={() => onInspect(item)}>Inspect</Button>
         <p className="w-full text-xs text-subtle-foreground">{view.consequence}</p>
       </div>

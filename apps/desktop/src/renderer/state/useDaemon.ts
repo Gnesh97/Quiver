@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { WsServerMessageSchema } from "@acp/shared";
 import type { Artifact, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "../api";
+import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
@@ -12,6 +13,11 @@ import { mergeMessages, upsertById, upsertComment, upsertInboxItem, upsertNewest
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A short confirmation that goes away by itself. */
+function saved(message: string) {
+  toast.success(message, { duration: 3000 });
 }
 
 const emptyMemoryFilter: MemoryFilter = { q: "", includeSuperseded: false };
@@ -67,6 +73,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   // Notes are kept per task, so one typed for a finished task is not lost.
   const [noteByTask, setNoteByTask] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  // A task whose detail could not be read stops showing as loading.
+  const [detailFailed, setDetailFailed] = useState<string | null>(null);
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
@@ -262,6 +271,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
     let cancelled = false;
+    setDetailFailed(null);
     daemonApi.getTaskDetail(conn, selectedTaskId)
       .then((taskDetail) => {
         if (cancelled || selectedTaskIdRef.current !== selectedTaskId) return;
@@ -276,7 +286,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         });
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(errorMessage(e));
+        if (cancelled) return;
+        setDetailFailed(selectedTaskId);
+        setError(errorMessage(e));
       });
     return () => { cancelled = true; };
   }, [conn, selectedTaskId, activeTask?.status, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace]);
@@ -327,10 +339,18 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       .then(({ session, messages, tasks: linked }) => {
         if (cancelled) return;
         updateChatSession(session);
-        setMessagesByChat((prev) => mergeMessages(prev, session.id, messages));
+        // An entry, even an empty one, means the conversation has been read.
+        setMessagesByChat((prev) => {
+          const next = mergeMessages(prev, session.id, messages);
+          return next[session.id] ? next : { ...next, [session.id]: [] };
+        });
         setTasks((prev) => linked.reduce(upsertNewest, prev));
       })
-      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setMessagesByChat((prev) => prev[selectedChatId] ? prev : { ...prev, [selectedChatId]: [] });
+        setError(errorMessage(e));
+      });
     return () => { cancelled = true; };
   }, [conn, selectedChatId, updateChatSession]);
 
@@ -406,6 +426,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     if (!conn) return false;
     return runAction(async () => {
       await write(conn);
+      saved("Note saved");
       setMemoryRevision((revision) => revision + 1);
     });
   }
@@ -435,6 +456,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       const { workspace } = await daemonApi.syncWorkspaceConfig(conn, selectedWs, allowBootstrapCommands);
       setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
       invalidatePreview();
+      saved(allowBootstrapCommands === undefined ? "Project settings reloaded" : "Setting saved");
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
@@ -445,11 +467,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   async function handleCheckHealth() {
     if (!conn) return;
     setError(null);
+    setCheckingHealth(true);
     try {
       const { providers: updated } = await daemonApi.runHealthCheck(conn);
       setProviders(updated);
     } catch (e: unknown) {
       setError(errorMessage(e));
+    } finally {
+      setCheckingHealth(false);
     }
   }
 
@@ -541,6 +566,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setSubmittingComment(true);
     try {
       const { comment, run } = await daemonApi.createDiffComment(conn, selectedTaskId, input);
+      saved(input.triggerFix ? "Sent to the agent" : "Note saved");
       if (run) rememberRun(selectedTaskId, run.id);
       if (selectedTaskIdRef.current === selectedTaskId) {
         // A WebSocket update may already contain a newer comment status.
@@ -575,6 +601,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     try {
       const { item, task } = await daemonApi.resolveInboxItem(conn, id, decision);
       updateInbox(item);
+      saved(decision === "approved" ? "Approval saved" : "Rejection saved");
       setTasks((prev) => {
         const existing = prev.find((entry) => entry.id === task.id);
         return existing && existing.updatedAt > task.updatedAt ? prev : upsertById(prev, task);
@@ -648,7 +675,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
-    canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
+    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,

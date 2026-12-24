@@ -3,8 +3,9 @@ import type { ProviderState } from "@acp/shared";
 import { accountState } from "@/lib/copy";
 import { StatusDot } from "./StatusDot";
 
-export function AccountsStrip({ providers, onCheckHealth, onResetCooldown }: {
+export function AccountsStrip({ providers, checking, onCheckHealth, onResetCooldown }: {
   providers: ProviderState[];
+  checking: boolean;
   onCheckHealth: () => void;
   onResetCooldown: (id: string) => void;
 }) {
@@ -18,8 +19,8 @@ export function AccountsStrip({ providers, onCheckHealth, onResetCooldown }: {
     <section aria-label="AI accounts" className="flex flex-col gap-0.5">
       <div className="flex items-center justify-between px-2">
         <h2 className="text-xs font-medium text-subtle-foreground">AI accounts</h2>
-        <button type="button" onClick={onCheckHealth} className="rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-          Check again
+        <button type="button" disabled={checking} onClick={onCheckHealth} className="min-h-6 rounded px-1 text-xs disabled:opacity-50 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          {checking ? "Checking..." : "Check again"}
         </button>
       </div>
       {providers.map((provider) => {
