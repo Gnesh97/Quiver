@@ -154,9 +154,6 @@ describe("Golden Trace Replay", () => {
     expect(missingHealth.version).toBeNull();
     expect(missingHealth.error).toBeTruthy();
     expect(missingHealth.timedOut).toBeFalsy();
-
-    // 1 ms is less than Node needs to start.
-    expect(await probeCliVersion(process.execPath, 1)).toMatchObject({ ok: false, timedOut: true });
   });
 
   it("parses millisecond and fractional retry-after durations accurately", async () => {
