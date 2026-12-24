@@ -7,7 +7,7 @@ import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes }: {
+export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspace: Workspace | undefined;
@@ -15,6 +15,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
   syncing: boolean;
   onSync: (allowBootstrapCommands?: boolean) => void;
   providers: ProviderState[];
+  checking: boolean;
   onCheckHealth: () => void;
   onResetCooldown: (id: string) => void;
   connected: boolean;
@@ -51,7 +52,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
                   <li key={provider.membershipId} className="flex flex-col gap-1 py-2">
                     <div className="flex items-center gap-2">
                       <StatusDot tone={state.tone} label={state.label} />
-                      <span className="truncate font-medium">{provider.label}</span>
+                      <span className="truncate font-medium" title={provider.label}>{provider.label}</span>
                       <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{state.label}</span>
                     </div>
                     <p className="text-xs tabular-nums text-muted-foreground">{provider.windowCount} of {provider.windowLimit} runs used in the current window</p>
@@ -63,7 +64,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
                 );
               })}
             </ul>
-            <Button variant="outline" className="self-start" onClick={onCheckHealth}>Check again</Button>
+            <Button variant="outline" className="self-start" disabled={checking} onClick={onCheckHealth}>{checking ? "Checking..." : "Check again"}</Button>
           </TabsContent>
           <TabsContent value="project" className="flex flex-col gap-3">
             {workspace ? (<>

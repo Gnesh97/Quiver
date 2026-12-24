@@ -67,6 +67,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   // Notes are kept per task, so one typed for a finished task is not lost.
   const [noteByTask, setNoteByTask] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
@@ -445,11 +446,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   async function handleCheckHealth() {
     if (!conn) return;
     setError(null);
+    setCheckingHealth(true);
     try {
       const { providers: updated } = await daemonApi.runHealthCheck(conn);
       setProviders(updated);
     } catch (e: unknown) {
       setError(errorMessage(e));
+    } finally {
+      setCheckingHealth(false);
     }
   }
 
@@ -648,7 +652,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
-    canOpenWorktree, canVerify, canStart, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
+    canOpenWorktree, canVerify, canStart, checkingHealth, input, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,

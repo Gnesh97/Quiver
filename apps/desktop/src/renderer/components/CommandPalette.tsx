@@ -61,7 +61,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     >
       <Command label="Commands">
         <Command.Input ref={inputRef} aria-label="Search commands" placeholder="Search commands..."
-          className="w-full border-b bg-transparent px-4 py-3 outline-none placeholder:text-muted-foreground" />
+          className="w-full border-b bg-transparent px-4 py-3 outline-none focus-visible:border-ring placeholder:text-muted-foreground" />
         <Command.List className="max-h-72 overflow-y-auto p-2">
           <Command.Empty className="px-3 py-2 text-muted-foreground">No commands found.</Command.Empty>
           {actions.map((action) => (

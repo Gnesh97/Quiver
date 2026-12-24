@@ -1,6 +1,7 @@
 import { EvidenceBundlePayloadSchema } from "@acp/shared";
 import type { Artifact, EvidenceBundlePayload } from "@acp/shared";
 import { Button } from "@/components/ui/button";
+import { CircleCheck, CircleX } from "lucide-react";
 import { checksSummary } from "@/lib/checks";
 
 interface ChecksTabProps {
@@ -27,7 +28,10 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   return (
     <div className="flex flex-col gap-3 text-xs">
       <div>
-        <p className={`text-sm font-medium ${checksSummary(bundle).ok ? "text-ready" : "text-failed"}`}>{checksSummary(bundle).text}</p>
+        <p className={`flex items-center gap-1.5 text-sm font-medium ${checksSummary(bundle).ok ? "text-ready" : "text-failed"}`}>
+          {checksSummary(bundle).ok ? <CircleCheck aria-hidden="true" className="size-4 shrink-0" /> : <CircleX aria-hidden="true" className="size-4 shrink-0" />}
+          {checksSummary(bundle).text}
+        </p>
         <p className="text-muted-foreground">{bundle.diffLineCount} diff lines, {bundle.riskyFiles.length} risky files</p>
       </div>
       <div className="space-y-1">
