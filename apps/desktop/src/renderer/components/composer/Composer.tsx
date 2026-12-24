@@ -14,7 +14,7 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, value, onChange, onSubmit, canSubmit, busyLabel, onStop, controls }: {
+export function Composer({ view, onView, mode, value, onChange, onSubmit, canSubmit, busyLabel, onStop, controls, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
@@ -27,6 +27,8 @@ export function Composer({ view, onView, mode, value, onChange, onSubmit, canSub
   /** Present while there is something to stop. */
   onStop?: () => void;
   controls?: ReactNode;
+  /** Text belongs to a project, so there is nowhere to keep it without one. */
+  hasProject: boolean;
 }) {
   const text = MODE[mode];
   return (
@@ -35,7 +37,8 @@ export function Composer({ view, onView, mode, value, onChange, onSubmit, canSub
       onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
       <textarea
         aria-label={text.label}
-        placeholder={text.placeholder}
+        placeholder={hasProject ? text.placeholder : "Add a project first"}
+        disabled={!hasProject}
         rows={2}
         maxLength={text.limit}
         value={value}

@@ -289,6 +289,7 @@ export function App() {
             )}
             <Composer
               view={view}
+              hasProject={Boolean(project)}
               onView={setView}
               mode={mode}
               value={composerText}
