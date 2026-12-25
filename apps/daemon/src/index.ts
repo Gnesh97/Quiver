@@ -135,7 +135,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       checkpoints,
       rebaseWatcher,
       playbooks,
-      skills: new SkillService({ repo, providerPool, dataDir, builtinDir: path.join(defaultsDir, "skills"), home: os.homedir() }),
+      skills,
       githubFlow: new GithubFlow({ repo, orchestrator, worktreeManager, dataDir, playbooks }),
       onShutdown: () => shutdown()
     });
