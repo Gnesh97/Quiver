@@ -18,14 +18,15 @@ export type SkillPackage = {
 };
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const RESERVED = /^(con|nul|aux|prn|com[1-9]|lpt[1-9])$/i;
+const RESERVED = /^(con|nul|aux|prn|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 const MAX_DESCRIPTION = 1024;
 const MAX_SKILL_MD = 64 * 1024;
 const MAX_FILE = 256 * 1024;
 const MAX_FILES = 50;
 const MAX_TOTAL = 1024 * 1024;
 const MAX_DEPTH = 4;
-const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|exe|com|dll|msi|scr|vbs|wsf|hta|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|jar)$/i;
+const MAX_ENTRIES = 200;
+const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|exe|com|dll|msi|msc|scr|lnk|reg|vbs|vbe|jse|wsf|wsh|hta|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|jar)$/i;
 
 export function parseSkillMd(text: string): { name: string; description: string; body: string } {
   const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -33,10 +34,10 @@ export function parseSkillMd(text: string): { name: string; description: string;
   if (!match) throw new Error("SKILL.md has no frontmatter block");
   let meta: unknown;
   try {
-    // prettyErrors would quote the file in the message; a skill may hold a secret.
-    meta = parse(match[1]!, { prettyErrors: false });
-  } catch (err: unknown) {
-    throw new Error("SKILL.md frontmatter is not valid YAML", { cause: err });
+    // Errors and warnings would quote the file, and a skill may hold a secret.
+    meta = parse(match[1]!, { logLevel: "error", prettyErrors: false });
+  } catch {
+    throw new Error("SKILL.md frontmatter is not valid YAML");
   }
   const { name, description } = (meta ?? {}) as { name?: unknown; description?: unknown };
   if (typeof name !== "string" || !NAME.test(name) || RESERVED.test(name)) {
@@ -59,49 +60,105 @@ function isSafeSegment(segment: string): boolean {
 
 type LoadedFile = { path: string; content: Buffer };
 
-/** The package's files, with every limit checked before the content is read. */
+/** A zero means the platform did not report the value, so there is nothing to compare. */
+function sameId(a: bigint, b: bigint): boolean {
+  return a === 0n || b === 0n || a === b;
+}
+
+/** Windows can report a 64-bit volume serial for a path and its low 32 bits for a handle. */
+function deviceId(dev: bigint): bigint {
+  return process.platform === "win32" ? BigInt.asUintN(32, dev) : dev;
+}
+
+/**
+ * The content of the file that `seen` describes, `limit + 1` bytes at most. The folder can change
+ * while it is read, so the open handle is checked too: same file, still at its own place.
+ */
+async function readChecked(full: string, real: string, rel: string, seen: fs.BigIntStats, limit: number): Promise<Buffer> {
+  const changed = () => new Error(`${JSON.stringify(rel)} changed while the skill was read`);
+  // No link is followed and a pipe cannot block; Windows has neither flag.
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  const handle = await fs.promises.open(full, flags).catch((err: NodeJS.ErrnoException) => {
+    throw err.code === "ELOOP" ? changed() : err;
+  });
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || !sameId(deviceId(stat.dev), deviceId(seen.dev)) || !sameId(stat.ino, seen.ino)) throw changed();
+    if ((await fs.promises.realpath(full)) !== real) throw changed();
+    const buffer = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    return Buffer.from(buffer.subarray(0, length));
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The package's files. Nothing over a limit is kept. */
 async function loadFiles(root: string): Promise<LoadedFile[]> {
   const files: LoadedFile[] = [];
   let total = 0;
+  let seen = 0;
+  const realRoot = await fs.promises.realpath(root);
   async function walk(parts: string[]): Promise<void> {
-    for (const entry of await fs.promises.readdir(path.join(root, ...parts))) {
+    const names: string[] = [];
+    const lower = new Set<string>();
+    for await (const { name } of await fs.promises.opendir(path.join(root, ...parts))) {
+      if (++seen > MAX_ENTRIES) throw new Error(`A skill can have at most ${MAX_ENTRIES} files and folders`);
+      if (lower.has(name.toLowerCase())) {
+        throw new Error(`Two names in the skill differ only in case: ${JSON.stringify([...parts, name].join("/"))}`);
+      }
+      lower.add(name.toLowerCase());
+      names.push(name);
+    }
+    for (const entry of names.sort()) {
       const at = [...parts, entry];
       const rel = at.join("/");
-      if (!isSafeSegment(entry)) throw new Error(`Unsafe file name in the skill: ${rel}`);
-      if (at.length > MAX_DEPTH) throw new Error(`The skill is nested too deep: ${rel}`);
+      const shown = JSON.stringify(rel);
+      if (!isSafeSegment(entry)) throw new Error(`Unsafe file name in the skill: ${shown}`);
+      if (at.length > MAX_DEPTH) throw new Error(`The skill is nested too deep: ${shown}`);
       const full = path.join(root, ...at);
       // lstat reports Windows junctions as links too.
-      const stat = await fs.promises.lstat(full);
-      if (stat.isSymbolicLink()) throw new Error(`A skill cannot contain a link: ${rel}`);
+      const stat = await fs.promises.lstat(full, { bigint: true });
+      if (stat.isSymbolicLink()) throw new Error(`A skill cannot contain a link: ${shown}`);
       if (stat.isDirectory()) {
         await walk(at);
         continue;
       }
-      if (!stat.isFile()) throw new Error(`A skill can only contain files and folders: ${rel}`);
+      if (!stat.isFile()) throw new Error(`A skill can only contain files and folders: ${shown}`);
       if (files.length >= MAX_FILES) throw new Error(`A skill can have at most ${MAX_FILES} files`);
       const limit = rel === "SKILL.md" ? MAX_SKILL_MD : MAX_FILE;
-      if (stat.size > limit) throw new Error(`${rel} is larger than ${limit / 1024} KB`);
-      total += stat.size;
+      const content = await readChecked(full, path.join(realRoot, ...at), rel, stat, limit);
+      if (content.length > limit) throw new Error(`${shown} is larger than ${limit / 1024} KB`);
+      total += content.length;
       if (total > MAX_TOTAL) throw new Error("A skill can be at most 1 MB");
-      files.push({ path: rel, content: await fs.promises.readFile(full) });
+      files.push({ path: rel, content });
     }
   }
   await walk([]);
   return files.sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
+function hashFiles(files: LoadedFile[]): string {
+  const hash = createHash("sha256");
+  // NUL and the length keep one (path, content) list from reading as another.
+  for (const file of files) hash.update(`${file.path}\0${file.content.length}\0`).update(file.content);
+  return hash.digest("hex");
+}
+
 export async function readSkillDir(dir: string): Promise<SkillPackage> {
   const files = await loadFiles(dir);
   const main = files.find((file) => file.path === "SKILL.md");
   if (!main) throw new Error("The skill folder has no SKILL.md");
-  const hash = createHash("sha256");
-  // NUL and the length keep one (path, content) list from reading as another.
-  for (const file of files) hash.update(`${file.path}\0${file.content.length}\0`).update(file.content);
   return {
     ...parseSkillMd(main.content.toString("utf8")),
     files: files.map((file) => ({ path: file.path, bytes: file.content.length })),
-    hasScripts: files.some((file) => file.path.startsWith("scripts/") || SCRIPT.test(file.path)),
-    hash: hash.digest("hex"),
+    hasScripts: files.some((file) => /^scripts\//i.test(file.path) || SCRIPT.test(file.path)),
+    hash: hashFiles(files),
   };
 }
 
@@ -109,7 +166,7 @@ export async function readSkillDir(dir: string): Promise<SkillPackage> {
 export function resolveInside(root: string, relative: string): string {
   const segments = relative.split("/");
   // An empty segment covers "" and a leading "/"; the trailing-dot rule covers "." and "..".
-  if (!segments.every(isSafeSegment)) throw new Error(`Not a safe path inside the skill: ${relative}`);
+  if (!segments.every(isSafeSegment)) throw new Error(`Not a safe path inside the skill: ${JSON.stringify(relative)}`);
   const realRoot = fs.realpathSync.native(root);
   let current = root;
   for (const segment of segments) {
@@ -120,36 +177,46 @@ export function resolveInside(root: string, relative: string): string {
     // A dangling link throws here, which is the answer we want.
     const rel = path.relative(realRoot, fs.realpathSync.native(current));
     if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-      throw new Error(`The path leaves the skill through a link: ${relative}`);
+      throw new Error(`The path leaves the skill through a link: ${JSON.stringify(relative)}`);
     }
   }
   return path.join(root, ...segments);
 }
 
-/** Freezes a skill under its content hash. An existing snapshot is left as it is. */
+/** A real folder, not a link, that holds exactly the content `hash` names. */
+async function isSnapshot(dir: string, hash: string): Promise<boolean> {
+  const stat = await fs.promises.lstat(dir).catch(() => null);
+  if (!stat?.isDirectory()) return false;
+  return (await readSkillDir(dir).catch(() => null))?.hash === hash;
+}
+
+/** Freezes a skill under its content hash. A snapshot that still matches its name is left as it is. */
 export async function snapshotSkill(dir: string, snapshotsDir: string): Promise<{ hash: string; dir: string }> {
   const files = await loadFiles(dir);
+  const hash = hashFiles(files);
   await fs.promises.mkdir(snapshotsDir, { recursive: true });
   const staging = await fs.promises.mkdtemp(path.join(snapshotsDir, ".tmp-"));
+  const aside = `${staging}.old`;
   try {
     for (const file of files) {
       const target = path.join(staging, ...file.path.split("/"));
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      await fs.promises.writeFile(target, file.content);
+      await fs.promises.writeFile(target, file.content, { flag: "wx" });
     }
-    // Hash the copy, so the folder name always matches what it holds.
-    const { hash } = await readSkillDir(staging);
+    if ((await readSkillDir(staging)).hash !== hash) throw new Error("The snapshot copy differs from the skill");
     const target = path.join(snapshotsDir, hash);
-    if (!fs.existsSync(target)) {
+    if (!(await isSnapshot(target, hash))) {
       try {
+        if (fs.lstatSync(target, { throwIfNoEntry: false })) await fs.promises.rename(target, aside);
         await fs.promises.rename(staging, target);
       } catch (err: unknown) {
         // Another launch froze the same content first.
-        if (!fs.existsSync(target)) throw err;
+        if (!(await isSnapshot(target, hash))) throw err;
       }
     }
     return { hash, dir: target };
   } finally {
     await fs.promises.rm(staging, { recursive: true, force: true });
+    await fs.promises.rm(aside, { recursive: true, force: true });
   }
 }

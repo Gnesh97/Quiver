@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseSkillMd, readSkillDir, resolveInside, snapshotSkill } from "./skill-package.js";
 
 const md = (name = "demo") => `---\nname: ${name}\ndescription: Does a thing\n---\n# Body\n\ntext\n`;
@@ -9,7 +9,24 @@ const link = process.platform === "win32" ? "junction" : "dir";
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-pkg-")); });
-afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** Runs `change` once, right after the reader has checked `file` and before it opens it. */
+function afterLstat(file: string, change: () => void): void {
+  const lstat = fs.promises.lstat;
+  let done = false;
+  vi.spyOn(fs.promises, "lstat").mockImplementation((async (...args: Parameters<typeof lstat>) => {
+    const stat = await lstat(...args);
+    if (!done && args[0] === file) {
+      done = true;
+      change();
+    }
+    return stat;
+  }) as typeof lstat);
+}
 
 function write(root: string, files: Record<string, string | Buffer>): string {
   for (const [rel, content] of Object.entries(files)) {
@@ -105,5 +122,118 @@ describe("skill package", () => {
     expect(next.hash).not.toBe(snap.hash);
     expect(fs.readFileSync(path.join(snap.dir, "ref", "a.md"), "utf8")).toBe("old");
     expect(fs.readdirSync(snapshots).sort()).toEqual([snap.hash, next.hash].sort());
+  });
+
+  it("refuses a file replaced between the check and the read", async () => {
+    const dir = write("s", { "SKILL.md": md(), "a.md": "a" });
+    const other = write("outside", { "secret.txt": "s" });
+    const file = path.join(dir, "a.md");
+    afterLstat(file, () => fs.renameSync(path.join(other, "secret.txt"), file));
+    await expect(readSkillDir(dir)).rejects.toThrow(/changed/);
+  });
+
+  it("refuses a file whose folder became a link between the check and the read", async () => {
+    const dir = write("s", { "SKILL.md": md(), "ref/a.md": "a" });
+    const moved = path.join(tmp, "moved");
+    // The same file, so only its real path gives the swap away.
+    afterLstat(path.join(dir, "ref", "a.md"), () => {
+      fs.renameSync(path.join(dir, "ref"), moved);
+      fs.symlinkSync(moved, path.join(dir, "ref"), link);
+    });
+    await expect(readSkillDir(dir)).rejects.toThrow(/changed/);
+  });
+
+  it("limits the bytes actually read, not the size seen before", async () => {
+    const dir = write("s", { "SKILL.md": md(), "a.bin": "a" });
+    const file = path.join(dir, "a.bin");
+    afterLstat(file, () => fs.appendFileSync(file, Buffer.alloc(256 * 1024)));
+    await expect(readSkillDir(dir)).rejects.toThrow(/a\.bin.*256 KB/);
+  });
+
+  it("replaces a snapshot folder that does not hold its hash", async () => {
+    const dir = write("s", { "SKILL.md": md(), "ref/a.md": "good" });
+    const snapshots = path.join(tmp, "snap");
+    const { hash } = await readSkillDir(dir);
+    const target = write(path.join("snap", hash), { "SKILL.md": md(), "ref/a.md": "bad" });
+    await snapshotSkill(dir, snapshots);
+    expect((await readSkillDir(target)).hash).toBe(hash);
+
+    // A link is not a snapshot, even when what it points at matches.
+    fs.rmSync(target, { recursive: true });
+    fs.symlinkSync(dir, target, link);
+    await snapshotSkill(dir, snapshots);
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+    expect((await readSkillDir(dir)).hash).toBe(hash);
+    expect(fs.readdirSync(snapshots)).toEqual([hash]);
+  });
+
+  it("checks what is there after a failed rename", async () => {
+    const dir = write("s", { "SKILL.md": md() });
+    const { hash } = await readSkillDir(dir);
+    vi.spyOn(fs.promises, "rename").mockImplementation(async () => {
+      write(path.join("snap", hash), { "SKILL.md": md("other") });
+      throw new Error("rename failed");
+    });
+    await expect(snapshotSkill(dir, path.join(tmp, "snap"))).rejects.toThrow(/rename failed/);
+  });
+
+  // Only a case-sensitive file system can hold both names.
+  it.skipIf(process.platform !== "linux")("refuses two names that differ only in case", async () => {
+    await expect(readSkillDir(write("s", { "SKILL.md": md(), "a.md": "a", "A.md": "b" }))).rejects.toThrow(/case/);
+    await expect(readSkillDir(write("d", { "SKILL.md": md(), "ref/a": "a", "Ref/b": "b" }))).rejects.toThrow(/case/);
+  });
+
+  it("writes new files only and refuses a copy that differs", async () => {
+    const dir = write("s", { "SKILL.md": md(), "a.md": "a" });
+    const writeFile = fs.promises.writeFile;
+    const flags: unknown[] = [];
+    vi.spyOn(fs.promises, "writeFile").mockImplementation(async (file, data, options) => {
+      flags.push((options as { flag?: string } | undefined)?.flag);
+      await writeFile(file, String(file).endsWith("a.md") ? "other" : data);
+    });
+    const snapshots = path.join(tmp, "snap");
+    await expect(snapshotSkill(dir, snapshots)).rejects.toThrow(/copy/);
+    expect(flags).toEqual(["wx", "wx"]);
+    expect(fs.readdirSync(snapshots)).toEqual([]);
+  });
+
+  it("refuses the console device names too", () => {
+    const dir = write("s", { "SKILL.md": md() });
+    for (const rel of ["CONIN$", "conout$.txt", "com\u00b9", "COM\u00b2.md", "lpt\u00b3"]) {
+      expect(() => resolveInside(dir, rel), rel).toThrow();
+    }
+  });
+
+  it("keeps the file's text out of YAML errors and warnings", () => {
+    const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    parseSkillMd("---\nname: a\ndescription: !secret value\n---\n");
+    expect(warn).not.toHaveBeenCalled();
+    let error: unknown;
+    try {
+      parseSkillMd("---\nname: [\n---\n");
+    } catch (err: unknown) {
+      error = err;
+    }
+    expect((error as Error).message).toMatch(/YAML/);
+    expect((error as Error).cause).toBeUndefined();
+  });
+
+  it("counts more kinds of files as scripts", async () => {
+    const names = ["Scripts/run", "a.lnk", "a.reg", "a.vbe", "a.JSE", "a.wsh", "a.msc"];
+    for (const [i, name] of names.entries()) {
+      expect((await readSkillDir(write(`s${i}`, { "SKILL.md": md(), [name]: "x" }))).hasScripts, name).toBe(true);
+    }
+  });
+
+  it("refuses more than 200 files and folders", async () => {
+    const dir = write("s", { "SKILL.md": md() });
+    for (let i = 0; i < 199; i++) fs.mkdirSync(path.join(dir, `d${i}`));
+    expect((await readSkillDir(dir)).files).toHaveLength(1);
+    fs.mkdirSync(path.join(dir, "one-more"));
+    await expect(readSkillDir(dir)).rejects.toThrow(/200/);
+  });
+
+  it("quotes file names in errors", () => {
+    expect(() => resolveInside(tmp, "a\nb")).toThrow('"a\\nb"');
   });
 });
