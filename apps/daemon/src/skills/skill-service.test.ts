@@ -221,6 +221,26 @@ describe("SkillService", () => {
     expect(fs.readFileSync(file, "utf8")).toBe(edited);
   });
 
+  it("reads no package to find the folders no CLI may write, and one that is not offered never for a launch", async () => {
+    const f = setup();
+    const kept = skill(path.join(f.home, ".claude/skills/kept"));
+    const pending = skill(path.join(f.base, "dotfiles/pending"));
+    link(pending, path.join(f.home, ".claude/skills/pending"));
+    await f.service.choose(kept, "keep");
+    const open = vi.spyOn(fs.promises, "open");
+    const reads = (dir: string) => open.mock.calls.filter(([file]) => file === path.join(dir, "SKILL.md")).length;
+
+    const paths = await f.service.readOnlyPaths();
+    expect(paths).toEqual(expect.arrayContaining([kept, pending]));
+    expect(open).not.toHaveBeenCalled();
+
+    await f.service.catalogFor(f.workspace, f.codex);
+    expect([reads(kept), reads(pending)]).toEqual([2, 0]); // Once to list it, once to freeze it.
+    open.mockClear();
+    await f.service.catalogFor(f.workspace, f.codex);
+    expect([reads(kept), reads(pending)]).toEqual([1, 0]);
+  });
+
   it("never writes or deletes through a link", async () => {
     const f = setup();
     const outside = skill(path.join(f.base, "outside/demo"));

@@ -16,6 +16,7 @@ import {
   cliSkillRoots,
   discoverCliSkills,
   listSkills,
+  locateCliSkills,
   parseSkillMd,
   readSkillDir,
   renameRetry,
@@ -26,6 +27,7 @@ import {
   snapshotSkill,
   type CliSkillRoot,
   type DiscoveredSkill,
+  type LocatedSkill,
   type SkillPackage
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
@@ -265,7 +267,7 @@ export class SkillService {
   /** The `SKILL.md` text of a listed skill, with secrets masked. */
   async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<string> {
     const workspace = workspaceId ? this.workspace(workspaceId) : null;
-    const listed = await this.scan(workspace, ref.scope === "cli" ? await this.discover() : []);
+    const listed = await this.scan(workspace, ref.scope === "cli" ? await locateCliSkills(this.roots()) : []);
     const found = listed.find((s) => s.scope === ref.scope && s.name === ref.name);
     const file = found ? path.join(found.dir, "SKILL.md") : null;
     const stat = file ? lstat(file) : undefined;
@@ -450,7 +452,7 @@ export class SkillService {
     const roots = this.roots();
     // A CLI folder, and a skill in it, can be a link to somewhere else.
     const real = await Promise.all(roots.map((r) => realpathOr(r.root)));
-    const skills = (await this.discover(roots)).map((s) => s.realPath);
+    const skills = (await locateCliSkills(roots)).map((s) => s.realPath);
     return [
       ...new Set([this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.builtinDir, ...roots.map((r) => r.root), ...real, ...skills])
     ];
@@ -495,7 +497,7 @@ export class SkillService {
   /** The skills the user chose, frozen. Any that cannot be used stops the request. */
   async resolve(refs: SkillRef[], workspace: Workspace): Promise<FrozenSkill[]> {
     if (!refs.length) return [];
-    const listed = await this.scan(workspace, await this.discover());
+    const listed = await this.scan(workspace, await locateCliSkills(this.roots()));
     const unique = new Map(refs.map((ref) => [skillKey(ref), ref]));
     const skills: FrozenSkill[] = [];
     for (const [key, ref] of unique) {
@@ -525,7 +527,7 @@ export class SkillService {
     for (const pin of pins) {
       try {
         const pkg = await this.frozenCopy(pin.hash);
-        const source = pkg ? null : (await this.scan(workspace, await this.discover()))
+        const source = pkg ? null : (await this.scan(workspace, await locateCliSkills(this.roots())))
           .find((s) => skillKey(s) === skillKey(pin) && s.hash === pin.hash);
         if (pkg) skills.push(this.frozen(pin, pkg));
         else if (source) skills.push(await this.freeze(source));
@@ -548,7 +550,7 @@ export class SkillService {
   }
 
   private async usable(workspace: Workspace, roots: CliSkillRoot[], nativeRoots: string[]): Promise<SkillSummary[]> {
-    return resolveCatalog(await this.scan(workspace, await this.discover(roots)), {
+    return resolveCatalog(await this.scan(workspace, await locateCliSkills(roots)), {
       disabled: this.repo.skills.disabledKeys(workspace.id),
       trusted: (name, hash) => this.repo.skills.isTrusted(workspace.id, name, hash),
       nativeRoots
@@ -684,7 +686,7 @@ export class SkillService {
   }
 
   /** Every skill that can be listed; `cli` ones are those of `found` that the user keeps. */
-  private scan(workspace: Workspace | null, found: DiscoveredSkill[]) {
+  private scan(workspace: Workspace | null, found: LocatedSkill[]) {
     return listSkills({
       builtin: this.builtinDir,
       global: this.globalRoot(),
@@ -732,8 +734,8 @@ export class SkillService {
     return cliSkillRoots(memberships, this.home, process.env);
   }
 
-  private discover(roots = this.roots()): Promise<DiscoveredSkill[]> {
-    return discoverCliSkills(roots);
+  private discover(): Promise<DiscoveredSkill[]> {
+    return discoverCliSkills(this.roots());
   }
 
   private workspace(id: string | null): Workspace {
