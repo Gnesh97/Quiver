@@ -33,7 +33,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(7);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(8);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -44,6 +44,7 @@ describe("SQLite WAL connection & repository", () => {
       { name: "checkpoints" },
       { name: "diff_comments" },
       { name: "events" },
+      { name: "failure_signatures" },
       { name: "inbox_items" },
       { name: "memory_items" },
       { name: "memory_items_fts" },
@@ -51,7 +52,10 @@ describe("SQLite WAL connection & repository", () => {
       { name: "memory_items_fts_data" },
       { name: "memory_items_fts_docsize" },
       { name: "memory_items_fts_idx" },
+      { name: "playbooks" },
       { name: "provider_state" },
+      { name: "quota_snapshots" },
+      { name: "run_usage" },
       { name: "task_runs" },
       { name: "tasks" },
       { name: "workspaces" }
@@ -204,7 +208,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(7);
+    expect(db.pragma("user_version", { simple: true })).toBe(8);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
@@ -254,7 +258,8 @@ describe("SQLite WAL connection & repository", () => {
       cooldownUntil: null,
       lastError: null,
       lastHealthCheckAt: null,
-      manualResetAt: null
+      manualResetAt: null,
+      quota: []
     });
     repo.resetProviderCooldown(cfg.id);
     repo.updateProviderHealth(cfg.id, "healthy", null);
@@ -305,7 +310,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(7);
+    expect(db.pragma("user_version", { simple: true })).toBe(8);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });

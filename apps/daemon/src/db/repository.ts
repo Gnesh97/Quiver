@@ -381,7 +381,8 @@ const mapProviderState = (r: ProviderStateRow): ProviderState => ({
   cooldownUntil: r.cooldown_until,
   lastError: r.last_error,
   lastHealthCheckAt: r.last_health_check_at,
-  manualResetAt: r.manual_reset_at
+  manualResetAt: r.manual_reset_at,
+  quota: []
 });
 
 const mapEvent = (r: EventRow): Event => ({
