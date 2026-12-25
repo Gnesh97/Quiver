@@ -24,9 +24,10 @@ export interface LeadSkillText {
   catalog?: string;
 }
 
-export function buildLeadInitialPrompt(userMessage: string, mcpAvailable = true, { chosen, catalog }: LeadSkillText = {}): string {
+/** `prefix` starts the prompt, so it is part of what has to fit. */
+export function buildLeadInitialPrompt(userMessage: string, mcpAvailable = true, { chosen, catalog }: LeadSkillText = {}, prefix = ""): string {
   const build = (list?: string) =>
-    [leadPreamble(mcpAvailable), chosen, list, `# User\n${scrub(userMessage)}`].filter(Boolean).join("\n\n");
+    prefix + [leadPreamble(mcpAvailable), chosen, list, `# User\n${scrub(userMessage)}`].filter(Boolean).join("\n\n");
   // The prompt is cut at the end, where the user's message is.
   const prompt = build(catalog);
   return clampCliPrompt(prompt) === prompt ? prompt : build();
@@ -39,6 +40,7 @@ export function buildLeadHandoffPrompt(input: {
   reason: string;
   mcpAvailable?: boolean;
   skills?: LeadSkillText;
+  prefix?: string;
 }): string {
   const { chosen } = input.skills ?? {};
   let catalog = input.skills?.catalog;
@@ -48,7 +50,7 @@ export function buildLeadHandoffPrompt(input: {
     .map((t) => `- ${t.id} [${t.status}] ${scrub(t.prompt).slice(0, 120)}`)
     .join("\n");
   const build = () =>
-    [
+    (input.prefix ?? "") + [
       leadPreamble(input.mcpAvailable ?? true),
       `\n# Lead Failover Handoff\nReason: ${scrub(input.reason)}`,
       taskLines ? `\n# Linked Tasks\n${taskLines}` : "",

@@ -8,6 +8,8 @@ import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
+import { MAX_PROMPT_CHARS, promptCost } from "@acp/shared";
+import { buildLeadHandoffPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
 
@@ -176,6 +178,21 @@ describe("LeadChatOrchestrator", () => {
     const config = fs.readFileSync(path.join(input.cwd, ".agents", "mcp_config.json"), "utf8");
     expect(config).not.toContain(input.mcpBridge!.env.ACP_MCP_TOKEN);
     expect(fs.existsSync(path.join(workspace.rootPath, ".agents"))).toBe(false);
+  });
+
+  it("fits the agy lead's handoff together with the project line", async () => {
+    createLead([["agy-a", "antigravity-cli"]], (id) => fakeAdapter(id, true));
+    const session = newSession();
+    repo.createChatMessage({ chatSessionId: session.id, role: "user", content: "h".repeat(800), linkedTaskIds: [], membershipId: null });
+    const overhead = promptCost(buildLeadHandoffPrompt({
+      messages: repo.listChatMessages(session.id), tasks: [], userMessage: "", reason: "Continuing an existing conversation"
+    }));
+    // Fits to the last character without the project line.
+    await lead.sendMessage(session.id, `${"q".repeat(MAX_PROMPT_CHARS - overhead - " END OF REQUEST".length)} END OF REQUEST`);
+    const { prompt } = calls[0]!.input;
+    expect(prompt).toMatch(/^Project directory: /);
+    expect(prompt).toContain("END OF REQUEST");
+    expect(prompt).not.toContain("prompt truncated");
   });
 
   it("resumes the captured external session on the second turn", async () => {

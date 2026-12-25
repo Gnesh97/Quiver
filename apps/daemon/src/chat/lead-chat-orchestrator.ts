@@ -76,6 +76,8 @@ interface Attempt {
   spawnError: NodeJS.ErrnoException | null;
 }
 
+const projectLine = (rootPath: string): string => `Project directory: ${rootPath}\n\n`;
+
 export class LeadChatOrchestrator {
   private readonly activeBySession = new Map<string, ActiveTurn>();
   private readonly pendingAutoWake = new Map<string, Map<string, Task>>();
@@ -176,7 +178,8 @@ export class LeadChatOrchestrator {
     if (!this.deps.skills || !workspace) return [];
     const skills = await this.deps.skills.resolve(refs, workspace);
     // A handoff leaves out everything but these two, so they must fit by themselves.
-    const least = buildLeadHandoffPrompt({ messages: [], tasks: [], userMessage: text, reason: "", skills: { chosen: selectedBlock(skills) } });
+    const least = buildLeadHandoffPrompt({ messages: [], tasks: [], userMessage: text, reason: "", skills: { chosen: selectedBlock(skills) },
+      prefix: projectLine(workspace.rootPath) });
     if (promptCost(least) > SKILL_BUDGET_LIMIT) {
       throw chatError("BAD_REQUEST", "The chosen skills do not fit. Remove one or shorten the message.");
     }
@@ -314,16 +317,17 @@ export class LeadChatOrchestrator {
       const attempt = await this.spawnTurn({
         session, workspace, membership, adapter, model, resumeId, active,
         skillDirs: skillDirs(active.skills, catalog?.skills ?? []),
-        prompt: (mcpAvailable) => {
-          if (resumeId) return chosen ? `${turnText}\n\n${chosen}` : turnText;
-          if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable, skills);
+        prompt: (mcpAvailable, prefix) => {
+          if (resumeId) return prefix + (chosen ? `${turnText}\n\n${chosen}` : turnText);
+          if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable, skills, prefix);
           return buildLeadHandoffPrompt({
             messages: prior,
             tasks: repo.listTasksByChatSession(sessionId),
             userMessage: turnText,
             reason,
             mcpAvailable,
-            skills
+            skills,
+            prefix
           });
         }
       });
@@ -386,7 +390,7 @@ export class LeadChatOrchestrator {
     resumeId: string | null;
     active: ActiveTurn;
     skillDirs: string[];
-    prompt: (mcpAvailable: boolean) => string;
+    prompt: (mcpAvailable: boolean, prefix: string) => string;
   }): Promise<Attempt> {
     const { session, workspace, membership, adapter, active } = turn;
     const tempFiles: string[] = [];
@@ -409,12 +413,13 @@ export class LeadChatOrchestrator {
         mcpBridge && { serverName: mcpBridge.serverName, readOnly: true }, await this.deps.skills?.readOnlyPaths());
       // agy's MCP config lives in its cwd, so it runs outside the user's repo (which must stay clean) and adds it.
       let cwd = workspace.rootPath;
-      let prompt = turn.prompt(Boolean(mcpBridge));
+      let prefix = "";
       if (mcpBridge && adapter.id === "antigravity-cli") {
         cwd = path.join(this.deps.dataDir, "agy-lead", workspace.id);
         writeAgyMcpConfig(cwd, mcpBridge);
-        prompt = `Project directory: ${workspace.rootPath}\n\n${prompt}`;
+        prefix = projectLine(workspace.rootPath);
       }
+      const prompt = turn.prompt(Boolean(mcpBridge), prefix);
       const input = {
         cwd,
         addDirs: [...(cwd === workspace.rootPath ? [] : [workspace.rootPath]), ...turn.skillDirs],
