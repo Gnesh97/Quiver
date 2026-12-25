@@ -6,9 +6,11 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { loadAcpConfig, WorktreeManager } from "@acp/core";
 import type { AdapterContract, Task } from "@acp/shared";
+import { CheckpointStore } from "../db/checkpoint-store.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
+import { Checkpoints } from "./checkpoints.js";
 import { MergeQueue } from "./merge-queue.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 import type { VerificationGate } from "./verification-gate.js";
@@ -30,9 +32,12 @@ interface SetupOptions {
   envTemplate?: string;
   maxLeftoverBytes?: number;
   landWarningMs?: number;
+  /** Node source of the fake agent, instead of the one that resolves the README conflict. */
+  agent?: (dir: string) => string;
+  snapshotTimeoutMs?: number;
 }
 
-export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs }: SetupOptions = {}) {
+export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs }: SetupOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-merge-"));
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(dir, "repo");
@@ -65,6 +70,7 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
       supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
     buildCommand: ({ cwd, prompt }: { cwd: string; prompt: string }) => {
       prompts.push(prompt);
+      if (agent) return { command: process.execPath, cwd, args: ["-e", agent(dir)] };
       return { command: process.execPath, cwd, args: ["-e", `const fs = require("fs");
         fs.copyFileSync("README.md", ${JSON.stringify(seenFile)});
         fs.writeFileSync("README.md", "a and b\\n");`] };
@@ -74,8 +80,10 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
   } as unknown as AdapterContract;
   const settled: string[] = [];
   const worktreeManager = new WorktreeManager(undefined, landWarningMs);
+  const store = new CheckpointStore(db);
+  const checkpoints = new Checkpoints({ store, timeoutMs: snapshotTimeoutMs });
   const orchestrator = new RunOrchestrator({
-    repo, worktreeManager, dataDir, resolveAdapter: () => adapter,
+    repo, worktreeManager, dataDir, resolveAdapter: () => adapter, checkpoints,
     onTaskSettled: (task) => settled.push(`${task.id}:${task.status}`),
     verificationGate: { run: async () => ({ checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }) } as unknown as VerificationGate
   });
@@ -98,7 +106,7 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
   const land = async (t: Task) => { queue.enqueue(t.id); await queue.whenIdle(workspace.id); };
   const waitForStatus = (t: Task, status: string) =>
     vi.waitFor(() => expect(repo.getTask(t.id)!.status).toBe(status), { timeout: 40_000, interval: 20 });
-  return { repo, queue, workspace, orchestrator, worktreeManager, dir, dataDir, root, settled, prompts, seenFile, task, mainFiles, mainHead, land, waitForStatus };
+  return { repo, store, checkpoints, queue, workspace, orchestrator, worktreeManager, dir, dataDir, root, settled, prompts, seenFile, task, mainFiles, mainHead, land, waitForStatus };
 }
 
 /** Two tasks edit the same line; the second is in the inbox. */

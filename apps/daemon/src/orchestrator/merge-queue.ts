@@ -29,7 +29,7 @@ interface PathRules {
   isEnvTarget: (rel: string) => boolean;
 }
 
-function pathRules(config: AcpProjectConfig): PathRules {
+export function pathRules(config: AcpProjectConfig): PathRules {
   const denyPaths = effectiveDenyPaths(config);
   const normalize = (rel: string) => path.posix.normalize(rel.replace(/\\/g, "/")).replace(/\/$/, "").toLowerCase();
   const { link, copy } = config.bootstrap;

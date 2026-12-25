@@ -59,6 +59,7 @@ import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
+import type { Checkpoints } from "./checkpoints.js";
 import type { ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
@@ -196,6 +197,8 @@ export interface RunOrchestratorDeps {
   skillsFile?: string;
   /** Ends the task's terminals; a shell holds its folder open on Windows. */
   closeTerminals?: (taskId: string) => Promise<void>;
+  /** Saves a restore point when a run ends. */
+  checkpoints?: Checkpoints;
 }
 
 export interface StartTaskOptions {
@@ -252,6 +255,7 @@ interface ActiveRun {
   closedPromise: Promise<void>;
   pauseKill?: Promise<void>;
   externalSessionId: string | null;
+  lastLogOffset: number | null;
   recentLines: string[];
   recentErrorLines: string[];
   context: RunContext;
@@ -940,6 +944,15 @@ export class RunOrchestrator {
     return parts.length === 2 && parts[0] !== ".." && !fs.lstatSync(path.dirname(dir), { throwIfNoEntry: false })?.isSymbolicLink();
   }
 
+  /** The config the task was started with, or null if none was recorded or the record is damaged. */
+  startConfig(workspaceId: string, taskId: string): AcpProjectConfig | null {
+    try {
+      return AcpProjectConfigSchema.nullable().parse(JSON.parse(fs.readFileSync(this.startConfigFile(workspaceId, taskId), "utf8")));
+    } catch {
+      return null;
+    }
+  }
+
   /** The config a task was started with. The user may change .acp.yaml, but cleanup must undo what the start did. */
   private startConfigFile(workspaceId: string, taskId: string): string {
     return path.join(this.deps.dataDir, "worktrees", workspaceId, `${taskId}${START_CONFIG_SUFFIX}`);
@@ -1216,6 +1229,7 @@ export class RunOrchestrator {
       stopMode: "none",
       closedPromise,
       externalSessionId: null,
+      lastLogOffset: null,
       recentLines: [],
       recentErrorLines: [],
       context
@@ -1233,6 +1247,7 @@ export class RunOrchestrator {
       rl.on("line", (line) => {
         if (settled) return;
         const { offset } = log.append({ ts: new Date().toISOString(), stream, line });
+        active.lastLogOffset = offset;
         this.broadcast({ kind: "run.chunk", taskId, runId: run.id, stream, line, offset });
         const parsed = normalizeToolEvent(adapter.parseLine(line, stream));
         if (parsed.externalSessionId && !active.externalSessionId) {
@@ -1262,22 +1277,49 @@ export class RunOrchestrator {
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
-      this.activeByTask.delete(taskId);
       try {
         log.close();
       } catch {
         // Ignore double close
       }
-      try {
-        releaseSlot();
-        removeSettingsFile();
-        this.handleClose(active, code);
-      } finally {
-        resolveClosed();
-      }
+      const finish = () => {
+        this.activeByTask.delete(taskId);
+        try {
+          this.handleClose(active, code);
+        } finally {
+          resolveClosed();
+        }
+      };
+      releaseSlot();
+      removeSettingsFile();
+      if (!this.deps.checkpoints || context.profile === "cross_review") return finish();
+      // The task stays active until the files are saved, so stop, steer, discard and shutdown wait for it.
+      void this.saveCheckpoint(active).then(finish).catch((err: unknown) => console.error("[acp-daemon] run end failed:", err));
     });
 
     return run;
+  }
+
+  /** Never rejects: a restore point that cannot be saved must not change how the run ends. */
+  private async saveCheckpoint({ context, runId, lastLogOffset }: ActiveRun): Promise<void> {
+    const { taskId, workspace } = context;
+    try {
+      // A helper the agent left behind may still be writing.
+      await this.leftovers.get(taskId);
+      await this.deps.checkpoints!.capture({
+        task: this.deps.repo.getTask(taskId)!,
+        workspace,
+        // Also the current file, so that a path denied during the run is already left out.
+        configs: [context.acpConfig, loadAcpConfig(workspace.rootPath)],
+        runId,
+        eventId: this.deps.repo.listEventsByTask(taskId).at(-1)?.id ?? null,
+        logOffset: lastLogOffset,
+        label: `After run ${this.deps.repo.listTaskRuns(taskId).length}`
+      });
+    } catch (err: unknown) {
+      const reason = scrubSecretsAndPii(toError(err).message).text.slice(0, 1000);
+      this.emitEvent(taskId, runId, "task.warning", { summary: `A restore point could not be saved for this run. ${reason}` });
+    }
   }
 
   private handleClose(active: ActiveRun, code: number | null): void {

@@ -8,9 +8,11 @@ import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "./chat/lead-chat-orchestrator.js";
+import { CheckpointStore } from "./db/checkpoint-store.js";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
+import { Checkpoints } from "./orchestrator/checkpoints.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { MergeQueue } from "./orchestrator/merge-queue.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
@@ -86,7 +88,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       routingConfigLoader: routingLoader,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
     });
+    const checkpoints = new Checkpoints({ store: new CheckpointStore(db) });
     const orchestrator = new RunOrchestrator({
+      checkpoints,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),
       onTaskSettled: (task) => {
         void scheduler.tick(task.workspaceId);

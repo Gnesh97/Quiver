@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Task } from "@acp/shared";
+import { cleanup, git, setup } from "./merge-queue.test.setup.js";
+
+afterEach(cleanup);
+
+type Harness = Awaited<ReturnType<typeof setup>>;
+
+const source = (lines: string[]) => ['const fs = require("fs");', ...lines].join("\n");
+const writes = (files: Record<string, string>) => () =>
+  source(["console.log(\"writing\");", ...Object.entries(files).map(([rel, text]) =>
+    `fs.mkdirSync(require("path").dirname(${JSON.stringify(rel)}), { recursive: true }); fs.writeFileSync(${JSON.stringify(rel)}, ${JSON.stringify(text)});`)]);
+/** Writes work.txt, then runs until <dir>/gate exists. */
+const waits = (dir: string) => source([
+  'fs.writeFileSync("work.txt", "work\\n");',
+  `setInterval(() => { if (fs.existsSync(${JSON.stringify(path.join(dir, "gate"))})) process.exit(0); }, 20);`
+]);
+
+async function run(h: Harness): Promise<Task> {
+  const { task } = await h.orchestrator.startTask(h.workspace, "do it");
+  await h.waitForStatus(task, "ready_to_merge");
+  return h.repo.getTask(task.id)!;
+}
+
+const tree = (h: Harness, commit: string) => git(h.root, "ls-tree", "-r", "--name-only", commit).trim().split("\n");
+/** Ignored in the user's checkout, so that it does not make the repository dirty. */
+const privateFile = (h: Harness, rel: string, text: string) => {
+  fs.mkdirSync(path.dirname(path.join(h.root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(h.root, rel), text);
+  fs.appendFileSync(path.join(h.root, ".git", "info", "exclude"), `${rel.split("/")[0]}\n`);
+};
+
+describe("restore points", () => {
+  it("saves a checkpoint when a run ends", async () => {
+    const h = await setup({ agent: writes({ "work.txt": "work\n" }) });
+    const task = await run(h);
+
+    const [checkpoint, ...rest] = h.store.listByTask(task.id);
+    expect(rest).toEqual([]);
+    expect(git(h.root, "rev-parse", `refs/acp/checkpoints/${task.id}/${checkpoint!.id}`).trim()).toBe(checkpoint!.commitSha);
+    expect(checkpoint).toMatchObject({ runId: h.repo.listTaskRuns(task.id)[0]!.id, parentId: null, label: "After run 1" });
+    expect(checkpoint!.eventId).not.toBeNull();
+    expect(checkpoint!.logOffset).not.toBeNull();
+    expect(tree(h, checkpoint!.commitSha)).toContain("work.txt");
+  });
+
+  it("saves one when the user stops a run", async () => {
+    const h = await setup({ agent: waits });
+    const { task } = await h.orchestrator.startTask(h.workspace, "do it");
+    const worktree = h.repo.getTask(task.id)!.worktreePath!;
+    await vi.waitFor(() => expect(fs.existsSync(path.join(worktree, "work.txt"))).toBe(true), { timeout: 20_000 });
+
+    await h.orchestrator.stopTask(task.id);
+
+    expect(h.repo.getTask(task.id)!.status).toBe("failed");
+    expect(h.store.listByTask(task.id)).toHaveLength(1);
+  });
+
+  it("links it to the previous one", async () => {
+    const h = await setup({ agent: writes({ "work.txt": "work\n" }) });
+    const task = await run(h);
+    const comment = h.repo.createDiffComment({ taskId: task.id, filePath: "work.txt", startLine: 1, endLine: 1, body: "again" });
+
+    await h.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await vi.waitFor(() => expect(h.store.listByTask(task.id)).toHaveLength(2), { timeout: 20_000 });
+    await h.waitForStatus(task, "ready_to_merge");
+
+    const [first, second] = h.store.listByTask(task.id);
+    expect(second!.parentId).toBe(first!.id);
+    expect(second!.label).toBe("After run 2");
+  });
+
+  it("never stores files below a bootstrapped directory", async () => {
+    const h = await setup({ agent: writes({ "local/a/b.txt": "changed\n", "localx.txt": "x\n" }), bootstrap: { copy: ["local"] } });
+    privateFile(h, "local/a/b.txt", "private\n");
+    const task = await run(h);
+
+    const files = tree(h, h.store.listByTask(task.id)[0]!.commitSha);
+    expect(files).toContain("localx.txt");
+    expect(files.filter((rel) => rel.startsWith("local/"))).toEqual([]);
+  });
+
+  it("applies deny paths added after the task started", async () => {
+    const h = await setup({ agent: waits });
+    const { task } = await h.orchestrator.startTask(h.workspace, "do it");
+    const config = JSON.parse(fs.readFileSync(path.join(h.root, ".acp.yaml"), "utf8"));
+    fs.writeFileSync(path.join(h.root, ".acp.yaml"), JSON.stringify({ ...config, env: { denyPaths: ["work.txt"] } }));
+    fs.writeFileSync(path.join(h.dir, "gate"), "");
+    await h.waitForStatus(task, "ready_to_merge");
+
+    expect(tree(h, h.store.listByTask(task.id)[0]!.commitSha)).not.toContain("work.txt");
+  });
+
+  it("never stores a copy of a denied file under another name", async () => {
+    const secret = "TOKEN=very-secret\n";
+    const h = await setup({ agent: writes({ "notes.txt": secret, "copy/key.txt": "PRIVATE\n", "empty.txt": "" }), denyPaths: ["vault"] });
+    privateFile(h, ".env", secret);
+    privateFile(h, "vault/key.txt", "PRIVATE\n");
+    const task = await run(h);
+
+    const files = tree(h, h.store.listByTask(task.id)[0]!.commitSha);
+    expect(files).not.toContain("notes.txt");
+    expect(files).not.toContain("copy/key.txt");
+    expect(files).toContain("empty.txt");
+    for (const content of [secret, "PRIVATE\n"]) {
+      const blob = execFileSync("git", ["hash-object", "--stdin"], { cwd: h.root, input: content, encoding: "utf8" }).trim();
+      expect(() => git(h.root, "cat-file", "-e", blob)).toThrow();
+    }
+  });
+
+  it("still settles the run when the snapshot fails", async () => {
+    const h = await setup({ agent: writes({ "work.txt": "work\n" }), snapshotTimeoutMs: 1 });
+    const task = await run(h);
+
+    expect(h.store.listByTask(task.id)).toEqual([]);
+    expect(h.repo.listEventsByTask(task.id).filter((event) => event.type === "task.warning").map((event) => event.payload.summary))
+      .toEqual([expect.stringContaining("A restore point could not be saved for this run.")]);
+  });
+});
