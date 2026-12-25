@@ -96,3 +96,30 @@ describe("checkBranchRebaseStatus", () => {
     await expect(checkBranchRebaseStatus(repo, "main", "-task")).rejects.toThrow(/invalid ref/i);
   });
 });
+
+describe("checkBranchRebaseStatus without side effects", () => {
+  const objects = (repo: string) => fs.readdirSync(path.join(repo, ".git", "objects"), { recursive: true }).sort();
+
+  it.each(["behind_clean", "conflict"] as const)("adds no objects to the repository (%s)", async (expected) => {
+    const repo = repoWithBranch({ "shared.txt": "line 1\nline 2\nline 3\nline 4\nline 5\n" });
+    commitOn(repo, "task", "shared.txt", "task\nline 2\nline 3\nline 4\nline 5\n");
+    commit(repo, "shared.txt", expected === "conflict" ? "main\nline 2\nline 3\nline 4\nline 5\n" : "line 1\nline 2\nline 3\nline 4\nmain\n");
+    const before = objects(repo);
+
+    expect((await checkBranchRebaseStatus(repo, "main", "task")).status).toBe(expected);
+
+    expect(objects(repo)).toEqual(before);
+  });
+
+  it("never runs a custom merge driver", async () => {
+    const repo = repoWithBranch({ "shared.txt": "line\n", ".gitattributes": "shared.txt merge=custom.driver\n" });
+    const marker = path.join(repo, ".git", "driver-ran").replace(/\\/g, "/");
+    git(repo, "config", "merge.custom.driver.driver", `echo ran > "${marker}"`);
+    commitOn(repo, "task", "shared.txt", "task\n");
+    commit(repo, "shared.txt", "main\n");
+
+    expect(await checkBranchRebaseStatus(repo, "main", "task")).toMatchObject({ status: "conflict", conflictingFiles: ["shared.txt"] });
+
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+});
