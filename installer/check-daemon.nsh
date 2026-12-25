@@ -38,3 +38,14 @@ Var pid
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING
 !macroend
+
+; electron-builder deletes the folders named after the product. The data keeps the first name (src/main/user-data.ts).
+!macro customUnInstall
+  ClearErrors
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "--delete-app-data" $R1
+  ${ifNot} ${Errors}
+    RMDir /r "$APPDATA\gnsh-orchestrator"
+  ${endif}
+  ClearErrors
+!macroend

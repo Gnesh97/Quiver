@@ -58,12 +58,12 @@ async function run(what, exe, args, timeoutMs = 5 * 60_000) {
 }
 
 /** Run from a copy, as the installer does on an upgrade: in place, its running-app check would end the uninstaller itself. */
-function uninstall(what) {
+function uninstall(what, extra = []) {
   const copy = path.join(temp, "uninstaller", "uninstall.exe");
   fs.mkdirSync(path.dirname(copy), { recursive: true });
   fs.copyFileSync(uninstaller, copy);
   // _?= makes NSIS stay in this process, so that there is something to wait for.
-  return run(what, copy, ["/S", "/currentuser", `_?=${installDir}`]);
+  return run(what, copy, ["/S", "/currentuser", ...extra, `_?=${installDir}`]);
 }
 
 /** Every installed file with its size and time of change. */
@@ -170,6 +170,11 @@ try {
   const left = fs.existsSync(installDir) ? fs.readdirSync(installDir) : [];
   assert.deepEqual(left, [], "files are left in the install directory");
   assert.ok(fs.existsSync(path.join(dataDir, "acp.sqlite")), "the user's data is gone");
+
+  // Asked for, the data goes too, although its folder is not named after the product.
+  assert.equal(await run("install again", setup, ["/S", `/D=${installDir}`]), 0);
+  assert.equal(await uninstall("uninstall with the data", ["--delete-app-data"]), 0);
+  assert.ok(!fs.existsSync(userData), "the user's data is still there");
   console.log("installer lifecycle: ok");
 } finally {
   if (daemon && daemon.exitCode === null && daemon.signalCode === null && daemon.kill()) await once(daemon, "exit");
