@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
+import { childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess, killedPids } from "./process-tree.js";
 
 const tmpDirs: string[] = [];
 
@@ -235,4 +235,14 @@ describe("runProcess", () => {
       log.mockRestore();
     }
   }, 40_000);
+});
+
+describe("killedPids", () => {
+  it("reads the process that ended from each line of taskkill, in any language", () => {
+    expect(killedPids(
+      "SUCCESS: The process with PID 812 (child process of PID 440) has been terminated.\r\n" +
+      "BAŞARILI: PID değeri 440 olan işlem (PID 4 alt işlemi) sonlandırıldı.\r\n"
+    )).toEqual([812, 440]);
+    expect(killedPids("")).toEqual([]);
+  });
 });
