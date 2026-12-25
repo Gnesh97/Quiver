@@ -80,3 +80,9 @@ export function planWarning(text: string): string {
   if (text === "No healthy provider membership is available.") return "No AI account is ready.";
   return text.replace(/^Requested membership (\S+) is unavailable; (\S+) will be used\.$/, "$1 is not available, so $2 will be used.");
 }
+
+/** What deleting a task's changes leaves on GitHub. */
+export function githubLeftovers(task: { prUrl: string | null; branchPushed: boolean }): string {
+  if (task.prUrl) return " The branch on GitHub and the pull request stay.";
+  return task.branchPushed ? " The branch on GitHub stays." : "";
+}

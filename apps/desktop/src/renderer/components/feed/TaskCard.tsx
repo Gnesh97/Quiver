@@ -3,7 +3,7 @@ import type { Task } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { taskStatusLabel } from "@/lib/copy";
+import { githubLeftovers, taskStatusLabel } from "@/lib/copy";
 import { viewOnGithub } from "@/lib/github";
 import { cn } from "@/lib/utils";
 
@@ -26,7 +26,7 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
           <DialogDescription>
             {merged ? "The work folder will be deleted, including any files that were not merged. This cannot be undone."
               : "The files this task changed will be deleted. This cannot be undone. Anything you added or edited in its work folder is deleted too."}
-            {task.prUrl && " The branch on GitHub and the pull request stay."}
+            {githubLeftovers(task)}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText } from "./copy";
+import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -124,5 +124,13 @@ describe("copy", () => {
   it("reads JSX text, visible attributes and label properties", () => {
     const source = `const a = { label: "Steering" }; <p title="the daemon">membership<details>worktree</details>{busy ? "dry-run" : null}</p>;`;
     expect(textIn(source)).toEqual(["Steering", "the daemon", "membership", "dry-run"]);
+  });
+});
+
+describe("what deleting a task leaves on GitHub", () => {
+  it("names the branch also when no pull request was opened", () => {
+    expect(githubLeftovers({ prUrl: null, branchPushed: false })).toBe("");
+    expect(githubLeftovers({ prUrl: null, branchPushed: true })).toBe(" The branch on GitHub stays.");
+    expect(githubLeftovers({ prUrl: "https://github.com/a/b/pull/1", branchPushed: true })).toContain("pull request");
   });
 });

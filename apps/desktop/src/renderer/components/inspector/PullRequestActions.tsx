@@ -4,10 +4,12 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { viewOnGithub } from "@/lib/github";
 
 /** Nothing is sent to GitHub before the confirmation here. */
-export function PullRequestActions({ prUrl, canPublish, publishing, onPublish }: {
+export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish }: {
   prUrl: string | null;
   canPublish: boolean;
   publishing: boolean;
+  /** Some task is being published; only one can be at a time. */
+  busy: boolean;
   onPublish: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -15,7 +17,7 @@ export function PullRequestActions({ prUrl, canPublish, publishing, onPublish }:
   return (<>
     {prUrl && <Button size="sm" type="button" variant="ghost" onClick={() => viewOnGithub(prUrl)}>View pull request</Button>}
     {(canPublish || publishing) && (
-      <Button size="sm" type="button" variant="secondary" disabled={publishing} onClick={() => setOpen(true)}>
+      <Button size="sm" type="button" variant="secondary" disabled={busy} onClick={() => setOpen(true)}>
         {publishing ? "Checking and sending..." : label}
       </Button>
     )}

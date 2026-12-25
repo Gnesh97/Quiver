@@ -394,7 +394,7 @@ export function App() {
               />
             ),
             checks: selectedTaskId ? (
-              <ChecksTab artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
+              <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
                 verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
                 onVerify={handleVerifyTask}
                 canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
@@ -407,6 +407,7 @@ export function App() {
                   canPublish: Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt &&
                     activeTask.workspaceId === githubWs),
                   publishing: publishingTaskId === selectedTaskId,
+                  busy: publishingTaskId !== null,
                   onPublish: () => void handlePublish()
                 }} />
             ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>,
