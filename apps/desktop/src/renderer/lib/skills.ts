@@ -1,6 +1,6 @@
 import { SkillNameSchema } from "@acp/shared";
 import type { CliSkill, SkillSummary } from "@acp/shared";
-import { errorText } from "./copy";
+import { errorText, skillScopeLabel } from "./copy";
 
 export type CliChoice = "move" | "keep" | "ignore";
 
@@ -32,11 +32,8 @@ export interface CliEntry {
   tags: SkillTag[];
 }
 
-type OwnGroup<Title extends string> = { title: Title; rows: SkillEntry[] };
-export type SkillGroups = [
-  OwnGroup<"This project">, OwnGroup<"All projects">, OwnGroup<"Built in">,
-  { title: "Found in your AI tools"; rows: CliEntry[] }
-];
+type OwnGroup = { title: string; rows: SkillEntry[] };
+export type SkillGroups = [project: OwnGroup, global: OwnGroup, builtin: OwnGroup, found: { title: string; rows: CliEntry[] }];
 
 const CHOICE_TAG: Record<CliSkill["choice"], SkillTag> = {
   pending: { text: "Waiting for your choice", attention: true },
@@ -56,13 +53,16 @@ function tagsOf(skill: SkillSummary): SkillTag[] {
 
 /** Every group is there, also when it is empty. */
 export function groupSkills(list: SkillSummary[], cli: CliSkill[]): SkillGroups {
-  const own = (scope: SkillSummary["scope"]) => list.filter((skill) => skill.scope === scope).map((skill): SkillEntry => ({
-    skill, tags: tagsOf(skill), editable: scope !== "builtin" && SkillNameSchema.safeParse(skill.name).success
-  }));
+  const own = (scope: SkillSummary["scope"]): OwnGroup => ({
+    title: skillScopeLabel(scope),
+    rows: list.filter((skill) => skill.scope === scope).map((skill) => ({
+      skill, tags: tagsOf(skill), editable: scope !== "builtin" && SkillNameSchema.safeParse(skill.name).success
+    }))
+  });
   return [
-    { title: "This project", rows: own("project") },
-    { title: "All projects", rows: own("global") },
-    { title: "Built in", rows: own("builtin") },
+    own("project"),
+    own("global"),
+    own("builtin"),
     {
       title: "Found in your AI tools",
       rows: cli.map((entry) => {

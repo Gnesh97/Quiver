@@ -23,8 +23,9 @@ export function conflictWarning(status: BranchRebaseStatus | undefined, mainBran
   return `Conflicts with ${mainBranch} in ${count} ${count === 1 ? "file" : "files"}`;
 }
 
-const SKILL_SCOPE: Record<SkillScope, string> = { project: "Project", global: "Global", cli: "CLI", builtin: "Built-in" };
+const SKILL_SCOPE: Record<SkillScope, string> = { project: "This project", global: "All projects", cli: "Your AI tools", builtin: "Built in" };
 
+/** Where a skill lives, said the same way on every screen. */
 export function skillScopeLabel(scope: SkillScope): string {
   return SKILL_SCOPE[scope];
 }

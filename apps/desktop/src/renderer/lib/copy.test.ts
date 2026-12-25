@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers, skillsProblem, skillsSize } from "./copy";
+import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -114,6 +114,10 @@ describe("copy", () => {
     expect(conflictWarning(status("behind_clean"), "main")).toBeNull();
     expect(conflictWarning(status("conflict", ["a"]), "main")).toBe("Conflicts with main in 1 file");
     expect(conflictWarning(status("conflict", ["a", "b"]), "trunk")).toBe("Conflicts with trunk in 2 files");
+  });
+
+  it("names where a skill lives in plain words", () => {
+    expect((["project", "global", "cli", "builtin"] as const).map(skillScopeLabel)).toEqual(["This project", "All projects", "Your AI tools", "Built in"]);
   });
 
   it("says why chosen skills cannot be sent", () => {
