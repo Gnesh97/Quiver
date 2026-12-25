@@ -23,7 +23,9 @@ export function seedConfig(configDir: string, defaultsDir: string): void {
     if (fs.existsSync(target)) continue;
     // Renamed into place: half a file would be kept as the user's own on the next start.
     const temp = `${target}.tmp`;
-    fs.copyFileSync(path.join(defaultsDir, name), temp);
+    // A save that died between moving the file aside and putting the new one in leaves only the backup.
+    const backup = `${target}.bak`;
+    fs.copyFileSync(fs.existsSync(backup) ? backup : path.join(defaultsDir, name), temp);
     fs.renameSync(temp, target);
   }
 }
