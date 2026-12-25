@@ -28,7 +28,7 @@ describe("issue prompt", () => {
     expect(build().prompt).toContain("\n\nResolve this issue.\n\n");
   });
 
-  it("leaves out comments of people without write access", () => {
+  it("leaves out comments of people who are not an owner, member or collaborator", () => {
     const result = build();
     expect(result.prompt).toContain("Only on Linux");
     expect(result.prompt).toContain("Confirmed");

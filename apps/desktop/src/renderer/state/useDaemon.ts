@@ -692,8 +692,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
       saved([
         added === 0 ? "No new review comments" : count(added, "new review comment", "new review comments"),
-        result.skippedOutsiders > 0 && `${result.skippedOutsiders} left out from people who cannot write to the project`,
-        result.outdated > 0 && `${result.outdated} left out that no longer point at a line`
+        result.skippedOutsiders > 0 && `${result.skippedOutsiders} left out from people who are not an owner, member or collaborator`,
+        result.outdated > 0 && `${result.outdated} left out on removed or changed lines`
       ].filter(Boolean).join(". "));
     });
     setFetchingComments(false);

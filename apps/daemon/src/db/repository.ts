@@ -61,6 +61,7 @@ interface DiffCommentRow {
   resolved_at: string | null;
   external_id: string | null;
   author: string | null;
+  author_association: string | null;
 }
 
 interface TaskRow {
@@ -269,7 +270,8 @@ const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
   createdAt: r.created_at,
   resolvedAt: r.resolved_at,
   externalId: r.external_id,
-  author: r.author
+  author: r.author,
+  authorAssociation: r.author_association
 });
 
 const mapTask = (r: TaskRow): Task => ({
@@ -490,16 +492,17 @@ export class DaemonRepository {
     body: string;
     externalId?: string;
     author?: string;
+    authorAssociation?: string;
   }): DiffComment {
     const id = `cmt_${crypto.randomUUID().slice(0, 8)}`;
     const createdAt = new Date().toISOString();
     const codeSnippet = input.codeSnippet ?? "";
     this.db
       .prepare(
-        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at, external_id, author)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL, ?, ?)`
+        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at, external_id, author, author_association)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL, ?, ?, ?)`
       )
-      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt, input.externalId ?? null, input.author ?? null);
+      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt, input.externalId ?? null, input.author ?? null, input.authorAssociation ?? null);
     return {
       id,
       taskId: input.taskId,
@@ -513,7 +516,8 @@ export class DaemonRepository {
       createdAt,
       resolvedAt: null,
       externalId: input.externalId ?? null,
-      author: input.author ?? null
+      author: input.author ?? null,
+      authorAssociation: input.authorAssociation ?? null
     };
   }
 

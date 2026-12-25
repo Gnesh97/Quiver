@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { EditorState } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CreateDiffCommentInput, DiffComment } from "@acp/shared";
+import { WRITERS } from "@acp/shared";
 import { changedFiles, parseDiffSelection, type DiffSelection } from "../lib/diff-parse";
 import { Button } from "@/components/ui/button";
 import { field } from "@/lib/field";
@@ -216,7 +217,9 @@ export function DiffViewer({
                   </Button>
                 )}
               </div>
-              {comment.externalId && <p className="mt-1 text-muted-foreground">From {comment.author} on GitHub</p>}
+              {comment.externalId && <p className="mt-1 text-muted-foreground">From {comment.author} on GitHub
+                {!WRITERS.has(comment.authorAssociation ?? "") && " (not an owner, member or collaborator)"}
+              </p>}
               <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{comment.body}</p>
             </div>
           ))}

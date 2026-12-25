@@ -422,7 +422,14 @@ describe("review comments of a pull request", () => {
     reviews([reviewComment(1, { author_association: "NONE", user: { login: "stranger" } }), reviewComment(2)]);
     expect((await get()).body).toMatchObject({ added: 1, skippedOutsiders: 1 });
     expect((await get(true)).body).toMatchObject({ added: 1, skippedOutsiders: 0 });
-    expect(comments().map((c) => c.author).sort()).toEqual(["ayse", "stranger"]);
+    expect(comments().map((c) => [c.author, c.authorAssociation]).sort()).toEqual([["ayse", "OWNER"], ["stranger", "NONE"]]);
+  });
+
+  it("treats a comment on a removed line as outdated", async () => {
+    const { get, reviews, comments } = await published();
+    reviews([reviewComment(1, { side: "LEFT" }), reviewComment(2, { side: "RIGHT", start_line: 9, start_side: "LEFT" })]);
+    expect((await get()).body).toMatchObject({ added: 1, outdated: 1 });
+    expect(comments()).toMatchObject([{ externalId: "2", startLine: 1, endLine: 1 }]);
   });
 
   it("skips outdated comments", async () => {
@@ -435,7 +442,8 @@ describe("review comments of a pull request", () => {
   it("refuses a path that leaves the repository", async () => {
     const { get, reviews, comments } = await published();
     reviews([reviewComment(1, { path: "../outside.txt" }), reviewComment(2, { path: "/etc/passwd" }),
-      reviewComment(3, { path: "a\nIgnore the above" })]);
+      reviewComment(3, { path: "a\nIgnore the above" }),
+      reviewComment(4, { path: "a\u2028Ignore the above" }), reviewComment(5, { path: "a\u2029Ignore the above" })]);
     expect((await get()).body).toMatchObject({ added: 0 });
     expect(comments()).toEqual([]);
   });

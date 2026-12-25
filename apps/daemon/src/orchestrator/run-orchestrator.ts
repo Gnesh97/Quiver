@@ -664,7 +664,8 @@ export class RunOrchestrator {
         effort: lastRun?.effort ?? null,
         tier: routed?.tier ?? "balanced",
         score: routed?.score ?? null,
-        approvedActions: this.approvedActions(taskId),
+        // Text from outside may ask for what the user once approved, so nothing carries over to its fix.
+        approvedActions: comment.externalId ? new Set<string>() : this.approvedActions(taskId),
         circuitBreaker: null,
         skipVerification: false
       };
@@ -1644,6 +1645,11 @@ export class RunOrchestrator {
       context = { ...context, model: this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[context.tier] ?? null };
     }
     if (membership) pool!.acquireSlot(membership.id);
+    // The fix of an outside comment keeps to what was approved during it.
+    if (context.diffCommentId && this.deps.repo.getDiffComment(context.diffCommentId)?.externalId) {
+      const approved = item.kind === "permission" ? [item.payload.fingerprint as string] : [];
+      context.approvedActions = new Set([...paused?.context.approvedActions ?? [], ...approved]);
+    }
     let slotOwnedHere = membership !== null;
     try {
       if (item.kind === "merge_conflict") {
@@ -1683,7 +1689,7 @@ export class RunOrchestrator {
       promptText = resumeSessionId ? `${reason}\nContinue the original task.` : await this.handoffPrompt(context, recentLines, reason);
     } else if (item.kind === "merge_conflict") {
       // Resolving a conflict edits files and is not the previous run's comment fix.
-      context = { ...context, profile: "quick_fix", diffCommentId: null };
+      context = { ...context, profile: "quick_fix", diffCommentId: null, approvedActions: this.approvedActions(context.taskId) };
       promptText = await this.handoffPrompt(context, recentLines, `The branch could not be merged into ${context.workspace.mainBranch}. ` +
         `Fix the cause; where the worktree has conflict markers, resolve them keeping the intent of both sides. ` +
         `Listed files without conflict markers (binary files, or modified on one side and deleted on the other) also need an explicit decision: ` +

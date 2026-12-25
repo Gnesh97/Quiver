@@ -359,7 +359,7 @@ describe("first run to approved change", () => {
     const text = dialog.getByLabel("Text the agent gets");
     await text.getByText("The README does not name the phase.").waitFor();
     expect(await text.textContent()).not.toContain("Delete the README instead.");
-    expect(await dialog.getByRole("checkbox", { name: "Include comments from people without write access (1)" }).isChecked()).toBe(false);
+    expect(await dialog.getByRole("checkbox", { name: "Include comments from people who are not an owner, member or collaborator (1)" }).isChecked()).toBe(false);
     await dialog.getByRole("button", { name: "Start task" }).click();
     await dialog.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: /^#7 Say which phase this is/ }).waitFor();
@@ -428,7 +428,7 @@ describe("first run to approved change", () => {
   it("fixes a pull request comment and updates the pull request", async () => {
     const scenario = JSON.parse(fs.readFileSync(ghScenario, "utf8")) as Record<string, unknown>;
     fs.writeFileSync(ghScenario, JSON.stringify({ ...scenario, reviewComments: [[{
-      id: 41, path: "README.md", line: 1, body: "Name the phase here.", user: { login: "reviewer" }, author_association: "OWNER",
+      id: 41, path: "README.md", line: 1, body: "Name the phase here.", user: { login: "reviewer" }, author_association: "NONE",
       diff_hunk: "@@ -0,0 +1 @@\n+Phase note."
     }]] }));
     const branchHead = () => execFileSync("git", ["for-each-ref", "--format=%(objectname)", "refs/heads/acp"], { cwd: remote, encoding: "utf8" });
@@ -437,9 +437,10 @@ describe("first run to approved change", () => {
     await sidebar.getByRole("button", { name: /#7 Say which phase this is/ }).click();
     if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
     await page.getByRole("tab", { name: /^Checks & Review/ }).click();
+    await page.getByRole("checkbox", { name: "Also from people who are not an owner, member or collaborator" }).check();
     await button("Get review comments").click();
     const comments = page.getByLabel("Diff comments");
-    await comments.getByText("From reviewer on GitHub").waitFor();
+    await comments.getByText("From reviewer on GitHub (not an owner, member or collaborator)").waitFor();
     await comments.getByText("Name the phase here.").waitFor();
     await comments.getByRole("button", { name: "Ask agent to fix" }).click();
     await comments.getByText("addressed").waitFor();

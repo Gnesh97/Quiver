@@ -120,7 +120,7 @@ function commentText(text: string): string {
 
 /**
  * The line comments of a pull request that still point at a line, without the answers to them. `outdated` counts
- * those that no longer do. A path that is not inside the repository is refused.
+ * those that no longer do, or point at a removed one. A path that is not inside the repository is refused.
  */
 export async function fetchReviewComments(repoPath: string, repo: string, pr: number): Promise<{ comments: ReviewComment[]; outdated: number }> {
   let output: string;
@@ -137,13 +137,14 @@ export async function fetchReviewComments(repoPath: string, repo: string, pr: nu
   let outdated = 0;
   for (const raw of GithubReviewCommentSchema.array().parse((JSON.parse(output) as unknown[]).flat())) {
     if (raw.in_reply_to_id) continue;
-    if (raw.line === null) {
+    // A comment on a removed line carries that line's number in the old file, which is another line now.
+    if (raw.line === null || raw.side === "LEFT") {
       outdated++;
       continue;
     }
     // The path is put in front of the agent outside the untrusted block, so it must be nothing but a path.
-    if (/[\p{Cc}\p{Cf}]/u.test(raw.path) || !DiffCommentSchema.shape.filePath.safeParse(raw.path).success) continue;
-    const startLine = Math.min(raw.start_line ?? raw.line, raw.line);
+    if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw.path) || !DiffCommentSchema.shape.filePath.safeParse(raw.path).success) continue;
+    const startLine = Math.min((raw.start_side === "LEFT" ? null : raw.start_line) ?? raw.line, raw.line);
     // The hunk ends at the commented line.
     const hunk = raw.diff_hunk.split("\n").filter((text) => !text.startsWith("@@"));
     const body = commentText(raw.body);

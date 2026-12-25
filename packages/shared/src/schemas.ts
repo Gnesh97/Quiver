@@ -216,6 +216,9 @@ export type Artifact = z.infer<typeof ArtifactSchema>;
 export const DiffCommentStatusSchema = z.enum(["open", "addressed", "resolved"]);
 export type DiffCommentStatus = z.infer<typeof DiffCommentStatusSchema>;
 
+/** The GitHub author associations that are trusted without asking: owner, member and collaborator. */
+export const WRITERS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
 export const DiffCommentSchema = z.object({
   id: z.string().min(1),
   taskId: z.string().min(1),
@@ -230,7 +233,8 @@ export const DiffCommentSchema = z.object({
   resolvedAt: z.string().datetime().nullable().default(null),
   /** Set for a comment fetched from GitHub: its id there, and who wrote it. Such text is not the user's own. */
   externalId: z.string().nullable().default(null),
-  author: z.string().nullable().default(null)
+  author: z.string().nullable().default(null),
+  authorAssociation: z.string().nullable().default(null)
 });
 export type DiffComment = z.infer<typeof DiffCommentSchema>;
 
@@ -413,6 +417,9 @@ export const GithubReviewCommentSchema = z.object({
   /** Null once the commented line is gone. */
   line: z.number().int().positive().nullable().default(null),
   start_line: z.number().int().positive().nullable().default(null),
+  /** "LEFT" is the old side of the diff: a removed line. */
+  side: z.string().nullable().optional(),
+  start_side: z.string().nullable().optional(),
   in_reply_to_id: z.number().nullable().optional(),
   body: z.string(),
   diff_hunk: z.string().default(""),

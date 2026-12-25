@@ -1,8 +1,8 @@
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, type IssuePreviewInput, type DiffComment, type IssueSelection, type Task, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type IssuePreviewInput, type DiffComment, type IssueSelection, type Task, type Workspace } from "@acp/shared";
 import {
   buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
-  ProcessError, prTitle, scrubSecretsAndPii, WRITERS, type GithubState, type WorktreeManager
+  ProcessError, prTitle, scrubSecretsAndPii, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { Playbooks } from "./playbooks.js";
@@ -96,7 +96,7 @@ export class GithubFlow {
         skippedOutsiders++;
         continue;
       }
-      added.push(repo.createDiffComment({ taskId, filePath: path, startLine, endLine: line, codeSnippet, body, externalId: id, author }));
+      added.push(repo.createDiffComment({ taskId, filePath: path, startLine, endLine: line, codeSnippet, body, externalId: id, author, authorAssociation }));
     }
     return { added, skippedOutsiders, outdated };
   }

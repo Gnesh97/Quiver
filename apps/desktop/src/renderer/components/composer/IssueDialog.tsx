@@ -90,7 +90,7 @@ export function IssueDialog({ conn, workspaceId, initialInstructions, busy, erro
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={includeOutsiders} disabled={loading}
               onChange={(event) => { setIncludeOutsiders(event.target.checked); void show(event.target.checked); }} />
-            Include comments from people without write access ({outsiders})
+            Include comments from people who are not an owner, member or collaborator ({outsiders})
           </label>
         )}
         {(failure ?? error) && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{failure ?? error}</p>}

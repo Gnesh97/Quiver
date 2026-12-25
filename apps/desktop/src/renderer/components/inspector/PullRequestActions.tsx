@@ -31,7 +31,7 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
       </Button>
       <label className="flex w-full items-center justify-end gap-1.5 text-xs text-muted-foreground">
         <input type="checkbox" checked={includeOutsiders} onChange={(event) => setIncludeOutsiders(event.target.checked)} />
-        Also from people who cannot write to the project
+        Also from people who are not an owner, member or collaborator
       </label>
     </>)}
     <Dialog open={open} onOpenChange={setOpen}>
