@@ -27,7 +27,7 @@ export function failureSignature(input: { name: string; command: string; output:
     .replace(/\s+/g, " ");
   return {
     signature: crypto.createHash("sha1").update(`${input.name}\n${input.command}\n${normalized}`).digest("hex").slice(0, 16),
-    title: line.slice(0, 120),
+    title: line.replace(ABSOLUTE_PATH, "<path>").slice(0, 120),
     sample: text.replace(ABSOLUTE_PATH, "<path>").slice(-1500)
   };
 }
