@@ -498,9 +498,11 @@ export class SkillService {
   async resolve(refs: SkillRef[], workspace: Workspace): Promise<FrozenSkill[]> {
     if (!refs.length) return [];
     const listed = await this.scan(workspace, await locateCliSkills(this.roots()));
-    const unique = new Map(refs.map((ref) => [skillKey(ref), ref]));
+    // One skill per name, the last one chosen: get_skill goes by name.
+    const unique = new Map(refs.map((ref) => [ref.name, ref]));
     const skills: FrozenSkill[] = [];
-    for (const [key, ref] of unique) {
+    for (const ref of unique.values()) {
+      const key = skillKey(ref);
       const skill = listed.find(
         (s) => skillKey(s) === key && s.error === null && (s.scope !== "cli" || this.repo.skills.choice(s.dir)?.choice === "keep")
       );

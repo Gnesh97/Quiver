@@ -469,6 +469,20 @@ describe("skills of a continued task", () => {
     expect(f.launches[2]!.input.prompt).toBe("slower");
   });
 
+  it("a note's skill replaces the task's skill of the same name", async () => {
+    const f = setup("claude-code", { scripts: [HANGS] });
+    write(path.join(f.builtin, "foo"), "OLD FOO");
+    write(path.join(f.global, "foo"), "NEW FOO");
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("foo", "builtin")] });
+    await hasSession(f, task.id);
+
+    const second = await f.orchestrator.steerTask(task.id, "go", [ref("foo")]);
+
+    expect(f.launches[1]!.input.prompt).toContain("NEW FOO");
+    expect(f.repo.skills.listTaskSkills(task.id)).toMatchObject([ref("foo")]);
+    expect(f.repo.skills.listRunSkills(second.runId)).toMatchObject([{ ...ref("foo"), selected: true }]);
+  });
+
   it("refuses a note whose skills do not fit, and the run goes on", async () => {
     const f = setup("claude-code", { scripts: [HANGS] });
     write(path.join(f.global, "big"), "x".repeat(SKILL_BUDGET_LIMIT));

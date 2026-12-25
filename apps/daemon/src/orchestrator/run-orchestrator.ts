@@ -7,7 +7,6 @@ import {
   AcpProjectConfigSchema,
   promptCost,
   skillBudget,
-  skillKey,
   TASK_PROFILES,
   type AcpProjectConfig,
   type AdapterMcpBridgeConfig,
@@ -318,6 +317,10 @@ function pushBounded(buffer: string[], line: string, max: number): void {
 const skillsDoNotFit = (advice: string): Error =>
   Object.assign(new Error(`The chosen skills do not fit. ${advice}.`), { code: "BAD_REQUEST" });
 
+/** get_skill goes by name, so a newly chosen skill replaces the one that has its name, also an older copy of itself. */
+const mergeByName = <T extends SkillRef>(known: T[], added: T[]): T[] =>
+  [...known.filter((skill) => !added.some((a) => a.name === skill.name)), ...added];
+
 const lostSkills = (names: string[]): string =>
   `The saved copy of these skills is missing or was changed, so the task goes on without them: ${names.join(", ")}.`;
 
@@ -430,7 +433,7 @@ export class RunOrchestrator {
     const pins = options.taskId ? this.deps.repo.skills.listTaskSkills(options.taskId) : options.pinnedSkills ?? [];
     const refs = options.taskId ? [] : options.skills ?? [];
     const { skills: pinned, lost } = await this.deps.skills.pinned(pins, workspace);
-    const skills = [...pinned, ...await this.deps.skills.resolve(refs, workspace)];
+    const skills = mergeByName(pinned, await this.deps.skills.resolve(refs, workspace));
     if (skills.length && skillBudget({ profile: options.profile ?? "quick_fix", task: prompt, skills }).over) {
       // A rewind keeps the task's skills, so only the message can change.
       throw skillsDoNotFit(options.fromCheckpoint ? "Shorten the new message" : "Remove one or shorten the task");
@@ -868,9 +871,7 @@ export class RunOrchestrator {
   async steerTask(taskId: string, instruction: string, skills: SkillRef[] = []): Promise<{ runId: string }> {
     let active = this.steerable(taskId);
     let addedSkills: FrozenSkill[] = [];
-    // A skill that is chosen again is taken as it is now.
-    const withAdded = <T extends SkillRef>(known: T[]) =>
-      [...known.filter((skill) => !addedSkills.some((added) => skillKey(added) === skillKey(skill))), ...addedSkills];
+    const withAdded = <T extends SkillRef>(known: T[]) => mergeByName<T | FrozenSkill>(known, addedSkills);
     if (skills.length && this.deps.skills) {
       // Before the run is stopped, so that a refusal changes nothing.
       const { workspace, profile, rawPrompt, steering, skills: known } = active.context;
