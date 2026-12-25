@@ -125,6 +125,22 @@ describe("work folder cleanup", () => {
     expect(fs.existsSync(marker(h, task))).toBe(false);
   });
 
+  it("starts no further marked removal once everything is being stopped", async () => {
+    const h = await setup();
+    const tasks = [await h.task({}), await h.task({})];
+    for (const task of tasks) fs.writeFileSync(marker(h, task), "");
+    let release!: () => void;
+    const removal = vi.spyOn(h.worktreeManager, "removeWorktree")
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const retried = h.orchestrator.retryPendingRemovals();
+    await vi.waitFor(() => expect(removal).toHaveBeenCalled());
+    const stopped = h.orchestrator.stopAll();
+    release();
+    await Promise.all([retried, stopped]);
+    expect(removal).toHaveBeenCalledTimes(1);
+    expect(tasks.filter((task) => fs.existsSync(marker(h, task)))).toHaveLength(1);
+  });
+
   it("only sweeps folders named like the ones it creates", async () => {
     const h = await setup();
     const root = path.join(h.dataDir, "worktrees");
