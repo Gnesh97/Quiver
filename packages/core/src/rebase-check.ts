@@ -1,14 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { BranchRebaseStatus } from "@acp/shared";
 
 const execFileAsync = promisify(execFile);
 
-export interface BranchRebaseStatus {
-  status: "up_to_date" | "behind_clean" | "conflict";
-  ahead: number;
-  behind: number;
-  conflictingFiles: string[];
-}
+export type { BranchRebaseStatus };
 
 async function runGit(args: string[], cwd: string): Promise<string> {
   return (await execFileAsync("git", args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;

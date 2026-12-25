@@ -553,3 +553,17 @@ describe("files written for zod 3 keep their meaning", () => {
     for (const field of [priority, concurrencyLimit, windowLimit]) expect(field.safeParse(1e20).success).toBe(true);
   });
 });
+
+describe("checkpoint and conflict schemas", () => {
+  it("defaults parentCheckpointId to null", () => {
+    const now = new Date().toISOString();
+    const task = TaskSchema.parse({ id: "task_1", workspaceId: "ws_1", prompt: "p", status: "queued",
+      worktreePath: null, branchName: null, createdAt: now, updatedAt: now });
+    expect(task.parentCheckpointId).toBeNull();
+  });
+
+  it("parses a rebase.status message with a null status", () => {
+    const message = { kind: "rebase.status", taskId: "task_1", status: null };
+    expect(WsServerMessageSchema.parse(message)).toEqual(message);
+  });
+});

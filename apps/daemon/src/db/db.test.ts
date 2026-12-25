@@ -673,3 +673,22 @@ describe("Phase 3B repository", () => {
     expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([a.id]);
   });
 });
+
+describe("tasks started from a restore point", () => {
+  it("stores the parent checkpoint of a task", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const workspaceId = repo.createWorkspace({ name: "demo", rootPath: dir, mainBranch: "main", acpConfig: null }).id;
+
+    const child = repo.createTask({ workspaceId, prompt: "p", parentCheckpointId: "ckp_1" });
+    const plain = repo.createTask({ workspaceId, prompt: "p" });
+
+    expect(child.parentCheckpointId).toBe("ckp_1");
+    expect(repo.getTask(child.id)!.parentCheckpointId).toBe("ckp_1");
+    expect(repo.getTask(plain.id)!.parentCheckpointId).toBeNull();
+  });
+});

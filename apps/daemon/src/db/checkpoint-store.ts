@@ -1,18 +1,8 @@
 import crypto from "node:crypto";
+import type { Checkpoint } from "@acp/shared";
 import type Database from "better-sqlite3";
 
-export interface Checkpoint {
-  id: string;
-  taskId: string;
-  runId: string | null;
-  parentId: string | null;
-  commitSha: string;
-  treeSha: string;
-  eventId: number | null;
-  logOffset: number | null;
-  label: string;
-  createdAt: string;
-}
+export type { Checkpoint } from "@acp/shared";
 
 const columns = `id, task_id AS taskId, run_id AS runId, parent_id AS parentId, commit_sha AS commitSha,
   tree_sha AS treeSha, event_id AS eventId, log_offset AS logOffset, label, created_at AS createdAt`;
