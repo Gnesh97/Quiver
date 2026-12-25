@@ -9,7 +9,7 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./apps/desktop/src/renderer", import.meta.url)) } },
   test: {
     environment: "node",
-    include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts"],
+    include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts", "scripts/*.test.mjs"],
     // Many tests start several git and node processes, which takes many times longer on a busy machine.
     testTimeout: 60_000,
     hookTimeout: 60_000,
