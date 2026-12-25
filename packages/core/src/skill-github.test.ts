@@ -305,6 +305,20 @@ describe("skill from GitHub", () => {
     expect((await fetched({ "skills/demo/a.md": fine })).name).toBe("demo");
   });
 
+  it("refuses control characters, but not tabs and line endings", async () => {
+    const chars = ["\0", "\b", "\v", "\f", "\u001b", "\u007f", "\u0085", "\u009b", "\u2028", "\u2029", "\ufff9"];
+    for (const char of chars) {
+      const code = `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+      const error = await fetched({ "skills/demo/a.md": `one\ntwo${char}three` }).then(() => null, (err: Error) => err);
+      expect(error?.message ?? "", code).toContain(`"a.md" has a character that cannot be seen: ${code} on line 2`);
+    }
+    await expect(fetched({ "skills/demo/SKILL.md": '---\nname: demo\ndescription: "a\\eb"\n---\n' })).rejects.toThrow(/U\+001B/);
+    const named = await fetched({ "skills/demo/a\u009b.md": "x" }).then(() => null, (err: Error) => err);
+    expect(named?.message).toContain("U+009B");
+    expect(named?.message).not.toContain("\u009b");
+    expect((await fetched({ "skills/demo/a.md": "a\tb\r\nc\n" })).name).toBe("demo");
+  });
+
   it("counts a file that git marks as executable as a script", async () => {
     expect((await fetched({ "skills/demo/run": { mode: "100755", text: "x" } })).hasScripts).toBe(true);
     expect((await fetched({ "skills/demo/run": { mode: "100644", text: "x" } })).hasScripts).toBe(false);

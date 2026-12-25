@@ -24,11 +24,14 @@ const MAX_ENTRIES = 100;
 /** For everything one link may ask of GitHub. */
 const DEADLINE_MS = 2 * 60_000;
 const SIGN_IN = "For a private repository, or a higher limit, sign in with `gh auth login`.";
-/** Characters that show nothing or reorder what is shown, other than those that make up an emoji. */
+/**
+ * Characters that show nothing or reorder what is shown, other than those that make up an emoji: control characters
+ * but tab and line endings, line and paragraph separators, annotation marks, and what Unicode says to ignore.
+ */
 const HIDDEN = new RegExp(
   "(?!(?<=\\p{Emoji})[\\ufe0e\\ufe0f])" +
   "(?!(?<=\\p{Extended_Pictographic}[\\ufe0f\\u{1f3fb}-\\u{1f3ff}]?)\\u200d\\p{Extended_Pictographic})" +
-  "\\p{Default_Ignorable_Code_Point}", "gu");
+  "[\\p{Default_Ignorable_Code_Point}\\0-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufff9-\\ufffb]", "gu");
 
 const codeOf = (char: string) => char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
 /** A name from the package, so that it cannot be read as a part of the message. */

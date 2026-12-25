@@ -32,10 +32,10 @@ const LINK = "https://github.com/acme/app/tree/main/skills/demo";
 /** The same folder as another link, which is not taken for the same request. */
 const linkNo = (n: number) => `${LINK}#${n}`;
 const md = (name: string, body = `Body of ${name}`) => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
-const sha = (text: string) => createHash("sha1").update(text).digest("hex");
+const sha = (text: string | Buffer) => createHash("sha1").update(text).digest("hex");
 
 /** A GitHub API whose repository acme/app holds `files` in skills/demo; the files can be changed later. */
-async function fakeGithub(files: Record<string, string>) {
+async function fakeGithub(files: Record<string, string | Buffer>) {
   const state = { files, requests: 0 };
   const server = http.createServer((req, res) => {
     state.requests++;
@@ -53,7 +53,7 @@ async function fakeGithub(files: Record<string, string>) {
     if (kind === "commits" && id === "main") return void res.end(sha(""));
     if (kind === "trees" && trees[id!]) return void res.end(JSON.stringify({ tree: [...trees[id!]!.values()], truncated: false }));
     if (kind === "blobs" && blob !== undefined) {
-      return void res.end(JSON.stringify({ encoding: "base64", content: Buffer.from(blob).toString("base64") }));
+      return void res.end(JSON.stringify({ encoding: "base64", content: Buffer.from(blob as string).toString("base64") }));
     }
     res.writeHead(404).end("{}");
   });
@@ -67,7 +67,7 @@ async function fakeGithub(files: Record<string, string>) {
   return state;
 }
 
-async function setup(files: Record<string, string> = { "SKILL.md": md("demo") }) {
+async function setup(files: Record<string, string | Buffer> = { "SKILL.md": md("demo") }) {
   const github = await fakeGithub(files);
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-install-")));
   const [home, dataDir, builtinDir, root] = ["home", "data", "builtin", "repo"].map((name) => path.join(base, name)) as [string, string, string, string];
@@ -372,7 +372,7 @@ describe("SkillInstaller", () => {
   });
 
   it("does not show a file that is not text", async () => {
-    const f = await setup({ "SKILL.md": md("demo"), "a.bin": "a\0b" });
+    const f = await setup({ "SKILL.md": md("demo"), "a.bin": Buffer.from([0xff, 0]) });
     const request = await f.installer.propose(LINK);
     await expect(f.installer.readFile(request.id, "a.bin")).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringMatching(/"a\.bin" is not text/) });
   });
