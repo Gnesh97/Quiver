@@ -353,8 +353,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const parsed = ReviewCommentsInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       try {
-        const { added, ...counts } = await githubFlow.reviewComments(c.req.param("id"), parsed.data.includeOutsiders);
-        for (const comment of added) broadcast({ kind: "diff.comment.updated", comment });
+        const { added, updated, ...counts } = await githubFlow.reviewComments(c.req.param("id"), parsed.data.includeOutsiders);
+        for (const comment of [...added, ...updated]) broadcast({ kind: "diff.comment.updated", comment });
         return c.json({ added: added.length, ...counts });
       } catch (err: unknown) {
         return codedError(c, err);

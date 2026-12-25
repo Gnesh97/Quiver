@@ -157,8 +157,8 @@ export async function fetchReviewComments(repoPath: string, repo: string, pr: nu
     // The path is put in front of the agent outside the untrusted block, so it must be nothing but a path.
     if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw.path) || !DiffCommentSchema.shape.filePath.safeParse(raw.path).success) continue;
     const startLine = Math.min((raw.start_side === "LEFT" ? null : raw.start_line) ?? raw.line, raw.line);
-    // The hunk ends at the commented line.
-    const hunk = raw.diff_hunk.split("\n").filter((text) => !text.startsWith("@@"));
+    // The hunk ends at the commented line. Removed rows are no lines of the new file, which the range counts.
+    const hunk = raw.diff_hunk.split("\n").filter((text) => !/^(@@|-|\\)/.test(text));
     const body = commentText(raw.body);
     if (!body.trim()) continue;
     comments.push({

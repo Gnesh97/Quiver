@@ -521,8 +521,23 @@ export class DaemonRepository {
     };
   }
 
-  hasExternalComment(taskId: string, externalId: string): boolean {
-    return this.db.prepare("SELECT 1 FROM diff_comments WHERE task_id = ? AND external_id = ?").get(taskId, externalId) !== undefined;
+  findExternalComment(taskId: string, externalId: string): DiffComment | null {
+    const row = this.db.prepare("SELECT * FROM diff_comments WHERE task_id = ? AND external_id = ?")
+      .get(taskId, externalId) as DiffCommentRow | undefined;
+    return row ? mapDiffComment(row) : null;
+  }
+
+  /** Takes over what changed on GitHub. A new text has not been dealt with, so it opens the comment again. */
+  updateExternalComment(commentId: string, next: Pick<DiffComment, "filePath" | "startLine" | "endLine" | "codeSnippet" | "body">): DiffComment {
+    this.db
+      .prepare(
+        `UPDATE diff_comments SET status = CASE WHEN body = @body THEN status ELSE 'open' END,
+           resolved_at = CASE WHEN body = @body THEN resolved_at END,
+           file_path = @filePath, start_line = @startLine, end_line = @endLine, code_snippet = @codeSnippet, body = @body
+         WHERE id = @commentId`
+      )
+      .run({ ...next, commentId });
+    return this.getDiffComment(commentId)!;
   }
 
   getDiffComment(id: string): DiffComment | null {

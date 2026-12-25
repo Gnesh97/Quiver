@@ -75,7 +75,8 @@ export class GithubFlow {
   }
 
   /**
-   * Takes the line comments of the task's pull request into its review, each one once. Starts nothing: the user reads
+   * Takes the line comments of the task's pull request into its review, each one once, and takes over later edits of
+   * them unless the task is busy with the old text. Starts nothing: the user reads
    * them and asks for a fix.
    */
   async reviewComments(taskId: string, includeOutsiders: boolean) {
@@ -90,16 +91,26 @@ export class GithubFlow {
     }
     const { comments, outdated } = await this.read(() => fetchReviewComments(workspace.rootPath, remoteRepo, task.prNumber!));
     const added: DiffComment[] = [];
+    const updated: DiffComment[] = [];
+    // A run that is under way would mark a new text as addressed, having only seen the old one.
+    const busy = this.deps.orchestrator.isBusy(taskId) || ["queued", "running", "verifying", "needs_approval"].includes(task.status);
     let skippedOutsiders = 0;
     for (const { id, path, line, startLine, body, author, authorAssociation, codeSnippet } of comments) {
-      if (repo.hasExternalComment(taskId, id)) continue;
+      const saved = repo.findExternalComment(taskId, id);
+      if (saved) {
+        const next = { filePath: path, startLine, endLine: line, codeSnippet, body };
+        if (!busy && Object.entries(next).some(([key, value]) => saved[key as keyof typeof next] !== value)) {
+          updated.push(repo.updateExternalComment(saved.id, next));
+        }
+        continue;
+      }
       if (!includeOutsiders && !WRITERS.has(authorAssociation)) {
         skippedOutsiders++;
         continue;
       }
       added.push(repo.createDiffComment({ taskId, filePath: path, startLine, endLine: line, codeSnippet, body, externalId: id, author, authorAssociation }));
     }
-    return { added, skippedOutsiders, outdated };
+    return { added, updated, skippedOutsiders, outdated };
   }
 
   /**

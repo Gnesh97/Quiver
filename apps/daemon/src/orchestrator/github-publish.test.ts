@@ -443,6 +443,28 @@ describe("review comments of a pull request", () => {
       .toEqual(["api", "--hostname", "github.com", "--paginate", "--slurp", "repos/acme/app/pulls/5/comments"]);
   });
 
+  it("takes over an edit of a comment it already has, and opens it again", async () => {
+    const { get, reviews, comments } = await published();
+    reviews([reviewComment(1)]);
+    await get();
+    const [first] = comments();
+    repo.updateDiffCommentStatus(first!.id, "resolved");
+
+    expect((await get()).body).toMatchObject({ added: 0 });
+    expect(comments()).toMatchObject([{ status: "resolved" }]);
+
+    reviews([reviewComment(1, { body: "Keep the name." })]);
+    expect((await get()).body).toMatchObject({ added: 0 });
+    expect(comments()).toMatchObject([{ id: first!.id, body: "Keep the name.", status: "open", resolvedAt: null }]);
+  });
+
+  it("counts only lines of the new file for the selected code", async () => {
+    const { get, reviews, comments } = await published();
+    reviews([reviewComment(1, { line: 2, start_line: 1, diff_hunk: "@@ -1 +1,2 @@\n+first\n-old\n+second" })]);
+    await get();
+    expect(comments()).toMatchObject([{ codeSnippet: "+first\n+second" }]);
+  });
+
   it("reads comments from more than one page", async () => {
     const { get, reviews } = await published();
     reviews([reviewComment(1)], [reviewComment(2)]);

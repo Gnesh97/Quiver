@@ -673,6 +673,13 @@ export class RunOrchestrator {
       if (membership) pool!.acquireSlot(membership.id);
       try {
         const run = await this.launchRun(context, { promptText, resumeSessionId });
+        // A short fix could end before the queue reaches the task, and be merged without anyone having queued it.
+        const changed = this.deps.repo.getTask(taskId)!;
+        if (changed.mergeQueuedAt) {
+          this.deps.repo.setMergeQueuedAt(taskId, null);
+          this.setTaskStatus(taskId, changed.status);
+          this.emitEvent(taskId, null, "merge.failed", { summary: "Removed from the merge queue" });
+        }
         this.emitEvent(taskId, run.id, "diff.commented", {
           summary: `${comment.filePath}:${comment.startLine}-${comment.endLine}`,
           commentId: comment.id

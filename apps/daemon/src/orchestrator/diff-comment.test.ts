@@ -216,6 +216,17 @@ describe("RunOrchestrator diff comments and worktree bootstrap", () => {
     expect(second[0]?.prompt).toContain("Rename x to answer");
   });
 
+  it("takes a task out of the merge queue when its fix starts", async () => {
+    const h = setup({ "antigravity-cli": mockAdapter("antigravity-cli", [], () => SUCCEEDS) });
+    const { task } = await h.orchestrator.startTask(h.ws, "initial work");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+
+    h.repo.setMergeQueuedAt(task.id, new Date().toISOString());
+    await h.orchestrator.runDiffCommentFix(task.id, h.comment(task.id).id);
+    expect(h.repo.getTask(task.id)?.mergeQueuedAt).toBeNull();
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+  });
+
   it("rejects a fix for a missing worktree without touching provider health", async () => {
     const h = setup({ "antigravity-cli": mockAdapter("antigravity-cli", [], () => SUCCEEDS) });
     const { task } = await h.orchestrator.startTask(h.ws, "initial work");

@@ -5,7 +5,6 @@ import type { DiffComment } from "@acp/shared";
 export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt: string): string {
   const parts = [
     "# Inline Diff Review Fix",
-    `Original task: ${originalTaskPrompt}`,
     `Target file: ${comment.filePath} (lines ${comment.startLine}-${comment.endLine})`
   ];
   const code = comment.codeSnippet.trim() ? ["", "## Referenced Code", "```", comment.codeSnippet.trim(), "```"] : [];
@@ -24,7 +23,10 @@ export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt:
   }
   parts.push(
     "",
-    "Apply the smallest targeted fix in the current worktree to address this review comment without reverting unrelated changes."
+    "Apply the smallest targeted fix in the current worktree to address this review comment without reverting unrelated changes.",
+    // Last: a long task is what gets cut off, not the comment.
+    "",
+    `Original task, for background: ${originalTaskPrompt}`
   );
   return parts.join("\n");
 }
