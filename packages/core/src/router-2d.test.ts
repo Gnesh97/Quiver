@@ -252,8 +252,13 @@ describe("RoutingConfigLoader", () => {
     loader.startWatching(onReload);
 
     const updated = { ...config, contextTokenBudget: 9000 };
-    fs.writeFileSync(filePath, stringify(updated), "utf8");
-    await vi.waitFor(() => expect(onReload).toHaveBeenLastCalledWith(updated), { timeout: 3000 });
+    // Written again until seen: macOS can drop a change made right after the watch starts. The pause between writes
+    // is longer than the loader's 150 ms debounce, which each write restarts.
+    await vi.waitFor(async () => {
+      fs.writeFileSync(filePath, stringify(updated), "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(onReload).toHaveBeenLastCalledWith(updated);
+    }, { timeout: 10_000 });
 
     const callCount = onReload.mock.calls.length;
     for (const invalid of ["version: [", stringify({ ...updated, matrix: [] })]) {
