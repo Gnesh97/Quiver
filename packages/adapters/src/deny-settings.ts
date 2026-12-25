@@ -5,18 +5,25 @@ function claudePathForms(absPath: string): string[] {
   return rooted.startsWith("/") ? [`/${rooted}`, rooted] : [rooted];
 }
 
+// A folder rule alone does not reach the files inside the folder.
+const withDescendants = (p: string) => {
+  const dir = p.replace(/[\\/]+$/, "");
+  return [dir, `${dir}/**`];
+};
+
 function denyRules(adapterId: string, paths: string[], readOnlyPaths: string[]): string[] {
   if (adapterId === "antigravity-cli") {
     return [
       ...paths.flatMap((p) => [`read_file(${p})`, `write_file(${p})`]),
-      ...readOnlyPaths.map((p) => `write_file(${p})`)
+      ...readOnlyPaths.flatMap(withDescendants).map((p) => `write_file(${p})`)
     ];
   }
   if (adapterId === "claude-code") {
     const writes = (p: string) => [`Edit(${p})`, `Write(${p})`];
     return [
       ...paths.flatMap(claudePathForms).flatMap((p) => [`Read(${p})`, ...writes(p)]),
-      ...readOnlyPaths.flatMap(claudePathForms).flatMap(writes)
+      // Claude Code never matches Write() rules; Edit() covers every file-writing tool.
+      ...readOnlyPaths.flatMap(claudePathForms).flatMap(withDescendants).map((p) => `Edit(${p})`)
     ];
   }
   return [];

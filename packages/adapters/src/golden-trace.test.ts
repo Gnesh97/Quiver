@@ -333,16 +333,16 @@ describe("Golden Trace Replay", () => {
 
   it("denies only writing to read-only folders", async () => {
     const { buildCliSettingsPayload } = await import("./index.js");
-    const writes = (p: string) => [`Edit(${p})`, `Write(${p})`];
+    const edits = (p: string) => [`Edit(${p})`, `Edit(${p}/**)`];
 
     expect(buildCliSettingsPayload("claude-code", [], undefined, ["C:\\data\\skills"])).toEqual({
-      permissions: { deny: [...writes("//c/data/skills"), ...writes("/c/data/skills")] }
+      permissions: { deny: [...edits("//c/data/skills"), ...edits("/c/data/skills")] }
     });
     expect(buildCliSettingsPayload("antigravity-cli", [], undefined, ["/data/skills"])).toEqual({
-      permissions: { deny: ["write_file(/data/skills)"] }
+      permissions: { deny: ["write_file(/data/skills)", "write_file(/data/skills/**)"] }
     });
     expect(buildCliSettingsPayload("antigravity-cli", ["/repo/.env"], undefined, ["/data/skills"])).toEqual({
-      permissions: { deny: ["read_file(/repo/.env)", "write_file(/repo/.env)", "write_file(/data/skills)"] }
+      permissions: { deny: ["read_file(/repo/.env)", "write_file(/repo/.env)", "write_file(/data/skills)", "write_file(/data/skills/**)"] }
     });
     expect(buildCliSettingsPayload("codex-cli", [], undefined, ["/data/skills"])).toBeNull();
     expect(buildCliSettingsPayload("claude-code", [], undefined, [" "])).toBeNull();
