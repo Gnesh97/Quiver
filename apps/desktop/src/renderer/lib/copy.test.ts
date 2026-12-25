@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning } from "./copy";
+import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -62,6 +62,25 @@ describe("copy", () => {
     expect(accountLabel(account({ healthStatus: "cooldown", cooldownUntil: "2026-01-01T00:00:40Z" }), now)).toBe("Codex · Limit resets in 40s");
     expect(accountLabel(account({ healthStatus: "unavailable" }), now)).toBe("Codex · Not available");
     expect(accountLabel(account({ enabled: false }), now)).toBe("Codex · Off");
+  });
+
+  it("says how full each window is", () => {
+    const window = (patch: object) => ({ window: "five_hour", usedRatio: 0.9, resetsAt: "2026-01-01T00:40:00Z", status: "ok", observedAt: "2026-01-01T00:00:00Z", ...patch });
+    const limits = (...quota: object[]) => limitText(account({ quota: quota as ProviderState["quota"] }), now);
+    expect(limits(window({}))).toBe("5-hour limit 90% used, resets in 40m");
+    expect(limits(window({}), window({ window: "weekly", usedRatio: 0.4, resetsAt: "2026-01-04T00:00:00Z" })))
+      .toBe("5-hour limit 90% used, resets in 40m · Weekly limit 40% used, resets in 3d");
+    expect(limits(window({ usedRatio: null, status: "exhausted", resetsAt: "2026-01-01T03:00:00Z" }))).toBe("5-hour limit reached, resets in 3h");
+    expect(limits(window({ usedRatio: null, status: "warning", resetsAt: null }))).toBe("5-hour limit almost used up");
+  });
+
+  it("says nothing without data", () => {
+    const window = { window: "five_hour", usedRatio: 0.9, resetsAt: "2025-12-31T23:00:00Z", status: "ok", observedAt: "2025-12-31T22:00:00Z" } as const;
+    expect(limitText(account({ quota: [] }), now)).toBeNull();
+    expect(limitText(account({ quota: undefined }), now)).toBeNull(); // an older daemon
+    expect(limitText(account({ quota: [window] }), now)).toBeNull();
+    expect(limitText(account({ quota: [{ ...window, resetsAt: null, observedAt: "2025-12-31T18:00:00Z" }] }), now)).toBeNull();
+    expect(limitText(account({ quota: [{ ...window, resetsAt: null, usedRatio: null, observedAt: "2026-01-01T00:00:00Z" }] }), now)).toBeNull();
   });
 
   it("explains a switch between accounts", () => {

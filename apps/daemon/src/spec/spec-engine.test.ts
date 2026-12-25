@@ -45,7 +45,7 @@ const fake = {
 } as unknown as AdapterContract;
 
 function engineWith(memberships: ProviderMembershipConfig[], adapter: AdapterContract = fake, timeoutMs?: number) {
-  const loader = { getConfig: () => ({ memberships }), getMembership: (id: string) => memberships.find((m) => m.id === id) };
+  const loader = { getConfig: () => ({ memberships, quota: { criticalRatio: 0.85, minHeadroomGain: 0.2 } }), getMembership: (id: string) => memberships.find((m) => m.id === id) };
   pool = new ProviderPool(repo, loader as unknown as ProvidersConfigLoader);
   return new SpecEngine({ repo, providerPool: pool, dataDir: dir, timeoutMs, resolveAdapter: () => adapter, onBroadcast: (msg) => broadcasts.push(msg) });
 }

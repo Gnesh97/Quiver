@@ -399,7 +399,9 @@ export const ClassifiedErrorSchema = z.object({
   errorClass: ErrorClassSchema,
   retryAfterSec: z.number().int().positive().nullable(),
   matchedRule: z.string().nullable(),
-  summary: z.string()
+  summary: z.string(),
+  /** The limit covers some models only, so the account stays usable for the others. */
+  modelScoped: z.boolean().optional()
 });
 export type ClassifiedError = z.infer<typeof ClassifiedErrorSchema>;
 
@@ -513,7 +515,9 @@ export const ProviderMembershipConfigSchema = z.object({
   concurrencyLimit: fileInt().positive().default(1),
   windowLimit: fileInt().positive().default(50),
   windowDurationSec: fileInt().positive().default(18000),
-  enabled: z.boolean().default(true)
+  enabled: z.boolean().default(true),
+  /** codex-cli only: the CODEX_HOME folder of this account. */
+  codexHome: z.string().trim().min(1).optional()
 });
 export type ProviderMembershipConfig = z.infer<typeof ProviderMembershipConfigSchema>;
 
@@ -522,6 +526,10 @@ export const ProvidersFileSchema = z.object({
   defaultCooldownSec: fileInt().positive().default(300),
   maxHandoffs: z.number().int().min(0).max(5).default(2),
   memberships: z.array(ProviderMembershipConfigSchema).min(1),
+  quota: z.object({
+    criticalRatio: z.number().min(0.5).max(1).default(0.85),
+    minHeadroomGain: z.number().min(0).max(1).default(0.2)
+  }).prefault({}),
   errorRules: ErrorRuleSchema
 });
 export type ProvidersFile = z.infer<typeof ProvidersFileSchema>;
@@ -533,6 +541,24 @@ export const ProviderHealthStatusSchema = z.enum([
   "unavailable"
 ]);
 export type ProviderHealthStatus = z.infer<typeof ProviderHealthStatusSchema>;
+
+/** One account limit window as a CLI last reported it. */
+export const QuotaWindowSchema = z.object({
+  window: z.enum(["five_hour", "weekly"]),
+  usedRatio: z.number().min(0).max(1).nullable(),
+  resetsAt: z.string().datetime().nullable(),
+  status: z.enum(["ok", "warning", "exhausted"]),
+  observedAt: z.string().datetime()
+});
+export type QuotaWindow = z.infer<typeof QuotaWindowSchema>;
+
+export const TokenUsageSchema = z.object({
+  /** Without the cached tokens. */
+  inputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative()
+});
+export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 
 export const ProviderStateSchema = z.object({
   membershipId: z.string().min(1),
@@ -549,7 +575,8 @@ export const ProviderStateSchema = z.object({
   cooldownUntil: z.string().datetime().nullable(),
   lastError: z.string().nullable(),
   lastHealthCheckAt: z.string().datetime().nullable(),
-  manualResetAt: z.string().datetime().nullable()
+  manualResetAt: z.string().datetime().nullable(),
+  quota: z.array(QuotaWindowSchema).default([])
 });
 export type ProviderState = z.infer<typeof ProviderStateSchema>;
 

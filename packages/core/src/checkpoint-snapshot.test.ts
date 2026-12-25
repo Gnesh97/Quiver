@@ -241,7 +241,7 @@ describe("captureWorktreeSnapshot time limit", () => {
   it("gives up on a filter that hangs", async () => {
     const { wt } = await repoWithWorktree();
     const script = path.join(outsideDir(), "slow.cjs");
-    fs.writeFileSync(script, "setTimeout(() => {}, 60000);\n");
+    fs.writeFileSync(script, "setTimeout(() => {}, 8000);\n");
     write(wt, ".gitattributes", "*.slow filter=slow\n");
     git(wt, "config", "filter.slow.clean", `"${process.execPath.replace(/\\/g, "/")}" "${script.replace(/\\/g, "/")}"`);
     write(wt, "a.slow", "a\n");

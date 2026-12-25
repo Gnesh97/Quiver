@@ -65,7 +65,7 @@ async function setup(opts: { concurrencyLimit?: number } = {}) {
   if (opts.concurrencyLimit) {
     const member: ProviderMembershipConfig = { id: "m1", adapter: "codex-cli", label: "m1", binary: process.execPath,
       priority: 1, concurrencyLimit: opts.concurrencyLimit, windowLimit: 100, windowDurationSec: 60, enabled: true };
-    const loader = { getConfig: () => ({ memberships: [member], maxHandoffs: 0, errorRules: {} }), getMembership: () => member };
+    const loader = { getConfig: () => ({ memberships: [member], maxHandoffs: 0, errorRules: {}, quota: { criticalRatio: 0.85, minHeadroomGain: 0.2 } }), getMembership: () => member };
     providerPool = new ProviderPool(repo, loader as unknown as ProvidersConfigLoader);
   }
   const worktreeManager = new WorktreeManager();

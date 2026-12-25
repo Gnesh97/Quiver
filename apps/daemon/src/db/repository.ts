@@ -34,6 +34,7 @@ import {
   type TaskStatus,
   type Workspace
 } from "@acp/shared";
+import { InsightStore } from "./insight-store.js";
 
 interface WorkspaceRow {
   id: string;
@@ -381,7 +382,8 @@ const mapProviderState = (r: ProviderStateRow): ProviderState => ({
   cooldownUntil: r.cooldown_until,
   lastError: r.last_error,
   lastHealthCheckAt: r.last_health_check_at,
-  manualResetAt: r.manual_reset_at
+  manualResetAt: r.manual_reset_at,
+  quota: []
 });
 
 const mapEvent = (r: EventRow): Event => ({
@@ -395,7 +397,16 @@ const mapEvent = (r: EventRow): Event => ({
 });
 
 export class DaemonRepository {
-  constructor(private readonly db: Database.Database) {}
+  /** Account limits, run facts and repeated failures. */
+  readonly insights: InsightStore;
+
+  constructor(private readonly db: Database.Database) {
+    this.insights = new InsightStore(db);
+  }
+
+  private withQuota(row: ProviderStateRow): ProviderState {
+    return { ...mapProviderState(row), quota: this.insights.listQuota(row.membership_id) };
+  }
 
   createWorkspace(input: {
     name: string;
@@ -743,14 +754,21 @@ export class DaemonRepository {
     `).run(cfg.id, cfg.adapter, cfg.label, cfg.priority, Number(cfg.enabled), cfg.concurrencyLimit, cfg.windowLimit);
   }
 
+  /** Limits belong to the account in a codex home: another home forgets them. */
+  setProviderCodexHome(membershipId: string, codexHome: string): void {
+    const row = this.db.prepare("SELECT codex_home AS home FROM provider_state WHERE membership_id = ?").get(membershipId) as { home: string | null };
+    if (row.home !== null && row.home !== codexHome) this.insights.clearQuota(membershipId);
+    this.db.prepare("UPDATE provider_state SET codex_home = ? WHERE membership_id = ?").run(codexHome, membershipId);
+  }
+
   listProviderStates(): ProviderState[] {
     const rows = this.db.prepare("SELECT * FROM provider_state ORDER BY priority ASC, membership_id ASC").all() as ProviderStateRow[];
-    return rows.map(mapProviderState);
+    return rows.map((row) => this.withQuota(row));
   }
 
   getProviderState(membershipId: string): ProviderState | null {
     const row = this.db.prepare("SELECT * FROM provider_state WHERE membership_id = ?").get(membershipId) as ProviderStateRow | undefined;
-    return row ? mapProviderState(row) : null;
+    return row ? this.withQuota(row) : null;
   }
 
   updateProviderHealth(membershipId: string, status: ProviderHealthStatus, lastError: string | null): void {

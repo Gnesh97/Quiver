@@ -22,8 +22,21 @@ export function initTempRepo(branch = "main"): string {
 }
 
 export function cleanup(): void {
-  while (tmpDirs.length > 0) {
-    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  while (tmpDirs.length > 0) removeDir(tmpDirs.pop()!);
+}
+
+// Windows: a killed git leaves its filter process holding the folder for a few seconds.
+// rmSync's own maxRetries does not cover that EPERM.
+function removeDir(dir: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 40 || (code !== "EPERM" && code !== "EBUSY")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
   }
 }
 

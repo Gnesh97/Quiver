@@ -1,6 +1,9 @@
 version: 1
 defaultCooldownSec: 300
 maxHandoffs: 2
+quota:
+  criticalRatio: 0.85
+  minHeadroomGain: 0.2
 memberships:
   - id: codex-primary
     adapter: codex-cli

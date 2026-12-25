@@ -1,0 +1,158 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { ProvidersFileSchema, type QuotaWindow } from "@acp/shared";
+import { openDatabase } from "./connection.js";
+import { InsightStore } from "./insight-store.js";
+import { runMigrations } from "./migrate.js";
+import { DaemonRepository } from "./repository.js";
+
+const tmpDirs: string[] = [];
+const databases: ReturnType<typeof openDatabase>[] = [];
+
+afterEach(() => {
+  while (databases.length > 0) databases.pop()!.close();
+  while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+});
+
+function openTempDatabase() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-insight-"));
+  tmpDirs.push(dir);
+  const db = openDatabase(path.join(dir, "acp.sqlite"));
+  databases.push(db);
+  return { dir, db };
+}
+
+function openStore() {
+  const { dir, db } = openTempDatabase();
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
+  const task = repo.createTask({ workspaceId: ws.id, prompt: "First" });
+  const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: 1, logPath: "r.jsonl" });
+  return { db, repo, ws, task, run, store: new InsightStore(db) };
+}
+
+const count = (db: ReturnType<typeof openDatabase>, table: string) =>
+  (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+const window = (overrides: Partial<QuotaWindow> = {}): QuotaWindow => ({
+  window: "five_hour", usedRatio: 0.5, resetsAt: "2026-12-25T15:00:00.000Z",
+  status: "ok", observedAt: "2026-12-25T10:00:00.000Z", ...overrides
+});
+
+const usage = (row: unknown) => row as Record<string, unknown>;
+
+describe("InsightStore", () => {
+  it("migrates 007 to 008 and keeps existing tasks", () => {
+    const { dir, db } = openTempDatabase();
+    for (const file of ["001_init", "002_phase1a", "003_phase1b", "004_phase2", "005_phase3a", "006_phase3b", "007_checkpoints"]) {
+      db.exec(fs.readFileSync(new URL(`./migrations/${file}.sql`, import.meta.url), "utf8"));
+    }
+    db.pragma("user_version = 7");
+    const now = "2026-12-25T06:00:00.000Z";
+    db.prepare("INSERT INTO workspaces (id, name, root_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+      .run("ws-old", "Old", dir, now, now);
+    db.prepare("INSERT INTO tasks (id, workspace_id, prompt, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("task-old", "ws-old", "Old task", "done", now, now);
+    const before = db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old");
+
+    runMigrations(db);
+    runMigrations(db);
+
+    expect(db.pragma("user_version", { simple: true })).toBe(9);
+    expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual(before);
+    expect(new InsightStore(db).listQuota("m1")).toEqual([]);
+  });
+
+  it("replaces the snapshot of the same window", () => {
+    const { store } = openStore();
+    store.saveQuota("m1", window());
+    store.saveQuota("m1", window({ window: "weekly", usedRatio: null, resetsAt: null }));
+    store.saveQuota("m1", window({ usedRatio: 0.9, status: "warning" }));
+    store.saveQuota("m2", window());
+
+    expect(store.listQuota("m1")).toEqual([
+      window({ usedRatio: 0.9, status: "warning" }),
+      window({ window: "weekly", usedRatio: null, resetsAt: null })
+    ]);
+  });
+
+  it("keeps the newer snapshot when an older one arrives late", () => {
+    const { store } = openStore();
+    store.saveQuota("m1", window({ usedRatio: 0.9 }));
+    store.saveQuota("m1", window({ usedRatio: 0.1, observedAt: "2026-12-25T09:00:00.000Z" }));
+    expect(store.listQuota("m1")).toEqual([window({ usedRatio: 0.9 })]);
+  });
+
+  it("adds up usage of a run", () => {
+    const { db, run, store } = openStore();
+    store.addRunUsage(run.id, { inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
+    store.addRunUsage(run.id, { inputTokens: 1, cachedInputTokens: 1, outputTokens: 1 });
+    expect(usage(db.prepare("SELECT * FROM run_usage").get())).toMatchObject({
+      run_id: run.id, input_tokens: 11, cached_input_tokens: 3, output_tokens: 4
+    });
+  });
+
+  it("records usage before the routing is saved", () => {
+    const { db, run, store } = openStore();
+    store.addRunUsage(run.id, { inputTokens: 5, cachedInputTokens: 0, outputTokens: 1 });
+    expect(usage(db.prepare("SELECT * FROM run_usage").get())).toEqual({
+      run_id: run.id, score: null, tier: null, effort: null,
+      input_tokens: 5, cached_input_tokens: 0, output_tokens: 1
+    });
+  });
+
+  it("keeps the usage when the routing is saved afterwards", () => {
+    const { db, run, store } = openStore();
+    store.addRunUsage(run.id, { inputTokens: 5, cachedInputTokens: 0, outputTokens: 1 });
+    store.saveRunRouting(run.id, { score: 4, tier: "balanced", effort: "high" });
+    expect(usage(db.prepare("SELECT * FROM run_usage").get())).toEqual({
+      run_id: run.id, score: 4, tier: "balanced", effort: "high",
+      input_tokens: 5, cached_input_tokens: 0, output_tokens: 1
+    });
+  });
+
+  it("lists failures that repeat across tasks until they are handled", () => {
+    const { repo, ws, task, store } = openStore();
+    const other = repo.createTask({ workspaceId: ws.id, prompt: "Second" });
+    const failure = { workspaceId: ws.id, signature: "abc", title: "test failed", sample: "boom" };
+    store.addFailure({ ...failure, taskId: task.id });
+    store.addFailure({ ...failure, taskId: task.id });
+    expect(store.listRepeated(ws.id, 2)).toEqual([]);
+    store.addFailure({ ...failure, taskId: other.id });
+    expect(store.listRepeated(ws.id, 2)).toEqual([{ signature: "abc", title: "test failed", sample: "boom", taskCount: 2 }]);
+    store.setPlaybook(ws.id, "abc", "dismissed", null);
+    expect(store.listRepeated(ws.id, 2)).toEqual([]);
+    store.setPlaybook(ws.id, "abc", "saved", "notes");
+    expect(store.listRepeated(ws.id, 2)).toEqual([]);
+  });
+
+  it("deletes facts with their task", () => {
+    const { db, ws, task, run, store } = openStore();
+    store.addRunUsage(run.id, { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 });
+    store.addFailure({ workspaceId: ws.id, taskId: task.id, signature: "abc", title: "t", sample: "s" });
+    db.prepare("DELETE FROM tasks WHERE id = ?").run(task.id);
+    expect(count(db, "run_usage")).toBe(0);
+    expect(count(db, "failure_signatures")).toBe(0);
+  });
+});
+
+describe("providers file", () => {
+  const file = {
+    version: 1,
+    memberships: [{ id: "m1", adapter: "codex-cli", label: "m1", binary: "codex", priority: 1 }],
+    errorRules: {}
+  };
+
+  it("loads a providers file without a quota section", () => {
+    expect(ProvidersFileSchema.parse(file).quota).toEqual({ criticalRatio: 0.85, minHeadroomGain: 0.2 });
+  });
+
+  it("loads a membership without codexHome", () => {
+    expect(ProvidersFileSchema.parse(file).memberships[0]!.codexHome).toBeUndefined();
+    const own = { ...file, memberships: [{ ...file.memberships[0], codexHome: "/home/me/.codex-two" }] };
+    expect(ProvidersFileSchema.parse(own).memberships[0]!.codexHome).toBe("/home/me/.codex-two");
+  });
+});

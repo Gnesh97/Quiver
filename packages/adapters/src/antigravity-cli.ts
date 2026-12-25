@@ -7,10 +7,12 @@ import type {
   AdapterRunInput,
   ClassifiedError,
   ErrorRules,
-  ParsedAdapterEvent
+  ParsedAdapterEvent,
+  TokenUsage
 } from "@acp/shared";
 import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
+import { asRecord, tokenUsage } from "./usage.js";
 
 export class AntigravityCliAdapter implements AdapterContract {
   readonly id = "antigravity-cli";
@@ -109,11 +111,20 @@ export class AntigravityCliAdapter implements AdapterContract {
     };
   }
 
+  readUsage(data: Record<string, unknown>): TokenUsage | null {
+    const usage = data.event === "result" ? asRecord(asRecord(data.result)?.usage) : null;
+    if (!usage) return null;
+    const output = Number(usage.output_tokens ?? 0) + Number(usage.thinking_tokens ?? 0);
+    return tokenUsage(usage.input_tokens, usage.cache_read_tokens, output);
+  }
+
   healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {
     return probeCliVersion(binaryOverride ?? this.binary);
   }
 
   classifyError(text: string, rules: ErrorRules): ClassifiedError {
-    return classifyError(text, rules);
+    const classified = classifyError(text, rules);
+    // agy counts third-party models apart from Gemini.
+    return /third-party quota reached/i.test(text) ? { ...classified, modelScoped: true } : classified;
   }
 }

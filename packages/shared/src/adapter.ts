@@ -1,4 +1,6 @@
-import type { AdapterCapabilities, ClassifiedError, EffortLevel, ErrorRules, EventType } from "./schemas.js";
+import type {
+  AdapterCapabilities, ClassifiedError, EffortLevel, ErrorRules, EventType, QuotaWindow, TokenUsage
+} from "./schemas.js";
 
 export interface AdapterMcpBridgeConfig {
   serverName: string;
@@ -65,4 +67,8 @@ export interface AdapterContract {
   classifyError(text: string, rules: ErrorRules): ClassifiedError;
   /** The effort a launch really uses, for an adapter whose models do not all take every level. */
   effectiveEffort?(model: string | null, effort: EffortLevel): EffortLevel;
+  /** The tokens a parsed line (`ParsedAdapterEvent.data`) reports, or null. */
+  readUsage?(data: Record<string, unknown>): TokenUsage | null;
+  /** The account limits a parsed line reports, or []. */
+  readQuota?(data: Record<string, unknown>, now: Date): QuotaWindow[];
 }

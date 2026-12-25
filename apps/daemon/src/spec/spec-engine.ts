@@ -17,7 +17,7 @@ import {
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import { childEnv, loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
-import type { ProviderPool } from "../orchestrator/provider-pool.js";
+import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
 
@@ -179,7 +179,7 @@ export class SpecEngine {
         writePrivateJson(settingsFile, settings);
       }
       const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile });
-      const env = childEnv();
+      const env = childEnv(codexEnv(membership));
       delete env.CLAUDECODE;
       const { stdout, stderr } = await runProcess(command.command === adapter.binary ? membership.binary : command.command, command.args, {
         cwd: command.cwd, env, timeoutMs: this.deps.timeoutMs ?? 300_000, signal: this.shutdown.signal

@@ -32,7 +32,7 @@ import {
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
-import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter } from "@acp/adapters";
+import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter, readCodexRollout } from "@acp/adapters";
 import {
   allocatePortBlock,
   buildTaskEnv,
@@ -62,7 +62,7 @@ import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
 import type { Checkpoints } from "./checkpoints.js";
-import type { ProviderPool } from "./provider-pool.js";
+import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
 
@@ -239,6 +239,8 @@ interface RunContext {
   model: string | null;
   effort: EffortLevel | null;
   tier: ModelTier;
+  /** Routing score of the task; null when nothing scored it. */
+  score: number | null;
   approvedActions: Set<string>;
   circuitBreaker: CircuitBreaker | null;
   skipVerification: boolean;
@@ -374,7 +376,8 @@ export class RunOrchestrator {
     return registry ? scrubSecretsAndPii(selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n")).text : "";
   }
 
-  private async compileRouting(workspace: Workspace, prompt: string, profile: TaskProfileId, adapterId: string, override?: RoutingOverride) {
+  /** Everything about the routing that does not depend on the account; `route` then adds the account's model. */
+  private async scoreTask(workspace: Workspace, prompt: string, profile: TaskProfileId, override?: RoutingOverride) {
     const config = this.deps.routingConfigLoader?.getConfig();
     if (!config) return null;
     const acpConfig = loadAcpConfig(workspace.rootPath);
@@ -383,7 +386,17 @@ export class RunOrchestrator {
       prompt, profile, hasOracle: Boolean(acpConfig?.verify.build.length || acpConfig?.verify.test.length),
       matchedFileCount: compiled.files.length, estimatedTokens: compiled.summary.totalTokensEstimate
     });
-    return { ...compiled, routing: routeTask2D({ config, adapterId, signals, override }) };
+    const route = (adapterId: string) => routeTask2D({ config, adapterId, signals, override });
+    // The adapter only decides the model, so the tier is known before an account is.
+    return { ...compiled, route, tier: route(DEFAULT_ADAPTER_ID).tier };
+  }
+
+  private accountOptions(tier: ModelTier | undefined) {
+    const tierModels = this.deps.routingConfigLoader?.getConfig().tierModels;
+    return {
+      weight: tier === "frontier" ? "heavy" as const : "routine" as const,
+      hasTopModel: (adapterId: string) => Boolean(tierModels?.[adapterId]?.frontier)
+    };
   }
 
   /** The plan shows what will really run, not what was asked for. */
@@ -396,11 +409,12 @@ export class RunOrchestrator {
 
   async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}): Promise<DryRunPreview> {
     const pool = this.deps.providerPool;
-    const membership = pool?.selectMembership({ preferredId: input.membershipId, adapterFilter: input.provider }) ?? null;
+    const scored = await this.scoreTask(workspace, input.prompt ?? "", input.profile ?? "quick_fix", input.override);
+    const selected = pool?.select({ preferredId: input.membershipId, adapterFilter: input.provider, ...this.accountOptions(scored?.tier) });
+    const membership = selected?.membership ?? null;
     const adapterId = membership?.adapter ?? (pool ? null : (input.provider ?? DEFAULT_ADAPTER_ID));
     const capabilities = adapterId ? this.resolveAdapter(adapterId).capabilities : null;
     const dirtyRepo = await this.deps.worktreeManager.isDirty(workspace.rootPath);
-    const compiled = await this.compileRouting(workspace, input.prompt ?? "", input.profile ?? "quick_fix", adapterId ?? DEFAULT_ADAPTER_ID, input.override);
 
     const warnings: string[] = [];
     if (dirtyRepo) warnings.push("Repository has uncommitted changes; commit or stash before starting.");
@@ -408,6 +422,7 @@ export class RunOrchestrator {
     if (input.membershipId && membership && membership.id !== input.membershipId) {
       warnings.push(`Requested membership ${input.membershipId} is unavailable; ${membership.id} will be used.`);
     }
+    if (selected?.reason) warnings.push(selected.reason);
     if (capabilities && !capabilities.supportsMidFlightSteering) {
       warnings.push(
         capabilities.supportsSessionResume
@@ -436,8 +451,8 @@ export class RunOrchestrator {
       dirtyRepo,
       capabilities,
       warnings,
-      routing: compiled ? this.asItRuns(compiled.routing, adapterId ?? DEFAULT_ADAPTER_ID) : null,
-      contextSummary: compiled?.summary ?? null
+      routing: scored ? this.asItRuns(scored.route(adapterId ?? DEFAULT_ADAPTER_ID), adapterId ?? DEFAULT_ADAPTER_ID) : null,
+      contextSummary: scored?.summary ?? null
     };
   }
 
@@ -484,28 +499,32 @@ export class RunOrchestrator {
     const profile = options.profile ?? "quick_fix";
     const pool = this.deps.providerPool;
 
-    let membership: ProviderMembershipConfig | null = null;
-    if (pool) {
-      membership = pool.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider });
-      if (!membership) throw noMembership("No eligible provider membership is available");
-      if (options.membershipId && membership.id !== options.membershipId) {
+    const select = (tier?: ModelTier) => {
+      if (!pool) return { membership: null, reason: undefined };
+      const selected = pool.select({ preferredId: options.membershipId, adapterFilter: options.provider, ...this.accountOptions(tier) });
+      if (!selected.membership) throw noMembership("No eligible provider membership is available");
+      if (options.membershipId && selected.membership.id !== options.membershipId) {
         throw noMembership(`Requested membership ${options.membershipId} is unavailable`);
       }
-    }
+      return selected;
+    };
+    // Refused before the repository is read: a waiting task is tried again and again.
+    select();
+    // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
+    const skills = this.skillsText(profile, prompt);
+    const scored = await this.scoreTask(workspace, prompt, profile, options.override);
+    // No await from here until the slot is taken, so concurrent starts cannot exceed the limit.
+    const { membership, reason: accountReason } = select(scored?.tier);
     const adapter = this.resolveAdapter(membership?.adapter ?? options.provider ?? DEFAULT_ADAPTER_ID);
-    // Reserve the slot before any await so concurrent starts cannot exceed the limit.
+    // Before the slot is taken: nothing may throw between that and the try that releases it.
+    const routing = scored?.route(adapter.id);
     if (membership) pool!.acquireSlot(membership.id);
 
     let context: RunContext;
-    let compiled: Awaited<ReturnType<RunOrchestrator["compileRouting"]>>;
-    let skills: string;
     try {
-      // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
-      skills = this.skillsText(profile, prompt);
-      compiled = await this.compileRouting(workspace, prompt, profile, adapter.id, options.override);
       context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
-      context = { ...context, model: compiled?.routing.model ?? null, effort: compiled?.routing.effort ?? null,
-        tier: compiled?.routing.tier ?? "balanced", skipVerification: options.skipVerification ?? false };
+      context = { ...context, model: routing?.model ?? null, effort: routing?.effort ?? null,
+        tier: routing?.tier ?? "balanced", score: routing?.score ?? null, skipVerification: options.skipVerification ?? false };
       // Stopped while bootstrapping: nothing may be spawned for it.
       if (this.stopRequested.has(context.taskId)) {
         // startTask decides about a queued row; nothing would ever start another one again.
@@ -522,10 +541,12 @@ export class RunOrchestrator {
       try {
         const run = await this.launchRun(context, {
           // Skills precede the context so CLI prompt clamping cuts the context first.
-          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (skills ? `\n\n# Skills\n${skills}` : "") + (compiled?.compiledText ? `\n\n# Repository Context\n${compiled.compiledText}` : ""),
+          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (skills ? `\n\n# Skills\n${skills}` : "") + (scored?.compiledText ? `\n\n# Repository Context\n${scored.compiledText}` : ""),
           isInitial: true,
-          routing: compiled ? { ...compiled.routing, model: context.model } : undefined,
-          contextSummary: compiled?.summary
+          // A fallback for a missing CLI is another account than the reason names.
+          routing: routing ? { ...routing, model: context.model,
+            ...(context.membership?.id === membership?.id && accountReason ? { accountReason } : {}) } : undefined,
+          contextSummary: scored?.summary
         });
         return { task: this.deps.repo.getTask(context.taskId)!, run };
       } catch (err: unknown) {
@@ -604,7 +625,8 @@ export class RunOrchestrator {
       const deniedAbsPaths = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, worktreePath, acpConfig);
       const lastRun = this.deps.repo.listTaskRuns(taskId).at(-1);
       const pool = this.deps.providerPool;
-      const membership = pool?.selectMembership({ preferredId: lastRun?.membershipId ?? undefined }) ?? null;
+      const routed = lastRun ? this.deps.repo.insights.runRouting(lastRun.id) : null;
+      const membership = pool?.selectMembership({ preferredId: lastRun?.membershipId ?? undefined, ...this.accountOptions(routed?.tier) }) ?? null;
       if (pool && !membership) throw new Error("No eligible provider membership is available");
       const adapter = this.resolveAdapter(membership?.adapter ?? lastRun?.provider ?? DEFAULT_ADAPTER_ID);
       const resumeSessionId =
@@ -631,9 +653,13 @@ export class RunOrchestrator {
         acpConfig,
         deniedAbsPaths,
         diffCommentId: comment.id,
-        model: lastRun?.model ?? null,
+        // A model name means nothing to another CLI.
+        model: lastRun?.provider === adapter.id
+          ? lastRun.model
+          : this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[routed?.tier ?? "balanced"] ?? null,
         effort: lastRun?.effort ?? null,
-        tier: "balanced",
+        tier: routed?.tier ?? "balanced",
+        score: routed?.score ?? null,
         approvedActions: this.approvedActions(taskId),
         circuitBreaker: null,
         skipVerification: false
@@ -848,6 +874,7 @@ export class RunOrchestrator {
         model: null,
         effort: null,
         tier: "balanced",
+        score: null,
         approvedActions: new Set<string>(),
         circuitBreaker: null,
         skipVerification: false
@@ -1119,7 +1146,7 @@ export class RunOrchestrator {
     const pool = this.deps.providerPool;
     if (!pool || !context.membership || !isMissingBinary(err, context.worktreePath)) return null;
     if (context.attemptHandoffs >= (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) return null;
-    const next = pool.selectMembership({ adapterFilter, excludeIds: context.triedMemberships });
+    const next = pool.selectMembership({ adapterFilter, excludeIds: context.triedMemberships, ...this.accountOptions(context.tier) });
     if (!next) return null;
     const switched = this.switchMembership(context, next);
     pool.acquireSlot(next.id);
@@ -1159,6 +1186,9 @@ export class RunOrchestrator {
         // What really runs. The context keeps what was asked for, which a later adapter may be able to honour.
         effort: context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort)
       });
+      if (context.score !== null && r.effort) {
+        this.deps.repo.insights.saveRunRouting(r.id, { score: context.score, tier: context.tier, effort: r.effort });
+      }
       this.deps.repo.setMergeQueuedAt(taskId, null);
       const t = this.deps.repo.updateTaskStatus(taskId, "running")!;
       return { updatedTask: t, tempRun: r };
@@ -1257,7 +1287,7 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env });
+      const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env, ...codexEnv(membership) });
       delete env.CLAUDECODE;
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       spawnedAt = Date.now();
@@ -1333,6 +1363,14 @@ export class RunOrchestrator {
           active.externalSessionId = parsed.externalSessionId;
           this.deps.repo.updateTaskRunSession(run.id, parsed.externalSessionId);
         }
+        // Usage and limits are optional: reading them never changes how a run ends.
+        try {
+          const usage = adapter.readUsage?.(parsed.data);
+          if (usage) this.deps.repo.insights.addRunUsage(run.id, usage);
+          if (membership) this.deps.providerPool!.observeQuota(membership.id, adapter.readQuota?.(parsed.data, new Date()) ?? []);
+        } catch (err: unknown) {
+          console.error("[acp-daemon] usage could not be read:", err);
+        }
         pushBounded(active.recentLines, line, MAX_RECENT_LINES);
         if (parsed.type === "run.error") {
           pushBounded(active.recentErrorLines, parsed.summary, MAX_RECENT_ERROR_LINES);
@@ -1373,12 +1411,28 @@ export class RunOrchestrator {
       };
       active.exited = true;
       removeSettingsFile();
-      if (!this.deps.checkpoints || context.profile === "cross_review") return finish();
+      const saves = this.deps.checkpoints && context.profile !== "cross_review";
+      // Codex writes its limits to a file only; they are read before the next account is picked.
+      const limitsOf = adapter.id === "codex-cli" && active.externalSessionId ? membership : null;
+      if (!saves && !limitsOf) return finish();
       // The task stays active until the files are saved, so stop, steer, discard and shutdown wait for it.
-      void this.saveCheckpoint(active).then(finish).catch((err: unknown) => console.error("[acp-daemon] run end failed:", err));
+      void (async () => {
+        if (limitsOf) await this.readCodexLimits(limitsOf, active.externalSessionId!);
+        if (saves) await this.saveCheckpoint(active);
+        finish();
+      })().catch((err: unknown) => console.error("[acp-daemon] run end failed:", err));
     });
 
     return run;
+  }
+
+  /** Never rejects: limits are optional. */
+  private async readCodexLimits(membership: ProviderMembershipConfig, threadId: string): Promise<void> {
+    try {
+      this.deps.providerPool!.observeQuota(membership.id, await readCodexRollout(threadId, codexHomeOf(membership)));
+    } catch (err: unknown) {
+      console.error("[acp-daemon] codex limits could not be read:", err);
+    }
   }
 
   /** Never rejects: a restore point that cannot be saved must not change how the run ends. */
@@ -1437,9 +1491,9 @@ export class RunOrchestrator {
       const classified = context.adapter.classifyError(active.recentErrorLines.join("\n"), rules);
       failure = { errorClass: classified.errorClass, summary: classified.summary };
       if (classified.errorClass === "rate_limit") {
-        pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
+        if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
         if (context.attemptHandoffs < (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) {
-          next = pool.selectMembership({ excludeIds: context.triedMemberships });
+          next = pool.selectMembership({ excludeIds: context.triedMemberships, ...this.accountOptions(context.tier) });
         }
       }
     }
@@ -1563,7 +1617,8 @@ export class RunOrchestrator {
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     if (this.activeByTask.has(taskId)) throw new Error(`Task ${taskId} is busy`);
     const pool = this.deps.providerPool;
-    const membership = pool?.selectMembership({ preferredId: previous?.membershipId ?? undefined }) ?? null;
+    const routed = previous ? this.deps.repo.insights.runRouting(previous.id) : null;
+    const membership = pool?.selectMembership({ preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(routed?.tier) }) ?? null;
     if (pool && !membership) throw new Error("No eligible provider membership is available");
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);
@@ -1575,7 +1630,7 @@ export class RunOrchestrator {
       diffCommentId: previous ? this.deps.repo.findDiffCommentByRunId(previous.id)?.id ?? null : null,
       tier: storedTier === "fast" || storedTier === "frontier" ? storedTier : "balanced",
       skipVerification: started?.payload.skipVerification === true,
-      model: previous?.model ?? null, effort: previous?.effort ?? null,
+      model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null,
       ...paused?.context,
       adapter, membership, acpConfig,
       deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),

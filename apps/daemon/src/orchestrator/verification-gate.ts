@@ -12,7 +12,7 @@ import type {
 } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import { childEnv, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
-import type { ProviderPool } from "./provider-pool.js";
+import { codexEnv, type ProviderPool } from "./provider-pool.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_PROMPT_CHARS = 24_000;
@@ -246,7 +246,7 @@ export class VerificationGate {
           ].join("\n")).text);
           const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true });
           const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args);
-          const env = childEnv();
+          const env = childEnv(codexEnv(membership));
           delete env.CLAUDECODE;
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });
           const parsed = parseAuditOutput(adapter, [result.stdout, result.stderr].filter(Boolean).join("\n"));

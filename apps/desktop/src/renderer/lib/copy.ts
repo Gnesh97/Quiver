@@ -25,7 +25,26 @@ export function conflictWarning(status: BranchRebaseStatus | undefined, mainBran
 
 function timeLeft(until: string, now: number): string {
   const seconds = Math.max(0, Math.ceil((Date.parse(until) - now) / 1000));
-  return seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`;
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 2 * 3600) return `${Math.ceil(seconds / 60)}m`;
+  return seconds < 48 * 3600 ? `${Math.ceil(seconds / 3600)}h` : `${Math.ceil(seconds / 86400)}d`;
+}
+
+/** What the CLI last said about its own limits, or null when there is nothing current. */
+export function limitText(account: ProviderState, now: number): string | null {
+  // A daemon from an older app version sends no quota.
+  const parts = (account.quota ?? []).flatMap((limit) => {
+    // Without a reset time a report holds for the length of its window.
+    const lasts = (limit.window === "weekly" ? 7 * 24 : 5) * 3600 * 1000;
+    if ((limit.resetsAt ? Date.parse(limit.resetsAt) : Date.parse(limit.observedAt) + lasts) <= now) return [];
+    const used = limit.status === "exhausted" ? "reached"
+      : limit.usedRatio !== null ? `${Math.round(limit.usedRatio * 100)}% used`
+      : limit.status === "warning" ? "almost used up" : null;
+    if (!used) return [];
+    const name = limit.window === "weekly" ? "Weekly" : "5-hour";
+    return [`${name} limit ${used}${limit.resetsAt ? `, resets in ${timeLeft(limit.resetsAt, now)}` : ""}`];
+  });
+  return parts.join(" · ") || null;
 }
 
 export function accountState(account: ProviderState, now: number): { label: string; tone: Tone } {

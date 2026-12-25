@@ -25,7 +25,7 @@ import {
   type RoutingConfigLoader
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
-import type { ProviderPool } from "../orchestrator/provider-pool.js";
+import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
 import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
@@ -297,7 +297,7 @@ export class LeadChatOrchestrator {
       const classified = adapter.classifyError(attempt.errorText, pool.getErrorRules());
       const missingBinary = attempt.spawnError?.code === "ENOENT" && fs.existsSync(workspace.rootPath);
       if (missingBinary) pool.markUnavailable(membership.id, attempt.errorText);
-      else if (classified.errorClass === "rate_limit") {
+      else if (classified.errorClass === "rate_limit" && !classified.modelScoped) {
         pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
       }
       tried.add(membership.id);
@@ -383,7 +383,7 @@ export class LeadChatOrchestrator {
       const cmd = turn.resumeId
         ? adapter.buildResumeCommand({ ...input, sessionId: turn.resumeId })
         : adapter.buildCommand(input);
-      const env = childEnv(mcpBridge?.env);
+      const env = childEnv({ ...mcpBridge?.env, ...codexEnv(membership) });
       delete env.CLAUDECODE;
       const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
       return await this.collect(session.id, adapter, spawnProcess(command, cmd.args, { cwd: cmd.cwd, env }), active);

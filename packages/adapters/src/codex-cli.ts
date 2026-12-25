@@ -9,10 +9,12 @@ import type {
   ClassifiedError,
   EffortLevel,
   ErrorRules,
-  ParsedAdapterEvent
+  ParsedAdapterEvent,
+  TokenUsage
 } from "@acp/shared";
 import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
+import { asRecord, tokenUsage } from "./usage.js";
 
 function effectiveEffort(model: string | null | undefined, effort: EffortLevel): EffortLevel {
   return clampEffort(effort, model === "gpt-6-luna" || model === "gpt-6.3-astra" ? EFFORT_ORDER.slice(0, -1) : EFFORT_ORDER);
@@ -89,10 +91,10 @@ export class CodexCliAdapter implements AdapterContract {
         const rawType = typeof parsed.type === "string" ? parsed.type : "event";
         const item = parsed.item as Record<string, unknown> | undefined;
         const threadId = typeof parsed.thread_id === "string" ? parsed.thread_id : undefined;
-        if (rawType.includes("error")) {
+        if (rawType.includes("error") || rawType === "turn.failed") {
           return {
             type: "run.error",
-            summary: String(parsed.message ?? trimmed),
+            summary: String(asRecord(parsed.error)?.message ?? parsed.message ?? trimmed),
             data: parsed,
             highSignal: true,
             externalSessionId: threadId
@@ -126,6 +128,14 @@ export class CodexCliAdapter implements AdapterContract {
       data: { stream, raw: line },
       highSignal: stream === "stderr"
     };
+  }
+
+  readUsage(data: Record<string, unknown>): TokenUsage | null {
+    const usage = data.type === "turn.completed" ? asRecord(data.usage) : null;
+    if (!usage) return null;
+    // Codex counts the cached tokens inside input_tokens.
+    const input = Math.max(0, Number(usage.input_tokens ?? 0) - Number(usage.cached_input_tokens ?? 0));
+    return tokenUsage(input, usage.cached_input_tokens, usage.output_tokens);
   }
 
   healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {
