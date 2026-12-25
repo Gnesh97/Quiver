@@ -81,13 +81,13 @@ export class PtyTerminalManager {
     }
   }
 
-  /** A shell holds its folder open on Windows, so this waits for the exit, but at most 2 s. */
+  /** A shell holds its folder open on Windows, so this waits for the exit, but at most 10 s: a shell killed while it starts takes seconds to exit. */
   async killByTask(taskId: string): Promise<void> {
     for (const [id, session] of this.sessions) if (session.taskId === taskId) this.kill(id);
     const exits = [...this.running].filter(([, owner]) => owner === taskId).map(([exit]) => exit);
     if (exits.length === 0) return;
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.all(exits), new Promise((resolve) => { timer = setTimeout(resolve, 2000); })]);
+    await Promise.race([Promise.all(exits), new Promise((resolve) => { timer = setTimeout(resolve, 10_000); })]);
     clearTimeout(timer);
   }
 
