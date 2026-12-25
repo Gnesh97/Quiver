@@ -121,6 +121,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       specEngine,
       scheduler,
       mergeQueue,
+      checkpoints,
       onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);

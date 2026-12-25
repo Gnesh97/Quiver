@@ -354,3 +354,23 @@ describe("removeWorktree when git refuses to delete the branch", () => {
     expect(git(repo, "branch", "--list", branch)).toBe("");
   });
 });
+
+describe("unstageSnapshot", () => {
+  it("turns a snapshot commit back into uncommitted changes", async () => {
+    const { wt, mgr } = await (async () => ({ ...(await repoWithWorktree()), mgr: new WorktreeManager() }))();
+    write(wt, "gone.txt", "gone\n");
+    git(wt, "add", "gone.txt");
+    git(wt, "commit", "-m", "work");
+    const base = head(wt);
+    write(wt, "README.md", "changed\n");
+    fs.rmSync(path.join(wt, "gone.txt"));
+    write(wt, "new.txt", "new\n");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-m", "checkpoint");
+
+    await mgr.unstageSnapshot(wt);
+
+    expect(head(wt)).toBe(base);
+    expect(git(wt, "status", "--porcelain").split("\n").filter(Boolean).sort()).toEqual([" D gone.txt", " M README.md", "?? new.txt"]);
+  });
+});

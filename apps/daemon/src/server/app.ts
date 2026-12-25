@@ -13,6 +13,7 @@ import {
   MemoryKindSchema,
   ResolveInboxInputSchema,
   SendChatMessageInputSchema,
+  RewindInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
@@ -27,6 +28,7 @@ import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
+import type { Checkpoints } from "../orchestrator/checkpoints.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
@@ -104,6 +106,7 @@ export interface DaemonAppDeps {
   specEngine?: SpecEngine;
   scheduler?: DagScheduler;
   mergeQueue?: MergeQueue;
+  checkpoints?: Checkpoints;
   /** Must stop everything that starts work by itself before it returns. */
   onShutdown?: () => void;
 }
@@ -324,8 +327,21 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       comments: deps.repo.listDiffComments(task.id),
       artifacts: deps.repo.listArtifactsByTask(task.id),
       inboxItems: deps.repo.listInboxItems({ taskId: task.id }),
+      checkpoints: deps.checkpoints?.list(task.id) ?? [],
       mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
+  });
+
+  app.post("/api/checkpoints/:id/rewind", async (c) => {
+    const parsed = RewindInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json(await deps.orchestrator.rewind(c.req.param("id"), parsed.data), 201);
+    } catch (err: unknown) {
+      const { code } = err as { code?: string };
+      const status = code === "NOT_FOUND" ? 404 : ["CONFLICT", "REPO_DIRTY", "NO_MEMBERSHIP", "UNLANDED"].includes(code ?? "") ? 409 : 400;
+      return c.json({ error: err instanceof Error ? err.message : "Failed to start task" }, status);
+    }
   });
 
   app.get("/api/tasks/:id/artifacts", (c) => {

@@ -22,6 +22,7 @@ import {
   type ParsedAdapterEvent,
   type ProviderMembershipConfig,
   type ResolveInboxInput,
+  type RewindInput,
   type RoutingDecision,
   type RoutingOverride,
   type SkillRegistry,
@@ -49,6 +50,7 @@ import {
   selectMcpTools,
   selectSkills,
   spawnProcess,
+  verifyCommitExists,
   WorktreeBootstrapManager,
   type RoutingConfigLoader,
   type WorktreeManager
@@ -209,6 +211,8 @@ export interface StartTaskOptions {
   override?: RoutingOverride;
   skipVerification?: boolean;
   chatSessionId?: string;
+  /** The new task starts with the files of this restore point. */
+  fromCheckpoint?: { id: string; commitSha: string };
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
   /** Called once the task row exists, before the worktree is prepared. */
@@ -530,6 +534,27 @@ export class RunOrchestrator {
     }
   }
 
+  /** Starts a new task with the files of a restore point. The task it was saved for stays as it is. */
+  async rewind(checkpointId: string, input: RewindInput): Promise<{ task: Task; run: TaskRun }> {
+    const checkpoint = this.deps.checkpoints?.get(checkpointId);
+    if (!checkpoint) throw Object.assign(new Error("Restore point not found"), { code: "NOT_FOUND" });
+    const source = this.deps.repo.getTask(checkpoint.taskId)!;
+    if (["queued", "running", "verifying"].includes(source.status)) throw conflict("The task is still working. Stop it first.");
+    const workspace = this.deps.repo.getWorkspace(source.workspaceId)!;
+    if (!(await verifyCommitExists(workspace.rootPath, checkpoint.commitSha))) {
+      throw conflict("This restore point is no longer available.");
+    }
+    // Checked here, so that no failed task is left behind for it.
+    if (await this.deps.worktreeManager.isDirty(workspace.rootPath)) {
+      throw conflict("The repository has uncommitted changes. Commit or stash them first.");
+    }
+    return this.startTask(workspace, input.prompt, {
+      profile: input.profile ?? source.profile,
+      membershipId: input.membershipId,
+      fromCheckpoint: { id: checkpoint.id, commitSha: checkpoint.commitSha }
+    });
+  }
+
   async runDiffCommentFix(taskId: string, commentId: string): Promise<{ run: TaskRun; comment: DiffComment }> {
     if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) {
       throw new Error(`Task ${taskId} is busy`);
@@ -718,11 +743,12 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated, taskId }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId, fromCheckpoint }: StartTaskOptions = {}
   ): Promise<RunContext> {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
-      : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
+      : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId,
+        parentCheckpointId: fromCheckpoint?.id });
     // A crash during an earlier start leaves a worktree and branch that would block this one.
     if (task.worktreePath) {
       const failure = await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,
@@ -737,12 +763,14 @@ export class RunOrchestrator {
     try {
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
         repoPath: workspace.rootPath,
-        baseBranch: workspace.mainBranch,
+        baseBranch: fromCheckpoint?.commitSha ?? workspace.mainBranch,
         taskId: task.id,
         worktreeRoot: path.join(this.deps.dataDir, "worktrees", workspace.id)
       });
       this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
       created = { worktreePath, branchName, acpConfig: null };
+      // Before the bootstrap: the snapshot commit must never be on a branch that could be merged.
+      if (fromCheckpoint) await this.deps.worktreeManager.unstageSnapshot(worktreePath);
       const acpConfig = loadAcpConfig(workspace.rootPath);
       created.acpConfig = acpConfig;
       writePrivateJson(this.startConfigFile(workspace.id, task.id), acpConfig);
