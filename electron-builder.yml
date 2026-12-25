@@ -2,7 +2,7 @@
 appId: io.github.gnesh97.gnsh-orchestrator
 productName: gnsh-orchestrator
 # build/desktop has no devDependencies, so the version cannot be read from there. Keep in step with apps/desktop.
-electronVersion: 35.7.5
+electronVersion: 45.8.2
 # The only native modules belong to the daemon and must match its Node, not Electron.
 npmRebuild: false
 directories:

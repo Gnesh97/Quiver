@@ -34,7 +34,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "electron": "^35.1.5",
+    "electron": "^45.8.2",
     "lucide-react": "^1.96.0",
     "radix-ui": "^1.9.1",
     "react-markdown": "^10.1.0",
