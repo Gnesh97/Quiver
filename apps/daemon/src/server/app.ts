@@ -347,6 +347,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         return codedError(c, err);
       }
     });
+
+    app.post("/api/tasks/:id/pull-request", async (c) => {
+      try {
+        return c.json(await githubFlow.publish(c.req.param("id")));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
   }
 
   app.post("/api/tasks", async (c) => {

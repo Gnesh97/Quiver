@@ -3,7 +3,8 @@ import type { Task } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { taskStatusLabel } from "@/lib/copy";
+import { githubLeftovers, taskStatusLabel } from "@/lib/copy";
+import { viewOnGithub } from "@/lib/github";
 import { cn } from "@/lib/utils";
 
 const summarizable: ReadonlySet<Task["status"]> = new Set(["ready_to_merge", "done", "failed", "needs_approval"]);
@@ -25,6 +26,7 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
           <DialogDescription>
             {merged ? "The work folder will be deleted, including any files that were not merged. This cannot be undone."
               : "The files this task changed will be deleted. This cannot be undone. Anything you added or edited in its work folder is deleted too."}
+            {githubLeftovers(task)}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -61,6 +63,7 @@ export function TaskCard({ task, warning, selected, busy, onOpen, onViewChanges,
       {warning && <p className="text-xs text-attention">{warning}</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>
+        {task.prUrl && <Button type="button" size="xs" variant="ghost" onClick={() => viewOnGithub(task.prUrl!)}>View pull request</Button>}
         {summarizable.has(task.status) && (
           <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onSummarize}>Summarize in chat</Button>
         )}

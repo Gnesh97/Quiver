@@ -59,14 +59,14 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, handleOpenVsCode, notices, latestRun, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   const [issueOpen, setIssueOpen] = useState(false);
-  // The project whose issues can be read: it has a GitHub remote and gh is signed in.
+  // The project that can use GitHub: it has a GitHub remote and gh is signed in.
   const [githubWs, setGithubWs] = useState<string | null>(null);
   useEffect(() => {
-    if (!conn || !selectedWs || view !== "task") return;
+    if (!conn || !selectedWs) return;
     let cancelled = false;
     daemonApi.getGithubState(conn, selectedWs)
       .then(({ state }) => { if (!cancelled) setGithubWs(state === "ready" ? selectedWs : null); })
@@ -394,14 +394,22 @@ export function App() {
               />
             ),
             checks: selectedTaskId ? (
-              <ChecksTab artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
+              <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
                 verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
                 onVerify={handleVerifyTask}
                 canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
                 mergeBlocker={activeDetail?.mergeBlocker ?? null}
                 enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge}
                 rebase={activeRebase} mainBranch={mainBranchOf(activeTask)}
-                updating={updatingTaskId === selectedTaskId} onUpdateFromMain={handleUpdateFromMain} />
+                updating={updatingTaskId === selectedTaskId} onUpdateFromMain={handleUpdateFromMain}
+                pullRequest={{
+                  prUrl: activeTask?.prUrl ?? null,
+                  canPublish: Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt &&
+                    activeTask.workspaceId === githubWs),
+                  publishing: publishingTaskId === selectedTaskId,
+                  busy: publishingTaskId !== null,
+                  onPublish: () => void handlePublish()
+                }} />
             ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>,
             history: <HistoryTab key={selectedTaskId} runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []}
               restore={{

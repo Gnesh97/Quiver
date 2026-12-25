@@ -1,7 +1,18 @@
-import type { IssuePreviewInput, IssueSelection, Workspace } from "@acp/shared";
-import { buildIssuePrompt, fetchIssue, githubState, parseIssueRef, ProcessError, scrubSecretsAndPii, type GithubState } from "@acp/core";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import { EvidenceBundlePayloadSchema, type AcpProjectConfig, type IssuePreviewInput, type IssueSelection, type SpecPayload, type Task, type Workspace } from "@acp/shared";
+import {
+  buildIssuePrompt, buildPrBody, createDraftPullRequest, fetchIssue, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
+  ProcessError, prTitle, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
+} from "@acp/core";
+import type { DaemonRepository } from "../db/repository.js";
+import type { Playbooks } from "./playbooks.js";
+import { approvedConfig, checkBranch, commitMessage, commitTaskWork, describeError, listFiles, pathRules } from "./prepare-branch.js";
+import type { RunOrchestrator } from "./run-orchestrator.js";
+import { runVerifyCommands } from "./verification-gate.js";
 
-const codedError = (code: "BAD_REQUEST" | "CONFLICT", message: string) => Object.assign(new Error(message), { code });
+const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) => Object.assign(new Error(message), { code });
 
 /** A spec's reviewer gets the request and the draft in one prompt, which has to fit clampCliPrompt. */
 export const SPEC_ISSUE_CHARS = 6_000;
@@ -12,8 +23,34 @@ const NOT_READY = {
   no_remote: "This project is not connected to a GitHub repository."
 } as const;
 
+// The end of the output is the part that explains a failure.
+const MAX_REPORT_TAIL = 3000;
+
+export interface GithubFlowDeps {
+  repo: DaemonRepository;
+  orchestrator: RunOrchestrator;
+  worktreeManager: WorktreeManager;
+  dataDir: string;
+  playbooks?: Playbooks;
+}
+
+/** git and gh explain a refusal on stderr, hooks sometimes on stdout. */
+function commandOutput(err: unknown): string {
+  return err instanceof ProcessError ? ([err.stderr, err.stdout].join("\n").trim() || err.reason).slice(-MAX_REPORT_TAIL) : describeError(err);
+}
+
+async function onGithub<T>(failure: string, action: Promise<T>): Promise<T> {
+  try {
+    return await action;
+  } catch (err: unknown) {
+    throw codedError("CONFLICT", `${failure}:\n${commandOutput(err)}`);
+  }
+}
+
 /** What the app does with GitHub, through the gh of this machine. */
 export class GithubFlow {
+  constructor(private readonly deps: GithubFlowDeps) {}
+
   state(workspace: Workspace): Promise<GithubState> {
     return githubState(workspace.rootPath);
   }
@@ -37,6 +74,163 @@ export class GithubFlow {
     const { prompt, hash } = await this.preview(workspace, { ref: String(issue.number), instructions, includeOutsiders: issue.includeOutsiders }, maxChars);
     if (hash !== issue.hash) throw codedError("CONFLICT", "The issue changed. Look at it again.");
     return prompt;
+  }
+
+  /**
+   * Sends the task's branch to GitHub and opens a draft pull request, or updates the one that is open. Only ever called
+   * because the user confirmed it. The task's status never changes, so a service that stops half way breaks nothing.
+   */
+  async publish(taskId: string): Promise<{ task: Task; url: string; created: boolean }> {
+    this.publishable(taskId);
+    return this.deps.orchestrator.runExclusive(taskId, async (stopRequested) => {
+      try {
+        return await this.publishNow(this.publishable(taskId), stopRequested);
+      } catch (err: unknown) {
+        throw codedError("CONFLICT", scrubSecretsAndPii(commandOutput(err)).text);
+      }
+    });
+  }
+
+  private publishable(taskId: string): Task & { worktreePath: string; branchName: string } {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw codedError("NOT_FOUND", "Task not found");
+    const { worktreePath, branchName } = task;
+    if (task.status !== "ready_to_merge" || !worktreePath || !branchName || task.mergeQueuedAt) {
+      throw codedError("CONFLICT", "Only a task that is ready to merge, and not in the merge queue, can be published.");
+    }
+    return { ...task, worktreePath, branchName };
+  }
+
+  private async publishNow(task: Task & { worktreePath: string; branchName: string }, stopRequested: () => boolean) {
+    const { repo, orchestrator, worktreeManager, dataDir, playbooks } = this.deps;
+    const { worktreePath, branchName: branch } = task;
+    const workspace = repo.getWorkspace(task.workspaceId)!;
+    const { rootPath, mainBranch: base } = workspace;
+    const remoteRepo = await this.repoOf(workspace);
+    if (!branch.startsWith("acp/") || branch === base || (await worktreeManager.currentBranch(worktreePath)) !== branch) {
+      throw codedError("CONFLICT", `The task's work folder is on another branch. Check out ${branch} in ${worktreePath}.`);
+    }
+    const roots = [worktreePath, rootPath, dataDir, os.homedir()];
+    const config = approvedConfig(workspace, "the pull request cannot be tested");
+    const rules = pathRules(config, worktreePath);
+
+    await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
+    const remoteBase = `refs/remotes/origin/${base}`;
+    if ((await worktreeManager.commitsAhead(rootPath, remoteBase, `refs/heads/${base}`)).length > 0) {
+      throw codedError("CONFLICT", `Your ${base} branch has commits that are not on GitHub. Push them first.`);
+    }
+    await commitTaskWork(worktreeManager, rootPath, worktreePath, commitMessage(task, roots), rules);
+    // Exactly the checked and tested commit is sent, whatever happens to the branch meanwhile.
+    const tested = await worktreeManager.headCommit(worktreePath);
+    await checkBranch(worktreeManager, worktreePath, base, rules);
+    if ((await worktreeManager.commitsAhead(worktreePath, remoteBase, tested)).length === 0) {
+      throw codedError("CONFLICT", "This task has no changes to publish.");
+    }
+    const denied = (await worktreeManager.pathsInCommits(worktreePath, remoteBase, tested)).filter(rules.blocked);
+    if (denied.length > 0) {
+      throw codedError("CONFLICT", "Commits of this task hold files that must not be published. Rewrite the branch so that no commit " +
+        `contains them (git reset --soft ${base}, unstage them, commit again):\n${listFiles(denied)}`);
+    }
+    await this.refusePrivate(worktreePath, remoteBase, tested, base, roots);
+
+    const checks = await this.checkCommit(task, rootPath, tested, config);
+    const failed = checks.find((check) => !check.ok);
+    if (failed) {
+      throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
+    }
+    if ((await worktreeManager.headCommit(worktreePath)) !== tested) {
+      throw codedError("CONFLICT", "The branch changed while the checks ran, so nothing was sent. Publish again.");
+    }
+    // Also after a create that failed or whose answer got lost: never a second pull request.
+    let pr = await onGithub("The pull requests of this branch could not be read",
+      findOpenPullRequest(rootPath, remoteRepo, branch, base, task.prNumber));
+    if (task.prNumber && !pr) {
+      throw codedError("CONFLICT", `The task's pull request #${task.prNumber} is not open, so nothing was sent. ` +
+        "Reopen it on GitHub, then publish again.");
+    }
+    // Last, as the checks could have changed git's settings. pushurl and pushInsteadOf may lead elsewhere than the address read before.
+    const targets = await worktreeManager.pushUrls(worktreePath);
+    if (targets.length === 0 || targets.some((url) => githubRepoOf(url)?.toLowerCase() !== remoteRepo.toLowerCase())) {
+      throw codedError("CONFLICT", `The push address of origin is not ${remoteRepo}, so nothing was sent. ` +
+        "Look at `git remote get-url --push --all origin` and remove pushurl or pushInsteadOf from your git settings.");
+    }
+    if (stopRequested()) throw codedError("CONFLICT", "Stopped before anything was sent.");
+
+    await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, branch));
+    repo.setTaskBranchPushed(task.id);
+    // Same status: tells the user's windows, also when no pull request follows.
+    orchestrator.setTaskStatus(task.id, "ready_to_merge");
+    const created = !pr;
+    if (!pr) {
+      const spec = task.specArtifactId ? repo.getArtifact(task.specArtifactId)?.payload as Partial<SpecPayload> | undefined : undefined;
+      pr = await onGithub("The branch is on GitHub, but the pull request could not be opened", createDraftPullRequest(rootPath, remoteRepo, {
+        base, head: branch, title: prTitle(task, roots),
+        body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots,
+          // Merging one task of a larger spec must not close the issue the others still work on.
+          closes: (spec?.plan?.nodes.length ?? 0) <= 1 })
+      }));
+    }
+    repo.setTaskPullRequest(task.id, pr.number, pr.url);
+    orchestrator.emitEvent(task.id, null, "task.pr_opened", { number: pr.number, url: pr.url, created });
+    const late = (await worktreeManager.listUncommitted(worktreePath)).filter((rel) => !rules.blocked(rel));
+    if (late.length > 0) {
+      orchestrator.emitEvent(task.id, null, "task.warning",
+        { summary: `These files changed while the checks ran and are not in the pull request:\n${listFiles(late)}` });
+    }
+    // Same status: only broadcasts the pull request.
+    orchestrator.setTaskStatus(task.id, "ready_to_merge");
+    return { task: repo.getTask(task.id)!, url: pr.url, created };
+  }
+
+  /**
+   * Runs the checks on a fresh checkout of the commit, set up as the task's folder was, with a test database and ports
+   * of its own. What the user saves meanwhile is not theirs, and nothing they write can pass a later check or get in
+   * the way of a merge.
+   */
+  private async checkCommit(task: Task & { worktreePath: string }, rootPath: string, commit: string, config: AcpProjectConfig) {
+    const { orchestrator, worktreeManager, playbooks } = this.deps;
+    const name = `${task.id}-check-${crypto.randomBytes(4).toString("hex")}`;
+    const dir = orchestrator.checkDir(name);
+    const { env, release } = await orchestrator.checkEnv(name);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      await onGithub("The project could not be checked out for the checks", worktreeManager.addCheckout(task.worktreePath, dir, commit));
+      // No cleanup commands afterwards: one that is not limited by the environment would take down what the task's folder uses.
+      await onGithub("The project could not be set up for the checks", new WorktreeBootstrapManager().apply({
+        repoPath: rootPath, worktreePath: dir, config, allowCommands: true, taskEnv: env
+      }));
+      const checks = await runVerifyCommands(config, dir, env);
+      playbooks?.record({ ...task, worktreePath: dir }, checks);
+      return checks;
+    } finally {
+      await release().catch((err: unknown) => console.error(`[acp-daemon] could not remove the test database of ${name}:`, err));
+      await worktreeManager.removeCheckout(dir).then(() => worktreeManager.pruneWorktrees(rootPath))
+        .catch((err: unknown) => orchestrator.emitEvent(task.id, null, "task.warning",
+          { summary: scrubSecretsAndPii(`The folder of the checks could not be removed: ${dir}\n${describeError(err)}`).text }));
+    }
+  }
+
+  /** Every commit is sent with its message and whatever it added, also what a later commit takes back. */
+  private async refusePrivate(worktreePath: string, remoteBase: string, head: string, base: string, roots: string[]): Promise<void> {
+    const found: string[] = [];
+    for (const { sha, message, files } of await this.deps.worktreeManager.commitAdditions(worktreePath, remoteBase, head)) {
+      const commit = `commit ${sha.slice(0, 10)}`;
+      const texts = [{ where: `message of ${commit}`, text: message }, ...files.map((f) => ({ where: `${f.path} in ${commit}`, text: f.added }))];
+      for (const { where, text } of texts) {
+        if (hasSecret(text)) found.push(`A secret: ${where}`);
+        if (mentionsFolder(text, roots)) found.push(`A path of this computer: ${where}`);
+      }
+    }
+    if (found.length > 0) {
+      throw codedError("CONFLICT", "Nothing was sent. Commits of this task hold text that must not be published. Remove it and rewrite " +
+        `the branch so that no commit contains it (git reset --soft ${base}, edit, commit again):\n${listFiles(found)}`);
+    }
+  }
+
+  private latestAudit(taskId: string) {
+    const bundle = this.deps.repo.listArtifactsByTask(taskId).filter((artifact) => artifact.kind === "evidence_bundle")
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+    return EvidenceBundlePayloadSchema.safeParse(bundle?.payload).data?.audit ?? null;
   }
 
   private async repoOf(workspace: Workspace): Promise<string> {

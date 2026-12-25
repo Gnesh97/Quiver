@@ -85,6 +85,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
   const [rebaseStatus, setRebaseStatus] = useState<Record<string, BranchRebaseStatus>>({});
+  const [publishingTaskId, setPublishingTaskId] = useState<string | null>(null);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
@@ -742,6 +743,18 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setEnqueuingTaskId(null);
   }
 
+  /** Sends the task to GitHub; only called once the user has confirmed it. */
+  async function handlePublish() {
+    if (!conn || !selectedTaskId || publishingTaskId) return;
+    setPublishingTaskId(selectedTaskId);
+    await runAction(async () => {
+      const { task, created } = await daemonApi.publishTask(conn, selectedTaskId);
+      setTasks((prev) => prev.some((entry) => entry.id === task.id && entry.updatedAt >= task.updatedAt) ? prev : upsertById(prev, task));
+      saved(created ? "Draft pull request opened" : "Pull request updated");
+    });
+    setPublishingTaskId(null);
+  }
+
   async function handleOpenVsCode() {
     if (!worktreePath) return;
     try {
@@ -764,7 +777,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
-    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun,
+    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, handleOpenVsCode, notices, latestRun,
     rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }

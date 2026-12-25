@@ -119,6 +119,8 @@ const START_CONFIG_SUFFIX = ".acp.json";
 /** The folders the sweep may delete: <workspace id>/<task id>, as the repository creates them. */
 const WORKSPACE_DIR_RE = /^ws_[0-9a-f]{8}$/;
 const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
+/** <task id>-check-<random>, as publishes name their checks. */
+const CHECK_NAME_RE = /^task_[0-9a-f]{8}-check-[0-9a-f]{8}$/;
 /** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
 const REMOVE_SUFFIX = ".remove";
 // Starts the mark of a removal the user asked for, which a restart must finish with the same policy.
@@ -341,6 +343,8 @@ export class RunOrchestrator {
   private readonly startAborts = new Map<string, AbortController>();
   private readonly pausedByTask = new Map<string, ActiveRun>();
   private portAllocation: Promise<unknown> = Promise.resolve();
+  /** Blocks of the checks of running publishes, which no task records. */
+  private readonly checkPorts = new Set<number>();
   private stoppingAll = false;
   /** Set by the first stopAll and never cleared: the daemon is going away. */
   private stopped = false;
@@ -939,11 +943,46 @@ export class RunOrchestrator {
 
   // The ports are not bound yet, so choosing and recording a block must not interleave with another start.
   private allocatePort(taskId: string): Promise<void> {
+    return this.choosePortBlock((base) => this.deps.repo.setTaskPortBase(taskId, base));
+  }
+
+  private choosePortBlock(record: (base: number) => void): Promise<void> {
     const next = this.portAllocation.then(async () => {
-      this.deps.repo.setTaskPortBase(taskId, await allocatePortBlock(this.deps.repo.listPortBases()));
+      record(await allocatePortBlock([...this.deps.repo.listPortBases(), ...this.checkPorts]));
     });
     this.portAllocation = next.catch(() => {});
     return next;
+  }
+
+  /** <dataDir>/checks holds nothing but the checkouts that publishes test; nobody else puts anything there. */
+  checkDir(name: string): string {
+    return path.join(this.deps.dataDir, "checks", name);
+  }
+
+  /** A port block, task id and test database for one run of the checks. release gives them up and deletes the database. */
+  async checkEnv(name: string): Promise<{ env: Record<string, string>; release: () => Promise<void> }> {
+    let portBase = 0;
+    await this.choosePortBlock((base) => this.checkPorts.add(portBase = base));
+    return {
+      env: buildTaskEnv({ taskId: name, portBase, dataDir: this.deps.dataDir }),
+      release: async () => {
+        this.checkPorts.delete(portBase);
+        await removeFolder(path.join(this.deps.dataDir, "tmp", name));
+      }
+    };
+  }
+
+  private async removeLeftChecks(dirs: string[]): Promise<void> {
+    const checkouts = this.deps.repo.listWorkspaces().map((workspace) => workspace.rootPath);
+    for (const dir of dirs) {
+      if (isWithin(dir, checkouts)) continue;
+      await this.deps.worktreeManager.removeCheckout(dir)
+        .catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
+    }
+    for (const root of checkouts) {
+      await this.deps.worktreeManager.pruneWorktrees(root)
+        .catch((err: unknown) => console.error(`[acp-daemon] could not prune the worktrees of ${root}:`, err));
+    }
   }
 
   private taskEnv(taskId: string): Record<string, string> {
@@ -1026,6 +1065,22 @@ export class RunOrchestrator {
    * A folder with a .git may hold work, so only a marked one is removed.
    */
   async retryPendingRemovals(): Promise<void> {
+    // A Dirent of a link is no directory, so links are not followed.
+    const folders = (dir: string) => fs.existsSync(dir)
+      ? fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name))
+      : [];
+    // Listed before anything is awaited: a publish that starts meanwhile must keep its checkout.
+    const checkRoot = this.checkDir("");
+    let leftChecks: string[] = [];
+    let leftCheckData: string[] = [];
+    try {
+      if (fs.lstatSync(checkRoot, { throwIfNoEntry: false })?.isDirectory()) leftChecks = folders(checkRoot);
+      // By name, as the test database of a check may outlive its checkout.
+      leftCheckData = folders(path.join(this.deps.dataDir, "tmp")).filter((dir) => CHECK_NAME_RE.test(path.basename(dir)));
+    } catch (err: unknown) {
+      console.error("[acp-daemon] could not list what is left of publish checks:", err);
+    }
+
     for (const task of this.deps.repo.listTasks()) {
       const mark = this.removeMarkFile(task.workspaceId, task.id);
       if (!task.worktreePath || !fs.existsSync(mark)) continue;
@@ -1058,10 +1113,6 @@ export class RunOrchestrator {
     }
 
     const root = path.join(this.deps.dataDir, "worktrees");
-    // A Dirent of a link is no directory, so links are not followed.
-    const folders = (dir: string) => fs.existsSync(dir)
-      ? fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name))
-      : [];
     try {
       const checkouts = this.deps.repo.listWorkspaces().map((workspace) => workspace.rootPath);
       const named = (dir: string, pattern: RegExp) => folders(dir).filter((child) => pattern.test(path.basename(child)));
@@ -1073,6 +1124,11 @@ export class RunOrchestrator {
         const owned = this.deps.repo.listTasks().some((task) =>
           task.worktreePath && path.basename(task.worktreePath).toLowerCase() === name);
         if (owned || fs.existsSync(path.join(dir, ".git"))) continue;
+        await removeFolder(dir).catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
+      }
+      // Left by a service that stopped during the checks of a publish.
+      if (leftChecks.length > 0) await this.removeLeftChecks(leftChecks);
+      for (const dir of leftCheckData) {
         await removeFolder(dir).catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
       }
     } catch (err: unknown) {

@@ -17,6 +17,12 @@ export async function runGh(args: string[], cwd: string, opts: { timeoutMs?: num
 
 const REMOTE_RE = /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
+/** owner/name of a github.com address, or null for any other. */
+export function githubRepoOf(url: string): string | null {
+  const match = REMOTE_RE.exec(url);
+  return !match || [match[1], match[2]].some((part) => part === "." || part === "..") ? null : `${match[1]}/${match[2]}`;
+}
+
 /** Only the active account: an expired second one must not count. Older gh has no flag for that. */
 async function authStatus(repoPath: string): Promise<void> {
   const args = ["auth", "status", "--hostname", "github.com"];
@@ -31,9 +37,8 @@ async function authStatus(repoPath: string): Promise<void> {
 export async function githubState(repoPath: string): Promise<GithubState> {
   const url = await runProcess("git", ["remote", "get-url", "origin"], { cwd: repoPath, timeoutMs: 15_000 })
     .then(({ stdout }) => stdout.trim(), () => "");
-  const match = REMOTE_RE.exec(url);
-  if (!match || [match[1], match[2]].some((part) => part === "." || part === "..")) return { state: "no_remote", repo: null };
-  const repo = `${match[1]}/${match[2]}`;
+  const repo = githubRepoOf(url);
+  if (!repo) return { state: "no_remote", repo: null };
   try {
     await authStatus(repoPath);
   } catch (err: unknown) {
@@ -68,4 +73,38 @@ export async function fetchIssue(repoPath: string, repo: string, number: number)
     ...raw,
     comments: (raw.comments ?? []).map((c) => ({ author: c.author?.login ?? "", authorAssociation: c.authorAssociation ?? "NONE", body: c.body ?? "" }))
   });
+}
+
+export interface PullRequest {
+  number: number;
+  url: string;
+}
+
+const PR_URL_RE = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/(\d+)/;
+
+function pullRequestAt(text: string): PullRequest | null {
+  const match = PR_URL_RE.exec(text);
+  return match ? { url: match[0], number: Number(match[1]) } : null;
+}
+
+/**
+ * The open pull request of a branch of this repository; one from a fork with the same branch name is not ours.
+ * With `number`, only that one; without, only one into `base`.
+ */
+export async function findOpenPullRequest(repoPath: string, repo: string, branch: string, base: string,
+  number?: number | null): Promise<PullRequest | null> {
+  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open", ...(number ? [] : ["--base", base]),
+    "--json", "number,url,isCrossRepository"], repoPath);
+  const found = (JSON.parse(output) as { number?: number; url?: string; isCrossRepository?: boolean }[])
+    .find((pr) => !pr.isCrossRepository && (!number || pr.number === number));
+  return found ? pullRequestAt(found.url ?? "") : null;
+}
+
+export async function createDraftPullRequest(repoPath: string, repo: string,
+  input: { base: string; head: string; title: string; body: string }): Promise<PullRequest> {
+  const output = await runGh(["pr", "create", "--repo", `github.com/${repo}`, "--draft", "--base", input.base, "--head", input.head,
+    "--title", input.title, "--body-file", "-"], repoPath, { stdin: input.body, timeoutMs: 120_000 });
+  const created = pullRequestAt(output);
+  if (!created) throw new Error("GitHub did not say where the pull request is.");
+  return created;
 }

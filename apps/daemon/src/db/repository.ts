@@ -80,6 +80,7 @@ interface TaskRow {
   issue_number: number | null;
   pr_number: number | null;
   pr_url: string | null;
+  branch_pushed: number;
   created_at: string;
   updated_at: string;
 }
@@ -286,6 +287,7 @@ const mapTask = (r: TaskRow): Task => ({
   issueNumber: r.issue_number,
   prNumber: r.pr_number,
   prUrl: r.pr_url,
+  branchPushed: Boolean(r.branch_pushed),
   createdAt: r.created_at,
   updatedAt: r.updated_at
 });
@@ -591,6 +593,7 @@ export class DaemonRepository {
       issueNumber,
       prNumber: null,
       prUrl: null,
+      branchPushed: false,
       createdAt: now,
       updatedAt: now
     };
@@ -655,6 +658,17 @@ export class DaemonRepository {
     const now = new Date().toISOString();
     this.db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, now, id);
     return this.getTask(id);
+  }
+
+  setTaskPullRequest(id: string, prNumber: number, prUrl: string): Task | null {
+    this.db
+      .prepare("UPDATE tasks SET pr_number = ?, pr_url = ?, updated_at = ? WHERE id = ?")
+      .run(prNumber, prUrl, new Date().toISOString(), id);
+    return this.getTask(id);
+  }
+
+  setTaskBranchPushed(id: string): void {
+    this.db.prepare("UPDATE tasks SET branch_pushed = 1, updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
   }
 
   setTaskWorktree(id: string, worktreePath: string, branchName: string): Task | null {

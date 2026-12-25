@@ -30,6 +30,8 @@ function mark(part: string): number {
   return now - launched;
 }
 
+/** Stands in for the repository on GitHub. */
+const remote = path.join(temp, "origin.git");
 /** What the fake GitHub CLI answers. */
 const ghScenario = path.join(temp, "gh.json");
 
@@ -78,7 +80,10 @@ beforeAll(async () => {
     // under test is our own build with a stand-in tool; the shipped app never gets this flag.
     args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), `--user-data-dir=${dirs.home}`, desktop],
     env: { ...process.env, ACP_DATA_DIR: dirs.data, ACP_CONFIG_DIR: dirs.config,
-      ACP_GH_BIN: fakeBinary(path.join(root, "packages/core/src/test-fixtures/fake-gh.mjs"), "gh"), FAKE_GH_FILE: ghScenario } as Record<string, string>
+      ACP_GH_BIN: fakeBinary(path.join(root, "packages/core/src/test-fixtures/fake-gh.mjs"), "gh"), FAKE_GH_FILE: ghScenario,
+      // The "ssh" to GitHub is a script serving a local repository, and no rewrite of this machine's settings goes past it.
+      GIT_SSH_COMMAND: `"${process.execPath}" "${path.join(root, "packages/core/src/test-fixtures/fake-ssh.mjs")}"`.replace(/\\/g, "/"),
+      GIT_SSH_VARIANT: "simple", FAKE_SSH_REPO: remote, GIT_CONFIG_COUNT: "0" } as Record<string, string>
   });
   // Native dialogs would block the run.
   await app.evaluate(({ dialog }, repo) => {
@@ -359,6 +364,62 @@ describe("first run to approved change", () => {
     await dialog.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: /^#7 Say which phase this is/ }).waitFor();
     await page.getByText("Edited README.md").waitFor();
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New quick task" }).click();
+    expect(errors).toEqual([]);
+  });
+
+  it("opens a draft pull request after confirming", async () => {
+    // The issue task finishes and waits for an approval, the newest one.
+    const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+    const issueTask = sidebar.getByRole("button", { name: /#7 Say which phase this is/ });
+    await issueTask.click();
+    await page.locator("main header").getByText("Needs your approval").waitFor();
+    const approvals = page.getByRole("region", { name: "Waiting for your approval" });
+    const next = approvals.getByRole("button", { name: "Next request" });
+    while (await next.isVisible() && await next.isEnabled()) await next.click();
+    await approvals.getByText(/#7 Say which phase this is/).waitFor();
+    await approvals.getByRole("button", { name: "Accept anyway" }).click();
+
+    // Publishing runs the project's checks, so it needs some.
+    fs.writeFileSync(path.join(dirs.repo, ".acp.yaml"), JSON.stringify({ version: 1, verify: { test: [{ command: "node", args: ["-e", ""] }] } }));
+    git("add", ".acp.yaml");
+    git("commit", "-qm", "checks");
+    execFileSync("git", ["init", "-q", "--bare", remote], { stdio: "ignore" });
+    git("push", "-q", remote, "main");
+    git("remote", "set-url", "origin", "git@github.com:demo/project.git");
+    await button("Settings").click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("tab", { name: "Project" }).click();
+    await settings.getByRole("button", { name: "Reload project settings" }).click();
+    await settings.getByRole("switch", { name: /Allow project setup commands/ }).click();
+    await page.getByText("Setting saved").waitFor();
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async (url) => void ((globalThis as { opened?: string }).opened = url);
+    });
+
+    await issueTask.click();
+    if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
+    await page.getByRole("tab", { name: /^Checks & Review/ }).click();
+    const sent = () => execFileSync("git", ["for-each-ref", "refs/heads/acp"], { cwd: remote, encoding: "utf8" });
+    await button("Open draft pull request").click();
+    const dialog = page.getByRole("dialog", { name: "Open draft pull request" });
+    await dialog.getByText("This sends the task's branch to GitHub and opens a draft pull request. Others can see it.").waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(sent()).toBe("");
+    await button("Open draft pull request").click();
+    await dialog.getByRole("button", { name: "Open draft pull request" }).click();
+    await button("View pull request").waitFor();
+    await button("Update pull request").waitFor();
+    expect(sent()).toContain("refs/heads/acp/task_");
+    await button("View pull request").click();
+    await vi.waitFor(async () => expect(await app.evaluate(() => (globalThis as { opened?: string }).opened)).toBe("https://github.com/demo/project/pull/5"));
+    await button("Delete task changes").click();
+    await page.getByRole("dialog", { name: "Delete task changes" }).getByText("The branch on GitHub and the pull request stay.").waitFor();
+    await page.keyboard.press("Escape");
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
     expect(errors).toEqual([]);

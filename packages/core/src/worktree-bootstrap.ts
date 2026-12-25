@@ -181,6 +181,22 @@ export interface WorktreeBootstrapResult {
   warnings: string[];
 }
 
+/** Kept in the worktree's own git folder: null where there is none. */
+function recordFile(worktreePath: string): string | null {
+  try {
+    const gitDir = fs.readFileSync(path.join(worktreePath, ".git"), "utf8").replace(/^gitdir:\s*/, "").trim();
+    return path.resolve(worktreePath, gitDir, "acp-bootstrapped");
+  } catch {
+    return null;
+  }
+}
+
+/** What the bootstrap ever put into the worktree, also what the config no longer names: it must not be committed. */
+export function bootstrappedPaths(worktreePath: string): string[] {
+  const file = recordFile(worktreePath);
+  return file && fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as string[]) : [];
+}
+
 export class WorktreeBootstrapManager {
   async apply(opts: {
     repoPath: string;
@@ -197,6 +213,14 @@ export class WorktreeBootstrapManager {
     const copiedPaths: string[] = [];
     const warnings: string[] = [];
     let injectedEnvPath: string | null = null;
+
+    // Before anything is copied, so that a bootstrap that stops half way has recorded it too.
+    const record = recordFile(worktreePath);
+    const targets = [...(config?.bootstrap.link ?? []), ...(config?.bootstrap.copy ?? []),
+      ...(config?.env.template ? [config.env.target] : [])];
+    if (record && targets.length > 0) {
+      fs.writeFileSync(record, JSON.stringify([...new Set([...bootstrappedPaths(worktreePath), ...targets])]));
+    }
 
     for (const rel of config?.bootstrap.link ?? []) {
       const src = resolveContained(repoPath, rel);

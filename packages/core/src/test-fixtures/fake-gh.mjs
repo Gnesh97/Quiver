@@ -6,7 +6,9 @@ const args = process.argv.slice(2);
 const file = process.env.FAKE_GH_FILE;
 const scenario = JSON.parse(fs.readFileSync(file, "utf8"));
 const env = Object.fromEntries(["GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "NO_COLOR"].map((name) => [name, process.env[name]]));
-fs.appendFileSync(`${file}.log`, `${JSON.stringify({ args, env })}\n`);
+const option = (name) => args[args.indexOf(name) + 1];
+const stdin = args.includes("--body-file") ? fs.readFileSync(0, "utf8") : undefined;
+fs.appendFileSync(`${file}.log`, `${JSON.stringify({ args, env, stdin })}\n`);
 
 function fail(message) {
   console.error(message);
@@ -23,4 +25,15 @@ else if (args[0] === "auth") {
   const issue = scenario.issues?.[args[2]];
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
+} else if (args[0] === "pr" && args[1] === "list") {
+  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head") &&
+    (!args.includes("--base") || (pr.base ?? option("--base")) === option("--base")));
+  process.stdout.write(JSON.stringify(open.map(({ number, url }) => ({ number, url }))));
+} else if (args[0] === "pr" && args[1] === "create") {
+  if (scenario.createFails) fail("GraphQL: something went wrong");
+  const number = 5 + (scenario.prs ?? []).length;
+  // Like gh, the repository in the answer is the one asked for.
+  const url = `https://github.com/${option("--repo").replace("github.com/", "")}/pull/${number}`;
+  fs.writeFileSync(file, JSON.stringify({ ...scenario, prs: [...(scenario.prs ?? []), { number, url, head: option("--head") }] }));
+  console.log(url);
 } else fail(`unknown command: ${args.join(" ")}`);
