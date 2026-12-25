@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { childEnv, ProcessError, runProcess } from "./process-tree.js";
 
 const REF_NAMESPACE = "refs/acp/checkpoints/";
 const GITLINK_MODE = "160000";
@@ -13,15 +13,25 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "acp@localhost"
 };
 
-function runGit(args: string[], cwd: string, opts: { stdin?: string; env?: Record<string, string> } = {}): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", args,
-      { cwd, shell: false, windowsHide: true, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...opts.env } },
-      (err, stdout) => (err ? reject(err) : resolve(stdout)));
-    // git may exit before it has read everything; its exit code tells why.
-    child.stdin!.on("error", () => {});
-    child.stdin!.end(opts.stdin);
-  });
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+/**
+ * Not execFile: its timeout would end only git, and on Windows a hanging filter below it would keep running and hold
+ * the pipes. deadline is a point in time, shared by all git calls of one operation.
+ */
+function runGit(args: string[], cwd: string,
+  opts: { stdin?: string; env?: Record<string, string>; deadline?: number } = {}): Promise<string> {
+  const timeoutMs = opts.deadline === undefined ? DEFAULT_TIMEOUT_MS : Math.max(1, opts.deadline - Date.now());
+  // The file list of a large repository is longer than the default limit.
+  return runProcess("git", args, { cwd, env: childEnv(opts.env), stdin: opts.stdin, timeoutMs, maxOutputChars: 256 * 1024 * 1024 }).then(
+    ({ stdout }) => stdout,
+    (err: unknown) => {
+      if (err instanceof ProcessError && err.reason === "timeout") {
+        throw new Error(`git ${args.join(" ")} timed out`, { cause: err });
+      }
+      throw err;
+    }
+  );
 }
 
 const splitNul = (out: string): string[] => out.split("\0").filter(Boolean);
@@ -58,20 +68,24 @@ function assertCheckpointRef(ref: string): void {
 export async function captureWorktreeSnapshot(
   worktreePath: string,
   refName: string,
-  exclude: (relPath: string) => boolean
+  exclude: (relPath: string) => boolean,
+  opts: { timeoutMs?: number } = {}
 ): Promise<{ commitSha: string; treeSha: string }> {
   assertCheckpointRef(refName);
-  const head = (await runGit(["rev-parse", "--verify", "HEAD^{commit}"], worktreePath)).trim();
+  const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const git = (args: string[], extra: { stdin?: string; env?: Record<string, string> } = {}) =>
+    runGit(args, worktreePath, { ...extra, deadline });
+  const head = (await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
 
   const skipWorktree = new Set<string>();
   const listed = new Set<string>();
   // "-t" marks files that a sparse checkout leaves off the disk with "S".
-  for (const line of splitNul(await runGit(["ls-files", "-t", "-z"], worktreePath))) {
+  for (const line of splitNul(await git(["ls-files", "-t", "-z"]))) {
     const rel = line.slice(2);
     listed.add(rel);
     if (line.startsWith("S ")) skipWorktree.add(rel);
   }
-  for (const rel of splitNul(await runGit(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath))) {
+  for (const rel of splitNul(await git(["ls-files", "--others", "--exclude-standard", "-z"]))) {
     listed.add(rel);
   }
 
@@ -85,7 +99,7 @@ export async function captureWorktreeSnapshot(
   // The index starts as HEAD, so what is left alone below stays as committed, and git keeps the
   // executable bits, links and line endings that it cannot tell from the files on Windows.
   const adding = new Set(included);
-  const deleted = splitNul(await runGit(["ls-tree", "-r", "-z", "--full-tree", head], worktreePath)).flatMap((line) => {
+  const deleted = splitNul(await git(["ls-tree", "-r", "-z", "--full-tree", head])).flatMap((line) => {
     const rel = line.slice(line.indexOf("\t") + 1);
     if (adding.has(rel) || skipWorktree.has(rel) || exclude(rel) || throughLink(worktreePath, rel)) return [];
     const stat = lstat(path.join(worktreePath, rel));
@@ -97,15 +111,14 @@ export async function captureWorktreeSnapshot(
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-checkpoint-"));
   try {
     const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
-    await runGit(["read-tree", head], worktreePath, { env });
-    await runGit(["update-index", "--force-remove", "-z", "--stdin"], worktreePath, { env, stdin: joinNul(deleted) });
+    await git(["read-tree", head], { env });
+    await git(["update-index", "--force-remove", "-z", "--stdin"], { env, stdin: joinNul(deleted) });
     // safecrlf would refuse files whose line endings do not survive a round trip.
-    await runGit(["-c", "core.safecrlf=false", "update-index", "--add", "--replace", "-z", "--stdin"],
-      worktreePath, { env, stdin: joinNul(included) });
-    const treeSha = (await runGit(["write-tree"], worktreePath, { env })).trim();
-    const commitSha = (await runGit(["commit-tree", treeSha, "-p", head, "-m", "checkpoint"],
-      worktreePath, { env: IDENTITY })).trim();
-    await runGit(["update-ref", "--no-deref", refName, commitSha], worktreePath);
+    await git(["-c", "core.safecrlf=false", "update-index", "--add", "--replace", "-z", "--stdin"],
+      { env, stdin: joinNul(included) });
+    const treeSha = (await git(["write-tree"], { env })).trim();
+    const commitSha = (await git(["commit-tree", treeSha, "-p", head, "-m", "checkpoint"], { env: IDENTITY })).trim();
+    await git(["update-ref", "--no-deref", refName, commitSha]);
     return { commitSha, treeSha };
   } finally {
     // Virus scanners on Windows may hold a new file for a moment.

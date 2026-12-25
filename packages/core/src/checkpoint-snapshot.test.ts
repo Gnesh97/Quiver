@@ -234,6 +234,26 @@ describe("captureWorktreeSnapshot", () => {
   });
 });
 
+describe("captureWorktreeSnapshot time limit", () => {
+  it("gives up on a filter that hangs", async () => {
+    const { wt } = await repoWithWorktree();
+    const script = path.join(outsideDir(), "slow.cjs");
+    fs.writeFileSync(script, "setTimeout(() => {}, 60000);\n");
+    write(wt, ".gitattributes", "*.slow filter=slow\n");
+    git(wt, "config", "filter.slow.clean", `"${process.execPath.replace(/\\/g, "/")}" "${script.replace(/\\/g, "/")}"`);
+    write(wt, "a.slow", "a\n");
+    const temps = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("acp-checkpoint-")).sort();
+    const before = temps();
+    const started = Date.now();
+
+    await expect(captureWorktreeSnapshot(wt, REF, none, { timeoutMs: 1000 })).rejects.toThrow(/timed out/);
+
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(git(wt, "for-each-ref", REF)).toBe("");
+    expect(temps()).toEqual(before);
+  }, 30_000);
+});
+
 describe("verifyCommitExists", () => {
   it("verifies commits", async () => {
     const { repo } = await repoWithWorktree();
