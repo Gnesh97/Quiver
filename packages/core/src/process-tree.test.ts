@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess, killedPids } from "./process-tree.js";
+import { childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess, killedPids, waitForAllExits } from "./process-tree.js";
 
 const tmpDirs: string[] = [];
 
@@ -244,5 +244,13 @@ describe("killedPids", () => {
       "BAŞARILI: PID değeri 440 olan işlem (PID 4 alt işlemi) sonlandırıldı.\r\n"
     )).toEqual([812, 440]);
     expect(killedPids("")).toEqual([]);
+  });
+});
+
+describe("waitForAllExits", () => {
+  it("names the processes that are still alive at the deadline", async () => {
+    // This process is certainly alive; the other number is above any process id.
+    await expect(waitForAllExits([process.pid, 2 ** 30], 50)).rejects.toThrow(`Process ${process.pid} did not exit`);
+    await expect(waitForAllExits([2 ** 30], 50)).resolves.toBeUndefined();
   });
 });
