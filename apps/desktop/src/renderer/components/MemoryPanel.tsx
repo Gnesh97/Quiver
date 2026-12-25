@@ -86,6 +86,7 @@ function RepeatedProblem({ problem, onSave, onIgnore }: {
       <pre aria-label="Output of the failed check" className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-secondary p-1.5 text-muted-foreground">{problem.sample}</pre>
       {/* Starts empty: the note becomes instructions for agents, and test output must not. */}
       <textarea aria-label="Note for the next tasks" placeholder="What should the next task do about this?" maxLength={4000} value={content} onChange={(e) => setContent(e.target.value)} className={`min-h-20 resize-y ${field}`} />
+      {!content.trim() && <p className="text-muted-foreground">Write a note above to add it.</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void act(() => onIgnore(problem.signature))}>Ignore</Button>
         <Button size="sm" variant="outline" type="button" disabled={busy || !content.trim()} onClick={() => save("agents")}>Add to AGENTS.md</Button>
