@@ -191,7 +191,7 @@ describe("skill routes", () => {
     const routes: [string, string][] = [
       ["GET", ""], ["GET", "/builtin/shipped"], ["POST", "/enabled"], ["POST", "/save"], ["POST", "/delete"],
       ["POST", "/import"], ["POST", "/trust"], ["POST", "/cli-choice"], ["POST", "/cli-undo"],
-      ["GET", "/installs"], ["POST", "/installs"], ["POST", "/installs/some-id/approve"], ["POST", "/installs/some-id/dismiss"]
+      ["GET", "/installs"], ["POST", "/installs"], ["GET", "/installs/some-id/file"], ["POST", "/installs/some-id/approve"], ["POST", "/installs/some-id/dismiss"]
     ];
     for (const token of [mcpTokens.worker, mcpTokens.lead, scoped]) {
       for (const [method, route] of routes) {

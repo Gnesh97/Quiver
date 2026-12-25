@@ -68,6 +68,16 @@ export function registerSkillRoutes(app: Hono, skills: SkillService, installer: 
     }
   });
 
+  app.get("/api/skills/installs/:id/file", async (c) => {
+    const file = c.req.query("path");
+    if (!file) return c.json({ error: "Give the path of a file." }, 400);
+    try {
+      return c.json({ path: file, text: await installer.readFile(c.req.param("id"), file) });
+    } catch (err: unknown) {
+      return failure(c, err);
+    }
+  });
+
   app.post("/api/skills/installs/:id/approve", async (c) => {
     const parsed = ApproveSkillInstallInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);

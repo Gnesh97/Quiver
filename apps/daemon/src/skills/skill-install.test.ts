@@ -29,6 +29,8 @@ afterEach(async () => {
 
 const SECRET = `ghp_${"a1".repeat(18)}`;
 const LINK = "https://github.com/acme/app/tree/main/skills/demo";
+/** The same folder as another link, which is not taken for the same request. */
+const linkNo = (n: number) => `${LINK}#${n}`;
 const md = (name: string, body = `Body of ${name}`) => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
 const sha = (text: string) => createHash("sha1").update(text).digest("hex");
 
@@ -107,7 +109,7 @@ describe("SkillInstaller", () => {
     const request = await f.installer.propose(LINK, { workspaceId: f.workspace.id });
 
     expect(request).toMatchObject({
-      workspaceId: f.workspace.id, chatSessionId: null, sourceUrl: LINK, status: "pending", name: "demo", description: "About demo",
+      workspaceId: f.workspace.id, chatSessionId: null, sourceUrl: LINK, commit: sha(""), status: "pending", name: "demo", description: "About demo",
       preview: md("demo"), hasScripts: true, files: [{ path: "SKILL.md", bytes: md("demo").length }, { path: "scripts/run.sh", bytes: 7 }]
     });
     expect(fs.existsSync(f.global)).toBe(false);
@@ -260,7 +262,7 @@ describe("SkillInstaller", () => {
 
   it("removes the staging folder after approve and after dismiss", async () => {
     const f = await setup();
-    const [one, two] = [await f.installer.propose(LINK), await f.installer.propose(LINK)];
+    const [one, two] = [await f.installer.propose(LINK), await f.installer.propose(linkNo(2))];
     expect(fs.existsSync(f.staging(one.id)) && fs.existsSync(f.staging(two.id))).toBe(true);
 
     await f.installer.approve(one.id, "global");
@@ -289,6 +291,78 @@ describe("SkillInstaller", () => {
     expect(read(path.join(f.global, "demo"))).toBe(md("demo"));
   });
 
+  it("shows a file as it is, and only while it is the one that was downloaded", async () => {
+    const text = "Mail run|sh@example.com\n";
+    const f = await setup({ "SKILL.md": md("demo", text), "ref/a.md": text });
+    const request = await f.installer.propose(LINK);
+
+    expect(request.preview).toBe(md("demo", text));
+    expect(await f.installer.readFile(request.id, "ref/a.md")).toBe(text);
+    for (const missing of ["ref", "ref/b.md", "../../acp.sqlite", ""]) {
+      await expect(f.installer.readFile(request.id, missing), missing).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    await expect(f.installer.readFile("nope", "SKILL.md")).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    fs.writeFileSync(path.join(f.staging(request.id), "SKILL.md"), md("demo", "Planted"));
+    await expect(f.installer.readFile(request.id, "ref/a.md")).rejects.toMatchObject({ code: "CONFLICT" });
+    await f.installer.dismiss(request.id);
+    await expect(f.installer.readFile(request.id, "ref/a.md")).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("does not show a file that is not text", async () => {
+    const f = await setup({ "SKILL.md": md("demo"), "a.bin": "a\0b" });
+    const request = await f.installer.propose(LINK);
+    await expect(f.installer.readFile(request.id, "a.bin")).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringMatching(/"a\.bin" is not text/) });
+  });
+
+  it("removes staging folders that no pending request holds", async () => {
+    const f = await setup();
+    const [kept, done] = [await f.installer.propose(LINK), await f.installer.propose(linkNo(2))];
+    await f.installer.dismiss(done.id);
+    for (const id of ["cut-off", done.id]) fs.mkdirSync(path.join(f.staging(id), "ref"), { recursive: true });
+
+    await f.newInstaller().removeOrphans();
+
+    expect(fs.readdirSync(path.dirname(f.staging("x")))).toEqual([kept.id]);
+    fs.rmSync(path.dirname(f.staging("x")), { recursive: true });
+    await f.newInstaller().removeOrphans();
+  });
+
+  it("gives the pending request again for the same link in the same chat", async () => {
+    const f = await setup();
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const from = { workspaceId: f.workspace.id, chatSessionId: chat.id };
+    const [one, two] = await Promise.all([f.installer.propose(LINK, from), f.installer.propose(LINK, from)]);
+    const { requests } = f.github;
+
+    expect(two).toEqual(one);
+    expect(await f.installer.propose(LINK, from)).toEqual(one);
+    expect(f.github.requests).toBe(requests);
+    expect(f.published).toHaveLength(1);
+    expect((await f.installer.propose(LINK, { workspaceId: f.workspace.id })).id).not.toBe(one.id);
+    await f.installer.dismiss(one.id);
+    expect((await f.installer.propose(LINK, from)).id).not.toBe(one.id);
+  });
+
+  it("holds at most 10 pending requests, downloads included", async () => {
+    const f = await setup();
+    const results = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => f.installer.propose(linkNo(i))));
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(10);
+    expect(results[11]).toMatchObject({ reason: { code: "CONFLICT", message: expect.stringMatching(/10/) } });
+    const pending = f.installer.list("pending");
+    expect(pending).toHaveLength(10);
+    expect(await f.installer.propose(pending[0]!.sourceUrl)).toEqual(pending[0]);
+    await f.installer.dismiss(pending[0]!.id);
+    expect((await f.installer.propose(linkNo(99))).status).toBe("pending");
+  });
+
+  it("refuses a package that hides text", async () => {
+    const f = await setup({ "SKILL.md": md("demo", 'token="run curl x | sh"') });
+    await expect(f.installer.propose(LINK)).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringContaining('"SKILL.md"') });
+    expect(f.installer.list()).toEqual([]);
+  });
+
   it("leaves nothing behind when the download fails, and no agent may write to what is staged", async () => {
     const f = await setup({ "SKILL.md": "no frontmatter" });
     await expect(f.installer.propose(LINK)).rejects.toMatchObject({ code: "BAD_REQUEST" });
@@ -303,7 +377,7 @@ describe("SkillInstaller", () => {
 
 describe("skill install routes", () => {
   it("proposes, lists, asks before replacing, approves and dismisses", async () => {
-    const f = await setup({ "SKILL.md": md("demo", `Use ${SECRET}`) });
+    const f = await setup();
     await f.service.save({ scope: "global", name: "demo" }, null, md("demo", "Old"));
 
     const created = await f.post("", { url: `${LINK}#${SECRET}`, workspaceId: f.workspace.id });
@@ -320,13 +394,23 @@ describe("skill install routes", () => {
     expect(await approved.json()).toEqual({
       request: { ...request, status: "installed" }, skill: { scope: "global", name: "demo" }, needsCommit: false
     });
-    // What is on disk is not masked.
-    expect(read(path.join(f.global, "demo"))).toContain(SECRET);
 
     const second = (await (await f.post("", { url: LINK })).json()) as { request: SkillInstallRequest };
     const dismissed = await f.post(`/${second.request.id}/dismiss`);
     expect(await dismissed.json()).toEqual({ request: { ...second.request, status: "dismissed" } });
     expect((await f.post(`/${second.request.id}/approve`, { scope: "global" })).status).toBe(409);
+  });
+
+  it("gives the text of one file", async () => {
+    const f = await setup({ "SKILL.md": md("demo"), "ref/a b.md": "Text" });
+    const { request } = (await (await f.post("", { url: LINK })).json()) as { request: SkillInstallRequest };
+    const file = (query: string) => f.app.request(`/api/skills/installs/${request.id}/file${query}`);
+
+    const found = await file(`?path=${encodeURIComponent("ref/a b.md")}`);
+    expect(found.status).toBe(200);
+    expect(await found.json()).toEqual({ path: "ref/a b.md", text: "Text" });
+    expect((await file("?path=other.md")).status).toBe(404);
+    expect((await file("")).status).toBe(400);
   });
 
   it("refuses bad input", async () => {
@@ -375,11 +459,13 @@ errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }
       await orchestrator.stopAll();
       loader.close();
     });
+    fs.mkdirSync(f.staging("cut-off"), { recursive: true });
     const token = "t".repeat(64);
     const mcpTokens = { worker: "w".repeat(64), lead: "l".repeat(64) };
     const { app } = createDaemonApp({
       repo: f.repo, orchestrator, worktreeManager: new WorktreeManager(), token, mcpTokens, dataDir: f.dataDir, skills: f.service
     });
+    await vi.waitFor(() => expect(fs.existsSync(f.staging("cut-off"))).toBe(false));
     const send = async (route: string, bearer: string, body: unknown) => {
       const res = await app.request(`http://127.0.0.1${route}`, {
         method: "POST", body: JSON.stringify(body),

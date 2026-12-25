@@ -463,6 +463,8 @@ export const SkillInstallRequestSchema = z.object({
   workspaceId: z.string().nullable(),
   chatSessionId: z.string().nullable(),
   sourceUrl: z.string(),
+  /** The full SHA of the commit that the link led to. */
+  commit: z.string(),
   status: z.enum(["pending", "installed", "dismissed"]),
   name: z.string(),
   description: z.string(),
