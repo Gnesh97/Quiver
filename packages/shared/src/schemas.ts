@@ -227,9 +227,14 @@ export const DiffCommentSchema = z.object({
   status: DiffCommentStatusSchema,
   triggeredRunId: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
-  resolvedAt: z.string().datetime().nullable().default(null)
+  resolvedAt: z.string().datetime().nullable().default(null),
+  /** Set for a comment fetched from GitHub: its id there, and who wrote it. Such text is not the user's own. */
+  externalId: z.string().nullable().default(null),
+  author: z.string().nullable().default(null)
 });
 export type DiffComment = z.infer<typeof DiffCommentSchema>;
+
+export const ReviewCommentsInputSchema = z.object({ includeOutsiders: z.boolean().default(false) });
 
 export const CreateDiffCommentInputSchema = z
   .object({
@@ -400,6 +405,20 @@ export const GithubIssueSchema = z.object({
   comments: z.array(z.object({ author: z.string(), authorAssociation: z.string(), body: z.string() }))
 });
 export type GithubIssue = z.infer<typeof GithubIssueSchema>;
+
+/** A line comment of a pull request, as GitHub's REST API gives it. */
+export const GithubReviewCommentSchema = z.object({
+  id: z.number().int().positive(),
+  path: z.string(),
+  /** Null once the commented line is gone. */
+  line: z.number().int().positive().nullable().default(null),
+  start_line: z.number().int().positive().nullable().default(null),
+  in_reply_to_id: z.number().nullable().optional(),
+  body: z.string(),
+  diff_hunk: z.string().default(""),
+  user: z.object({ login: z.string() }).nullable(),
+  author_association: z.string().default("NONE")
+});
 
 export const TaskSchema = z.object({
   id: z.string().min(1),

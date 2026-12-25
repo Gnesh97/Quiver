@@ -59,6 +59,8 @@ interface DiffCommentRow {
   triggered_run_id: string | null;
   created_at: string;
   resolved_at: string | null;
+  external_id: string | null;
+  author: string | null;
 }
 
 interface TaskRow {
@@ -265,7 +267,9 @@ const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
   status: r.status,
   triggeredRunId: r.triggered_run_id,
   createdAt: r.created_at,
-  resolvedAt: r.resolved_at
+  resolvedAt: r.resolved_at,
+  externalId: r.external_id,
+  author: r.author
 });
 
 const mapTask = (r: TaskRow): Task => ({
@@ -484,16 +488,18 @@ export class DaemonRepository {
     endLine: number;
     codeSnippet?: string;
     body: string;
+    externalId?: string;
+    author?: string;
   }): DiffComment {
     const id = `cmt_${crypto.randomUUID().slice(0, 8)}`;
     const createdAt = new Date().toISOString();
     const codeSnippet = input.codeSnippet ?? "";
     this.db
       .prepare(
-        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL)`
+        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at, external_id, author)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL, ?, ?)`
       )
-      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt);
+      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt, input.externalId ?? null, input.author ?? null);
     return {
       id,
       taskId: input.taskId,
@@ -505,8 +511,14 @@ export class DaemonRepository {
       status: "open",
       triggeredRunId: null,
       createdAt,
-      resolvedAt: null
+      resolvedAt: null,
+      externalId: input.externalId ?? null,
+      author: input.author ?? null
     };
+  }
+
+  hasExternalComment(taskId: string, externalId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM diff_comments WHERE task_id = ? AND external_id = ?").get(taskId, externalId) !== undefined;
   }
 
   getDiffComment(id: string): DiffComment | null {

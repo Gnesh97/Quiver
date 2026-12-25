@@ -1,8 +1,8 @@
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, type IssuePreviewInput, type IssueSelection, type Task, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, type IssuePreviewInput, type DiffComment, type IssueSelection, type Task, type Workspace } from "@acp/shared";
 import {
-  buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
-  ProcessError, prTitle, scrubSecretsAndPii, type GithubState, type WorktreeManager
+  buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
+  ProcessError, prTitle, scrubSecretsAndPii, WRITERS, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { Playbooks } from "./playbooks.js";
@@ -71,6 +71,34 @@ export class GithubFlow {
     const { prompt, hash } = await this.preview(workspace, { ref: String(issue.number), instructions, includeOutsiders: issue.includeOutsiders }, maxChars);
     if (hash !== issue.hash) throw codedError("CONFLICT", "The issue changed. Look at it again.");
     return prompt;
+  }
+
+  /**
+   * Takes the line comments of the task's pull request into its review, each one once. Starts nothing: the user reads
+   * them and asks for a fix.
+   */
+  async reviewComments(taskId: string, includeOutsiders: boolean) {
+    const { repo } = this.deps;
+    const task = repo.getTask(taskId);
+    if (!task) throw codedError("NOT_FOUND", "Task not found");
+    const workspace = repo.getWorkspace(task.workspaceId)!;
+    const remoteRepo = await this.repoOf(workspace);
+    // The number means nothing in another repository, should origin have changed.
+    if (!task.prNumber || !task.prUrl?.toLowerCase().startsWith(`https://github.com/${remoteRepo}/pull/`.toLowerCase())) {
+      throw codedError("CONFLICT", `This task has no pull request in ${remoteRepo}.`);
+    }
+    const { comments, outdated } = await this.read(() => fetchReviewComments(workspace.rootPath, remoteRepo, task.prNumber!));
+    const added: DiffComment[] = [];
+    let skippedOutsiders = 0;
+    for (const { id, path, line, startLine, body, author, authorAssociation, codeSnippet } of comments) {
+      if (repo.hasExternalComment(taskId, id)) continue;
+      if (!includeOutsiders && !WRITERS.has(authorAssociation)) {
+        skippedOutsiders++;
+        continue;
+      }
+      added.push(repo.createDiffComment({ taskId, filePath: path, startLine, endLine: line, codeSnippet, body, externalId: id, author }));
+    }
+    return { added, skippedOutsiders, outdated };
   }
 
   /**
