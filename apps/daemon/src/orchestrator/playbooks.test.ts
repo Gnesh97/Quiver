@@ -115,9 +115,12 @@ describe("repeated problems", () => {
 
   it("refuses a linked AGENTS.md", () => {
     const { dir, agents, save, playbooks, workspace } = setup();
-    const real = path.join(dir, "other.md");
+    // A junction: unlike a file link, Windows lets any account make one.
+    const target = path.join(dir, "other");
+    fs.mkdirSync(target);
+    const real = path.join(target, "other.md");
     fs.writeFileSync(real, "mine\n", "utf8");
-    fs.symlinkSync(real, agents, "file");
+    fs.symlinkSync(target, agents, "junction");
     expect(() => save()).toThrow(expect.objectContaining({ code: "CONFLICT" }));
     expect(fs.readFileSync(real, "utf8")).toBe("mine\n");
     expect(playbooks.list(workspace.id)).toHaveLength(1);
