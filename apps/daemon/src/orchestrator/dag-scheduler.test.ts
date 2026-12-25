@@ -93,7 +93,7 @@ async function setup(opts: { concurrencyLimit?: number } = {}) {
     await vi.waitFor(() => expect(repo.getTask(task.id)!.status).toBe("done"), { timeout: 40_000, interval: 20 });
   };
   const statuses = (tasks: Task[]) => tasks.map((t) => repo.getTask(t.id)!.status);
-  return { repo, scheduler, orchestrator, workspace, spec, repoDir, dataDir, worktreeManager, release, statuses };
+  return { repo, scheduler, orchestrator, workspace, spec, repoDir, dataDir, worktreeManager, release, releaseFile, statuses };
 }
 
 describe("DagScheduler", () => {
@@ -338,4 +338,27 @@ describe("DagScheduler", () => {
     expect((await approve()).status).toBe(200);
     expect(repo.listTasks()).toHaveLength(3);
   });
+
+  it("keeps a hand-started task waiting while the account is full, then starts it", async () => {
+    const f = await setup({ concurrencyLimit: 1 });
+    const first = await f.orchestrator.startOrQueue(f.workspace, "one", {});
+    const second = await f.orchestrator.startOrQueue(f.workspace, "two", {});
+    const third = await f.orchestrator.startOrQueue(f.workspace, "three", {});
+    expect([first.run, second.run, third.run].map(Boolean)).toEqual([true, false, false]);
+    expect(f.repo.getTask(second.task.id)?.status).toBe("queued");
+    // A preview must not block Run, or a previewed task would never reach the queue.
+    expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" }, true)).toMatchObject({ selectedMembershipId: "m1", waits: true });
+    // The lead chat starts at once or not at all, so it is not told that the task will wait.
+    expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" })).toMatchObject({ selectedMembershipId: null, waits: false });
+
+    // A stopped one never starts.
+    expect(await f.orchestrator.stopTask(third.task.id)).toBe(true);
+
+    fs.writeFileSync(f.releaseFile(first.task.id), "");
+    await vi.waitFor(() => expect(f.repo.getTask(first.task.id)?.status).not.toBe("running"), { timeout: 10_000 });
+    await f.scheduler.tick(f.workspace.id);
+    expect(f.repo.getTask(second.task.id)?.status).toBe("running");
+    expect(f.repo.getTask(third.task.id)?.status).toBe("failed");
+  });
+
 });

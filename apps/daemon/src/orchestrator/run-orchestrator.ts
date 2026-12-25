@@ -409,11 +409,18 @@ export class RunOrchestrator {
     return { ...routing, effort, rationale: [...routing.rationale, reason] };
   }
 
-  async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}): Promise<DryRunPreview> {
+  /** `queues`: the caller starts with startOrQueue, so a busy account does not block the start. */
+  async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}, queues = false): Promise<DryRunPreview> {
     const pool = this.deps.providerPool;
     const scored = await this.scoreTask(workspace, input.prompt ?? "", input.profile ?? "quick_fix", input.override);
     const selected = pool?.select({ preferredId: input.membershipId, adapterFilter: input.provider, ...this.accountOptions(scored?.tier) });
-    const membership = selected?.membership ?? null;
+    const free = selected?.membership ?? null;
+    // As startOrQueue: a task whose account is only busy can still be started, and waits.
+    const busy = queues && pool && (!free || (input.membershipId && free.id !== input.membershipId))
+      ? pool.selectMembership({ preferredId: input.membershipId, adapterFilter: input.provider, ignoreConcurrency: true })
+      : null;
+    const waits = busy !== null && (!input.membershipId || busy.id === input.membershipId);
+    const membership = waits ? busy : free;
     const adapterId = membership?.adapter ?? (pool ? null : (input.provider ?? DEFAULT_ADAPTER_ID));
     const capabilities = adapterId ? this.resolveAdapter(adapterId).capabilities : null;
     const dirtyRepo = await this.deps.worktreeManager.isDirty(workspace.rootPath);
@@ -424,7 +431,8 @@ export class RunOrchestrator {
     if (input.membershipId && membership && membership.id !== input.membershipId) {
       warnings.push(`Requested membership ${input.membershipId} is unavailable; ${membership.id} will be used.`);
     }
-    if (selected?.reason) warnings.push(selected.reason);
+    if (waits) warnings.push("The account is busy, so the task will wait and start by itself.");
+    else if (selected?.reason) warnings.push(selected.reason);
     if (capabilities && !capabilities.supportsMidFlightSteering) {
       warnings.push(
         capabilities.supportsSessionResume
@@ -447,6 +455,7 @@ export class RunOrchestrator {
       workspaceId: workspace.id,
       profile: input.profile ?? "quick_fix",
       selectedMembershipId: membership?.id ?? null,
+      waits,
       adapter: adapterId,
       fallbackOrder: pool?.getFallbackOrder(membership?.id ?? null) ?? [],
       branchName: "acp/<task-id>",
@@ -456,6 +465,33 @@ export class RunOrchestrator {
       routing: scored ? this.asItRuns(scored.route(adapterId ?? DEFAULT_ADAPTER_ID), adapterId ?? DEFAULT_ADAPTER_ID) : null,
       contextSummary: scored?.summary ?? null
     };
+  }
+
+  /** Options of the tasks that wait for a busy account. In memory: a restart fails them, like any task without a run. */
+  private readonly waiting = new Map<string, StartTaskOptions>();
+
+  /** As startTask, but when every usable account is only busy, the task waits for one instead of being refused. */
+  async startOrQueue(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<{ task: Task; run: TaskRun | null }> {
+    try {
+      return await this.startTask(workspace, prompt, options);
+    } catch (err: unknown) {
+      const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
+      if ((err as { code?: string }).code !== "NO_MEMBERSHIP" || !usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
+      const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix" });
+      this.waiting.set(task.id, options);
+      this.broadcast({ kind: "task.updated", task });
+      this.emitEvent(task.id, null, "task.warning", { summary: "Every account that can run this task is busy. It starts by itself when one is free." });
+      return { task, run: null };
+    }
+  }
+
+  /** The waiting tasks of one project, oldest first, with what they were started with. */
+  waitingTasks(workspaceId: string): Array<{ id: string; options: StartTaskOptions }> {
+    for (const id of this.waiting.keys()) {
+      if (this.deps.repo.getTask(id)?.status !== "queued") this.waiting.delete(id);
+    }
+    return [...this.waiting].filter(([id]) => this.deps.repo.getTask(id)!.workspaceId === workspaceId)
+      .map(([id, options]) => ({ id, options }));
   }
 
   async startTask(
@@ -738,8 +774,8 @@ export class RunOrchestrator {
       return this.activeByTask.has(taskId) ? this.killActive(taskId) : true;
     }
     const task = this.deps.repo.getTask(taskId);
-    // A DAG task waiting for its turn has no process; failing it keeps the scheduler away.
-    if (task?.status === "queued" && task.specArtifactId && !this.activeByTask.has(taskId)) {
+    // A task waiting for its turn has no process; failing it keeps the scheduler away.
+    if (task?.status === "queued" && (task.specArtifactId || this.waiting.has(taskId)) && !this.activeByTask.has(taskId)) {
       this.setTaskStatus(taskId, "failed");
       return true;
     }

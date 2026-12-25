@@ -306,7 +306,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         provider,
         override: parsed.data.override,
         skipVerification: parsed.data.skipVerification
-      }));
+      }, true));
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
     }
@@ -332,7 +332,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
     try {
       const { prompt, profile, membershipId, provider } = parsed.data;
-      const result = await deps.orchestrator.startTask(workspace, prompt, {
+      const result = await deps.orchestrator.startOrQueue(workspace, prompt, {
         profile,
         membershipId,
         provider,
