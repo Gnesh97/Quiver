@@ -5,12 +5,19 @@ function claudePathForms(absPath: string): string[] {
   return rooted.startsWith("/") ? [`/${rooted}`, rooted] : [rooted];
 }
 
-function denyRules(adapterId: string, paths: string[]): string[] {
+function denyRules(adapterId: string, paths: string[], readOnlyPaths: string[]): string[] {
   if (adapterId === "antigravity-cli") {
-    return paths.flatMap((p) => [`read_file(${p})`, `write_file(${p})`]);
+    return [
+      ...paths.flatMap((p) => [`read_file(${p})`, `write_file(${p})`]),
+      ...readOnlyPaths.map((p) => `write_file(${p})`)
+    ];
   }
   if (adapterId === "claude-code") {
-    return paths.flatMap(claudePathForms).flatMap((p) => [`Read(${p})`, `Edit(${p})`, `Write(${p})`]);
+    const writes = (p: string) => [`Edit(${p})`, `Write(${p})`];
+    return [
+      ...paths.flatMap(claudePathForms).flatMap((p) => [`Read(${p})`, ...writes(p)]),
+      ...readOnlyPaths.flatMap(claudePathForms).flatMap(writes)
+    ];
   }
   return [];
 }
@@ -18,9 +25,11 @@ function denyRules(adapterId: string, paths: string[]): string[] {
 export function buildCliSettingsPayload(
   adapterId: string,
   deniedAbsPaths: string[],
-  mcp?: { serverName: string; readOnly: boolean }
+  mcp?: { serverName: string; readOnly: boolean },
+  readOnlyPaths: string[] = []
 ): Record<string, unknown> | null {
-  const deny = denyRules(adapterId, deniedAbsPaths.map((p) => p.trim()).filter(Boolean));
+  const clean = (paths: string[]) => paths.map((p) => p.trim()).filter(Boolean);
+  const deny = denyRules(adapterId, clean(deniedAbsPaths), clean(readOnlyPaths));
   // Headless agy auto-denies MCP tools without an allow rule.
   const agyMcp = adapterId === "antigravity-cli" ? mcp : undefined;
   if (agyMcp?.readOnly) deny.push("write_file(*)", "command(*)", "unsandboxed(*)");
