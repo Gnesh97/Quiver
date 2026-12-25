@@ -23,7 +23,8 @@ export function initTempRepo(branch = "main"): string {
 
 export function cleanup(): void {
   while (tmpDirs.length > 0) {
-    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+    // Windows: a killed git can leave its filter process holding the folder for a few seconds.
+    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 1000 });
   }
 }
 
