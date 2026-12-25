@@ -52,6 +52,29 @@ describe("failureSignature", () => {
     expect(found.title.length).toBeLessThanOrEqual(120);
   });
 
+  it("does not group different errors under the suite header", () => {
+    const suite = (reason: string) => run(`FAIL src/db.test.ts\n  ● db > connects\n\n    ${reason}\n\nTest Suites: 1 failed, 1 total`)!;
+    const found = [
+      suite("connect ECONNREFUSED: connection error"),
+      suite("Cannot find module 'pg' from 'db.ts'"),
+      suite("expect(received).toBe(expected)\n    Expected: \"up\"")
+    ];
+    expect(new Set(found.map((f) => f.signature)).size).toBe(3);
+    expect(found[1]!.title).toBe("Cannot find module 'pg' from 'db.ts'");
+    expect(suite("Cannot find module 'pg' from 'db.ts'").signature).toBe(found[1]!.signature);
+  });
+
+  it("matches a work folder below a folder name with several spaces", () => {
+    const from = (id: string, sep = "\\") => {
+      const worktreePath = `C:\\Users\\Jane Mary Doe\\data\\${id}`;
+      return failureSignature({ name: "test", command: "node check.js", worktreePath,
+        output: `Error: cannot open ${worktreePath.replaceAll("\\", sep)}${sep}a.ts` })!;
+    };
+    expect(from("task_abcd").signature).toBe(from("task_efab").signature);
+    expect(from("task_abcd", "/").signature).toBe(from("task_efab", "/").signature);
+    expect(from("task_abcd").sample).not.toContain("task_abcd");
+  });
+
   it("returns null for empty output", () => {
     expect(run("")).toBeNull();
     expect(run(" \n\x1b[0m\n")).toBeNull();

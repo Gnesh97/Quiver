@@ -1718,7 +1718,9 @@ export class RunOrchestrator {
       commandsApproved: verificationCommandsApproved(workspace, acpConfig), diff,
       primaryMembershipId: membershipId, skipVerification, taskEnv: this.taskEnv(task.id)
     });
-    return { artifact: this.persistEvidence(task.id, runId, evidence), evidence };
+    const artifact = this.persistEvidence(task.id, runId, evidence);
+    this.deps.playbooks?.record(task, evidence.checks);
+    return { artifact, evidence };
   }
 
   private persistEvidence(taskId: string, runId: string | null, evidence: EvidenceBundlePayload): Artifact {
@@ -1745,7 +1747,6 @@ export class RunOrchestrator {
         return;
       }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
-      this.deps.playbooks?.record(task, evidence.checks);
       const trip = context.circuitBreaker?.checkDiffLines(evidence.diffLineCount);
       if (trip?.tripped) {
         this.pausedByTask.set(taskId, active);

@@ -35,7 +35,7 @@ export class Playbooks {
       let recorded = false;
       for (const check of checks) {
         if (check.ok) continue;
-        const found = failureSignature({ name: check.name, command: check.command, output: check.outputTail });
+        const found = failureSignature({ name: check.name, command: check.command, output: check.outputTail, worktreePath: task.worktreePath });
         if (!found) continue;
         this.deps.store.addFailure({ workspaceId: task.workspaceId, taskId: task.id, ...found });
         recorded = true;
@@ -107,6 +107,7 @@ function noteLines(title: string, content: string): string[] {
 /** Where the section of repeated problems ends; null when the file has no such heading. */
 function sectionEnd(text: string): number | null {
   let fence: string | null = null;
+  let comment = false;
   let inside = false;
   let offset = 0;
   // Where the current paragraph starts, for headings that are underlined; "block" inside a list, quote or table.
@@ -118,14 +119,18 @@ function sectionEnd(text: string): number | null {
     if (fence) {
       if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
       paragraph = null;
+    } else if (comment || /^ {0,3}<!--/.test(line)) {
+      // A comment that starts its line hides headings until the line that closes it.
+      comment = !line.includes("-->");
+      paragraph = null;
     } else if (mark) {
       fence = mark;
       paragraph = null;
-    } else if (inside && /^#{1,2}(\s|$)/.test(line)) {
+    } else if (inside && /^ {0,3}#{1,2}(\s|$)/.test(line)) {
       return offset;
     } else if (inside && typeof paragraph === "number" && /^ {0,3}(=+|-+)$/.test(line)) {
       return paragraph;
-    } else if (line === SECTION) {
+    } else if (line.replace(/^ {1,3}/, "") === SECTION) {
       inside = true;
       paragraph = null;
     } else if (!line || /^ {0,3}(#{1,6}(\s|$)|=+$|-{3,}$)/.test(line)) {
@@ -137,6 +142,8 @@ function sectionEnd(text: string): number | null {
     }
     offset += raw.length;
   }
+  // Whatever is added after it would not be seen.
+  if (comment) throw coded("CONFLICT", "AGENTS.md ends inside an unclosed comment, so it is left alone.");
   return inside ? text.length : null;
 }
 
@@ -168,7 +175,7 @@ function appendToAgents(rootPath: string, title: string, content: string): void 
   // Written beside the file and renamed over it: a crash cannot leave half a file, and a link is never written through.
   const temp = `${file}.${crypto.randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temp, next, { encoding: "utf8", flag: "wx", flush: true });
+    fs.writeFileSync(temp, next, { encoding: "utf8", flag: "wx", flush: true, mode: stat ? stat.mode & 0o777 : 0o666 });
     if (stat) fs.chmodSync(temp, stat.mode);
     fs.renameSync(temp, file);
   } finally {

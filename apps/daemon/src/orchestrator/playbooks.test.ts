@@ -105,6 +105,41 @@ describe("repeated problems", () => {
     expect(fs.readFileSync(agents, "utf8")).toBe(`${head}### No database\n\n\\## Fix\n\`\`\`\nrun it\n\`\`\`\n\n${tail}`);
   });
 
+  it("ignores commented headings and ends the section at an indented one", () => {
+    const { agents, save } = setup();
+    const template = "# Rules\n\n<!--\n## Repeated problems\n## Example\n-->\n\n";
+    const head = `${template}  ## Repeated problems\n\n<!-- template\n## Example\n-->\n\n`;
+    const tail = "   ## Later\n\ntext\n";
+    fs.writeFileSync(agents, head + tail, "utf8");
+    save("x");
+    expect(fs.readFileSync(agents, "utf8")).toBe(`${head}### No database\n\nx\n\n${tail}`);
+  });
+
+  it("leaves an AGENTS.md that ends inside a comment", () => {
+    const { agents, save } = setup();
+    fs.writeFileSync(agents, "# Rules\n\n<!-- draft\n", "utf8");
+    expect(() => save()).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    expect(fs.readFileSync(agents, "utf8")).toBe("# Rules\n\n<!-- draft\n");
+  });
+
+  it.skipIf(process.platform === "win32")("never leaves a readable copy of a restricted AGENTS.md", () => {
+    const { agents, save } = setup();
+    fs.writeFileSync(agents, "private\n", { mode: 0o600 });
+    const chmod = fs.chmodSync;
+    let early = 0;
+    const spy = vi.spyOn(fs, "chmodSync").mockImplementation((file, mode) => {
+      early = fs.statSync(file).mode & 0o777;
+      chmod(file, mode);
+    });
+    try {
+      save();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(early).toBe(0o600);
+    expect(fs.statSync(agents).mode & 0o777).toBe(0o600);
+  });
+
   it("keeps CRLF line endings", () => {
     const { agents, save } = setup();
     fs.writeFileSync(agents, "# Rules\r\n\r\n## Repeated problems\r\n\r\n## Later\r\n", "utf8");

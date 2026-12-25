@@ -179,6 +179,8 @@ describe("Phase 2 orchestrator", () => {
   it("previews routing, persists the override, emits context events and stores verification artifacts", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     const override = { tier: "frontier", effort: "high" } as const;
+    const record = vi.fn();
+    (h.orchestrator as unknown as { deps: { playbooks: unknown } }).deps.playbooks = { record };
     const preview = await h.orchestrator.previewDryRun(h.workspace, { prompt: "inspect README.md", override });
     expect(preview.routing).toMatchObject({ ...override, model: "frontier-model", overridden: true });
     expect(preview.contextSummary?.budgetTokens).toBe(6000);
@@ -192,6 +194,7 @@ describe("Phase 2 orchestrator", () => {
     expect(artifact.kind).toBe("evidence_bundle");
     expect(h.repo.listArtifactsByTask(task.id)).toHaveLength(2);
     expect(h.verify).toHaveBeenLastCalledWith(expect.objectContaining({ skipVerification: false }));
+    expect(record).toHaveBeenCalledTimes(2); // the run's own checks and the manual ones
   }, 20_000);
 
   it("finishes a read-only task that changed nothing without verification or a merge and frees its worktree and port", async () => {
