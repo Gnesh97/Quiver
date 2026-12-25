@@ -30,7 +30,7 @@ interface InstallRow {
   created_at: string;
 }
 
-type InstallPayload = Pick<SkillInstallRequest, "name" | "description" | "preview" | "files" | "hasScripts"> & { hash: string };
+type InstallPayload = Pick<SkillInstallRequest, "commit" | "name" | "description" | "preview" | "files" | "hasScripts"> & { hash: string };
 
 function mapInstall(r: InstallRow): SkillInstallRequest {
   const { hash: _hash, ...shown } = JSON.parse(r.payload_json) as InstallPayload;
@@ -138,15 +138,15 @@ export class SkillDb {
 
   /** `hash` is of the downloaded files, which must still be the same when the user approves them. */
   createInstall(input: Omit<SkillInstallRequest, "status" | "createdAt">, hash: string): SkillInstallRequest {
-    const { id, workspaceId, chatSessionId, sourceUrl, name, description, preview, files, hasScripts } = input;
+    const { id, workspaceId, chatSessionId, sourceUrl, commit, name, description, preview, files, hasScripts } = input;
     const createdAt = new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO skill_installs (id, workspace_id, chat_session_id, source_url, status, payload_json, created_at)
          VALUES (?, ?, ?, ?, 'pending', ?, ?)`
       )
-      .run(id, workspaceId, chatSessionId, sourceUrl, JSON.stringify({ name, description, preview, files, hasScripts, hash }), createdAt);
-    return { id, workspaceId, chatSessionId, sourceUrl, status: "pending", name, description, preview, files, hasScripts, createdAt };
+      .run(id, workspaceId, chatSessionId, sourceUrl, JSON.stringify({ commit, name, description, preview, files, hasScripts, hash }), createdAt);
+    return { id, workspaceId, chatSessionId, sourceUrl, status: "pending", commit, name, description, preview, files, hasScripts, createdAt };
   }
 
   getInstall(id: string): SkillInstallRequest | null {

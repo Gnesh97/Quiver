@@ -3,13 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getAdapter } from "@acp/adapters";
+import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { SKILL_BUDGET_LIMIT, TASK_PROFILES, skillBudget, type AdapterContract, type AdapterRunInput, type CreateSpecInput, type SkillScope } from "@acp/shared";
 import { CheckpointStore } from "../db/checkpoint-store.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
+import { createDaemonApp } from "../server/app.js";
 import { SkillService, type FrozenSkill } from "../skills/skill-service.js";
 import { SpecEngine } from "../spec/spec-engine.js";
 import { Checkpoints } from "./checkpoints.js";
@@ -192,11 +193,13 @@ describe("skills of a run", () => {
     const folders = [f.global, path.join(f.dataDir, "skill-snapshots"), path.join(f.dataDir, "skills-backup"), f.builtin, cliRoot,
       path.join(f.home, ".claude", "skills"), path.join(f.home, ".codex", "skills"), path.join(f.home, ".gemini", "skills"), dotfiles];
     for (const folder of folders) {
-      const about = deny.filter((rule) => rule.replaceAll("\\", "/").includes(`${folder.replaceAll("\\", "/")}/**`));
-      expect(about, folder).not.toEqual([]);
-      expect(about.every((rule) => /^(Edit|Write|write_file)\(/.test(rule)), folder).toBe(true);
+      // As the CLI wants it: Claude Code gets C:\x as //c/x.
+      const { deny: rules } = buildCliSettingsPayload(id, [], undefined, [folder])!.permissions as { deny: string[] };
+      expect(rules.some((rule) => /^(Edit|write_file)\(.*\/\*\*\)$/.test(rule)), folder).toBe(true);
+      expect(deny, folder).toEqual(expect.arrayContaining(rules));
       // A read rule would also win over the folders the run may read.
-      expect(deny.filter((rule) => /^(Read|read_file)\(/.test(rule) && rule.includes(folder))).toEqual([]);
+      const reads = rules.map((rule) => rule.replace(/^Edit/, "Read").replace(/^write_file/, "read_file"));
+      expect(deny.filter((rule) => reads.includes(rule)), folder).toEqual([]);
     }
   });
 
@@ -552,6 +555,71 @@ describe("skills of a continued task", () => {
     const prompt = clampCliPrompt(f.launches[2]!.input.prompt);
     expect(prompt).toContain("END OF COMMENT");
     expect(prompt).toContain("# Repository Context");
+  });
+
+  it.each([false, true])("keeps the larger context beside the long task of a comment fix (chosen skills: %s)", async (chosen) => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "AGENTS.md"), `REPO RULES ${"r".repeat(chosen ? 1_000 : 6_000)}\n`);
+    fs.writeFileSync(path.join(f.ws.rootPath, "code.txt"), "frobnicate MATCHED FILE\n");
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "rules"], { cwd: f.ws.rootPath });
+    write(path.join(f.global, "mine"), `${"x".repeat(4_000)} END OF SKILL`);
+    const { task } = await f.orchestrator.startTask(f.ws, `do it ${"long task ".repeat(1_900)}`, { skills: chosen ? [ref("mine")] : [] });
+    await f.settled(task.id);
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1,
+      codeSnippet: "c".repeat(1_000), body: "frobnicate END OF COMMENT" });
+    const { run } = await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", "Cannot find module './x'", {});
+    // Nothing of the first run is in memory here.
+    const restarted = f.newOrchestrator();
+    cleanups.push(() => restarted.stopAll());
+    await restarted.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const prompt = clampCliPrompt(f.launches[2]!.input.prompt);
+    const parts = ["END OF COMMENT", "Original task, for background: do it", "REPO RULES", "MATCHED FILE", ...(chosen ? ["END OF SKILL"] : [])];
+    for (const part of parts) expect(prompt).toContain(part);
+  });
+
+  it("searches the repository for the words of the reviewer, not for the headings around them", async () => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "about.txt"), "inline diff review target file\n");
+    fs.writeFileSync(path.join(f.ws.rootPath, "code.txt"), "frobnicate\n");
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "files"], { cwd: f.ws.rootPath });
+    const { task } = await f.orchestrator.startTask(f.ws, "do it");
+    await f.settled(task.id);
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "Rename frobnicate" });
+    const { run } = await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", "Cannot find module './x'", {});
+    const restarted = f.newOrchestrator();
+    cleanups.push(() => restarted.stopAll());
+    await restarted.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const { prompt } = f.launches[2]!.input;
+    expect(prompt).toContain("## code.txt");
+    expect(prompt).not.toContain("## about.txt");
+  });
+
+  it("saves no comment whose fix is refused for its length", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"), "x".repeat(18_000));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const token = "c".repeat(64);
+    const { app } = createDaemonApp({ repo: f.repo, orchestrator: f.orchestrator, worktreeManager: new WorktreeManager(), token, dataDir: f.dataDir });
+    const send = (triggerFix: boolean) => app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/comments`, {
+      method: "POST", headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ filePath: "README.md", startLine: 1, endLine: 1, body: '"'.repeat(4_000), triggerFix })
+    });
+    const refused = await send(true);
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain("comment does not fit");
+    expect(f.repo.listDiffComments(task.id)).toEqual([]);
+    // As a note it needs no room.
+    expect((await send(false)).status).toBe(201);
+    expect(f.launches).toHaveLength(1);
   });
 
   it("starts no worker once a stop came in while the skills were read", async () => {

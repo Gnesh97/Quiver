@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextSummarySchema } from "@acp/shared";
-import { compileContext, scrubSecretsAndPii, searchRepoFiles } from "./context-compiler.js";
+import { compileContext, hasSecret, scrubSecretsAndPii, searchRepoFiles } from "./context-compiler.js";
 import * as processTree from "./process-tree.js";
 
 describe("scrubSecretsAndPii", () => {
@@ -62,6 +62,14 @@ describe("scrubSecretsAndPii credentials", () => {
       .toBe("PASSWORD=[REDACTED_SECRET] db_password=[REDACTED_SECRET] ?access_token=[REDACTED_SECRET]&x=1");
     expect(masked("if (token === other) token = next(); const f = token=>1;"))
       .toBe("if (token === other) token = next(); const f = token=>1;");
+  });
+
+  it("reads a long run of token beginnings in one pass", () => {
+    const started = performance.now();
+    expect(hasSecret("eyJ".repeat(85_000))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2000);
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+    expect(scrubSecretsAndPii(`a\\n${jwt} x.y.${jwt}`).text).toBe("a\\n[REDACTED_SECRET] x.y.[REDACTED_SECRET]");
   });
 });
 

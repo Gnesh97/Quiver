@@ -112,10 +112,10 @@ describe("SkillDb", () => {
   it("finishes an install request once", () => {
     const { ws, skills } = openStore();
     const created = skills.createInstall({
-      id: "inst-1", workspaceId: ws.id, chatSessionId: null, sourceUrl: "https://github.com/o/r/tree/main/s",
+      id: "inst-1", workspaceId: ws.id, chatSessionId: null, sourceUrl: "https://github.com/o/r/tree/main/s", commit: "c".repeat(40),
       name: "s", description: "d", preview: "# s", files: [{ path: "SKILL.md", bytes: 3 }], hasScripts: false
     }, "hash-1");
-    expect(created.status).toBe("pending");
+    expect(created).toMatchObject({ status: "pending", commit: "c".repeat(40) });
     expect(skills.getInstall("inst-1")).toEqual(created);
     expect(skills.installHash("inst-1")).toBe("hash-1");
     expect(skills.listInstalls("pending")).toEqual([created]);
