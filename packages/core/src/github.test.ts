@@ -101,7 +101,7 @@ describe("local gh", () => {
       number: 12, title: "Crash", body: "It crashes.", state: "OPEN", url: issue.url,
       comments: [{ author: "bob", authorAssociation: "NONE", body: "Me too" }]
     });
-    expect(calls().at(-1)!.args).toEqual(["issue", "view", "12", "--repo", "acme/app", "--json", "number,title,body,state,url,author,comments"]);
+    expect(calls().at(-1)!.args).toEqual(["issue", "view", "12", "--repo", "github.com/acme/app", "--json", "number,title,body,state,url,author,comments"]);
     await expect(fetchIssue(dir, "acme/app", 13)).rejects.toThrow(/pull request/);
   });
 });

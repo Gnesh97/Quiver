@@ -49,7 +49,7 @@ interface RawIssue {
 }
 
 export async function fetchIssue(repoPath: string, repo: string, number: number): Promise<GithubIssue> {
-  const output = await runGh(["issue", "view", String(number), "--repo", repo, "--json", "number,title,body,state,url,author,comments"], repoPath);
+  const output = await runGh(["issue", "view", String(number), "--repo", `github.com/${repo}`, "--json", "number,title,body,state,url,author,comments"], repoPath);
   const raw = JSON.parse(output) as RawIssue;
   // gh shows a pull request for its number too.
   if (raw.url?.includes("/pull/")) throw new Error(`#${number} is a pull request, not an issue.`);

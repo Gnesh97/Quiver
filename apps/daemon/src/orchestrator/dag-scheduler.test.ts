@@ -113,6 +113,12 @@ describe("DagScheduler", () => {
     expect(repo.listTasks()).toHaveLength(3);
   });
 
+  it("gives every task of a spec from an issue its number", async () => {
+    const { repo, scheduler, spec } = await setup();
+    repo.updateArtifactPayload(spec.id, { ...(spec.payload as SpecPayload), issueNumber: 12 });
+    expect(scheduler.materialize(spec).map((task) => repo.getTask(task.id)!.issueNumber)).toEqual([12, 12, 12]);
+  });
+
   it("starts independent nodes in parallel and holds the dependent one", async () => {
     const { repo, scheduler, workspace, spec } = await setup();
     const [a, b, c] = scheduler.materialize(spec);

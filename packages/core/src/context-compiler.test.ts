@@ -180,7 +180,7 @@ describe("ContextCompiler", () => {
     await writeFile("match.txt", "needle");
     const resolve = vi.spyOn(processTree, "resolveExecutable").mockImplementation(() => { throw new Error("rg missing"); });
     expect(await searchRepoFiles(repoPath, ["needle"])).toEqual({ files: ["match.txt"], usedRipgrep: false });
-    expect(resolve).toHaveBeenCalledWith("rg", expect.arrayContaining(["--files-with-matches", "--no-messages", "--ignore-case"]));
+    expect(resolve).toHaveBeenCalledWith("rg", expect.arrayContaining(["--files-with-matches", "--no-messages", "--ignore-case"]), { cwd: expect.any(String) });
   });
 
   it("filters ripgrep candidates and rejects symbolic-link directories in either search path", async () => {

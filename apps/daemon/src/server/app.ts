@@ -33,7 +33,7 @@ import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
 import type { Checkpoints } from "../orchestrator/checkpoints.js";
-import type { GithubFlow } from "../orchestrator/github-flow.js";
+import { SPEC_ISSUE_CHARS, type GithubFlow } from "../orchestrator/github-flow.js";
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
@@ -670,12 +670,12 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (issue) {
         if (!deps.githubFlow) return c.json({ error: "GitHub is not available" }, 404);
         try {
-          request = await deps.githubFlow.issuePrompt(workspace, issue, request);
+          request = await deps.githubFlow.issuePrompt(workspace, issue, request, SPEC_ISSUE_CHARS);
         } catch (err: unknown) {
           return codedError(c, err);
         }
       }
-      return c.json({ spec: specEngine.start(workspace, { request, chatSessionId }) }, 202);
+      return c.json({ spec: specEngine.start(workspace, { request, chatSessionId, issue }) }, 202);
     });
 
     app.post("/api/specs/:id/approve", async (c) => {

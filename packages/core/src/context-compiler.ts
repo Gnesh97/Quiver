@@ -93,7 +93,7 @@ async function searchWithRipgrep(
     ...terms.flatMap((term) => ["-e", term]), "."
   ];
   try {
-    const resolved = resolveExecutable("rg", args);
+    const resolved = resolveExecutable("rg", args, { cwd: root });
     const { stdout } = await execFileAsync(resolved.command, resolved.args, {
       cwd: root, encoding: "utf8", shell: false, windowsHide: true, timeout: timeoutMs
     });

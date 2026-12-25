@@ -129,6 +129,17 @@ describe("starting from a GitHub issue", () => {
     expect(unmarked(request)).toBe(unmarked(prompt));
   });
 
+  it("keeps the spec request from a long issue small enough to be reviewed", async () => {
+    answer({ issues: { 12: { ...issue, body: 'say "no" '.repeat(3000) } } });
+    const { hash } = await preview();
+    const res = await send(`/api/workspaces/${workspaceId}/specs`, { request: "Resolve this issue.", issue: { number: 12, includeOutsiders: false, hash } });
+    expect(res.status).toBe(202);
+    const input = startSpec.mock.calls[0]![1] as { request: string; issue: { number: number } };
+    expect(input.request.length).toBeLessThan(7_000);
+    expect(input.request).toMatch(/\[Cut here: the issue is longer\.\]\nISSUE-[0-9a-f]+>>>$/);
+    expect(input.issue.number).toBe(12);
+  });
+
   it("shows nothing when gh is signed out", async () => {
     answer({ signedOut: true, issues: { 12: issue } });
     expect(await (await send(`/api/workspaces/${workspaceId}/github`)).json()).toEqual({ state: "signed_out", repo: "acme/app" });

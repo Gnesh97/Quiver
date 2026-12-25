@@ -3,6 +3,9 @@ import { buildIssuePrompt, fetchIssue, githubState, parseIssueRef, ProcessError,
 
 const codedError = (code: "BAD_REQUEST" | "CONFLICT", message: string) => Object.assign(new Error(message), { code });
 
+/** A spec's reviewer gets the request and the draft in one prompt, which has to fit clampCliPrompt. */
+export const SPEC_ISSUE_CHARS = 6_000;
+
 const NOT_READY = {
   gh_missing: "The GitHub CLI (gh) is not installed.",
   signed_out: "Sign in to GitHub first: run `gh auth login`.",
@@ -15,19 +18,22 @@ export class GithubFlow {
     return githubState(workspace.rootPath);
   }
 
-  async preview(workspace: Workspace, input: IssuePreviewInput) {
+  async preview(workspace: Workspace, input: IssuePreviewInput, maxChars?: number) {
     const repo = await this.repoOf(workspace);
     const number = await this.read(() => parseIssueRef(input.ref, repo));
     const issue = await this.read(() => fetchIssue(workspace.rootPath, repo, number));
-    const built = buildIssuePrompt(issue, { instructions: input.instructions ?? "", includeOutsiders: input.includeOutsiders ?? false });
+    const options = { instructions: input.instructions ?? "", includeOutsiders: input.includeOutsiders ?? false };
+    const built = buildIssuePrompt(issue, options);
+    // The hash stays that of the full text, so a shorter prompt still matches what the user saw.
+    const prompt = maxChars === undefined ? built.prompt : buildIssuePrompt(issue, { ...options, maxChars }).prompt;
     const title = scrubSecretsAndPii(issue.title).text;
-    return { number, title, url: issue.url, state: issue.state, ...built };
+    return { number, title, url: issue.url, state: issue.state, ...built, prompt };
   }
 
   /** Reads the issue again: the agent gets what the user saw, or nothing. */
-  async issuePrompt(workspace: Workspace, issue: IssueSelection, instructions: string): Promise<string> {
+  async issuePrompt(workspace: Workspace, issue: IssueSelection, instructions: string, maxChars?: number): Promise<string> {
     if (instructions.length > 4000) throw codedError("BAD_REQUEST", "The instructions are too long.");
-    const { prompt, hash } = await this.preview(workspace, { ref: String(issue.number), instructions, includeOutsiders: issue.includeOutsiders });
+    const { prompt, hash } = await this.preview(workspace, { ref: String(issue.number), instructions, includeOutsiders: issue.includeOutsiders }, maxChars);
     if (hash !== issue.hash) throw codedError("CONFLICT", "The issue changed. Look at it again.");
     return prompt;
   }

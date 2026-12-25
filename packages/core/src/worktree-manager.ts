@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { killProcessTree, spawnProcess } from "./process-tree.js";
+import { killProcessTree, resolveExecutable, spawnProcess } from "./process-tree.js";
 
 const execFileAsync = promisify(execFile);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -19,7 +19,8 @@ const PACKAGE_DIRS = new Set(["node_modules", ".venv"]);
 const MERGE = ["-c", "merge.autoStash=false", "-c", "rerere.enabled=false", "merge", "--no-edit"];
 
 async function runGit(args: string[], cwd: string): Promise<string> {
-  return (await execFileAsync("git", args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;
+  const git = resolveExecutable("git", args, { cwd });
+  return (await execFileAsync(git.command, git.args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;
 }
 
 const RETRY_REMOVAL = new Set(["EPERM", "EBUSY", "ENOTEMPTY", "EACCES"]);

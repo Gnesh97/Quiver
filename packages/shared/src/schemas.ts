@@ -325,6 +325,8 @@ export const SpecPayloadSchema = z.object({
   status: z.enum(["running", "awaiting_approval", "approved", "failed"]),
   request: z.string(),
   chatSessionId: z.string().nullable(),
+  /** The GitHub issue the request came from; its tasks carry the number. */
+  issueNumber: z.number().int().positive().nullable().optional(),
   draft: SpecDraftSchema.nullable(),
   review: SpecReviewSchema.nullable(),
   plan: DagPlanSchema.nullable(),
