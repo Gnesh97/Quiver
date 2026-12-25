@@ -18,6 +18,7 @@ const REDACTIONS = [
   [/Bearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "[REDACTED_SECRET]"],
   [/sk-[A-Za-z0-9_-]{16,}/g, "[REDACTED_SECRET]"],
   [/gh[pousr]_[A-Za-z0-9]{20,}/g, "[REDACTED_SECRET]"],
+  [/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED_SECRET]"],
   [/AKIA[0-9A-Z]{16}/g, "[REDACTED_SECRET]"],
   [/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_SECRET]"],
   [/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED_SECRET]"],
@@ -93,7 +94,7 @@ async function searchWithRipgrep(
     ...terms.flatMap((term) => ["-e", term]), "."
   ];
   try {
-    const resolved = resolveExecutable("rg", args);
+    const resolved = resolveExecutable("rg", args, { cwd: root });
     const { stdout } = await execFileAsync(resolved.command, resolved.args, {
       cwd: root, encoding: "utf8", shell: false, windowsHide: true, timeout: timeoutMs
     });

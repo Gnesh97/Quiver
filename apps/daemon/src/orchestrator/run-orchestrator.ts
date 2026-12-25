@@ -217,6 +217,8 @@ export interface StartTaskOptions {
   chatSessionId?: string;
   /** The new task starts with the files of this restore point. */
   fromCheckpoint?: { id: string; commitSha: string };
+  /** The GitHub issue the task comes from. */
+  issueNumber?: number;
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
   /** Called once the task row exists, before the worktree is prepared. */
@@ -477,7 +479,7 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
       if ((err as { code?: string }).code !== "NO_MEMBERSHIP" || !usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
-      const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix" });
+      const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix", issueNumber: options.issueNumber });
       this.waiting.set(task.id, options);
       this.broadcast({ kind: "task.updated", task });
       this.emitEvent(task.id, null, "task.warning", { summary: "Every account that can run this task is busy. It starts by itself when one is free." });
@@ -853,12 +855,12 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated, taskId, fromCheckpoint }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId, fromCheckpoint, issueNumber }: StartTaskOptions = {}
   ): Promise<RunContext> {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
       : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId,
-        parentCheckpointId: fromCheckpoint?.id });
+        parentCheckpointId: fromCheckpoint?.id, issueNumber });
     // A crash during an earlier start leaves a worktree and branch that would block this one.
     if (task.worktreePath) {
       const failure = await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,

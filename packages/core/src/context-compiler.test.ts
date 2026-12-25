@@ -12,6 +12,7 @@ describe("scrubSecretsAndPii", () => {
       "-----BEGIN RSA PRIVATE KEY-----\nsk-1234567890123456\n-----END RSA PRIVATE KEY-----",
       "sk-abcdefghijklmnop",
       "ghp_abcdefghijklmnopqrst",
+      "github_pat_11ABCDEFG0abcdefghij_KLMNOPQRSTUVWXYZ0123456789",
       "AKIA1234567890ABCDEF",
       "AIzaabcdefghijklmnopqrst",
       "Bearer sk-abcdefghijklmnop",
@@ -19,8 +20,8 @@ describe("scrubSecretsAndPii", () => {
       "name+tag@example.com"
     ];
     expect(scrubSecretsAndPii(inputs.join("\n"))).toEqual({
-      text: [...Array(7).fill("[REDACTED_SECRET]"), "[REDACTED_EMAIL]"].join("\n"),
-      maskedCount: 8
+      text: [...Array(8).fill("[REDACTED_SECRET]"), "[REDACTED_EMAIL]"].join("\n"),
+      maskedCount: 9
     });
     expect(scrubSecretsAndPii("ordinary code sk-short")).toEqual({
       text: "ordinary code sk-short", maskedCount: 0
@@ -180,7 +181,7 @@ describe("ContextCompiler", () => {
     await writeFile("match.txt", "needle");
     const resolve = vi.spyOn(processTree, "resolveExecutable").mockImplementation(() => { throw new Error("rg missing"); });
     expect(await searchRepoFiles(repoPath, ["needle"])).toEqual({ files: ["match.txt"], usedRipgrep: false });
-    expect(resolve).toHaveBeenCalledWith("rg", expect.arrayContaining(["--files-with-matches", "--no-messages", "--ignore-case"]));
+    expect(resolve).toHaveBeenCalledWith("rg", expect.arrayContaining(["--files-with-matches", "--no-messages", "--ignore-case"]), { cwd: expect.any(String) });
   });
 
   it("filters ripgrep candidates and rejects symbolic-link directories in either search path", async () => {

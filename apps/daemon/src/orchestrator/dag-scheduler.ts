@@ -44,7 +44,7 @@ export class DagScheduler {
 
       const ids = new Map(nodes.map((node) => [node.key, repo.createTask({
         workspaceId: current.workspaceId, prompt: taskPrompt(node, payload), profile: node.profile,
-        chatSessionId: payload.chatSessionId, specArtifactId: current.id
+        chatSessionId: payload.chatSessionId, specArtifactId: current.id, issueNumber: payload.issueNumber
       }).id]));
       const tasks = nodes.map((node) => repo.updateTaskDependsOn(ids.get(node.key)!, node.dependsOn.map((key) => ids.get(key)!))!);
       created = true;

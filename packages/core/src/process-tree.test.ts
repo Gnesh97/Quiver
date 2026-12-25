@@ -177,6 +177,35 @@ describe("ProcessTreeManager", () => {
   });
 });
 
+describe("resolveExecutable on Windows", () => {
+  const cwd = path.join(os.tmpdir(), "untrusted");
+  const planted = path.join(cwd, "gh.exe");
+  const installed = path.join(os.tmpdir(), "bin", "gh.exe");
+  const resolve = (hits: string[]) => resolveExecutable("gh", [], { platform: "win32", cwd, lookupBinary: () => hits });
+
+  it("never runs a program that lies in the working directory", () => {
+    expect(resolve([planted, path.join(cwd, "bin", "gh.exe"), installed]).command).toBe(installed);
+    expect(resolve([planted]).command).toContain("acp-not-on-path");
+  });
+
+  it("never leaves a bare name to be searched for", () => {
+    for (const hits of [[], [".\\gh.exe"], ["gh.exe"]]) {
+      const { command } = resolve(hits);
+      expect(path.win32.isAbsolute(command) && command.includes("acp-not-on-path"), command).toBe(true);
+    }
+  });
+
+  it("reports an unresolved program as a missing one", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      await expect(runProcess("no-such-program", [], { cwd, timeoutMs: 1000 })).rejects.toMatchObject({ reason: "ENOENT" });
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+});
+
 describe("runProcess", () => {
   const run = (script: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
     runProcess(process.execPath, ["-e", script], { cwd: os.tmpdir(), timeoutMs: 60_000, ...opts });

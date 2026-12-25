@@ -83,7 +83,7 @@ export class SpecEngine {
   start(workspace: Workspace, input: CreateSpecInput): Artifact {
     const request = scrub(input.request);
     const payload: SpecPayload = {
-      status: "running", request, chatSessionId: input.chatSessionId ?? null,
+      status: "running", request, chatSessionId: input.chatSessionId ?? null, issueNumber: input.issue?.number ?? null,
       draft: null, review: null, plan: null, resolutions: {}, taskIds: {},
       architectMembershipId: null, skepticMembershipId: null, sameMembershipFallback: false, error: null
     };

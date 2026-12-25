@@ -107,6 +107,13 @@ describe("SpecEngine", () => {
     expect(slots()).toEqual([0, 0]);
   });
 
+  it("keeps the number of the issue it was made from", async () => {
+    const engine = engineWith([member("m1", 1), member("m2", 2)]);
+    const spec = engine.start(workspace, { request: "add export", issue: { number: 12, includeOutsiders: false, hash: "a".repeat(40) } });
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "awaiting_approval", issueNumber: 12 });
+  });
+
   it("falls back to the architect membership when it is the only one", async () => {
     const { payload } = await run(engineWith([member("m1", 1)]));
     expect(payload).toMatchObject({ status: "awaiting_approval", skepticMembershipId: "m1", sameMembershipFallback: true });

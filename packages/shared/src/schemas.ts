@@ -325,6 +325,8 @@ export const SpecPayloadSchema = z.object({
   status: z.enum(["running", "awaiting_approval", "approved", "failed"]),
   request: z.string(),
   chatSessionId: z.string().nullable(),
+  /** The GitHub issue the request came from; its tasks carry the number. */
+  issueNumber: z.number().int().positive().nullable().optional(),
   draft: SpecDraftSchema.nullable(),
   review: SpecReviewSchema.nullable(),
   plan: DagPlanSchema.nullable(),
@@ -337,9 +339,26 @@ export const SpecPayloadSchema = z.object({
 });
 export type SpecPayload = z.infer<typeof SpecPayloadSchema>;
 
+/** An issue as the user saw it: the daemon reads it again and refuses when the hash differs. */
+export const IssueSelectionSchema = z.object({
+  number: z.number().int().positive(),
+  includeOutsiders: z.boolean(),
+  hash: z.string().regex(/^[0-9a-f]{40}$/)
+});
+export type IssueSelection = z.infer<typeof IssueSelectionSchema>;
+
+export const IssuePreviewInputSchema = z.object({
+  ref: z.string().trim().min(1).max(500),
+  instructions: z.string().trim().max(4000).default(""),
+  includeOutsiders: z.boolean().default(false)
+});
+export type IssuePreviewInput = z.input<typeof IssuePreviewInputSchema>;
+
 export const CreateSpecInputSchema = z.object({
   request: z.string().trim().min(1).max(8000),
-  chatSessionId: z.string().optional()
+  chatSessionId: z.string().optional(),
+  /** `request` is then what the user asks for; the issue text is added to it. */
+  issue: IssueSelectionSchema.optional()
 });
 export type CreateSpecInput = z.infer<typeof CreateSpecInputSchema>;
 
@@ -372,6 +391,16 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+export const GithubIssueSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  body: z.string().nullable().transform((body) => body ?? ""),
+  state: z.string(),
+  url: z.string(),
+  comments: z.array(z.object({ author: z.string(), authorAssociation: z.string(), body: z.string() }))
+});
+export type GithubIssue = z.infer<typeof GithubIssueSchema>;
+
 export const TaskSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -389,6 +418,10 @@ export const TaskSchema = z.object({
   mergeQueuedAt: z.string().datetime().nullable().default(null),
   /** The restore point the task was started from. */
   parentCheckpointId: z.string().nullable().default(null),
+  /** The GitHub issue the task was started from, and the pull request opened for it. */
+  issueNumber: z.number().int().positive().nullable().default(null),
+  prNumber: z.number().int().positive().nullable().default(null),
+  prUrl: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -402,7 +435,9 @@ export const CreateTaskInputSchema = z.object({
   provider: z.string().trim().min(1).optional(),
   override: RoutingOverrideSchema.optional(),
   skipVerification: z.boolean().optional(),
-  chatSessionId: z.string().trim().min(1).optional()
+  chatSessionId: z.string().trim().min(1).optional(),
+  /** `prompt` is then what the user asks for; the issue text is added to it. */
+  issue: IssueSelectionSchema.optional()
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 

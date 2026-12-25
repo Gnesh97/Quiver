@@ -113,6 +113,12 @@ describe("DagScheduler", () => {
     expect(repo.listTasks()).toHaveLength(3);
   });
 
+  it("gives every task of a spec from an issue its number", async () => {
+    const { repo, scheduler, spec } = await setup();
+    repo.updateArtifactPayload(spec.id, { ...(spec.payload as SpecPayload), issueNumber: 12 });
+    expect(scheduler.materialize(spec).map((task) => repo.getTask(task.id)!.issueNumber)).toEqual([12, 12, 12]);
+  });
+
   it("starts independent nodes in parallel and holds the dependent one", async () => {
     const { repo, scheduler, workspace, spec } = await setup();
     const [a, b, c] = scheduler.materialize(spec);
@@ -342,10 +348,10 @@ describe("DagScheduler", () => {
   it("keeps a hand-started task waiting while the account is full, then starts it", async () => {
     const f = await setup({ concurrencyLimit: 1 });
     const first = await f.orchestrator.startOrQueue(f.workspace, "one", {});
-    const second = await f.orchestrator.startOrQueue(f.workspace, "two", {});
+    const second = await f.orchestrator.startOrQueue(f.workspace, "two", { issueNumber: 7 });
     const third = await f.orchestrator.startOrQueue(f.workspace, "three", {});
     expect([first.run, second.run, third.run].map(Boolean)).toEqual([true, false, false]);
-    expect(f.repo.getTask(second.task.id)?.status).toBe("queued");
+    expect(f.repo.getTask(second.task.id)).toMatchObject({ status: "queued", issueNumber: 7 });
     // A preview must not block Run, or a previewed task would never reach the queue.
     expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" }, true)).toMatchObject({ selectedMembershipId: "m1", waits: true });
     // The lead chat starts at once or not at all, so it is not told that the task will wait.

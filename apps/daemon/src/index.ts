@@ -13,6 +13,7 @@ import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
 import { Checkpoints } from "./orchestrator/checkpoints.js";
+import { GithubFlow } from "./orchestrator/github-flow.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { MergeQueue } from "./orchestrator/merge-queue.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
@@ -130,6 +131,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       checkpoints,
       rebaseWatcher,
       playbooks,
+      githubFlow: new GithubFlow(),
       onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);

@@ -14,13 +14,17 @@ export interface SpawnOptions {
 
 export interface ResolveExecutableOptions {
   platform?: NodeJS.Platform;
+  /** Where the program is started. A bare name never resolves to a file in there: it may be anybody's repository. */
+  cwd?: string;
   nodeBin?: string;
   lookupBinary?: (command: string) => string[];
 }
 
 function defaultWhereLookup(command: string): string[] {
   try {
-    const out = execFileSync("where.exe", [command], { encoding: "utf8", shell: false, windowsHide: true });
+    // where.exe searches its own working directory first, so it gets one that only Windows can write to.
+    const system32 = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+    const out = execFileSync(path.win32.join(system32, "where.exe"), [command], { cwd: system32, encoding: "utf8", shell: false, windowsHide: true });
     return out
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -44,8 +48,16 @@ export function resolveExecutable(
   }
 
   const lookup = opts.lookupBinary ?? defaultWhereLookup;
-  const candidates = absolute ? [command] : lookup(command);
-  const exe = candidates.find((c) => c.toLowerCase().endsWith(".exe"));
+  // Windows looks for a bare name in the working directory before PATH.
+  const bare = !absolute && !/[\\/]/.test(command);
+  const insideCwd = (file: string) => {
+    if (opts.cwd === undefined) return false;
+    const relative = path.win32.relative(opts.cwd, file);
+    return relative !== ".." && !relative.startsWith("..\\") && !path.win32.isAbsolute(relative);
+  };
+  const candidates = absolute ? [command] : lookup(command)
+    .filter((c) => !bare || ((path.isAbsolute(c) || path.win32.isAbsolute(c)) && !insideCwd(c)));
+  const exe = candidates.find((c) => /\.(exe|com)$/i.test(c));
   if (exe) return { command: exe, args };
 
   const shim = candidates.find((c) => /\.(cmd|bat)$/i.test(c));
@@ -61,6 +73,8 @@ export function resolveExecutable(
     }
     throw new Error(`Cannot resolve shell-free JS entrypoint from Windows shim: ${shim}`);
   }
+  // Never the bare name: a full path that cannot exist fails with ENOENT the way a missing program always has.
+  if (bare) return { command: path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "acp-not-on-path", command), args };
 
   return { command, args };
 }
@@ -81,7 +95,7 @@ export function childEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
 const spawned = new Map<number, { startedAt: number; exitedAt: number | null }>();
 
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess {
-  const resolved = resolveExecutable(command, args);
+  const resolved = resolveExecutable(command, args, { cwd: options.cwd });
   const entry = { startedAt: Date.now(), exitedAt: null as number | null };
   const child = spawn(resolved.command, resolved.args, {
     cwd: options.cwd,
@@ -123,7 +137,12 @@ export function runProcess(
   return new Promise((resolve, reject) => {
     const line = [command, ...args].join(" ");
     if (opts.signal?.aborted) return reject(new ProcessError(line, "stopped"));
-    const child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env, stdin: opts.stdin });
+    let child: ChildProcess;
+    try {
+      child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env, stdin: opts.stdin });
+    } catch (err: unknown) {
+      return reject(new ProcessError(line, (err as NodeJS.ErrnoException).code ?? (err as Error).message));
+    }
     const output = { stdout: "", stderr: "" };
     let failure: string | null = null;
     let killing = false;

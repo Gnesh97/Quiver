@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { BranchRebaseStatus } from "@acp/shared";
+import { resolveExecutable } from "./process-tree.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,7 +13,8 @@ export type { BranchRebaseStatus };
 async function runGit(args: string[], cwd: string, env?: Record<string, string>): Promise<string> {
   const options = { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024, timeout: 30_000,
     env: { ...process.env, ...env } };
-  return (await execFileAsync("git", args, options)).stdout;
+  const git = resolveExecutable("git", args, { cwd });
+  return (await execFileAsync(git.command, git.args, options)).stdout;
 }
 
 /** Git options under which a merge runs no program of the user's: a file that needs one counts as a conflict. */

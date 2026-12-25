@@ -16,6 +16,18 @@ describe("VerificationGate", () => {
     expect(/^[\s\S]*(?:[\uD800-\uDBFF])$/.test(result)).toBe(false);
   });
 
+  it("closes the issue block it cuts through", () => {
+    const close = "ISSUE-0123456789abcdef>>>";
+    const prompt = `head\n<<<ISSUE-0123456789abcdef\n${"a".repeat(10_000)}\n${close}`;
+    // Cut inside the text, and inside the closing marker itself.
+    for (const limit of [600, prompt.length - 5]) {
+      const result = clampCliPrompt(prompt, limit);
+      expect(result.length).toBeLessThanOrEqual(limit);
+      expect(result.endsWith(`\n...[prompt truncated]\n${close}`)).toBe(true);
+    }
+    expect(clampCliPrompt(`${prompt}\n${"b".repeat(10_000)}`, 11_000)).toMatch(/b\n\.\.\.\[prompt truncated\]$/);
+  });
+
   it("skips the audit when the diff is empty", async () => {
     const pool = { selectMembership: vi.fn(), acquireSlot: vi.fn(), releaseSlot: vi.fn() };
     const gate = new VerificationGate({ providerPool: pool as unknown as ProviderPool });

@@ -77,6 +77,9 @@ interface TaskRow {
   port_base: number | null;
   merge_queued_at: string | null;
   parent_checkpoint_id: string | null;
+  issue_number: number | null;
+  pr_number: number | null;
+  pr_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -280,6 +283,9 @@ const mapTask = (r: TaskRow): Task => ({
   portBase: r.port_base,
   mergeQueuedAt: r.merge_queued_at,
   parentCheckpointId: r.parent_checkpoint_id,
+  issueNumber: r.issue_number,
+  prNumber: r.pr_number,
+  prUrl: r.pr_url,
   createdAt: r.created_at,
   updatedAt: r.updated_at
 });
@@ -551,6 +557,7 @@ export class DaemonRepository {
     dependsOn?: string[];
     specArtifactId?: string | null;
     parentCheckpointId?: string | null;
+    issueNumber?: number | null;
   }): Task {
     const now = new Date().toISOString();
     const id = `task_${crypto.randomUUID().slice(0, 8)}`;
@@ -559,11 +566,12 @@ export class DaemonRepository {
     const dependsOn = input.dependsOn ?? [];
     const specArtifactId = input.specArtifactId ?? null;
     const parentCheckpointId = input.parentCheckpointId ?? null;
+    const issueNumber = input.issueNumber ?? null;
     this.db
       .prepare(
-        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, depends_on_json, spec_artifact_id, parent_checkpoint_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, depends_on_json, spec_artifact_id, parent_checkpoint_id, issue_number, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)"
       )
-      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, JSON.stringify(dependsOn), specArtifactId, parentCheckpointId, now, now);
+      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, JSON.stringify(dependsOn), specArtifactId, parentCheckpointId, issueNumber, now, now);
     return {
       id,
       workspaceId: input.workspaceId,
@@ -580,6 +588,9 @@ export class DaemonRepository {
       portBase: null,
       mergeQueuedAt: null,
       parentCheckpointId,
+      issueNumber,
+      prNumber: null,
+      prUrl: null,
       createdAt: now,
       updatedAt: now
     };

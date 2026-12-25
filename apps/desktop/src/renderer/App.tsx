@@ -12,6 +12,7 @@ import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { AutoPill } from "./components/composer/AutoPill";
 import { PlanDrawer } from "./components/composer/PlanDrawer";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
+import { IssueDialog } from "./components/composer/IssueDialog";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
 import { EmptyState } from "./components/feed/EmptyState";
@@ -61,6 +62,19 @@ export function App() {
     conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
+  const [issueOpen, setIssueOpen] = useState(false);
+  // The project whose issues can be read: it has a GitHub remote and gh is signed in.
+  const [githubWs, setGithubWs] = useState<string | null>(null);
+  useEffect(() => {
+    if (!conn || !selectedWs || view !== "task") return;
+    let cancelled = false;
+    daemonApi.getGithubState(conn, selectedWs)
+      .then(({ state }) => { if (!cancelled) setGithubWs(state === "ready" ? selectedWs : null); })
+      // Without GitHub the button is just not there.
+      .catch(() => { if (!cancelled) setGithubWs(null); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs, view]);
+
   // A ref keeps one listener while the handlers change every render.
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (event) => {
@@ -91,9 +105,9 @@ export function App() {
     } else setTerminalOpen((prev) => !prev);
   }
 
-  // The setup and settings dialogs show their own errors: a toast is out of their keyboard reach.
+  // The setup, settings and issue dialogs show their own errors: a toast is out of their keyboard reach.
   useEffect(() => {
-    if (!error || wizardOpen || settingsOpen) return;
+    if (!error || wizardOpen || settingsOpen || issueOpen) return;
     const { id, title, description, details } = toastFor(error);
     // Sonner measures a toast only when its content is replaced: a <details> that opens by itself spills out of it.
     const show = (open: boolean) => toast.error(title, {
@@ -110,7 +124,7 @@ export function App() {
     });
     show(false);
     setError(null);
-  }, [error, wizardOpen, settingsOpen, setError]);
+  }, [error, wizardOpen, settingsOpen, issueOpen, setError]);
 
   function showChat(id: string) {
     setSelectedChatId(id);
@@ -352,6 +366,9 @@ export function App() {
                 <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={handlePreview}>
                   {previewing ? "Previewing..." : "Preview plan"}
                 </Button>
+                {githubWs === selectedWs && (
+                  <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setIssueOpen(true); }}>From issue</Button>
+                )}
               </>)}
             />
           </>)}
@@ -413,6 +430,20 @@ export function App() {
         onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
         error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
       <Toaster position="bottom-right" />
+      {issueOpen && conn && (
+        <IssueDialog conn={conn} workspaceId={selectedWs} initialInstructions={prompt} busy={starting} error={error}
+          onStartTask={async (instructions, issue) => {
+            setError(null);
+            return Boolean(await handleStartTask({ ...input, prompt: instructions, issue }));
+          }}
+          onWriteSpec={async (instructions, issue) => {
+            setError(null);
+            const spec = await handleCreateSpec(instructions, issue);
+            if (spec) setView("specs");
+            return Boolean(spec);
+          }}
+          onClose={() => { setIssueOpen(false); setError(null); }} />
+      )}
       {wizardOpen && (
         <SetupWizard
           providers={providers}

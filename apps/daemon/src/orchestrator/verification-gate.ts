@@ -35,14 +35,21 @@ export function clampCliPrompt(prompt: string, maxChars = MAX_PROMPT_CHARS): str
   if (end === prompt.length) return prompt;
   const marker = "\n...[prompt truncated]";
   if (limit <= marker.length) return prompt.slice(0, end);
+  // Text from an issue must not run into what follows: a block that is cut into gets its closing marker back.
+  const blocks = [...prompt.matchAll(/<<<ISSUE-([0-9a-f]{16})\n/g)]
+    .map((m) => ({ start: m.index + m[0].length, close: `ISSUE-${m[1]}>>>` }))
+    .filter((block) => prompt.includes(block.close));
+  const tail = (kept: string) => marker + blocks
+    .filter((block) => kept.length >= block.start && !kept.includes(block.close))
+    .map((block) => `\n${block.close}`).join("");
   let prefix = prompt.slice(0, end);
-  while (length + marker.length > limit) {
+  while (prefix && length + tail(prefix).length > limit) {
     const last = prefix.at(-1)!;
     const width = /[\uDC00-\uDFFF]/.test(last) ? 2 : 1;
     length -= last === "\\" || last === '"' ? 2 : width;
     prefix = prefix.slice(0, -width);
   }
-  return prefix + marker;
+  return prefix + tail(prefix);
 }
 
 export interface VerificationGateDeps {
@@ -88,7 +95,7 @@ async function runCommand(spec: AcpCommandSpec, cwd: string, name: "build" | "li
   const started = Date.now();
   const command = scrubSecretsAndPii([spec.command, ...spec.args].join(" ")).text;
   try {
-    const resolved = resolveExecutable(spec.command, spec.args);
+    const resolved = resolveExecutable(spec.command, spec.args, { cwd });
     const result = await execFileAsync(resolved.command, resolved.args, {
       cwd,
       env: childEnv(taskEnv),
@@ -246,7 +253,7 @@ export class VerificationGate {
             "Task:", clampCliPrompt(opts.task.prompt, 6000), "Diff:", opts.diff
           ].join("\n")).text);
           const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true });
-          const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args);
+          const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args, { cwd: command.cwd });
           const env = childEnv(codexEnv(membership));
           delete env.CLAUDECODE;
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });

@@ -34,6 +34,26 @@ function runGit(args: string[], cwd: string,
   );
 }
 
+/**
+ * On Windows a virus scanner, or a filter that outlived git, may hold the folder for a while; rmSync's own retries do
+ * not cover that EPERM. Never throws: that would replace the snapshot's result or error.
+ */
+async function removeTemp(dir: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt >= 20 || (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY")) {
+        console.error("[acp-core] could not remove a snapshot's temporary folder:", err);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
+
 const FILES_PER_TURN = 200;
 
 /**
@@ -150,8 +170,7 @@ export async function captureWorktreeSnapshot(
     await git(["update-ref", "--no-deref", refName, commitSha]);
     return { commitSha, treeSha };
   } finally {
-    // Virus scanners on Windows may hold a new file for a moment.
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await removeTemp(tmp);
   }
 }
 
