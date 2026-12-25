@@ -4,6 +4,7 @@ import type { AcpProjectConfig, Task, Workspace } from "@acp/shared";
 import { buildTaskEnv, effectiveDenyPaths, loadAcpConfig, matchDenyPath, scrubSecretsAndPii, type WorktreeManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { verificationCommandsApproved, type RunOrchestrator } from "./run-orchestrator.js";
+import type { Playbooks } from "./playbooks.js";
 import { runVerifyCommands } from "./verification-gate.js";
 
 // Inbox details are cut at 4000 characters; the end of the output is the part that explains a failure.
@@ -19,6 +20,7 @@ export interface MergeQueueDeps {
   dataDir: string;
   /** Files that appear during the tests are only copied up to this size in total. */
   maxLeftoverBytes?: number;
+  playbooks?: Playbooks;
 }
 
 interface PathRules {
@@ -275,7 +277,9 @@ export class MergeQueue {
 
       // Exactly the tested commit lands, whatever happens to the branch meanwhile.
       const tested = await worktreeManager.headCommit(worktreePath);
-      const failed = (await runVerifyCommands(config, worktreePath, taskEnv)).find((check) => !check.ok);
+      const checks = await runVerifyCommands(config, worktreePath, taskEnv);
+      this.deps.playbooks?.record(task, checks);
+      const failed = checks.find((check) => !check.ok);
       if (stopRequested()) {
         const summary = (await this.lateFilesNote(worktreePath, rules)).trim();
         if (summary) orchestrator.emitEvent(task.id, null, "task.warning", { summary });

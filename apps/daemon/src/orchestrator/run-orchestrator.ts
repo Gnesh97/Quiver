@@ -61,6 +61,7 @@ import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
+import type { Playbooks } from "./playbooks.js";
 import type { Checkpoints } from "./checkpoints.js";
 import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
@@ -203,6 +204,7 @@ export interface RunOrchestratorDeps {
   closeTerminals?: (taskId: string) => Promise<void>;
   /** Saves a restore point when a run ends. */
   checkpoints?: Checkpoints;
+  playbooks?: Playbooks;
 }
 
 export interface StartTaskOptions {
@@ -1740,6 +1742,7 @@ export class RunOrchestrator {
         return;
       }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
+      this.deps.playbooks?.record(task, evidence.checks);
       const trip = context.circuitBreaker?.checkDiffLines(evidence.diffLineCount);
       if (trip?.tripped) {
         this.pausedByTask.set(taskId, active);

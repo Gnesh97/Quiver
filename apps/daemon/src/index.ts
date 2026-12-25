@@ -18,6 +18,7 @@ import { MergeQueue } from "./orchestrator/merge-queue.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
 import { RebaseWatcher } from "./orchestrator/rebase-watcher.js";
+import { Playbooks } from "./orchestrator/playbooks.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
 import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
@@ -90,8 +91,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
     });
     const checkpoints = new Checkpoints({ store: new CheckpointStore(db) });
+    const playbooks = new Playbooks({ repo, store: repo.insights, onBroadcast: (msg) => broadcast(msg) });
     const orchestrator = new RunOrchestrator({
       checkpoints,
+      playbooks,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),
       onTaskSettled: (task) => {
         void scheduler.tick(task.workspaceId);
@@ -107,7 +110,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       closeTerminals: (taskId) => ptyManager.killByTask(taskId)
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
-    const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
+    const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, playbooks });
     const rebaseWatcher = new RebaseWatcher({ repo, orchestrator, worktreeManager, checkpoints, onBroadcast: (msg) => broadcast(msg) });
     const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
@@ -126,6 +129,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       mergeQueue,
       checkpoints,
       rebaseWatcher,
+      playbooks,
       onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);

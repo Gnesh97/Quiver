@@ -740,6 +740,22 @@ export const BranchRebaseStatusSchema = z.object({
 });
 export type BranchRebaseStatus = z.infer<typeof BranchRebaseStatusSchema>;
 
+/** A failure seen in several tasks that the user has not saved or ignored yet. */
+export const PlaybookSuggestionSchema = z.object({
+  signature: z.string(),
+  title: z.string(),
+  sample: z.string(),
+  taskCount: z.number().int().positive()
+});
+export type PlaybookSuggestion = z.infer<typeof PlaybookSuggestionSchema>;
+
+export const SavePlaybookInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  content: z.string().trim().min(1).max(4000),
+  target: z.enum(["notes", "agents"])
+});
+export type SavePlaybookInput = z.infer<typeof SavePlaybookInputSchema>;
+
 export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("event"), event: EventSchema }),
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
@@ -763,6 +779,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("artifact.created"), artifact: ArtifactSchema }),
   z.object({ kind: z.literal("artifact.updated"), artifact: ArtifactSchema }),
   z.object({ kind: z.literal("memory.updated"), item: MemoryItemSchema }),
+  z.object({ kind: z.literal("playbooks.updated"), workspaceId: z.string() }),
   z.object({ kind: z.literal("chat.session.updated"), session: ChatSessionSchema }),
   z.object({ kind: z.literal("chat.message.created"), message: ChatMessageSchema }),
   z.object({ kind: z.literal("chat.chunk"), chatSessionId: z.string(), text: z.string() }),
