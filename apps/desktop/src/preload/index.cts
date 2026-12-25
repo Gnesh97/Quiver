@@ -12,5 +12,6 @@ contextBridge.exposeInMainWorld("acpBridge", {
     }>,
   selectFolder: () => ipcRenderer.invoke("acp:select-folder") as Promise<string | null>,
   openInVsCode: (targetPath: string) => ipcRenderer.invoke("acp:open-in-vscode", targetPath) as Promise<void>,
+  openOnGithub: (url: string) => ipcRenderer.invoke("acp:open-on-github", url) as Promise<void>,
   notify: (input: { title: string; body: string }) => ipcRenderer.invoke("acp:notify", input) as Promise<void>
 });

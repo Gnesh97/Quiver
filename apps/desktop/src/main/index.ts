@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } from "electron";
 import { DaemonConnectionInfoSchema, type DaemonConnectionInfo } from "@acp/shared";
 import { buildDynamicCsp } from "./csp.js";
 import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
+import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
 import { openDirectoryInVsCode } from "./vscode.js";
@@ -138,6 +139,8 @@ async function boot() {
   ipcMain.handle("acp:open-in-vscode", (_evt, targetPath: string) => {
     openDirectoryInVsCode(targetPath);
   });
+
+  ipcMain.handle("acp:open-on-github", (_evt, url: unknown) => shell.openExternal(githubLink(url)));
 
   ipcMain.handle("acp:notify", (_evt, input: { title: string; body: string }) => {
     if (!input || typeof input.title !== "string" || typeof input.body !== "string") {

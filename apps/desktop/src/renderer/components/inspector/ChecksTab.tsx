@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { CircleCheck, CircleX } from "lucide-react";
 import { checksSummary } from "@/lib/checks";
 import { conflictWarning } from "@/lib/copy";
+import { PullRequestActions } from "./PullRequestActions";
 
 interface ChecksTabProps {
   artifacts: Artifact[];
@@ -22,6 +23,7 @@ interface ChecksTabProps {
   mainBranch: string;
   updating: boolean;
   onUpdateFromMain: () => Promise<void>;
+  pullRequest: React.ComponentProps<typeof PullRequestActions>;
 }
 
 const MAX_LISTED_FILES = 20;
@@ -99,7 +101,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain }: ChecksTabProps) {
+export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain, pullRequest }: ChecksTabProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
@@ -117,6 +119,7 @@ export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueu
         <Button size="sm" variant="secondary" type="button" disabled={!canVerify || verifying} onClick={() => void onVerify()}>
           {verifying ? "Verifying..." : "Run checks"}
         </Button>
+        <PullRequestActions {...pullRequest} />
         {canEnqueueMerge && mergeBlocker && (
           <p role="status" className="max-h-24 w-full overflow-auto whitespace-pre-wrap break-words text-xs text-attention">{mergeBlocker}</p>
         )}

@@ -17,6 +17,7 @@ declare global {
       getDaemonConnection(): Promise<DaemonConnection>;
       selectFolder(): Promise<string | null>;
       openInVsCode(targetPath: string): Promise<void>;
+      openOnGithub(url: string): Promise<void>;
       notify(input: { title: string; body: string }): Promise<void>;
     };
   }
@@ -153,6 +154,8 @@ export const daemonApi = {
     req<{ spec: Artifact }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/specs`, { method: "POST", body: JSON.stringify(input) }),
   approveSpec: (c: DaemonConnection, specId: string, resolutions: ApproveSpecInput["resolutions"]) =>
     req<{ spec: Artifact }>(c, `/api/specs/${encodeURIComponent(specId)}/approve`, { method: "POST", body: JSON.stringify({ resolutions }) }),
+  publishTask: (c: DaemonConnection, taskId: string) =>
+    req<{ task: Task; url: string; created: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request`, { method: "POST" }),
   enqueueMerge: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/enqueue-merge`, { method: "POST" }),
   listChats: (c: DaemonConnection, workspaceId: string) =>
