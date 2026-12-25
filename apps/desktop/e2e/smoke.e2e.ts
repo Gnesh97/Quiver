@@ -115,7 +115,7 @@ const button = (name: string) => page.getByRole("button", { name, exact: true })
 
 describe("first run to approved change", () => {
   it("adds a project in the setup wizard", async () => {
-    await page.getByText("Set up GNSH Orchestrator").waitFor();
+    await page.getByText("Set up Quiver").waitFor();
     mark("window and service ready");
     await page.getByRole("dialog").getByText("Found", { exact: true }).waitFor();
     mark("CLI detected");

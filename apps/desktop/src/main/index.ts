@@ -8,6 +8,7 @@ import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-
 import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
+import { userDataDir } from "./user-data.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 import { windowChrome } from "./window-options.js";
 
@@ -15,6 +16,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../..");
 // A packaged app carries the daemon, its Node runtime and the default config in resources/sidecar.
 const packedSidecar = path.join(process.resourcesPath, "sidecar");
+// Before anything reads it: the folder is not named after the product.
+if (app.isPackaged) app.setPath("userData", userDataDir(app.getPath("appData")));
 const sidecarDir = app.isPackaged
   ? persistentSidecar(packedSidecar, app.getPath("userData"), app.getVersion())
   : packedSidecar;
@@ -195,7 +198,7 @@ async function boot() {
 }
 
 app.whenReady().then(boot).catch((err: unknown) => {
-  dialog.showErrorBox("gnsh-orchestrator cannot start", err instanceof Error ? err.message : String(err));
+  dialog.showErrorBox("Quiver cannot start", err instanceof Error ? err.message : String(err));
   app.quit();
 });
 app.on("window-all-closed", () => {

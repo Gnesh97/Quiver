@@ -224,17 +224,31 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return !canSignal(pid);
 }
 
+export async function waitForAllExits(pids: number[], timeoutMs: number): Promise<void> {
+  const exited = await Promise.all(pids.map((pid) => waitForExit(pid, timeoutMs)));
+  const alive = pids.filter((_, index) => !exited[index]);
+  if (alive.length > 0) throw new Error(`Process ${alive.join(", ")} did not exit after taskkill`);
+}
+
+/** The processes `taskkill` reports as ended: the first number of each line, whatever the language of Windows. */
+export function killedPids(output: string): number[] {
+  return output.split("\n").flatMap((line) => line.match(/\d+/)?.map(Number) ?? []);
+}
+
 async function killWindowsTree(pid: number): Promise<void> {
   if (!isProcessAlive(pid)) return;
+  let report = "";
   try {
     // Keep the parent alive until taskkill has identified its descendants. It is slow on a busy machine.
-    await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    ({ stdout: report } = await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
       shell: false, windowsHide: true, timeout: 5000
-    });
+    }));
   } catch (err) {
     if (isProcessAlive(pid)) throw err;
+    report = (err as { stdout?: string }).stdout ?? "";
   }
-  if (!(await waitForExit(pid, 2000))) throw new Error(`Process ${pid} did not exit after taskkill`);
+  // Windows ends a process some time after taskkill returns, and a descendant can outlast its parent.
+  await waitForAllExits([...new Set([pid, ...killedPids(report)])], 2000);
 }
 
 /** taskkill finds nothing once the parent is gone. Children of an earlier or later process with the same PID are not ours. */

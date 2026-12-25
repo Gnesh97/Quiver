@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, WsServerMessage } from "@acp/shared";
-import { isProcessAlive, loadAcpConfig, WorktreeManager } from "@acp/core";
+import { isProcessAlive, loadAcpConfig, processStartTime, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -27,6 +28,37 @@ function createMockRepo(): string {
 
 afterEach(() => {
   while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+});
+
+/**
+ * The processes among `pids` that were running at `since` and still are. A live PID alone proves nothing: Windows gives
+ * the number of an ended process to a new one, such as one of the git commands that remove the worktree.
+ */
+async function survivors(pids: number[], since: number): Promise<{ pid: number; startedAt: number | null }[]> {
+  const found = [];
+  for (const pid of pids.filter(isProcessAlive)) {
+    const startedAt = await processStartTime(pid);
+    // Unknown counts as a survivor, unless it has ended meanwhile. POSIX gives whole seconds, rounded down.
+    if (startedAt === null ? isProcessAlive(pid) : startedAt <= since) found.push({ pid, startedAt });
+  }
+  return found;
+}
+
+describe("survivors", () => {
+  it("names a process that really outlived a stop, and no newer or ended one", async () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"]);
+    const exited = once(child, "exit");
+    try {
+      await once(child, "spawn");
+      expect(await survivors([child.pid!], Date.now())).toMatchObject([{ pid: child.pid }]);
+      // Started after the stop: the number of an ended process, given to a new one.
+      expect(await survivors([child.pid!], Date.now() - 60_000)).toEqual([]);
+    } finally {
+      child.kill();
+      await exited;
+    }
+    expect(await survivors([child.pid!], Date.now())).toEqual([]);
+  }, 40_000);
 });
 
 describe("RunOrchestrator", () => {
@@ -275,12 +307,14 @@ describe("RunOrchestrator", () => {
       const start = expect(orchestrator.startTask(ws, "p", { taskId })).rejects.toMatchObject({ code: "STOPPED" });
       await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true), { timeout: 20_000, interval: 25 });
       const [task] = repo.listTasks();
+      const pids = fs.readFileSync(pidFile, "utf8").split(" ").map(Number);
+      const stoppedAt = Date.now();
       // The user can only stop what the app shows.
       if (!dag) expect(messages).toContainEqual({ kind: "task.updated", task: expect.objectContaining({ id: task!.id, status: "queued" }) });
       if (stop === "stopTask") expect(await orchestrator.stopTask(task!.id)).toBe(true);
       else await orchestrator.stopAll();
       await start;
-      expect(fs.readFileSync(pidFile, "utf8").split(" ").map(Number).map(isProcessAlive)).toEqual([false, false]);
+      expect(await survivors(pids, stoppedAt)).toEqual([]);
       expect(repo.getTask(task!.id)).toMatchObject({ status, worktreePath: null, portBase: null });
       expect(repo.listTaskRuns(task!.id)).toEqual([]);
       expect(fs.existsSync(path.join(dataDir, "tmp", task!.id))).toBe(false);

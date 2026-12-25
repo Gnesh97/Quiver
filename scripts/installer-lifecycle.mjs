@@ -22,7 +22,7 @@ const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp i
 const installDir = path.join(temp, "app");
 const sidecar = path.join(installDir, "resources", "sidecar");
 const node = path.join(sidecar, "node.exe");
-const uninstaller = path.join(installDir, "Uninstall gnsh-orchestrator.exe");
+const uninstaller = path.join(installDir, "Uninstall Quiver.exe");
 // Where the packaged app keeps them (apps/desktop/src/main/index.ts), so that the uninstaller is tested against them.
 const userData = path.join(process.env.APPDATA, "gnsh-orchestrator");
 const dataDir = path.join(userData, "data");
@@ -58,12 +58,12 @@ async function run(what, exe, args, timeoutMs = 5 * 60_000) {
 }
 
 /** Run from a copy, as the installer does on an upgrade: in place, its running-app check would end the uninstaller itself. */
-function uninstall(what) {
+function uninstall(what, extra = []) {
   const copy = path.join(temp, "uninstaller", "uninstall.exe");
   fs.mkdirSync(path.dirname(copy), { recursive: true });
   fs.copyFileSync(uninstaller, copy);
   // _?= makes NSIS stay in this process, so that there is something to wait for.
-  return run(what, copy, ["/S", "/currentuser", `_?=${installDir}`]);
+  return run(what, copy, ["/S", "/currentuser", ...extra, `_?=${installDir}`]);
 }
 
 /** Every installed file with its size and time of change. */
@@ -170,6 +170,17 @@ try {
   const left = fs.existsSync(installDir) ? fs.readdirSync(installDir) : [];
   assert.deepEqual(left, [], "files are left in the install directory");
   assert.ok(fs.existsSync(path.join(dataDir, "acp.sqlite")), "the user's data is gone");
+
+  // Asked for, the data goes too, although its folder is not named after the product.
+  assert.equal(await run("install again", setup, ["/S", `/D=${installDir}`]), 0);
+  // Task folders link to directories of the user's repository. Removing the data must not reach through such a link.
+  const linked = path.join(temp, "linked");
+  fs.mkdirSync(linked);
+  fs.writeFileSync(path.join(linked, "keep.txt"), "keep");
+  fs.symlinkSync(linked, path.join(dataDir, "linked"), "junction");
+  assert.equal(await uninstall("uninstall with the data", ["--delete-app-data"]), 0);
+  assert.ok(fs.existsSync(path.join(linked, "keep.txt")), "removing the data deleted files outside it");
+  assert.ok(!fs.existsSync(userData), "the user's data is still there");
   console.log("installer lifecycle: ok");
 } finally {
   if (daemon && daemon.exitCode === null && daemon.signalCode === null && daemon.kill()) await once(daemon, "exit");

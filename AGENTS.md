@@ -1,4 +1,4 @@
-# AGENTS.md — Agent Control Plane Geliştirme ve Skill Rehberi
+# AGENTS.md — Quiver Geliştirme ve Skill Rehberi
 
 > **Tek Doğruluk Kaynağı:** Mimari kapsam, veri modeli ve sürüm kabul kriterleri için kök dizindeki `agent_control_plane_master_roadmap_v1_4.md` (v1.4) belgesi esastır. Bu belge repoda **yoktur** (`.gitignore`); yalnız proje sahibinin yerel kopyasında bulunur. Belge yoksa bu dosyadaki kurallar ve [CONTRIBUTING.md](CONTRIBUTING.md) geçerlidir. Bu dosya, repoda çalışan tüm AI kodlama ajanlarının (Codex CLI, Claude Code, Antigravity CLI) uyması gereken çalışma kurallarını ve hangi durumda hangi global skill'i kullanacağını belirler.
 

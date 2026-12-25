@@ -38,5 +38,5 @@ export function notices(dirs) {
     if (entry.length > (entries.get(id)?.length ?? 0)) entries.set(id, entry);
   }
   const rule = `\n\n${"-".repeat(80)}\n\n`;
-  return `Third-party software in gnsh-orchestrator${rule}${[...entries.keys()].sort().map((id) => entries.get(id)).join(rule)}\n`;
+  return `Third-party software in Quiver${rule}${[...entries.keys()].sort().map((id) => entries.get(id)).join(rule)}\n`;
 }

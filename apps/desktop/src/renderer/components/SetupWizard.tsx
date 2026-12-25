@@ -86,7 +86,7 @@ export function SetupWizard(props: SetupWizardProps) {
       onCancel={(event) => { event.preventDefault(); props.onClose(); }}
     >
       <div className="flex items-center justify-between gap-3">
-        <h2 id="setup-title" className="text-base font-semibold text-foreground">Set up GNSH Orchestrator</h2>
+        <h2 id="setup-title" className="text-base font-semibold text-foreground">Set up Quiver</h2>
         <Button size="sm" variant="ghost" type="button" onClick={props.onClose}>Close</Button>
       </div>
 
