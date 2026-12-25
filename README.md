@@ -54,6 +54,16 @@ Open **Changes** to see what a task did. When the task is ready to merge, **Add 
 - **Routing suggestions.** In **Settings > Usage & routing**, real runs of the last 30 days suggest a change to the model or effort of a task size. **Apply** changes that rule in `routing.yaml`; the file before the change is kept in `routing.yaml.bak`.
 - **Repeated problems.** When the same check fails the same way in three different tasks, the **Notes** tab offers to keep a note about it, in the project notes or in the project's `AGENTS.md`. Commit `AGENTS.md` afterwards, so that new tasks see it.
 
+## GitHub issues and pull requests
+
+These need the [GitHub CLI](https://cli.github.com/) (`gh`), signed in with `gh auth login`, and a project whose `origin` is on github.com. The app uses that sign-in and stores no GitHub password or token. Without it, the rest of the app works as before.
+
+- **Start from an issue.** **From issue** reads the issue and its comments. Comments of people who cannot write to the project are left out unless you include them.
+- **Open a draft pull request.** In **Checks & Review**. The project's checks run first.
+- **Review comments.** **Get review comments** brings in the line comments of the pull request, without the replies. Nothing runs until you choose **Ask agent to fix** on one; **Update pull request** then sends the fix.
+
+What is sent to GitHub, only after you confirm: the task's branch (every commit of it, with its message and files) and, when the pull request is opened, a title and a description with the check results, the review summary and the issue number. The app never posts comments, never merges and never force-pushes. Text read from issues and comments is written by other people: it is given to your agent marked as untrusted, so read it before you ask for a fix.
+
 ## Structure
 
 - `apps/daemon` — Local background service managing sessions, SQLite migrations, and CLI process execution (`node-pty`, `better-sqlite3`).

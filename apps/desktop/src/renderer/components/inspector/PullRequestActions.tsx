@@ -4,14 +4,18 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { viewOnGithub } from "@/lib/github";
 
 /** Nothing is sent to GitHub before the confirmation here. */
-export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish }: {
+export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments }: {
   prUrl: string | null;
   canPublish: boolean;
   publishing: boolean;
   /** Some task is being published; only one can be at a time. */
   busy: boolean;
   onPublish: () => void;
+  canGetComments: boolean;
+  gettingComments: boolean;
+  onGetComments: (includeOutsiders: boolean) => void;
 }) {
+  const [includeOutsiders, setIncludeOutsiders] = useState(false);
   const [open, setOpen] = useState(false);
   const label = prUrl ? "Update pull request" : "Open draft pull request";
   return (<>
@@ -21,6 +25,15 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
         {publishing ? "Checking and sending..." : label}
       </Button>
     )}
+    {canGetComments && (<>
+      <Button size="sm" type="button" variant="secondary" disabled={gettingComments} onClick={() => onGetComments(includeOutsiders)}>
+        {gettingComments ? "Getting comments..." : "Get review comments"}
+      </Button>
+      <label className="flex w-full items-center justify-end gap-1.5 text-xs text-muted-foreground">
+        <input type="checkbox" checked={includeOutsiders} onChange={(event) => setIncludeOutsiders(event.target.checked)} />
+        Also from people who cannot write to the project
+      </label>
+    </>)}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent showCloseButton={false}>
         <DialogHeader>

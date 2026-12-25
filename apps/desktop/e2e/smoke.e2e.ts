@@ -425,6 +425,40 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("fixes a pull request comment and updates the pull request", async () => {
+    const scenario = JSON.parse(fs.readFileSync(ghScenario, "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(ghScenario, JSON.stringify({ ...scenario, reviewComments: [[{
+      id: 41, path: "README.md", line: 1, body: "Name the phase here.", user: { login: "reviewer" }, author_association: "OWNER",
+      diff_hunk: "@@ -0,0 +1 @@\n+Phase note."
+    }]] }));
+    const branchHead = () => execFileSync("git", ["for-each-ref", "--format=%(objectname)", "refs/heads/acp"], { cwd: remote, encoding: "utf8" });
+    const before = branchHead();
+    const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+    await sidebar.getByRole("button", { name: /#7 Say which phase this is/ }).click();
+    if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
+    await page.getByRole("tab", { name: /^Checks & Review/ }).click();
+    await button("Get review comments").click();
+    const comments = page.getByLabel("Diff comments");
+    await comments.getByText("From reviewer on GitHub").waitFor();
+    await comments.getByText("Name the phase here.").waitFor();
+    await comments.getByRole("button", { name: "Ask agent to fix" }).click();
+    await comments.getByText("addressed").waitFor();
+    await page.locator("main header").getByText("Needs your approval").waitFor();
+    const approvals = page.getByRole("region", { name: "Waiting for your approval" });
+    const next = approvals.getByRole("button", { name: "Next request" });
+    while (await next.isVisible() && await next.isEnabled()) await next.click();
+    await approvals.getByRole("button", { name: "Accept anyway" }).click();
+    await page.getByRole("tab", { name: /^Checks & Review/ }).click();
+    await button("Update pull request").click();
+    const dialog = page.getByRole("dialog", { name: "Update pull request" });
+    await dialog.getByRole("button", { name: "Update pull request" }).click();
+    await page.getByText("Pull request updated").waitFor();
+    expect(branchHead()).not.toBe(before);
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New quick task" }).click();
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

@@ -20,6 +20,7 @@ export interface DiffViewerProps {
   onToggleTerminal: () => void;
   onCreateComment: (input: CreateDiffCommentInput) => Promise<void>;
   onResolveComment: (commentId: string) => Promise<void>;
+  onFixComment: (commentId: string) => Promise<void>;
 }
 
 const commentStatusClasses: Record<DiffComment["status"], string> = {
@@ -71,7 +72,8 @@ export function DiffViewer({
   onOpenVsCode,
   onToggleTerminal,
   onCreateComment,
-  onResolveComment
+  onResolveComment,
+  onFixComment
 }: DiffViewerProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -202,12 +204,19 @@ export function DiffViewer({
                   {comment.filePath}:L{comment.startLine}-L{comment.endLine}
                 </span>
                 <span className={`rounded-md border px-1.5 py-0.5 ${commentStatusClasses[comment.status]}`}>{comment.status}</span>
+                {/* A fetched comment waits for the user to read it and ask. */}
+                {comment.externalId && comment.status !== "resolved" && canComment && (
+                  <Button size="sm" type="button" disabled={submittingComment} onClick={() => void onFixComment(comment.id)}>
+                    Ask agent to fix
+                  </Button>
+                )}
                 {comment.status !== "resolved" && (
                   <Button size="sm" variant="outline" type="button" disabled={submittingComment} onClick={() => void onResolveComment(comment.id)}>
                     Mark resolved
                   </Button>
                 )}
               </div>
+              {comment.externalId && <p className="mt-1 text-muted-foreground">From {comment.author} on GitHub</p>}
               <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{comment.body}</p>
             </div>
           ))}
