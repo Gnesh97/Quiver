@@ -402,6 +402,20 @@ describe("skills of a continued task", () => {
     expect(added(f, task.id)).toEqual(["mine"]);
   });
 
+  it("keeps a chosen skill whole beside a very long approval text", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"), `${"x".repeat(20_000)} END OF SKILL`);
+    const { task, run } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", `Looped: ${'"long" '.repeat(4_000)}`, {});
+    await f.orchestrator.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const prompt = clampCliPrompt(f.launches[1]!.input.prompt);
+    expect(prompt).toContain("Circuit breaker approved: Looped");
+    expect(prompt).toContain("## Original Task\ndo it");
+    expect(prompt).toContain("END OF SKILL");
+  });
+
   it("the next CLI gets its own catalog", async () => {
     const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
     const ofClaude = write(path.join(f.home, ".claude", "skills", "of-claude"));

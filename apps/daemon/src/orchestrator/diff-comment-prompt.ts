@@ -1,8 +1,12 @@
 import crypto from "node:crypto";
 import { cleanOutsideText } from "@acp/core";
 import type { DiffComment } from "@acp/shared";
+import { fit, roomBefore } from "./clean-handoff.js";
 
-export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt: string, skills = ""): string {
+/** `chosen` is the full text of the task's skills, `catalog` the list of the others. */
+export function buildDiffCommentPrompt(
+  comment: DiffComment, originalTaskPrompt: string, { chosen, catalog }: { chosen?: string; catalog?: string } = {}
+): string {
   const parts = [
     "# Inline Diff Review Fix",
     `Target file: ${comment.filePath} (lines ${comment.startLine}-${comment.endLine})`
@@ -21,13 +25,13 @@ export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt:
   } else {
     parts.push(...code, ...review);
   }
-  parts.push(
+  return [
+    chosen ? fit(parts.join("\n"), roomBefore(chosen)) : parts.join("\n"),
     "",
     "Apply the smallest targeted fix in the current worktree to address this review comment without reverting unrelated changes.",
-    ...(skills ? ["", skills] : []),
+    ...[chosen, catalog].flatMap((text) => (text ? ["", text] : [])),
     // Last: a long task is what gets cut off, not the comment.
     "",
     `Original task, for background: ${originalTaskPrompt}`
-  );
-  return parts.join("\n");
+  ].join("\n");
 }

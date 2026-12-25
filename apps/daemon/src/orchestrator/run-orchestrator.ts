@@ -828,8 +828,9 @@ export class RunOrchestrator {
         context = await this.withTaskSkills(context);
         const catalog = resumeSessionId ? await this.resumedCatalog(context, lastRun?.id) : await this.catalogFor(context);
         // Not in rawPrompt: a handoff adds the skills by itself.
-        const skillsText = [selectedBlock(context.skills), catalog?.block].filter(Boolean).join("\n\n");
-        const promptText = resumeSessionId ? rawPrompt : buildDiffCommentPrompt(comment, task.prompt, skillsText);
+        const promptText = resumeSessionId
+          ? rawPrompt
+          : buildDiffCommentPrompt(comment, task.prompt, { chosen: selectedBlock(context.skills), catalog: catalog?.block });
         slotOwnedHere = false;
         const run = await this.launchRun(context, { promptText, resumeSessionId, catalog });
         // A short fix could end before the queue reaches the task, and be merged without anyone having queued it.
@@ -2125,7 +2126,7 @@ export class RunOrchestrator {
       chosenSkills: selectedBlock(context.skills),
       catalog: catalog?.block,
       skills: this.skillsText(context.profile, context.rawPrompt) || undefined,
-      steeringInstruction: context.steering.join("\n") || undefined,
+      steering: context.steering,
       constraints:
         context.profile === "cross_review"
           ? "Do not edit files. This task is a read-only cross-review."

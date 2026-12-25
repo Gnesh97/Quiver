@@ -36,6 +36,28 @@ describe("VerificationGate", () => {
     expect(clampCliPrompt(buildDiffCommentPrompt(comment, "a".repeat(30_000)))).toContain("Rename it.");
   });
 
+  it("cuts everything else before the end of a chosen skill", () => {
+    const chosenSkills = `# Selected skills\n${'"s" '.repeat(2_800)}END OF SKILL`;
+    const originalPrompt = `Fix it. ${"t".repeat(5_000)} END OF TASK`;
+    const steering = [...Array.from({ length: 20 }, (_, i) => `old note ${i} ${"n".repeat(500)}`), "the newest note"];
+    const input = { originalPrompt, chosenSkills, steering, reason: `Approved: ${'"r" '.repeat(5_000)}`, constraints: "Do not edit files.",
+      catalog: "c".repeat(4_000), diff: "d".repeat(12_000), recentLines: ["line"] };
+    const result = clampCliPrompt(buildCleanHandoffPrompt(input));
+    expect(result.length).toBeLessThanOrEqual(24_000);
+    for (const part of ["Reason: Approved", "END OF TASK", "Do not edit files.", "the newest note", "END OF SKILL"]) expect(result).toContain(part);
+    expect(result).not.toContain("old note 0 ");
+
+    // A task that cannot fit beside the skill is cut as well.
+    const long = clampCliPrompt(buildCleanHandoffPrompt({ ...input, originalPrompt: "t".repeat(30_000) }));
+    expect(long).toContain("END OF SKILL");
+
+    const comment = { externalId: "1", author: "ayse", filePath: "a.txt", startLine: 1, endLine: 1, codeSnippet: "c".repeat(9_000),
+      body: "b".repeat(4_000) } as DiffComment;
+    const fix = clampCliPrompt(buildDiffCommentPrompt(comment, "task", { chosen: chosenSkills, catalog: "c".repeat(4_000) }));
+    expect(fix).toContain("END OF SKILL");
+    expect(fix).toMatch(/COMMENT-[0-9a-f]{16}>>>\n[^]*# Selected skills/);
+  });
+
   it("closes the comment block it cuts through, also in a context handoff", () => {
     const comment = { externalId: "1", author: "ayse", filePath: "a.txt", startLine: 1, endLine: 1, codeSnippet: "+new",
       body: "b".repeat(4_000) } as DiffComment;
