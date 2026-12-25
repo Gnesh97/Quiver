@@ -1,0 +1,93 @@
+import { SKILL_BUDGET_LIMIT, skillBudget, type SkillSummary } from "@acp/shared";
+import { describe, expect, it } from "vitest";
+import { addSkill, matchSkills, moveSkills, removeSkill, slashQuery } from "./skill-input";
+
+const skill = (name: string, over: Partial<SkillSummary> = {}): SkillSummary => ({
+  scope: "global", name, description: "", dir: name, hash: "h", enabled: true, trusted: true,
+  cost: 10, hasScripts: false, files: [], error: null, ...over
+});
+const at = (text: string) => slashQuery(text, text.length);
+
+describe("slashQuery", () => {
+  it("opens only after a slash that starts a word", () => {
+    expect(at("/")).toEqual({ query: "", start: 0 });
+    expect(at("/rev")).toEqual({ query: "rev", start: 0 });
+    expect(at("use /rev")).toEqual({ query: "rev", start: 4 });
+    expect(at("first\n/rev")).toEqual({ query: "rev", start: 6 });
+    expect(at("a/b")).toBeNull();
+    expect(at("see https://x")).toBeNull();
+    expect(at("//")).toBeNull();
+    expect(at("/usr/bin")).toBeNull();
+    expect(at("/rev ")).toBeNull();
+    expect(at("")).toBeNull();
+  });
+
+  it("reads only up to the caret", () => {
+    expect(slashQuery("/review now", 4)).toEqual({ query: "rev", start: 0 });
+    expect(slashQuery("/review", 0)).toBeNull();
+  });
+});
+
+describe("matchSkills", () => {
+  const names = (list: SkillSummary[]) => list.map((s) => `${s.scope}:${s.name}`);
+
+  it("puts name prefixes before other matches", () => {
+    const list = [skill("code-review"), skill("notes", { description: "Review notes" }), skill("review"), skill("other")];
+    expect(names(matchSkills(list, "REV"))).toEqual(["global:review", "global:code-review", "global:notes"]);
+    expect(matchSkills(list, "")).toHaveLength(4);
+  });
+
+  it("leaves out disabled, untrusted and broken skills", () => {
+    const list = [skill("a", { enabled: false }), skill("b", { trusted: false }), skill("c", { error: "bad" }), skill("d")];
+    expect(names(matchSkills(list, ""))).toEqual(["global:d"]);
+  });
+
+  it("keeps the first scope for a repeated name", () => {
+    const list = [skill("x", { scope: "builtin" }), skill("x", { scope: "cli" }), skill("x", { scope: "project" }), skill("x"),
+      skill("y", { scope: "project", enabled: false }), skill("y", { scope: "cli" })];
+    expect(names(matchSkills(list, ""))).toEqual(["project:x", "cli:y"]);
+  });
+});
+
+describe("chips", () => {
+  const a = { scope: "global", name: "a" } as const;
+  const b = { scope: "project", name: "b" } as const;
+
+  it("keeps chips with their own draft", () => {
+    let chips = addSkill({}, "chat:1", a);
+    chips = addSkill(chips, "task:w", b);
+    expect(chips).toEqual({ "chat:1": [a], "task:w": [b] });
+    expect(removeSkill(chips, "chat:1", a)).toEqual({ "chat:1": [], "task:w": [b] });
+  });
+
+  it("holds one chip per name, the latest choice", () => {
+    const mine = { scope: "project", name: "a" } as const;
+    expect(addSkill(addSkill({}, "k", a), "k", mine).k).toEqual([mine]);
+  });
+
+  it("holds no more than a run takes", () => {
+    let chips = {};
+    for (let i = 0; i < 11; i++) chips = addSkill(chips, "k", { scope: "global", name: `s${i}` });
+    expect((chips as Record<string, unknown[]>).k).toHaveLength(10);
+  });
+
+  it("moves chips with a draft", () => {
+    expect(moveSkills({ from: [a], to: [b] }, "from", "to")).toEqual({ from: [], to: [b, a] });
+    const still = { to: [b] };
+    expect(moveSkills(still, "from", "to")).toBe(still);
+    expect(moveSkills(still, "to", "to")).toBe(still);
+  });
+});
+
+describe("budget", () => {
+  it("counts quotes twice like the CLI limit", () => {
+    const plain = skillBudget({ profile: "quick_fix", task: "ab", skills: [] });
+    expect(skillBudget({ profile: "quick_fix", task: '"\\', skills: [] }).used).toBe(plain.used + 2);
+  });
+
+  it("blocks sending over the limit", () => {
+    const room = SKILL_BUDGET_LIMIT - skillBudget({ profile: "quick_fix", task: "", skills: [] }).used;
+    expect(skillBudget({ profile: "quick_fix", task: "", skills: [skill("a", { cost: room })] }).over).toBe(false);
+    expect(skillBudget({ profile: "quick_fix", task: "", skills: [skill("a", { cost: room + 1 })] }).over).toBe(true);
+  });
+});
