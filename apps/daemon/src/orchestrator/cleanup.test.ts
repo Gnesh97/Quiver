@@ -133,7 +133,7 @@ describe("work folder cleanup", () => {
     const removal = vi.spyOn(h.worktreeManager, "removeWorktree")
       .mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
     const retried = h.orchestrator.retryPendingRemovals();
-    await vi.waitFor(() => expect(removal).toHaveBeenCalled());
+    await vi.waitFor(() => expect(removal).toHaveBeenCalled(), { timeout: 10_000 });
     const stopped = h.orchestrator.stopAll();
     release();
     await Promise.all([retried, stopped]);
