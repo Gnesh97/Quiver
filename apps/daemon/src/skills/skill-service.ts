@@ -65,8 +65,12 @@ const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: str
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** How many hidden values a text shows. */
-const masks = (text: string): number => text.split("[REDACTED_").length - 1;
+/** Whether every line of `before` that is shown with something hidden is still there as it was. A line of a key counts too. */
+function keepsHidden(before: string, after: string): boolean {
+  const lines = (text: string) => text.split(/\r?\n/);
+  const [shown, kept] = [new Set(lines(scrubSecretsAndPii(before).text)), new Set(lines(after))];
+  return lines(before).every((line) => shown.has(line) || kept.has(line));
+}
 
 const lstat = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false });
 const isLink = (target: string): boolean => lstat(target)?.isSymbolicLink() ?? false;
@@ -300,7 +304,7 @@ export class SkillService {
 
       // The text shown in the app has secrets masked; saving it must not replace the real ones.
       const before = existing && lstat(file) ? await fs.promises.readFile(file, "utf8") : "";
-      if (scrubSecretsAndPii(before).maskedCount && masks(skillMd) > masks(before)) {
+      if (!keepsHidden(before, skillMd)) {
         throw codedError("BAD_REQUEST", "This SKILL.md holds hidden values. Edit the file itself to keep them.");
       }
 

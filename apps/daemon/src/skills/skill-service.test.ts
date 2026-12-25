@@ -196,6 +196,31 @@ describe("SkillService", () => {
     await expect(f.service.remove(ref("global", "mine"), null)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
+  it("never replaces a hidden value, also when the text shows fewer of them", async () => {
+    const f = setup();
+    const secret = "sk-1234567890abcdef123456";
+    const key = "-----BEGIN PRIVATE KEY-----\r\nabc\r\n-----END PRIVATE KEY-----";
+    const raw = md("mine", `literal [REDACTED_SECRET]\nkey ${secret}\nlast\n${key}`);
+    const file = path.join(skill(path.join(f.dataDir, "skills/mine")), "SKILL.md");
+    fs.writeFileSync(file, raw);
+    const save = (text: string) => f.service.save(ref("global", "mine"), null, text);
+    const shown = await f.service.readSkillMd(ref("global", "mine"), null);
+
+    const refused = [
+      shown,
+      shown.replace("literal [REDACTED_SECRET]\n", ""),
+      shown.replace("literal [REDACTED_SECRET]\nkey [REDACTED_SECRET]\n", ""),
+      raw.replace(key, "")
+    ];
+    for (const text of refused) await expect(save(text), text).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(fs.readFileSync(file, "utf8")).toBe(raw);
+
+    // With every hidden value still in it, the rest can change; an editor may also have changed the line ends.
+    const edited = raw.replace("last", "edited").replaceAll("\r\n", "\n");
+    await save(edited);
+    expect(fs.readFileSync(file, "utf8")).toBe(edited);
+  });
+
   it("never writes or deletes through a link", async () => {
     const f = setup();
     const outside = skill(path.join(f.base, "outside/demo"));
