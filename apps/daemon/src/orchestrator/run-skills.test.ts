@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getAdapter } from "@acp/adapters";
+import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { SKILL_BUDGET_LIMIT, TASK_PROFILES, skillBudget, type AdapterContract, type AdapterRunInput, type CreateSpecInput, type SkillScope } from "@acp/shared";
 import { CheckpointStore } from "../db/checkpoint-store.js";
@@ -192,11 +192,13 @@ describe("skills of a run", () => {
     const folders = [f.global, path.join(f.dataDir, "skill-snapshots"), path.join(f.dataDir, "skills-backup"), f.builtin, cliRoot,
       path.join(f.home, ".claude", "skills"), path.join(f.home, ".codex", "skills"), path.join(f.home, ".gemini", "skills"), dotfiles];
     for (const folder of folders) {
-      const about = deny.filter((rule) => rule.replaceAll("\\", "/").includes(`${folder.replaceAll("\\", "/")}/**`));
-      expect(about, folder).not.toEqual([]);
-      expect(about.every((rule) => /^(Edit|Write|write_file)\(/.test(rule)), folder).toBe(true);
+      // As the CLI wants it: Claude Code gets C:\x as //c/x.
+      const { deny: rules } = buildCliSettingsPayload(id, [], undefined, [folder])!.permissions as { deny: string[] };
+      expect(rules.some((rule) => /^(Edit|write_file)\(.*\/\*\*\)$/.test(rule)), folder).toBe(true);
+      expect(deny, folder).toEqual(expect.arrayContaining(rules));
       // A read rule would also win over the folders the run may read.
-      expect(deny.filter((rule) => /^(Read|read_file)\(/.test(rule) && rule.includes(folder))).toEqual([]);
+      const reads = rules.map((rule) => rule.replace(/^Edit/, "Read").replace(/^write_file/, "read_file"));
+      expect(deny.filter((rule) => reads.includes(rule)), folder).toEqual([]);
     }
   });
 
