@@ -644,6 +644,9 @@ export const EventSchema = z.object({
 });
 export type Event = z.infer<typeof EventSchema>;
 
+/** The payload of `skill.selected` and `skill.used`: one event per skill. */
+export type SkillEventPayload = { name: string };
+
 export const AdapterCapabilitiesSchema = z.object({
   supportsJsonStream: z.boolean(),
   supportsMidFlightSteering: z.boolean(),

@@ -32,7 +32,7 @@ beforeEach(() => {
   repo = new DaemonRepository(db);
   broadcasts = [];
   orchestrator = { previewDryRun: vi.fn(), startTask: vi.fn(), steerTask: vi.fn() };
-  deps = { repo, orchestrator, onBroadcast: (msg) => broadcasts.push(msg) };
+  deps = { repo, dataDir: dir, orchestrator, onBroadcast: (msg) => broadcasts.push(msg) };
   wsA = repo.createWorkspace({ name: "a", rootPath: path.join(dir, "a") }).id;
   wsB = repo.createWorkspace({ name: "b", rootPath: path.join(dir, "b") }).id;
   chatA = repo.createChatSession({ workspaceId: wsA }).id;

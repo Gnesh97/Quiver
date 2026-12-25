@@ -20,9 +20,11 @@ import {
 import type { DaemonRepository } from "../db/repository.js";
 import type { RunOrchestrator, StartTaskOptions } from "../orchestrator/run-orchestrator.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
+import { registerSkillTools } from "./skill-tools.js";
 
 export interface McpServerDeps {
   repo: DaemonRepository;
+  dataDir: string;
   orchestrator: Pick<RunOrchestrator, "previewDryRun" | "steerTask"> & {
     startTask: (
       workspace: Workspace,
@@ -156,9 +158,11 @@ function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId
   );
 }
 
-export function createWorkerMcpServer(deps: McpServerDeps, workspaceId: string, tools?: string[]): McpServer {
+export function createWorkerMcpServer(deps: McpServerDeps, workspaceId: string, tools?: string[], runId?: string): McpServer {
   const server = new McpServer({ name: "acp-worker-mcp-server", version: "1.0.0" });
   registerMemoryTools(server, deps, workspaceId, tools);
+  // `tools` limits the memory tools only: a run can always read its own skills.
+  if (runId) registerSkillTools(server, deps, runId);
   return server;
 }
 
@@ -300,8 +304,13 @@ export async function handleMcpHttpRequest(
     }
     server = createLeadMcpServer(deps, workspaceId, chatSessionId);
   } else {
-    // An empty `tools=` means no tools; only an absent parameter means all.
-    server = createWorkerMcpServer(deps, workspaceId, params.get("tools")?.split(","));
+    const runId = params.get("runId");
+    const run = runId === null ? null : deps.repo.getTaskRun(runId);
+    if (runId !== null && (!run || deps.repo.getTask(run.taskId)?.workspaceId !== workspaceId)) {
+      return badRequest("Valid runId query parameter required");
+    }
+    // An empty `tools=` means no memory tools; only an absent parameter means all.
+    server = createWorkerMcpServer(deps, workspaceId, params.get("tools")?.split(","), run?.id);
   }
 
   const transport = new WebStandardStreamableHTTPServerTransport({
