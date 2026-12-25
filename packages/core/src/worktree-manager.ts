@@ -219,6 +219,11 @@ export class WorktreeManager {
     return { worktreePath, branchName };
   }
 
+  /** For a branch made from a snapshot commit: steps back to its parent and keeps the files as uncommitted changes. */
+  async unstageSnapshot(worktreePath: string): Promise<void> {
+    await this.runInWorktree(["reset", "--mixed", "--quiet", "HEAD^"], worktreePath);
+  }
+
   private formatUntrackedFileDiff(worktreePath: string, relPath: string): string {
     const MAX_BYTES = 64 * 1024;
     const fullPath = path.join(worktreePath, relPath);

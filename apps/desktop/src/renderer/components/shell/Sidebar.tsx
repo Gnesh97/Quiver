@@ -29,6 +29,8 @@ interface SidebarProps {
   onOpenSpecs: () => void;
   onOpenSettings: () => void;
   accounts: ReactNode;
+  /** A line under a task that needs a look before it is merged. */
+  warningFor: (task: Task) => string | null;
 }
 
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
@@ -41,14 +43,16 @@ export function Sidebar(props: SidebarProps) {
   function taskRow(task: Task, nested: boolean) {
     const status = taskStatusLabel(task.status);
     const active = task.id === props.selectedTaskId && (nested || props.view === "task");
+    const warning = props.warningFor(task);
     return (
       <button key={task.id} type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
-        className={cn(row, nested && "pl-6", active && selected)}>
+        className={cn(row, "flex-wrap", nested && "pl-6", active && selected)}>
         <StatusDot tone={status.tone} label={status.label} />
-        <span className="truncate">{task.prompt}</span>
+        <span className="min-w-0 flex-1 truncate">{task.prompt}</span>
         {taskBadges(task, props.tasks).map((badge, index) => (
           <span key={index} className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-subtle-foreground">{badge}</span>
         ))}
+        {warning && <span className="w-full truncate pl-4 text-xs text-attention">{warning}</span>}
       </button>
     );
   }

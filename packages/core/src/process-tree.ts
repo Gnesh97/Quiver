@@ -118,12 +118,12 @@ export class ProcessError extends Error {
 export function runProcess(
   command: string,
   args: string[],
-  opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; stdin?: string; timeoutMs: number; signal?: AbortSignal; maxOutputChars?: number }
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const line = [command, ...args].join(" ");
     if (opts.signal?.aborted) return reject(new ProcessError(line, "stopped"));
-    const child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env });
+    const child = spawnProcess(command, args, { cwd: opts.cwd, env: opts.env, stdin: opts.stdin });
     const output = { stdout: "", stderr: "" };
     let failure: string | null = null;
     let killing = false;
@@ -154,7 +154,7 @@ export function runProcess(
     for (const name of ["stdout", "stderr"] as const) {
       child[name]!.setEncoding("utf8").on("data", (text: string) => {
         output[name] += text;
-        if (output.stdout.length + output.stderr.length > MAX_OUTPUT_CHARS) kill("output too large");
+        if (output.stdout.length + output.stderr.length > (opts.maxOutputChars ?? MAX_OUTPUT_CHARS)) kill("output too large");
       });
     }
     child.on("error", (err: NodeJS.ErrnoException) => { failure ??= err.code ?? err.message; });

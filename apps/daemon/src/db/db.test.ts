@@ -33,7 +33,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(6);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(7);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -41,6 +41,7 @@ describe("SQLite WAL connection & repository", () => {
       { name: "artifacts" },
       { name: "chat_messages" },
       { name: "chat_sessions" },
+      { name: "checkpoints" },
       { name: "diff_comments" },
       { name: "events" },
       { name: "inbox_items" },
@@ -203,7 +204,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(6);
+    expect(db.pragma("user_version", { simple: true })).toBe(7);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
@@ -304,7 +305,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(6);
+    expect(db.pragma("user_version", { simple: true })).toBe(7);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -670,5 +671,24 @@ describe("Phase 3B repository", () => {
     expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([b.id, a.id]);
     expect(repo.setMergeQueuedAt(b.id, null)?.mergeQueuedAt).toBeNull();
     expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([a.id]);
+  });
+});
+
+describe("tasks started from a restore point", () => {
+  it("stores the parent checkpoint of a task", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const workspaceId = repo.createWorkspace({ name: "demo", rootPath: dir, mainBranch: "main", acpConfig: null }).id;
+
+    const child = repo.createTask({ workspaceId, prompt: "p", parentCheckpointId: "ckp_1" });
+    const plain = repo.createTask({ workspaceId, prompt: "p" });
+
+    expect(child.parentCheckpointId).toBe("ckp_1");
+    expect(repo.getTask(child.id)!.parentCheckpointId).toBe("ckp_1");
+    expect(repo.getTask(plain.id)!.parentCheckpointId).toBeNull();
   });
 });

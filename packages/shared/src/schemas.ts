@@ -368,6 +368,8 @@ export const TaskSchema = z.object({
   specArtifactId: z.string().nullable().default(null),
   portBase: z.number().int().nullable().default(null),
   mergeQueuedAt: z.string().datetime().nullable().default(null),
+  /** The restore point the task was started from. */
+  parentCheckpointId: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -666,6 +668,37 @@ export const SendChatMessageInputSchema = z.object({
 });
 export type SendChatMessageInput = z.infer<typeof SendChatMessageInputSchema>;
 
+/** The files of a task's work folder as they were when a run ended. */
+export const CheckpointSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().min(1),
+  runId: z.string().nullable(),
+  parentId: z.string().nullable(),
+  commitSha: z.string().min(1),
+  treeSha: z.string().min(1),
+  eventId: z.number().int().nullable(),
+  logOffset: z.number().int().nonnegative().nullable(),
+  label: z.string(),
+  createdAt: z.string().datetime()
+});
+export type Checkpoint = z.infer<typeof CheckpointSchema>;
+
+export const RewindInputSchema = z.object({
+  prompt: z.string().trim().min(1),
+  profile: TaskProfileIdSchema.optional(),
+  membershipId: z.string().trim().min(1).optional()
+});
+export type RewindInput = z.infer<typeof RewindInputSchema>;
+
+/** Whether a task's branch could take in the main branch without conflicts. */
+export const BranchRebaseStatusSchema = z.object({
+  status: z.enum(["up_to_date", "behind_clean", "conflict"]),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  conflictingFiles: z.array(z.string())
+});
+export type BranchRebaseStatus = z.infer<typeof BranchRebaseStatusSchema>;
+
 export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("event"), event: EventSchema }),
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
@@ -691,6 +724,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("memory.updated"), item: MemoryItemSchema }),
   z.object({ kind: z.literal("chat.session.updated"), session: ChatSessionSchema }),
   z.object({ kind: z.literal("chat.message.created"), message: ChatMessageSchema }),
-  z.object({ kind: z.literal("chat.chunk"), chatSessionId: z.string(), text: z.string() })
+  z.object({ kind: z.literal("chat.chunk"), chatSessionId: z.string(), text: z.string() }),
+  z.object({ kind: z.literal("rebase.status"), taskId: z.string(), status: BranchRebaseStatusSchema.nullable() })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;

@@ -75,6 +75,7 @@ interface TaskRow {
   spec_artifact_id: string | null;
   port_base: number | null;
   merge_queued_at: string | null;
+  parent_checkpoint_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -277,6 +278,7 @@ const mapTask = (r: TaskRow): Task => ({
   specArtifactId: r.spec_artifact_id,
   portBase: r.port_base,
   mergeQueuedAt: r.merge_queued_at,
+  parentCheckpointId: r.parent_checkpoint_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at
 });
@@ -537,6 +539,7 @@ export class DaemonRepository {
     chatSessionId?: string | null;
     dependsOn?: string[];
     specArtifactId?: string | null;
+    parentCheckpointId?: string | null;
   }): Task {
     const now = new Date().toISOString();
     const id = `task_${crypto.randomUUID().slice(0, 8)}`;
@@ -544,11 +547,12 @@ export class DaemonRepository {
     const chatSessionId = input.chatSessionId ?? null;
     const dependsOn = input.dependsOn ?? [];
     const specArtifactId = input.specArtifactId ?? null;
+    const parentCheckpointId = input.parentCheckpointId ?? null;
     this.db
       .prepare(
-        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, depends_on_json, spec_artifact_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)"
+        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, depends_on_json, spec_artifact_id, parent_checkpoint_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)"
       )
-      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, JSON.stringify(dependsOn), specArtifactId, now, now);
+      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, JSON.stringify(dependsOn), specArtifactId, parentCheckpointId, now, now);
     return {
       id,
       workspaceId: input.workspaceId,
@@ -564,6 +568,7 @@ export class DaemonRepository {
       specArtifactId,
       portBase: null,
       mergeQueuedAt: null,
+      parentCheckpointId,
       createdAt: now,
       updatedAt: now
     };

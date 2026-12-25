@@ -29,7 +29,7 @@ interface PathRules {
   isEnvTarget: (rel: string) => boolean;
 }
 
-function pathRules(config: AcpProjectConfig): PathRules {
+export function pathRules(config: AcpProjectConfig): PathRules {
   const denyPaths = effectiveDenyPaths(config);
   const normalize = (rel: string) => path.posix.normalize(rel.replace(/\\/g, "/")).replace(/\/$/, "").toLowerCase();
   const { link, copy } = config.bootstrap;
@@ -68,7 +68,7 @@ export function listFiles(files: string[]): string {
   return files.slice(0, MAX_LISTED_FILES).join("\n") + (more > 0 ? `\nand ${more} more` : "");
 }
 
-function commitMessage(task: Task): string {
+export function commitMessage(task: Task): string {
   const subject = scrubSecretsAndPii(task.prompt).text.trim().split(/\r?\n/)[0]!.slice(0, 72);
   return `acp: ${subject}\n\nTask: ${task.id}`;
 }

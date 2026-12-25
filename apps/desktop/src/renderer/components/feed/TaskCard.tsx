@@ -37,8 +37,9 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
 }
 
 /** A task the lead started, as it appears under the message that started it. */
-export function TaskCard({ task, selected, busy, onOpen, onViewChanges, onSummarize, onDiscard }: {
+export function TaskCard({ task, warning, selected, busy, onOpen, onViewChanges, onSummarize, onDiscard }: {
   task: Task;
+  warning: string | null;
   selected: boolean;
   /** The lead is writing, so it cannot be asked for a summary. */
   busy: boolean;
@@ -57,6 +58,7 @@ export function TaskCard({ task, selected, busy, onOpen, onViewChanges, onSummar
           <StatusDot tone={status.tone} label={status.label} />{status.label}
         </span>
       </button>
+      {warning && <p className="text-xs text-attention">{warning}</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>
         {summarizable.has(task.status) && (

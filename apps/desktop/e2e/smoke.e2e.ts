@@ -156,6 +156,23 @@ describe("first run to approved change", () => {
     await page.getByRole("region", { name: "Waiting for your approval" }).waitFor({ state: "detached" });
   });
 
+  it("starts a new task from a restore point", async () => {
+    if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
+    await page.getByRole("tab", { name: "History" }).click();
+    await button("Try again from here").click();
+    const dialog = page.getByRole("dialog", { name: "Start again from this point" });
+    const instructions = dialog.getByRole("textbox", { name: "Instructions for the new task" });
+    expect(await instructions.inputValue()).toBe("Add a short note to the README.");
+    await instructions.fill("Try the note again");
+    await dialog.getByRole("button", { name: "Start new task" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+    await sidebar.getByRole("button", { name: /Try the note again/, pressed: true }).waitFor();
+    await page.getByRole("tab", { name: "Diff" }).click();
+    await page.getByText("Edited README.md").waitFor();
+    expect(errors).toEqual([]);
+  });
+
   it("starts a task from the chat and shows it as a card", async () => {
     await button("Chat").click();
     await page.getByRole("textbox", { name: "Chat message" }).fill("Add a license note");
@@ -202,6 +219,36 @@ describe("first run to approved change", () => {
     await page.locator(".xterm").waitFor({ state: "detached" });
     await page.getByText("+Phase note.").waitFor({ state: "detached" });
     expect(folders()).toBe(before - 1);
+    expect(errors).toEqual([]);
+  });
+
+  it("warns when main moves under a waiting task", async () => {
+    fs.appendFileSync(path.join(dirs.repo, "README.md"), "\nMain note.\n");
+    // Updating commits the task's work, as merging does, so the repository needs an author.
+    git("config", "user.name", "e2e");
+    git("config", "user.email", "e2e@example.invalid");
+    git("config", "commit.gpgsign", "false");
+    git("commit", "-qam", "main moves");
+    const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+    const row = sidebar.getByRole("button", { name: /Add a short note to the README\..*Conflicts with main in 1 file/ });
+    // The service looks every 30 seconds.
+    await row.waitFor({ timeout: 45_000 });
+    await button("Chat").click();
+    await row.click();
+    if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
+    await page.getByRole("tab", { name: /^Checks & Review/ }).click();
+    await page.getByRole("region", { name: "Checks and review" }).getByText("README.md", { exact: true }).waitFor();
+    await button("Update to latest").click();
+    // The task leaves the waiting state, so its warning goes.
+    await row.waitFor({ state: "detached" });
+    // The new request is the newest one, behind the one that already waits.
+    const approvals = page.getByRole("region", { name: "Waiting for your approval" });
+    await approvals.getByText("1 of 2").waitFor();
+    await approvals.getByRole("button", { name: "Next request" }).click();
+    await approvals.getByText(/Merging main conflicts in/).waitFor();
+    // The zoom step below starts from a view without a task.
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New quick task" }).click();
     expect(errors).toEqual([]);
   });
 

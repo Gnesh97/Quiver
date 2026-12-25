@@ -8,13 +8,16 @@ import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "./chat/lead-chat-orchestrator.js";
+import { CheckpointStore } from "./db/checkpoint-store.js";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
+import { Checkpoints } from "./orchestrator/checkpoints.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { MergeQueue } from "./orchestrator/merge-queue.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { reconcileOnStartup } from "./orchestrator/reconcile.js";
+import { RebaseWatcher } from "./orchestrator/rebase-watcher.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
 import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
@@ -86,7 +89,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       routingConfigLoader: routingLoader,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
     });
+    const checkpoints = new Checkpoints({ store: new CheckpointStore(db) });
     const orchestrator = new RunOrchestrator({
+      checkpoints,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),
       onTaskSettled: (task) => {
         void scheduler.tick(task.workspaceId);
@@ -103,6 +108,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
+    const rebaseWatcher = new RebaseWatcher({ repo, orchestrator, worktreeManager, checkpoints, onBroadcast: (msg) => broadcast(msg) });
     const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
@@ -117,6 +123,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       specEngine,
       scheduler,
       mergeQueue,
+      checkpoints,
+      rebaseWatcher,
       onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);
@@ -148,15 +156,17 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     let shuttingDown = false;
     let wake: NodeJS.Timeout | undefined;
+    let expiry: NodeJS.Timeout | undefined;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
       clearInterval(wake);
+      clearInterval(expiry);
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
       // scheduler and mergeQueue go first: they must block new work before the running work is stopped.
-      void Promise.allSettled([scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), orchestrator.stopAll(), specEngine.stop()])
+      void Promise.allSettled([scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), rebaseWatcher.stop(), orchestrator.stopAll(), specEngine.stop()])
         .finally(() => {
           server?.close();
           // The response to /api/shutdown still has to leave. Waiting for the close would hang on open WebSockets.
@@ -179,8 +189,16 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       // Finds out which CLIs are installed. Not awaited: probing them takes a while.
       void providerPool.runHealthChecks().catch((err: unknown) => console.error("[acp-daemon] CLI health check failed:", err));
       // A repo turning clean or a cooldown expiring emits no event.
-      wake = setInterval(() => scheduler.tickAll(), 30_000);
+      void rebaseWatcher.tick();
+      wake = setInterval(() => {
+        scheduler.tickAll();
+        void rebaseWatcher.tick();
+      }, 30_000);
       wake.unref();
+      void orchestrator.expireCheckpoints();
+      // Restore points age in days, so once an hour is plenty.
+      expiry = setInterval(() => void orchestrator.expireCheckpoints(), 60 * 60 * 1000);
+      expiry.unref();
     }
 
     return { server, port: address.port, token, dataDir, db };

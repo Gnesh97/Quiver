@@ -22,6 +22,7 @@ import {
   type ParsedAdapterEvent,
   type ProviderMembershipConfig,
   type ResolveInboxInput,
+  type RewindInput,
   type RoutingDecision,
   type RoutingOverride,
   type SkillRegistry,
@@ -49,6 +50,7 @@ import {
   selectMcpTools,
   selectSkills,
   spawnProcess,
+  verifyCommitExists,
   WorktreeBootstrapManager,
   type RoutingConfigLoader,
   type WorktreeManager
@@ -59,6 +61,7 @@ import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
+import type { Checkpoints } from "./checkpoints.js";
 import type { ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
@@ -68,6 +71,8 @@ export { clampCliPrompt } from "./verification-gate.js";
 const MAX_RECENT_LINES = 25;
 const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
+/** How long a merged task keeps its restore points. */
+const MERGED_CHECKPOINT_DAYS = 14;
 
 export interface McpEndpoint {
   baseUrl: string;
@@ -196,6 +201,8 @@ export interface RunOrchestratorDeps {
   skillsFile?: string;
   /** Ends the task's terminals; a shell holds its folder open on Windows. */
   closeTerminals?: (taskId: string) => Promise<void>;
+  /** Saves a restore point when a run ends. */
+  checkpoints?: Checkpoints;
 }
 
 export interface StartTaskOptions {
@@ -206,6 +213,8 @@ export interface StartTaskOptions {
   override?: RoutingOverride;
   skipVerification?: boolean;
   chatSessionId?: string;
+  /** The new task starts with the files of this restore point. */
+  fromCheckpoint?: { id: string; commitSha: string };
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
   /** Called once the task row exists, before the worktree is prepared. */
@@ -249,9 +258,12 @@ interface ActiveRun {
   runId: string;
   pid: number;
   stopMode: "none" | "user" | "steer" | "pause_inbox";
+  /** The process has ended and been collected, so its PID may belong to someone else now. */
+  exited?: boolean;
   closedPromise: Promise<void>;
   pauseKill?: Promise<void>;
   externalSessionId: string | null;
+  lastLogOffset: number | null;
   recentLines: string[];
   recentErrorLines: string[];
   context: RunContext;
@@ -316,6 +328,8 @@ export class RunOrchestrator {
   private readonly leftovers = new Map<string, Promise<void>>();
   private readonly transitioning = new Set<string>();
   private readonly transitions = new Map<string, Promise<unknown>>();
+  /** Work of the daemon's own that transitions wait for. It refuses nobody and does not count as activity. */
+  private readonly background = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
   /** Ends the prepare commands of a start in progress. */
   private readonly startAborts = new Map<string, AbortController>();
@@ -526,6 +540,48 @@ export class RunOrchestrator {
     }
   }
 
+  /**
+   * Deletes the restore points of tasks that were merged long enough ago, so that their git refs do not keep
+   * objects in the repository for good. Never throws.
+   */
+  async expireCheckpoints(now = Date.now()): Promise<void> {
+    const { checkpoints, repo } = this.deps;
+    if (!checkpoints) return;
+    const before = now - MERGED_CHECKPOINT_DAYS * 24 * 60 * 60 * 1000;
+    for (const task of repo.listTasks()) {
+      if (this.stopped) return;
+      if (task.status !== "done" || checkpoints.list(task.id).length === 0) continue;
+      const merged = repo.listEventsByTask(task.id).findLast((event) => event.type === "merge.completed");
+      if (!merged || Date.parse(merged.createdAt) > before) continue;
+      try {
+        await checkpoints.deleteAll(repo.getWorkspace(task.workspaceId)!, task.id);
+      } catch (err: unknown) {
+        console.error(`[acp-daemon] old restore points of ${task.id} could not be deleted:`, err);
+      }
+    }
+  }
+
+  /** Starts a new task with the files of a restore point. The task it was saved for stays as it is. */
+  async rewind(checkpointId: string, input: RewindInput): Promise<{ task: Task; run: TaskRun }> {
+    const checkpoint = this.deps.checkpoints?.get(checkpointId);
+    if (!checkpoint) throw Object.assign(new Error("Restore point not found"), { code: "NOT_FOUND" });
+    const source = this.deps.repo.getTask(checkpoint.taskId)!;
+    if (["queued", "running", "verifying"].includes(source.status)) throw conflict("The task is still working. Stop it first.");
+    const workspace = this.deps.repo.getWorkspace(source.workspaceId)!;
+    if (!(await verifyCommitExists(workspace.rootPath, checkpoint.commitSha))) {
+      throw conflict("This restore point is no longer available.");
+    }
+    // Checked here, so that no failed task is left behind for it.
+    if (await this.deps.worktreeManager.isDirty(workspace.rootPath)) {
+      throw conflict("The repository has uncommitted changes. Commit or stash them first.");
+    }
+    return this.startTask(workspace, input.prompt, {
+      profile: input.profile ?? source.profile,
+      membershipId: input.membershipId,
+      fromCheckpoint: { id: checkpoint.id, commitSha: checkpoint.commitSha }
+    });
+  }
+
   async runDiffCommentFix(taskId: string, commentId: string): Promise<{ run: TaskRun; comment: DiffComment }> {
     if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) {
       throw new Error(`Task ${taskId} is busy`);
@@ -606,7 +662,7 @@ export class RunOrchestrator {
     return this.withTransition(taskId, async () => {
       active.stopMode = "steer";
       try {
-        await killProcessTree(active.pid, 600);
+        await this.killRun(active);
       } catch (err: unknown) {
         active.stopMode = "none";
         throw err;
@@ -686,20 +742,38 @@ export class RunOrchestrator {
     const active = this.activeByTask.get(taskId);
     if (!active) return false;
     if (active.stopMode !== "pause_inbox") active.stopMode = "user";
-    await killProcessTree(active.pid, 600);
+    await this.killRun(active);
     await active.closedPromise;
     return true;
   }
 
+  private async killRun(run: ActiveRun): Promise<void> {
+    if (!run.exited) await killProcessTree(run.pid, 600);
+  }
+
   private withTransition<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
     this.transitioning.add(taskId);
-    const transition = fn().finally(() => {
+    const pending = this.background.get(taskId);
+    const transition = (pending ? pending.then(fn) : fn()).finally(() => {
       this.transitioning.delete(taskId);
       this.transitions.delete(taskId);
       this.stopRequested.delete(taskId);
     });
     this.transitions.set(taskId, transition);
     return transition;
+  }
+
+  /** Whether something is being done with the task right now. */
+  isBusy(taskId: string): boolean {
+    return this.transitions.has(taskId) || this.activeByTask.has(taskId);
+  }
+
+  /** Runs fn unless the task is busy. Whatever is done with the task meanwhile starts after it. */
+  async runInBackground(taskId: string, fn: () => Promise<void>): Promise<void> {
+    if (this.isBusy(taskId) || this.background.has(taskId)) return;
+    const work = fn();
+    this.background.set(taskId, work.catch(() => {}).finally(() => this.background.delete(taskId)));
+    await work;
   }
 
   /** Waits for the task's current transition, then runs fn as one: other actions on the task are refused or wait. */
@@ -714,11 +788,12 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated, taskId }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId, fromCheckpoint }: StartTaskOptions = {}
   ): Promise<RunContext> {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
-      : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId });
+      : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId,
+        parentCheckpointId: fromCheckpoint?.id });
     // A crash during an earlier start leaves a worktree and branch that would block this one.
     if (task.worktreePath) {
       const failure = await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,
@@ -733,12 +808,14 @@ export class RunOrchestrator {
     try {
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
         repoPath: workspace.rootPath,
-        baseBranch: workspace.mainBranch,
+        baseBranch: fromCheckpoint?.commitSha ?? workspace.mainBranch,
         taskId: task.id,
         worktreeRoot: path.join(this.deps.dataDir, "worktrees", workspace.id)
       });
       this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
       created = { worktreePath, branchName, acpConfig: null };
+      // Before the bootstrap: the snapshot commit must never be on a branch that could be merged.
+      if (fromCheckpoint) await this.deps.worktreeManager.unstageSnapshot(worktreePath);
       const acpConfig = loadAcpConfig(workspace.rootPath);
       created.acpConfig = acpConfig;
       writePrivateJson(this.startConfigFile(workspace.id, task.id), acpConfig);
@@ -867,6 +944,11 @@ export class RunOrchestrator {
     const updated = task.status === "done" ? current : this.deps.repo.updateTaskStatus(taskId, "failed")!;
     this.broadcast({ kind: "task.updated", task: updated });
     if (failure) throw conflict("The task's files could not be deleted. Close any program that uses them and try again.");
+    // A merged task keeps them: cleaning up its folder does not undo its work.
+    if (task.status !== "done") {
+      await this.deps.checkpoints?.deleteAll(workspace, taskId)
+        .catch((err: unknown) => console.error("[acp-daemon] restore points could not be deleted:", err));
+    }
     this.emitEvent(taskId, null, "task.discarded", { summary: "Task changes deleted" });
     return updated;
   }
@@ -938,6 +1020,15 @@ export class RunOrchestrator {
   private isTaskFolder(dir: string): boolean {
     const parts = path.relative(path.resolve(this.deps.dataDir, "worktrees"), path.resolve(dir)).split(path.sep);
     return parts.length === 2 && parts[0] !== ".." && !fs.lstatSync(path.dirname(dir), { throwIfNoEntry: false })?.isSymbolicLink();
+  }
+
+  /** The config the task was started with, or null if none was recorded or the record is damaged. */
+  startConfig(workspaceId: string, taskId: string): AcpProjectConfig | null {
+    try {
+      return AcpProjectConfigSchema.nullable().parse(JSON.parse(fs.readFileSync(this.startConfigFile(workspaceId, taskId), "utf8")));
+    } catch {
+      return null;
+    }
   }
 
   /** The config a task was started with. The user may change .acp.yaml, but cleanup must undo what the start did. */
@@ -1216,6 +1307,7 @@ export class RunOrchestrator {
       stopMode: "none",
       closedPromise,
       externalSessionId: null,
+      lastLogOffset: null,
       recentLines: [],
       recentErrorLines: [],
       context
@@ -1233,6 +1325,7 @@ export class RunOrchestrator {
       rl.on("line", (line) => {
         if (settled) return;
         const { offset } = log.append({ ts: new Date().toISOString(), stream, line });
+        active.lastLogOffset = offset;
         this.broadcast({ kind: "run.chunk", taskId, runId: run.id, stream, line, offset });
         const parsed = normalizeToolEvent(adapter.parseLine(line, stream));
         if (parsed.externalSessionId && !active.externalSessionId) {
@@ -1262,22 +1355,51 @@ export class RunOrchestrator {
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
-      this.activeByTask.delete(taskId);
       try {
         log.close();
       } catch {
         // Ignore double close
       }
-      try {
-        releaseSlot();
-        removeSettingsFile();
-        this.handleClose(active, code);
-      } finally {
-        resolveClosed();
-      }
+      const finish = () => {
+        this.activeByTask.delete(taskId);
+        try {
+          // Not before the files are saved: a freed slot starts the next task before a cooldown can be set.
+          releaseSlot();
+          this.handleClose(active, code);
+        } finally {
+          resolveClosed();
+        }
+      };
+      active.exited = true;
+      removeSettingsFile();
+      if (!this.deps.checkpoints || context.profile === "cross_review") return finish();
+      // The task stays active until the files are saved, so stop, steer, discard and shutdown wait for it.
+      void this.saveCheckpoint(active).then(finish).catch((err: unknown) => console.error("[acp-daemon] run end failed:", err));
     });
 
     return run;
+  }
+
+  /** Never rejects: a restore point that cannot be saved must not change how the run ends. */
+  private async saveCheckpoint({ context, runId, lastLogOffset }: ActiveRun): Promise<void> {
+    const { taskId, workspace } = context;
+    try {
+      // A helper the agent left behind may still be writing.
+      await this.leftovers.get(taskId);
+      await this.deps.checkpoints!.capture({
+        task: this.deps.repo.getTask(taskId)!,
+        workspace,
+        // Also the current file, so that a path denied during the run is already left out.
+        configs: [context.acpConfig, this.startConfig(workspace.id, taskId), loadAcpConfig(workspace.rootPath)],
+        runId,
+        eventId: this.deps.repo.listEventsByTask(taskId).at(-1)?.id ?? null,
+        logOffset: lastLogOffset,
+        label: `After run ${this.deps.repo.listTaskRuns(taskId).length}`
+      });
+    } catch (err: unknown) {
+      const reason = scrubSecretsAndPii(toError(err).message).text.slice(0, 1000);
+      this.emitEvent(taskId, runId, "task.warning", { summary: `A restore point could not be saved for this run. ${reason}` });
+    }
   }
 
   private handleClose(active: ActiveRun, code: number | null): void {
@@ -1425,7 +1547,7 @@ export class RunOrchestrator {
     const paused = this.pausedByTask.get(taskId);
     if (paused && this.activeByTask.get(taskId) === paused) {
       await paused.pauseKill;
-      if (this.activeByTask.get(taskId) === paused) await killProcessTree(paused.pid, 600);
+      if (this.activeByTask.get(taskId) === paused) await this.killRun(paused);
       await paused.closedPromise;
     }
   }

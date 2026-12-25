@@ -13,6 +13,7 @@ import {
   MemoryKindSchema,
   ResolveInboxInputSchema,
   SendChatMessageInputSchema,
+  RewindInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
@@ -27,6 +28,8 @@ import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
+import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
+import type { Checkpoints } from "../orchestrator/checkpoints.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
@@ -104,18 +107,20 @@ export interface DaemonAppDeps {
   specEngine?: SpecEngine;
   scheduler?: DagScheduler;
   mergeQueue?: MergeQueue;
+  checkpoints?: Checkpoints;
+  rebaseWatcher?: RebaseWatcher;
   /** Must stop everything that starts work by itself before it returns. */
   onShutdown?: () => void;
 }
 
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
 
-const CHAT_ERROR_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as const;
+const CODE_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as const;
 
-function chatError(c: Context, err: unknown) {
-  const code = (err as { code?: keyof typeof CHAT_ERROR_STATUS } | null)?.code;
+function codedError(c: Context, err: unknown) {
+  const code = (err as { code?: keyof typeof CODE_STATUS } | null)?.code;
   const message = err instanceof Error ? err.message : "Request failed";
-  return c.json({ error: message }, (code && CHAT_ERROR_STATUS[code]) || 500);
+  return c.json({ error: message }, (code && CODE_STATUS[code]) || 500);
 }
 
 export function createDaemonApp(deps: DaemonAppDeps) {
@@ -324,8 +329,32 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       comments: deps.repo.listDiffComments(task.id),
       artifacts: deps.repo.listArtifactsByTask(task.id),
       inboxItems: deps.repo.listInboxItems({ taskId: task.id }),
+      checkpoints: deps.checkpoints?.list(task.id) ?? [],
       mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
+  });
+
+  app.post("/api/checkpoints/:id/rewind", async (c) => {
+    const parsed = RewindInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json(await deps.orchestrator.rewind(c.req.param("id"), parsed.data), 201);
+    } catch (err: unknown) {
+      const { code } = err as { code?: string };
+      const status = code === "NOT_FOUND" ? 404 : ["CONFLICT", "REPO_DIRTY", "NO_MEMBERSHIP", "UNLANDED"].includes(code ?? "") ? 409 : 400;
+      return c.json({ error: err instanceof Error ? err.message : "Failed to start task" }, status);
+    }
+  });
+
+  app.get("/api/rebase-status", (c) => c.json({ items: deps.rebaseWatcher?.statuses() ?? {} }));
+
+  app.post("/api/tasks/:id/update-from-main", async (c) => {
+    if (!deps.rebaseWatcher) return c.json({ error: "Not available" }, 404);
+    try {
+      return c.json(await deps.rebaseWatcher.updateFromMain(c.req.param("id")));
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
   });
 
   app.get("/api/tasks/:id/artifacts", (c) => {
@@ -351,7 +380,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       try {
         return c.json({ task: mergeQueue.enqueue(c.req.param("id")) }, 202);
       } catch (err: unknown) {
-        return chatError(c, err);
+        return codedError(c, err);
       }
     });
   }
@@ -392,7 +421,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     try {
       return c.json({ task: await deps.orchestrator.discardTask(c.req.param("id")) });
     } catch (err: unknown) {
-      return chatError(c, err);
+      return codedError(c, err);
     }
   });
 
@@ -467,7 +496,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       try {
         return c.json({ session: leadChat.createSession(workspace, parsed.data) }, 201);
       } catch (err: unknown) {
-        return chatError(c, err);
+        return codedError(c, err);
       }
     });
 
@@ -487,7 +516,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       try {
         return c.json({ session: leadChat.updateSession(c.req.param("id"), parsed.data) });
       } catch (err: unknown) {
-        return chatError(c, err);
+        return codedError(c, err);
       }
     });
 
@@ -497,7 +526,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       try {
         return c.json(await leadChat.sendMessage(c.req.param("id"), parsed.data.content));
       } catch (err: unknown) {
-        return chatError(c, err);
+        return codedError(c, err);
       }
     });
 
@@ -513,7 +542,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       try {
         return c.json(await leadChat.summarizeTask(c.req.param("id"), body.taskId));
       } catch (err: unknown) {
-        return chatError(c, err);
+        return codedError(c, err);
       }
     });
   }
@@ -555,7 +584,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         // approve() already announced a status that may have been rolled back.
         const artifact = deps.repo.getArtifact(c.req.param("id"));
         if (artifact?.kind === "spec") broadcast({ kind: "artifact.updated", artifact });
-        return chatError(c, err);
+        return codedError(c, err);
       }
     });
   }

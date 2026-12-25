@@ -19,6 +19,7 @@ interface ChatViewProps {
   onSummarizeTask: (taskId: string) => void;
   onDiscardTask: (taskId: string) => void;
   onSuggest?: (text: string) => void;
+  warningFor: (task: Task) => string | null;
 }
 
 /** Only your own words get a surface; replies read as the page's text. */
@@ -73,7 +74,7 @@ export function ChatView(props: ChatViewProps) {
           {message.linkedTaskIds.map((taskId) => {
             const task = props.tasks.find((entry) => entry.id === taskId);
             return task && (
-              <TaskCard key={task.id} task={task} selected={task.id === props.selectedTaskId} busy={running}
+              <TaskCard key={task.id} task={task} warning={props.warningFor(task)} selected={task.id === props.selectedTaskId} busy={running}
                 onOpen={() => props.onSelectTask(task.id)} onViewChanges={() => props.onViewChanges(task.id)}
                 onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
             );

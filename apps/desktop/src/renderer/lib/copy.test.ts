@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, errorText, handoffText, taskStatusLabel, planWarning } from "./copy";
+import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -85,6 +85,16 @@ describe("copy", () => {
     expect(planWarning("Steering stops the run and starts a Clean Handoff.")).not.toMatch(/steer|handoff/i);
     expect(planWarning("Requested membership a is unavailable; b will be used.")).toBe("a is not available, so b will be used.");
     expect(planWarning("Something else.")).toBe("Something else.");
+  });
+
+  it("words a conflict by the number of files", () => {
+    const status = (kind: "up_to_date" | "behind_clean" | "conflict", conflictingFiles: string[] = []) =>
+      ({ status: kind, ahead: 1, behind: 1, conflictingFiles });
+    expect(conflictWarning(undefined, "main")).toBeNull();
+    expect(conflictWarning(status("up_to_date"), "main")).toBeNull();
+    expect(conflictWarning(status("behind_clean"), "main")).toBeNull();
+    expect(conflictWarning(status("conflict", ["a"]), "main")).toBe("Conflicts with main in 1 file");
+    expect(conflictWarning(status("conflict", ["a", "b"]), "trunk")).toBe("Conflicts with trunk in 2 files");
   });
 
   it("shows no internal jargon in user-visible text", () => {

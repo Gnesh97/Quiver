@@ -1,8 +1,16 @@
+import type { ComponentProps } from "react";
 import type { InboxItem, TaskRun } from "@acp/shared";
+import { CheckpointTimeline } from "./CheckpointTimeline";
 
 const DECISION: Record<InboxItem["status"], string> = { pending: "Waiting", approved: "Approved", rejected: "Rejected", dismissed: "Dismissed" };
 
-export function HistoryTab({ runs, inboxItems }: { runs: TaskRun[]; inboxItems: InboxItem[] }) {
+interface HistoryTabProps {
+  runs: TaskRun[];
+  inboxItems: InboxItem[];
+  restore: ComponentProps<typeof CheckpointTimeline>;
+}
+
+export function HistoryTab({ runs, inboxItems, restore }: HistoryTabProps) {
   const resolved = inboxItems.filter((item) => item.status !== "pending");
   if (runs.length === 0) return <p className="p-3 text-xs text-muted-foreground">Each attempt on this task will be listed here.</p>;
   return (
@@ -21,6 +29,7 @@ export function HistoryTab({ runs, inboxItems }: { runs: TaskRun[]; inboxItems: 
           );
         })}
       </ol>
+      <CheckpointTimeline {...restore} />
       {resolved.length > 0 && (
         <section className="flex flex-col gap-2">
           <h3 className="font-medium text-subtle-foreground">Your decisions</h3>
