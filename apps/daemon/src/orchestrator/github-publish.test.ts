@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadAcpConfig, WorktreeBootstrapManager, WorktreeManager } from "@acp/core";
+import { buildTaskEnv, loadAcpConfig, WorktreeBootstrapManager, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -66,7 +66,7 @@ afterEach(async () => {
 });
 
 /** A project on `mainBranch`, on GitHub, with one finished task that changed `files`. */
-async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } as Record<string, string>, denyPaths = [] as string[], bootstrap = {} } = {}) {
+async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } as Record<string, string>, denyPaths = [] as string[], bootstrap = {}, submodule = false } = {}) {
   root = path.join(dir, "repo");
   fs.mkdirSync(root);
   git(root, "init", "-q", "-b", mainBranch);
@@ -76,14 +76,23 @@ async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } a
   // Each flag is a file of the commit under test: "broken" fails, "moves" commits on the task's branch, "edits" saves a
   // file in the task's folder, "generates" writes a file, "needs" fails without it, "setup" wants what the bootstrap provides.
   const script = "const fs = require('fs'), path = require('path'), has = fs.existsSync; " +
-    "const task = path.join('..', path.basename(process.cwd()).replace('.check', '')); " +
-    "if (has('setup')) { fs.writeFileSync('../seen', process.cwd()); if (!has('shared/keep.txt') || !has('prepared')) process.exit(1); } " +
+    "const task = () => path.join('..', '..', 'worktrees', fs.readdirSync('../../worktrees')[0], " +
+    "path.basename(process.cwd()).split('-check-')[0]); " +
+    "if (has('setup')) { fs.writeFileSync('../../seen', process.cwd()); if (!has('shared/keep.txt') || !has('prepared')) process.exit(1); } " +
     "if (has('generates')) fs.writeFileSync('snapshot.txt', 'snap\\n'); " +
-    "if (has('edits')) fs.writeFileSync(path.join(task, 'late.txt'), 'late\\n'); " +
-    "if (has('moves')) require('child_process').execFileSync('git', ['-C', task, 'commit', '--allow-empty', '-qm', 'moved']); " +
-    "process.exit(has('broken') || (has('needs') && !has('snapshot.txt')) ? 1 : 0)";
+    "if (has('edits')) fs.writeFileSync(path.join(task(), 'late.txt'), 'late\\n'); " +
+    "if (has('moves')) require('child_process').execFileSync('git', ['-C', task(), 'commit', '--allow-empty', '-qm', 'moved']); " +
+    "process.exit(has('broken') || (has('needs') && !has('snapshot.txt') && !has('vendor/parser/snapshot.txt')) ? 1 : 0)";
   const test = [{ command: process.execPath, args: ["-e", script] }];
   fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, env: { denyPaths }, bootstrap, verify: { test } }));
+  const library = path.join(dir, "parser");
+  if (submodule) {
+    git(dir, "init", "-q", library);
+    fs.writeFileSync(path.join(library, "snapshot.txt"), "lib\n");
+    git(library, "add", ".");
+    git(library, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "lib");
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "vendor/parser");
+  }
   git(root, "add", ".");
   git(root, "commit", "-qm", "init");
   git(dir, "init", "-q", "--bare", bare);
@@ -104,6 +113,11 @@ async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } a
     repoPath: root, baseBranch: mainBranch, taskId: id, worktreeRoot: path.join(dir, "data", "worktrees", workspace.id)
   });
   for (const [rel, text] of Object.entries(files)) fs.writeFileSync(path.join(worktreePath, rel), text);
+  if (submodule) {
+    git(worktreePath, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q");
+    // Only the task's own copy is left to take it from.
+    fs.rmSync(library, { recursive: true, force: true });
+  }
   repo.setTaskWorktree(id, worktreePath, branchName);
   repo.updateTaskStatus(id, "ready_to_merge");
   repo.createArtifact({ taskId: id, runId: null, kind: "evidence_bundle", title: "Evidence bundle", payload: {
@@ -284,7 +298,7 @@ describe("publishing a task as a draft pull request", () => {
     fs.writeFileSync(path.join(root, "shared", "keep.txt"), "keep\n");
     fs.appendFileSync(path.join(root, ".git", "info", "exclude"), "shared\nprepared\n");
     const gone = () => {
-      const checkout = fs.readFileSync(path.join(path.dirname(worktreePath), "seen"), "utf8");
+      const checkout = fs.readFileSync(path.join(dir, "data", "seen"), "utf8");
       expect(path.resolve(checkout)).not.toBe(path.resolve(worktreePath));
       expect(fs.existsSync(checkout)).toBe(false);
       expect(git(root, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
@@ -297,13 +311,52 @@ describe("publishing a task as a draft pull request", () => {
     gone();
   });
 
-  it("removes a checkout of checks that a stopped service left behind", async () => {
-    const { worktreePath } = await setup();
-    const left = `${worktreePath}.check`;
+  it("removes what a stopped service left of its checks, and nothing that only has a similar name", async () => {
+    const { id, worktreePath } = await setup();
+    const left = path.join(dir, "data", "checks", `${id}-check-0000abcd`);
+    const db = path.join(dir, "data", "tmp", path.basename(left), "test.db");
+    fs.mkdirSync(path.dirname(db), { recursive: true });
+    fs.writeFileSync(db, "");
     await worktreeManager.addCheckout(worktreePath, left, "HEAD");
+    const own = `${worktreePath}.check`;
+    await worktreeManager.addCheckout(worktreePath, own, "HEAD");
+    fs.writeFileSync(path.join(own, "unsaved.txt"), "mine\n");
     await orchestrator.retryPendingRemovals();
     expect(fs.existsSync(left)).toBe(false);
+    expect(fs.existsSync(path.dirname(db))).toBe(false);
+    expect(fs.existsSync(path.join(own, "unsaved.txt"))).toBe(true);
     expect(fs.existsSync(worktreePath)).toBe(true);
+  });
+
+  it("leaves a checkout of the user next to the task's folder alone", async () => {
+    const { publish, worktreePath } = await setup();
+    const own = `${worktreePath}.check`;
+    await worktreeManager.addCheckout(worktreePath, own, "HEAD");
+    fs.writeFileSync(path.join(own, "unsaved.txt"), "mine\n");
+    expect((await publish()).status).toBe(200);
+    expect(fs.readFileSync(path.join(own, "unsaved.txt"), "utf8")).toBe("mine\n");
+  });
+
+  it("gives the checks a test database, ports and a task id of their own", async () => {
+    const reset = "const e = process.env; require('fs').writeFileSync(e.ACP_TEST_DB, 'reset'); " +
+      "require('fs').writeFileSync('../../used', JSON.stringify([e.ACP_TEST_DB, e.ACP_PORT, e.ACP_TASK_ID]))";
+    const { id, publish } = await setup({ bootstrap: { prepareCommands: [{ command: process.execPath, args: ["-e", reset] }] } });
+    repo.setTaskPortBase(id, 42000);
+    const own = buildTaskEnv({ taskId: id, portBase: 42000, dataDir: path.join(dir, "data") }).ACP_TEST_DB!;
+    fs.writeFileSync(own, "cases");
+    expect((await publish()).status).toBe(200);
+    const [db, port, taskId] = JSON.parse(fs.readFileSync(path.join(dir, "data", "used"), "utf8")) as string[];
+    expect(fs.readFileSync(own, "utf8")).toBe("cases");
+    expect(port).not.toBe("42000");
+    expect(taskId).not.toBe(id);
+    expect(fs.existsSync(path.dirname(db!))).toBe(false);
+    expect(fs.readdirSync(path.join(dir, "data", "checks"))).toEqual([]);
+  });
+
+  it("gives the checks the submodules the task's folder has, without their remote", async () => {
+    const { publish, worktreePath } = await setup({ files: { needs: "" }, submodule: true });
+    expect(fs.existsSync(path.join(worktreePath, "vendor", "parser", "snapshot.txt"))).toBe(true);
+    expect((await publish()).status).toBe(200);
   });
 
   it("uses the workspace's main branch when it is not called main", async () => {
