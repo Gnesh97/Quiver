@@ -11,6 +11,9 @@ const SafeRelPathSchema = z
     return !norm.split("/").some((seg) => seg === "..");
   }, "Path must stay relative inside the repository");
 
+/** For the YAML files: unlike zod 4's `.int()`, it also takes integers beyond 2^53, which they always could hold. */
+const fileInt = () => z.number().refine(Number.isInteger, "Expected an integer");
+
 export const DEFAULT_DENY_PATHS = [
   ".env",
   ".env.*",
@@ -36,7 +39,7 @@ export const AcpProjectConfigSchema = z.object({
       prepareCommands: z.array(AcpCommandSpecSchema).max(10).default([]),
       cleanupCommands: z.array(AcpCommandSpecSchema).max(10).default([])
     })
-    .default({}),
+    .prefault({}),
   env: z
     .object({
       template: SafeRelPathSchema.nullable().default(null),
@@ -44,12 +47,12 @@ export const AcpProjectConfigSchema = z.object({
       overrides: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(2000)).default({}),
       denyPaths: z.array(z.string().trim().min(1).max(200)).max(64).default(DEFAULT_DENY_PATHS)
     })
-    .default({}),
+    .prefault({}),
   verify: z.object({
     build: z.array(AcpCommandSpecSchema).max(5).default([]),
     lint: z.array(AcpCommandSpecSchema).max(5).default([]),
     test: z.array(AcpCommandSpecSchema).max(5).default([])
-  }).default({})
+  }).prefault({})
 });
 export type AcpProjectConfig = z.infer<typeof AcpProjectConfigSchema>;
 
@@ -89,12 +92,12 @@ export type RoutingOverride = z.infer<typeof RoutingOverrideSchema>;
 
 export const RoutingFileSchema = z.object({
   version: z.literal(1),
-  contextTokenBudget: z.number().int().positive().default(6000),
+  contextTokenBudget: fileInt().positive().default(6000),
   circuitBreaker: z.object({
-    maxRepeatedErrors: z.number().int().positive().default(3),
-    maxConsecutiveToolErrors: z.number().int().positive().default(4),
-    maxDiffLines: z.number().int().positive().default(1500)
-  }).default({}),
+    maxRepeatedErrors: fileInt().positive().default(3),
+    maxConsecutiveToolErrors: fileInt().positive().default(4),
+    maxDiffLines: fileInt().positive().default(1500)
+  }).prefault({}),
   tierModels: z.record(z.string(), z.object({
     fast: z.string().nullable(),
     balanced: z.string().nullable(),
@@ -335,7 +338,7 @@ export const SkillRegistrySchema = z.object({
     keywords: z.array(z.string()),
     instructions: z.string()
   })),
-  mcpTools: z.record(TaskProfileIdSchema, z.array(z.enum(["memory_search", "memory_add", "memory_supersede"])))
+  mcpTools: z.partialRecord(TaskProfileIdSchema, z.array(z.enum(["memory_search", "memory_add", "memory_supersede"])))
 });
 export type SkillRegistry = z.infer<typeof SkillRegistrySchema>;
 
@@ -464,7 +467,7 @@ export const EventSchema = z.object({
   taskId: z.string().min(1),
   runId: z.string().nullable(),
   type: EventTypeSchema,
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
   logOffset: z.number().int().nonnegative().nullable(),
   createdAt: z.string().datetime()
 });
@@ -504,17 +507,17 @@ export const ProviderMembershipConfigSchema = z.object({
   adapter: z.string().min(1),
   label: z.string().min(1),
   binary: z.string().min(1),
-  priority: z.number().int().positive(),
-  concurrencyLimit: z.number().int().positive().default(1),
-  windowLimit: z.number().int().positive().default(50),
-  windowDurationSec: z.number().int().positive().default(18000),
+  priority: fileInt().positive(),
+  concurrencyLimit: fileInt().positive().default(1),
+  windowLimit: fileInt().positive().default(50),
+  windowDurationSec: fileInt().positive().default(18000),
   enabled: z.boolean().default(true)
 });
 export type ProviderMembershipConfig = z.infer<typeof ProviderMembershipConfigSchema>;
 
 export const ProvidersFileSchema = z.object({
   version: z.literal(1),
-  defaultCooldownSec: z.number().int().positive().default(300),
+  defaultCooldownSec: fileInt().positive().default(300),
   maxHandoffs: z.number().int().min(0).max(5).default(2),
   memberships: z.array(ProviderMembershipConfigSchema).min(1),
   errorRules: ErrorRuleSchema
@@ -533,13 +536,13 @@ export const ProviderStateSchema = z.object({
   membershipId: z.string().min(1),
   adapter: z.string().min(1),
   label: z.string().min(1),
-  priority: z.number().int().positive(),
+  priority: fileInt().positive(),
   enabled: z.boolean(),
   healthStatus: ProviderHealthStatusSchema,
   activeRuns: z.number().int().nonnegative(),
-  concurrencyLimit: z.number().int().positive(),
+  concurrencyLimit: fileInt().positive(),
   windowCount: z.number().int().nonnegative(),
-  windowLimit: z.number().int().positive(),
+  windowLimit: fileInt().positive(),
   windowStartedAt: z.string().datetime().nullable(),
   cooldownUntil: z.string().datetime().nullable(),
   lastError: z.string().nullable(),
