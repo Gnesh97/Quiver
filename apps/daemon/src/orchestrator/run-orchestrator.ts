@@ -116,6 +116,7 @@ const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
 /** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
 const REMOVE_SUFFIX = ".remove";
 // Starts the mark of a removal the user asked for, which a restart must finish with the same policy.
+// The branch head the user confirmed follows it.
 const DISCARD_INTENT = "discard";
 
 /**
@@ -837,8 +838,11 @@ export class RunOrchestrator {
     return { ...task, worktreePath: task.worktreePath };
   }
 
-  /** The part of discardTask that a restart repeats. Runs inside runExclusive. */
-  private async finishDiscard(taskId: string): Promise<Task> {
+  /**
+   * The part of discardTask that a restart repeats. Runs inside runExclusive.
+   * confirmedHead is what a restart read from the mark; without it the user has just confirmed the branch as it is now.
+   */
+  private async finishDiscard(taskId: string, confirmedHead?: string): Promise<Task> {
     const task = this.discardableTask(taskId);
     if (this.activeByTask.has(taskId)) throw conflict("The task is still working. Stop it first.");
     const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
@@ -850,7 +854,7 @@ export class RunOrchestrator {
       console.error("[acp-daemon] .acp.yaml cannot be read:", err);
     }
     const failure = await this.rollbackWorktree(taskId, { workspace, worktreePath: task.worktreePath,
-      branchName: task.branchName ?? "", acpConfig }, true);
+      branchName: task.branchName ?? "", acpConfig }, true, confirmedHead);
     this.pausedByTask.delete(taskId);
     // Also after a failure: part of the folder may be gone, so nothing may merge or continue it.
     for (const item of this.deps.repo.listInboxItems({ taskId, status: "pending" })) {
@@ -887,8 +891,16 @@ export class RunOrchestrator {
             console.warn(`[acp-daemon] ${task.worktreePath} changed after its removal failed; it is kept`);
             return;
           }
-          if (fs.readFileSync(mark, "utf8").startsWith(DISCARD_INTENT)) await this.finishDiscard(task.id);
-          else await this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
+          const [intent, head] = fs.readFileSync(mark, "utf8").split(" ");
+          if (intent !== DISCARD_INTENT) return this.removeTaskWorktree(task.id, loadAcpConfig(workspace.rootPath));
+          // A commit from staged changes leaves the files as they were, but the user never confirmed deleting it.
+          const current = task.branchName ? await this.deps.worktreeManager.branchHead(workspace.rootPath, task.branchName) : null;
+          if (current && current !== head) {
+            fs.rmSync(mark, { force: true });
+            console.warn(`[acp-daemon] ${task.branchName} may hold commits made after its discard was confirmed; it and ${task.worktreePath} are kept`);
+            return;
+          }
+          await this.finishDiscard(task.id, head ?? "");
         });
       } catch (err: unknown) {
         console.error(`[acp-daemon] could not remove the work folder of ${task.id}:`, err);
@@ -940,7 +952,8 @@ export class RunOrchestrator {
   private async rollbackWorktree(
     taskId: string,
     target: Pick<RunContext, "workspace" | "worktreePath" | "branchName" | "acpConfig">,
-    discardCommits = false
+    discardCommits = false,
+    confirmedHead?: string
   ): Promise<Error | null> {
     const { workspace, worktreePath, branchName } = target;
     const configFile = this.startConfigFile(workspace.id, taskId);
@@ -949,8 +962,14 @@ export class RunOrchestrator {
     await this.leftovers.get(taskId);
     this.leftovers.delete(taskId);
     const mark = this.removeMarkFile(workspace.id, taskId);
-    const intent = discardCommits ? DISCARD_INTENT : "";
+    let intent = "";
     try {
+      if (discardCommits) {
+        // Set first, so that the mark still says discard when the head cannot be read.
+        intent = DISCARD_INTENT;
+        const head = confirmedHead ?? (branchName ? await this.deps.worktreeManager.branchHead(workspace.rootPath, branchName) : null);
+        if (head) intent += ` ${head}`;
+      }
       fs.mkdirSync(path.dirname(mark), { recursive: true });
       fs.writeFileSync(mark, intent);
       // First: a refused removal must not have run the cleanup commands, as a waiting task is retried again and again.

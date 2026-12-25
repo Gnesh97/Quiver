@@ -283,6 +283,11 @@ export class WorktreeManager {
     }
   }
 
+  /** The commit the branch points at, or null when there is no such branch. Rejects when git cannot tell. */
+  async branchHead(repoPath: string, branchName: string): Promise<string | null> {
+    return (await runGit(["for-each-ref", "--format=%(objectname)", `refs/heads/${branchName}`], repoPath)).trim() || null;
+  }
+
   private mergeInProgress(worktreePath: string): Promise<boolean> {
     return this.refExists(worktreePath, "MERGE_HEAD");
   }

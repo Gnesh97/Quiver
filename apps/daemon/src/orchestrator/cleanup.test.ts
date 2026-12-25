@@ -408,4 +408,56 @@ describe("discarding a task", () => {
     release();
     await abandoned;
   });
+
+  /** A discard the daemon could not finish, with the branch and folder still there. */
+  async function failedDiscard() {
+    const h = await setup();
+    const task = await h.task({ "work.txt": "x" });
+    git(task.worktreePath!, "add", ".");
+    vi.spyOn(h.worktreeManager, "removeWorktree").mockRejectedValueOnce(new Error("Permission denied"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(h.orchestrator.discardTask(task.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    const head = git(h.root, "rev-parse", task.branchName!).trim();
+    return { h, task, head };
+  }
+
+  it("keeps folder and branch when a commit was made after the discard failed", async () => {
+    const { h, task } = await failedDiscard();
+    // From what was already staged: no file in the folder gets a newer date.
+    git(task.worktreePath!, "commit", "-m", "later");
+    await h.orchestrator.retryPendingRemovals();
+    expect(git(h.root, "log", "-1", "--format=%s", task.branchName!).trim()).toBe("later");
+    expect(fs.existsSync(path.join(task.worktreePath!, "work.txt"))).toBe(true);
+    expect(fs.existsSync(marker(h, task))).toBe(false);
+  });
+
+  it("keeps folder and branch when the mark records no branch head", async () => {
+    const { h, task } = await failedDiscard();
+    fs.writeFileSync(marker(h, task), "discard");
+    await h.orchestrator.retryPendingRemovals();
+    expect(git(h.root, "branch", "--list", "acp/*")).not.toBe("");
+    expect(fs.existsSync(task.worktreePath!)).toBe(true);
+    expect(fs.existsSync(marker(h, task))).toBe(false);
+  });
+
+  it("keeps the confirmed branch head in the mark when the replay fails too", async () => {
+    const { h, task, head } = await failedDiscard();
+    expect(fs.readFileSync(marker(h, task), "utf8").split(" ")[1]).toBe(head);
+    vi.spyOn(h.worktreeManager, "removeWorktree").mockRejectedValueOnce(new Error("Permission denied"));
+    await h.orchestrator.retryPendingRemovals();
+    expect(fs.readFileSync(marker(h, task), "utf8").split(" ")[1]).toBe(head);
+    await h.orchestrator.retryPendingRemovals();
+    expect(git(h.root, "branch", "--list", "acp/*")).toBe("");
+    expect(fs.existsSync(task.worktreePath!)).toBe(false);
+  });
+
+  it("finishes a discard whose branch is already gone", async () => {
+    const { h, task } = await failedDiscard();
+    git(h.root, "worktree", "remove", "--force", task.worktreePath!);
+    git(h.root, "branch", "-D", task.branchName!);
+    await h.orchestrator.retryPendingRemovals();
+    expect(h.repo.getTask(task.id)).toMatchObject({ worktreePath: null });
+    expect(fs.existsSync(marker(h, task))).toBe(false);
+  });
 });
