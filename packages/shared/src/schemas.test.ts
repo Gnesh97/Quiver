@@ -4,6 +4,7 @@ import {
   skillBudget,
   SKILL_BUDGET_LIMIT,
   SkillRefSchema,
+  SteerTaskInputSchema,
   AdapterCapabilitiesSchema,
   EventSchema,
   DaemonConnectionInfoSchema,
@@ -589,5 +590,13 @@ describe("@acp/shared skills", () => {
     for (const name of ["Bug Fix", "con", "com1", "-a", "a".repeat(65)]) {
       expect(SkillRefSchema.safeParse({ scope: "global", name }).success).toBe(false);
     }
+  });
+});
+
+describe("chosen skills", () => {
+  it("drops a skill that is chosen twice", () => {
+    const a = { scope: "global" as const, name: "a" };
+    const b = { scope: "project" as const, name: "a" };
+    expect(SteerTaskInputSchema.parse({ instruction: "go", skills: [a, b, a] }).skills).toEqual([a, b]);
   });
 });

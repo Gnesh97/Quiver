@@ -101,7 +101,12 @@ describe("SkillDb", () => {
     skills.setChoice("/home/u/.claude/skills/x", { choice: "moved", backupPath: "/data/b/x", links: ["/home/u/l"] });
     expect(skills.choice("/home/u/.claude/skills/x")).toEqual({ choice: "moved", backupPath: "/data/b/x", links: ["/home/u/l"] });
     skills.setChoice("/home/u/.claude/skills/x", { choice: "keep" });
-    expect(skills.choice("/home/u/.claude/skills/x")).toEqual({ choice: "keep", backupPath: null, links: [] });
+    expect(skills.choice("/home/u/.claude/skills/x")).toEqual({ choice: "keep", backupPath: "/data/b/x", links: ["/home/u/l"] });
+    expect(skills.listChoices()).toEqual([
+      { realPath: "/home/u/.claude/skills/x", choice: "keep", backupPath: "/data/b/x", links: ["/home/u/l"] }
+    ]);
+    skills.setChoice("/home/u/.claude/skills/x", { choice: "pending", backupPath: null, links: [] });
+    expect(skills.choice("/home/u/.claude/skills/x")).toEqual({ choice: "pending", backupPath: null, links: [] });
   });
 
   it("finishes an install request once", () => {

@@ -403,7 +403,12 @@ export type SkillRef = z.infer<typeof SkillRefSchema>;
 
 export const skillKey = (ref: SkillRef): string => `${ref.scope}:${ref.name}`;
 
-const ChosenSkillsSchema = z.array(SkillRefSchema).max(10).optional();
+/** A skill chosen twice counts once: the run and task tables hold each one once. */
+const ChosenSkillsSchema = z
+  .array(SkillRefSchema)
+  .max(10)
+  .transform((refs) => [...new Map(refs.map((ref) => [skillKey(ref), ref])).values()])
+  .optional();
 
 export const SkillSummarySchema = z.object({
   scope: SkillScopeSchema,

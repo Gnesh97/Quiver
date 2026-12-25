@@ -80,15 +80,28 @@ export class SkillDb {
     return row ? { choice: row.choice, backupPath: row.backupPath, links: JSON.parse(row.linksJson) as string[] } : null;
   }
 
-  /** Replaces the whole record: a backup path or link that is not given is forgotten. */
+  /** A backup path or link list that is not given is kept; `null` or `[]` forgets it. */
   setChoice(realPath: string, value: { choice: CliSkill["choice"]; backupPath?: string | null; links?: string[] }): void {
+    const old = this.choice(realPath);
     this.db
       .prepare(
         `INSERT INTO cli_skill_choices (real_path, choice, backup_path, links_json) VALUES (?, ?, ?, ?)
          ON CONFLICT(real_path) DO UPDATE SET
            choice = excluded.choice, backup_path = excluded.backup_path, links_json = excluded.links_json`
       )
-      .run(realPath, value.choice, value.backupPath ?? null, JSON.stringify(value.links ?? []));
+      .run(
+        realPath,
+        value.choice,
+        value.backupPath === undefined ? (old?.backupPath ?? null) : value.backupPath,
+        JSON.stringify(value.links ?? old?.links ?? [])
+      );
+  }
+
+  /** Every recorded choice, so that a skill that was moved away can still be listed. */
+  listChoices(): Array<CliSkillChoice & { realPath: string }> {
+    const rows = this.db.prepare("SELECT real_path AS realPath FROM cli_skill_choices ORDER BY real_path")
+      .all() as { realPath: string }[];
+    return rows.map(({ realPath }) => ({ realPath, ...this.choice(realPath)! }));
   }
 
   saveTaskSkills(taskId: string, skills: SkillPin[]): void {
