@@ -1,0 +1,264 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadAcpConfig, WorktreeManager } from "@acp/core";
+import { openDatabase } from "../db/connection.js";
+import { runMigrations } from "../db/migrate.js";
+import { DaemonRepository } from "../db/repository.js";
+import { createDaemonApp } from "../server/app.js";
+import { GithubFlow } from "./github-flow.js";
+import { RunOrchestrator } from "./run-orchestrator.js";
+
+const fixtures = fileURLToPath(new URL("../../../../packages/core/src/test-fixtures/", import.meta.url));
+const token = "c".repeat(64);
+const PR_URL = "https://github.com/acme/app/pull/5";
+
+let dir: string;
+let root: string;
+let bare: string;
+let scenario: string;
+let db: ReturnType<typeof openDatabase>;
+let repo: DaemonRepository;
+let orchestrator: RunOrchestrator;
+let worktreeManager: WorktreeManager;
+let app: ReturnType<typeof createDaemonApp>["app"];
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+const answer = (value: object) => fs.writeFileSync(scenario, JSON.stringify(value));
+const scenarioNow = () => JSON.parse(fs.readFileSync(scenario, "utf8")) as { prs?: unknown[] };
+const ghCalls = () => (fs.existsSync(`${scenario}.log`) ? fs.readFileSync(`${scenario}.log`, "utf8").trim().split("\n") : [])
+  .map((line) => JSON.parse(line) as { args: string[]; stdin?: string });
+const creates = () => ghCalls().filter((call) => call.args[0] === "pr" && call.args[1] === "create");
+/** The commit the remote has for a branch, or "" when it does not have it. */
+const remoteHead = (branch: string) => git(bare, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-ghpub-"));
+  scenario = path.join(dir, "scenario.json");
+  answer({});
+  let bin = path.join(fixtures, "fake-gh.mjs");
+  if (process.platform === "win32") {
+    fs.copyFileSync(bin, path.join(dir, "fake-gh.mjs"));
+    bin = path.join(dir, "gh.cmd");
+    fs.writeFileSync(bin, `@node "%~dp0\\fake-gh.mjs" %*\r\n`);
+  }
+  bare = path.join(dir, "origin.git");
+  vi.stubEnv("ACP_GH_BIN", bin);
+  vi.stubEnv("FAKE_GH_FILE", scenario);
+  // origin looks like GitHub, but its "ssh" is a script that serves the bare repository next to it.
+  const slashes = (file: string) => file.replace(/\\/g, "/");
+  vi.stubEnv("GIT_SSH_COMMAND", `"${slashes(process.execPath)}" "${slashes(path.join(fixtures, "fake-ssh.mjs"))}"`);
+  vi.stubEnv("GIT_SSH_VARIANT", "simple");
+  vi.stubEnv("FAKE_SSH_REPO", bare);
+  // A rewrite of GitHub addresses in this machine's settings would send the test to the real one.
+  vi.stubEnv("GIT_CONFIG_COUNT", "0");
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "gitconfig"));
+});
+
+afterEach(async () => {
+  await orchestrator.stopAll();
+  vi.unstubAllEnvs();
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+/** A project on `mainBranch`, on GitHub, with one finished task that changed `files`. */
+async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } as Record<string, string>, denyPaths = [] as string[] } = {}) {
+  root = path.join(dir, "repo");
+  fs.mkdirSync(root);
+  git(root, "init", "-q", "-b", mainBranch);
+  for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"], ["core.autocrlf", "false"]]) {
+    git(root, "config", key!, value!);
+  }
+  // Fails while the worktree has a file named "broken".
+  const test = [{ command: process.execPath, args: ["-e", "process.exit(require('fs').existsSync('broken') ? 1 : 0)"] }];
+  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, env: { denyPaths }, verify: { test } }));
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "init");
+  git(dir, "init", "-q", "--bare", bare);
+  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+  git(root, "push", "-q", "origin", mainBranch);
+
+  db = openDatabase(path.join(dir, "data", "acp.sqlite"));
+  runMigrations(db);
+  repo = new DaemonRepository(db);
+  worktreeManager = new WorktreeManager();
+  orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: path.join(dir, "data") });
+  const workspace = repo.createWorkspace({ name: "app", rootPath: root, mainBranch, acpConfig: loadAcpConfig(root), allowBootstrapCommands: true });
+  const githubFlow = new GithubFlow({ repo, orchestrator, worktreeManager, dataDir: path.join(dir, "data") });
+  app = createDaemonApp({ repo, orchestrator, worktreeManager, token, dataDir: path.join(dir, "data"), githubFlow }).app;
+
+  const { id } = repo.createTask({ workspaceId: workspace.id, prompt: "#12 Crash on start\n\nFix it.", issueNumber: 12 });
+  const { worktreePath, branchName } = await worktreeManager.createWorktree({
+    repoPath: root, baseBranch: mainBranch, taskId: id, worktreeRoot: path.join(dir, "data", "worktrees", workspace.id)
+  });
+  for (const [rel, text] of Object.entries(files)) fs.writeFileSync(path.join(worktreePath, rel), text);
+  repo.setTaskWorktree(id, worktreePath, branchName);
+  repo.updateTaskStatus(id, "ready_to_merge");
+  repo.createArtifact({ taskId: id, runId: null, kind: "evidence_bundle", title: "Evidence bundle", payload: {
+    checks: [], riskyFiles: [], diffLineCount: 1,
+    audit: { reviewerMembershipId: null, reviewerAdapter: null, sameMembershipFallback: false, summary: "Looks fine.", findings: [] }
+  } });
+
+  const publish = async (taskId = id) => {
+    const res = await app.request(`http://127.0.0.1:4000/api/tasks/${taskId}/pull-request`, {
+      method: "POST", headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}` }
+    });
+    return { status: res.status, body: (await res.json()) as { url?: string; created?: boolean; error?: string; task?: { prNumber: number; status: string } } };
+  };
+  const commit = (rel: string, message: string) => {
+    fs.writeFileSync(path.join(worktreePath, rel), "x\n");
+    git(worktreePath, "add", "-f", "--", rel);
+    git(worktreePath, "commit", "-qm", message);
+  };
+  return { id, workspace, worktreePath, branch: branchName, publish, commit };
+}
+
+describe("publishing a task as a draft pull request", () => {
+  it("pushes the work and opens a draft", async () => {
+    const { id, branch, publish, worktreePath } = await setup();
+    const res = await publish();
+    expect(res).toMatchObject({ status: 200, body: { url: PR_URL, created: true, task: { prNumber: 5, status: "ready_to_merge" } } });
+    expect(remoteHead(branch)).toBe(git(worktreePath, "rev-parse", "HEAD"));
+    expect(git(bare, "show", `${branch}:feature.txt`)).toBe("new");
+    expect(remoteHead("main")).toBe(git(root, "rev-parse", "main"));
+    const [create] = creates();
+    expect(create!.args).toEqual(["pr", "create", "--repo", "github.com/acme/app", "--draft", "--base", "main", "--head", branch,
+      "--title", "#12 Crash on start", "--body-file", "-"]);
+    expect(create!.stdin).toContain("Looks fine.");
+    expect(create!.stdin).toContain("| Passed |");
+    expect(create!.stdin).toContain("Closes #12");
+    expect(create!.stdin).not.toContain(dir);
+    expect(repo.getTask(id)).toMatchObject({ prNumber: 5, prUrl: PR_URL, status: "ready_to_merge" });
+    expect(repo.listEventsByTask(id).map((event) => event.type)).toContain("task.pr_opened");
+  });
+
+  it("refuses while main has unpushed commits", async () => {
+    const { branch, publish } = await setup();
+    git(root, "commit", "-qm", "local only", "--allow-empty");
+    const res = await publish();
+    expect(res).toMatchObject({ status: 409, body: { error: "Your main branch has commits that are not on GitHub. Push them first." } });
+    expect(remoteHead(branch)).toBe("");
+    expect(creates()).toEqual([]);
+  });
+
+  it("refuses a denied file that sits in an earlier commit", async () => {
+    const { branch, publish, commit, worktreePath } = await setup();
+    commit(".env", "add env");
+    git(worktreePath, "rm", "-q", "--", ".env");
+    git(worktreePath, "commit", "-qm", "remove env");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain(".env");
+    expect(remoteHead(branch)).toBe("");
+  });
+
+  it("finds a denied file whose name has spaces and Turkish letters", async () => {
+    const { publish, commit, worktreePath, branch } = await setup({ denyPaths: ["**/gizli dosya ğüşİ.txt"] });
+    commit("gizli dosya ğüşİ.txt", "add");
+    expect(await worktreeManager.pathsInCommits(worktreePath, "refs/remotes/origin/main", "HEAD")).toContain("gizli dosya ğüşİ.txt");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("gizli dosya ğüşİ.txt");
+    expect(remoteHead(branch)).toBe("");
+  });
+
+  it("does not push when a check fails", async () => {
+    const { branch, publish } = await setup({ files: { broken: "" } });
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("test failed");
+    expect(remoteHead(branch)).toBe("");
+    expect(creates()).toEqual([]);
+  });
+
+  it("reuses the open pull request after a failed create", async () => {
+    const { id, branch, publish } = await setup();
+    answer({ createFails: true });
+    const failed = await publish();
+    expect(failed.status).toBe(409);
+    expect(failed.body.error).toContain("GraphQL: something went wrong");
+    expect(remoteHead(branch)).not.toBe("");
+    expect(repo.getTask(id)).toMatchObject({ prNumber: null, status: "ready_to_merge" });
+    answer({});
+    expect((await publish()).body).toMatchObject({ created: true });
+    // Opened, but the task never learned of it.
+    db.prepare("UPDATE tasks SET pr_number = NULL, pr_url = NULL WHERE id = ?").run(id);
+    expect((await publish()).body).toMatchObject({ created: false, url: PR_URL });
+    expect(scenarioNow().prs).toHaveLength(1);
+    expect(repo.getTask(id)).toMatchObject({ prNumber: 5 });
+  });
+
+  it("publishes again when there is nothing new to commit", async () => {
+    const { branch, publish, worktreePath } = await setup();
+    expect((await publish()).body.created).toBe(true);
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    expect((await publish()).body).toMatchObject({ created: false });
+    expect(remoteHead(branch)).toBe(head);
+    fs.writeFileSync(path.join(worktreePath, "feature.txt"), "newer\n");
+    expect((await publish()).body).toMatchObject({ created: false });
+    expect(git(bare, "show", `${branch}:feature.txt`)).toBe("newer");
+  });
+
+  it("uses the workspace's main branch when it is not called main", async () => {
+    const { publish } = await setup({ mainBranch: "trunk" });
+    expect((await publish()).status).toBe(200);
+    const [create] = creates();
+    expect(create!.args[create!.args.indexOf("--base") + 1]).toBe("trunk");
+  });
+
+  it("never passes --force or --no-verify", async () => {
+    const { branch, publish, worktreePath } = await setup();
+    // The project's own hook runs, and its refusal holds.
+    const hooks = path.join(dir, "hooks");
+    fs.mkdirSync(hooks);
+    fs.writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\necho blocked by hook >&2\nexit 1\n", { mode: 0o755 });
+    git(root, "config", "core.hooksPath", hooks);
+    const blocked = await publish();
+    expect(blocked.body.error).toContain("blocked by hook");
+    expect(remoteHead(branch)).toBe("");
+    git(root, "config", "--unset", "core.hooksPath");
+    expect((await publish()).status).toBe(200);
+    // A rewritten branch is refused, not forced over what GitHub has.
+    const published = remoteHead(branch);
+    git(worktreePath, "commit", "-q", "--amend", "-m", "rewritten");
+    expect((await publish()).status).toBe(409);
+    expect(remoteHead(branch)).toBe(published);
+    for (const call of ghCalls()) expect(call.args.join(" ")).not.toMatch(/--force|--no-verify/);
+  });
+
+  it("keeps the task mergeable after a rejected push", async () => {
+    const { id, publish } = await setup();
+    fs.writeFileSync(path.join(bare, "hooks", "pre-receive"), "#!/bin/sh\necho protected >&2\nexit 1\n", { mode: 0o755 });
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("protected");
+    expect(repo.getTask(id)).toMatchObject({ status: "ready_to_merge", mergeQueuedAt: null, prNumber: null });
+    expect(creates()).toEqual([]);
+  });
+
+  it("pushes only the task branch", async () => {
+    const { publish, worktreePath, branch, commit } = await setup();
+    commit("a.txt", "work");
+    git(worktreePath, "tag", "-a", "v9", "-m", "tag");
+    git(root, "config", "push.followTags", "true");
+    expect((await publish()).status).toBe(200);
+    expect(git(bare, "for-each-ref", "--format=%(refname)").split("\n").sort()).toEqual([`refs/heads/${branch}`, "refs/heads/main"]);
+    git(worktreePath, "checkout", "-q", "-b", "elsewhere");
+    expect((await publish()).body.error).toContain("another branch");
+  });
+
+  it("refuses a task that is not waiting to be merged", async () => {
+    const { id, publish } = await setup();
+    repo.setMergeQueuedAt(id, new Date().toISOString());
+    expect((await publish()).status).toBe(409);
+    repo.setMergeQueuedAt(id, null);
+    repo.updateTaskStatus(id, "failed");
+    expect((await publish()).status).toBe(409);
+    expect((await publish("task_nope")).status).toBe(404);
+    expect(ghCalls()).toEqual([]);
+  });
+});

@@ -2,7 +2,7 @@ import { checkBranchRebaseStatus, loadAcpConfig, type WorktreeManager } from "@a
 import type { BranchRebaseStatus, Task, WsServerMessage } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
-import { commitMessage, listFiles } from "./merge-queue.js";
+import { commitMessage, listFiles } from "./prepare-branch.js";
 import type { RunOrchestrator } from "./run-orchestrator.js";
 
 export interface RebaseWatcherDeps {

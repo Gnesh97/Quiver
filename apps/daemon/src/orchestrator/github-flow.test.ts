@@ -73,7 +73,7 @@ beforeEach(() => {
   workspaceId = repo.createWorkspace({ name: "app", rootPath: root }).id;
   startSpec.mockReset().mockReturnValue({ id: "art_1" });
   const { app } = createDaemonApp({ repo, orchestrator, worktreeManager, token, dataDir: dir,
-    specEngine: { start: startSpec } as unknown as SpecEngine, githubFlow: new GithubFlow() });
+    specEngine: { start: startSpec } as unknown as SpecEngine, githubFlow: new GithubFlow({ repo, orchestrator, worktreeManager, dataDir: dir }) });
   send = async (url, body) => app.request(`http://127.0.0.1:4000${url}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}`, "Content-Type": "application/json" },

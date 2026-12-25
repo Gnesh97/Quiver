@@ -3,7 +3,7 @@ import path from "node:path";
 import { isProcessAlive, killProcessTree, processStartTime, type WorktreeManager } from "@acp/core";
 import type { TaskRun } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
-import { listFiles } from "./merge-queue.js";
+import { listFiles } from "./prepare-branch.js";
 
 // Clocks and process times are only this exact, and some systems report whole seconds.
 const START_TOLERANCE_MS = 2000;

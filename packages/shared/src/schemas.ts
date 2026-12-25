@@ -492,6 +492,7 @@ export const EventTypeSchema = z.enum([
   "task.status",
   "task.warning",
   "task.discarded",
+  "task.pr_opened",
   "run.started",
   "run.output",
   "run.tool",

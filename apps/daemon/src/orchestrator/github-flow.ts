@@ -1,7 +1,16 @@
-import type { IssuePreviewInput, IssueSelection, Workspace } from "@acp/shared";
-import { buildIssuePrompt, fetchIssue, githubState, parseIssueRef, ProcessError, scrubSecretsAndPii, type GithubState } from "@acp/core";
+import os from "node:os";
+import { EvidenceBundlePayloadSchema, type IssuePreviewInput, type IssueSelection, type Task, type Workspace } from "@acp/shared";
+import {
+  buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, findOpenPullRequest, githubState, parseIssueRef,
+  ProcessError, prTitle, scrubSecretsAndPii, type GithubState, type WorktreeManager
+} from "@acp/core";
+import type { DaemonRepository } from "../db/repository.js";
+import type { Playbooks } from "./playbooks.js";
+import { approvedConfig, checkBranch, commitMessage, commitTaskWork, describeError, listFiles, pathRules } from "./prepare-branch.js";
+import type { RunOrchestrator } from "./run-orchestrator.js";
+import { runVerifyCommands } from "./verification-gate.js";
 
-const codedError = (code: "BAD_REQUEST" | "CONFLICT", message: string) => Object.assign(new Error(message), { code });
+const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) => Object.assign(new Error(message), { code });
 
 /** A spec's reviewer gets the request and the draft in one prompt, which has to fit clampCliPrompt. */
 export const SPEC_ISSUE_CHARS = 6_000;
@@ -12,8 +21,34 @@ const NOT_READY = {
   no_remote: "This project is not connected to a GitHub repository."
 } as const;
 
+// The end of the output is the part that explains a failure.
+const MAX_REPORT_TAIL = 3000;
+
+export interface GithubFlowDeps {
+  repo: DaemonRepository;
+  orchestrator: RunOrchestrator;
+  worktreeManager: WorktreeManager;
+  dataDir: string;
+  playbooks?: Playbooks;
+}
+
+/** git and gh explain a refusal on stderr, hooks sometimes on stdout. */
+function commandOutput(err: unknown): string {
+  return err instanceof ProcessError ? ([err.stderr, err.stdout].join("\n").trim() || err.reason).slice(-MAX_REPORT_TAIL) : describeError(err);
+}
+
+async function onGithub<T>(failure: string, action: Promise<T>): Promise<T> {
+  try {
+    return await action;
+  } catch (err: unknown) {
+    throw codedError("CONFLICT", `${failure}:\n${commandOutput(err)}`);
+  }
+}
+
 /** What the app does with GitHub, through the gh of this machine. */
 export class GithubFlow {
+  constructor(private readonly deps: GithubFlowDeps) {}
+
   state(workspace: Workspace): Promise<GithubState> {
     return githubState(workspace.rootPath);
   }
@@ -36,6 +71,100 @@ export class GithubFlow {
     const { prompt, hash } = await this.preview(workspace, { ref: String(issue.number), instructions, includeOutsiders: issue.includeOutsiders }, maxChars);
     if (hash !== issue.hash) throw codedError("CONFLICT", "The issue changed. Look at it again.");
     return prompt;
+  }
+
+  /**
+   * Sends the task's branch to GitHub and opens a draft pull request, or updates the one that is open. Only ever called
+   * because the user confirmed it. The task's status never changes, so a service that stops half way breaks nothing.
+   */
+  async publish(taskId: string): Promise<{ task: Task; url: string; created: boolean }> {
+    this.publishable(taskId);
+    return this.deps.orchestrator.runExclusive(taskId, async (stopRequested) => {
+      try {
+        return await this.publishNow(this.publishable(taskId), stopRequested);
+      } catch (err: unknown) {
+        throw codedError("CONFLICT", scrubSecretsAndPii(commandOutput(err)).text);
+      }
+    });
+  }
+
+  private publishable(taskId: string): Task & { worktreePath: string; branchName: string } {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw codedError("NOT_FOUND", "Task not found");
+    const { worktreePath, branchName } = task;
+    if (task.status !== "ready_to_merge" || !worktreePath || !branchName || task.mergeQueuedAt) {
+      throw codedError("CONFLICT", "Only a task that is ready to merge, and not in the merge queue, can be published.");
+    }
+    return { ...task, worktreePath, branchName };
+  }
+
+  private async publishNow(task: Task & { worktreePath: string; branchName: string }, stopRequested: () => boolean) {
+    const { repo, orchestrator, worktreeManager, dataDir, playbooks } = this.deps;
+    const { worktreePath, branchName: branch } = task;
+    const workspace = repo.getWorkspace(task.workspaceId)!;
+    const { rootPath, mainBranch: base } = workspace;
+    const remoteRepo = await this.repoOf(workspace);
+    if (!branch.startsWith("acp/") || branch === base || (await worktreeManager.currentBranch(worktreePath)) !== branch) {
+      throw codedError("CONFLICT", `The task's work folder is on another branch. Check out ${branch} in ${worktreePath}.`);
+    }
+    const config = approvedConfig(workspace, "the pull request cannot be tested");
+    const rules = pathRules(config);
+
+    await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
+    const remoteBase = `refs/remotes/origin/${base}`;
+    if ((await worktreeManager.commitsAhead(rootPath, remoteBase, `refs/heads/${base}`)).length > 0) {
+      throw codedError("CONFLICT", `Your ${base} branch has commits that are not on GitHub. Push them first.`);
+    }
+    await commitTaskWork(worktreeManager, rootPath, worktreePath, commitMessage(task), rules);
+    await checkBranch(worktreeManager, worktreePath, base, rules);
+    // Exactly the checked and tested commit is sent, whatever happens to the branch meanwhile.
+    const tested = await worktreeManager.headCommit(worktreePath);
+    if ((await worktreeManager.commitsAhead(worktreePath, remoteBase, tested)).length === 0) {
+      throw codedError("CONFLICT", "This task has no changes to publish.");
+    }
+    const denied = (await worktreeManager.pathsInCommits(worktreePath, remoteBase, tested)).filter(rules.blocked);
+    if (denied.length > 0) {
+      throw codedError("CONFLICT", "Commits of this task hold files that must not be published. Rewrite the branch so that no commit " +
+        `contains them (git reset --soft ${base}, unstage them, commit again):\n${listFiles(denied)}`);
+    }
+
+    const env = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
+    const checks = await runVerifyCommands(config, worktreePath, env);
+    playbooks?.record(task, checks);
+    const failed = checks.find((check) => !check.ok);
+    if (failed) {
+      throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
+    }
+    if (stopRequested()) throw codedError("CONFLICT", "Stopped before anything was sent.");
+
+    await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, branch));
+    // Also after a create that failed or whose answer got lost: never a second pull request.
+    let pr = await onGithub("The branch is on GitHub, but its pull requests could not be read",
+      findOpenPullRequest(rootPath, remoteRepo, branch));
+    const created = !pr;
+    if (!pr) {
+      const roots = [worktreePath, rootPath, dataDir, os.homedir()];
+      pr = await onGithub("The branch is on GitHub, but the pull request could not be opened", createDraftPullRequest(rootPath, remoteRepo, {
+        base, head: branch, title: prTitle(task, roots),
+        body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots })
+      }));
+    }
+    repo.setTaskPullRequest(task.id, pr.number, pr.url);
+    orchestrator.emitEvent(task.id, null, "task.pr_opened", { number: pr.number, url: pr.url, created });
+    const late = (await worktreeManager.listUncommitted(worktreePath)).filter((rel) => !rules.blocked(rel));
+    if (late.length > 0) {
+      orchestrator.emitEvent(task.id, null, "task.warning",
+        { summary: `These files changed while the checks ran and are not in the pull request:\n${listFiles(late)}` });
+    }
+    // Same status: only broadcasts the pull request.
+    orchestrator.setTaskStatus(task.id, "ready_to_merge");
+    return { task: repo.getTask(task.id)!, url: pr.url, created };
+  }
+
+  private latestAudit(taskId: string) {
+    const bundle = this.deps.repo.listArtifactsByTask(taskId).filter((artifact) => artifact.kind === "evidence_bundle")
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+    return EvidenceBundlePayloadSchema.safeParse(bundle?.payload).data?.audit ?? null;
   }
 
   private async repoOf(workspace: Workspace): Promise<string> {

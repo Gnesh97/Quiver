@@ -131,7 +131,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       checkpoints,
       rebaseWatcher,
       playbooks,
-      githubFlow: new GithubFlow(),
+      githubFlow: new GithubFlow({ repo, orchestrator, worktreeManager, dataDir, playbooks }),
       onShutdown: () => shutdown()
     });
     leadChat.setOnBroadcast(broadcast);

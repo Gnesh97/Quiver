@@ -657,6 +657,13 @@ export class DaemonRepository {
     return this.getTask(id);
   }
 
+  setTaskPullRequest(id: string, prNumber: number, prUrl: string): Task | null {
+    this.db
+      .prepare("UPDATE tasks SET pr_number = ?, pr_url = ?, updated_at = ? WHERE id = ?")
+      .run(prNumber, prUrl, new Date().toISOString(), id);
+    return this.getTask(id);
+  }
+
   setTaskWorktree(id: string, worktreePath: string, branchName: string): Task | null {
     const now = new Date().toISOString();
     this.db

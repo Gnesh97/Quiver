@@ -4,7 +4,7 @@ import path from "node:path";
 import type { AcpProjectConfig, Checkpoint, Task, Workspace } from "@acp/shared";
 import { captureWorktreeSnapshot, deleteCheckpointRefs, effectiveDenyPaths, matchDenyPath, WorktreeBootstrapManager } from "@acp/core";
 import type { CheckpointStore } from "../db/checkpoint-store.js";
-import { pathRules } from "./merge-queue.js";
+import { pathRules } from "./prepare-branch.js";
 
 /** A denied directory can be a whole dependency tree; its files are compared up to this number. */
 const MAX_DENIED_FILES = 5000;

@@ -58,3 +58,32 @@ export async function fetchIssue(repoPath: string, repo: string, number: number)
     comments: (raw.comments ?? []).map((c) => ({ author: c.author?.login ?? "", authorAssociation: c.authorAssociation ?? "NONE", body: c.body ?? "" }))
   });
 }
+
+export interface PullRequest {
+  number: number;
+  url: string;
+}
+
+const PR_URL_RE = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/(\d+)/;
+
+function pullRequestAt(text: string): PullRequest | null {
+  const match = PR_URL_RE.exec(text);
+  return match ? { url: match[0], number: Number(match[1]) } : null;
+}
+
+/** The open pull request of a branch of this repository; one from a fork with the same branch name is not ours. */
+export async function findOpenPullRequest(repoPath: string, repo: string, branch: string): Promise<PullRequest | null> {
+  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open",
+    "--json", "number,url,isCrossRepository"], repoPath);
+  const found = (JSON.parse(output) as { url?: string; isCrossRepository?: boolean }[]).find((pr) => !pr.isCrossRepository);
+  return found ? pullRequestAt(found.url ?? "") : null;
+}
+
+export async function createDraftPullRequest(repoPath: string, repo: string,
+  input: { base: string; head: string; title: string; body: string }): Promise<PullRequest> {
+  const output = await runGh(["pr", "create", "--repo", `github.com/${repo}`, "--draft", "--base", input.base, "--head", input.head,
+    "--title", input.title, "--body-file", "-"], repoPath, { stdin: input.body, timeoutMs: 120_000 });
+  const created = pullRequestAt(output);
+  if (!created) throw new Error("GitHub did not say where the pull request is.");
+  return created;
+}

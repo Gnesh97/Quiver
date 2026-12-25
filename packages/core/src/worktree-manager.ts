@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { killProcessTree, resolveExecutable, spawnProcess } from "./process-tree.js";
+import { childEnv, killProcessTree, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
 
 const execFileAsync = promisify(execFile);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -21,6 +21,11 @@ const MERGE = ["-c", "merge.autoStash=false", "-c", "rerere.enabled=false", "mer
 async function runGit(args: string[], cwd: string): Promise<string> {
   const git = resolveExecutable("git", args, { cwd });
   return (await execFileAsync(git.command, git.args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;
+}
+
+/** For git that talks to the remote: it may hang, and must never wait for a password nobody can type. */
+async function runRemoteGit(args: string[], cwd: string, timeoutMs: number): Promise<void> {
+  await runProcess("git", args, { cwd, env: childEnv({ GIT_TERMINAL_PROMPT: "0" }), timeoutMs });
 }
 
 const RETRY_REMOVAL = new Set(["EPERM", "EBUSY", "ENOTEMPTY", "EACCES"]);
@@ -489,6 +494,37 @@ export class WorktreeManager {
   private async undoMerge(worktreePath: string): Promise<void> {
     await this.runInWorktree(["reset", "--merge"], worktreePath);
     fs.rmSync(await this.mergeBaseFile(worktreePath), { force: true });
+  }
+
+  /** The branch the folder has checked out, or null when HEAD is detached. */
+  async currentBranch(worktreePath: string): Promise<string | null> {
+    const ref = await runGit(["symbolic-ref", "--quiet", "HEAD"], worktreePath).catch(() => "");
+    return ref.trim().replace(/^refs\/heads\//, "") || null;
+  }
+
+  /** Brings origin/<branch> up to date; nothing of the user's own branches moves. */
+  async fetchBranch(repoPath: string, branch: string): Promise<void> {
+    await runRemoteGit(["fetch", "--no-tags", "--no-recurse-submodules", "origin",
+      `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repoPath, 120_000);
+  }
+
+  /** Commits of head that base does not have. */
+  async commitsAhead(repoPath: string, base: string, head: string): Promise<string[]> {
+    return (await runGit(["rev-list", "--end-of-options", `${base}..${head}`], repoPath)).split("\n").filter(Boolean);
+  }
+
+  /** Every path a commit of base..head touches, also one that a later commit takes back. */
+  async pathsInCommits(repoPath: string, base: string, head: string): Promise<string[]> {
+    const out = await runGit(["log", "-z", "--name-only", "--no-renames", "--diff-merges=c", "--no-show-signature", "--format=",
+      "--end-of-options", `${base}..${head}`], repoPath);
+    // git may put an empty line before the first path of a commit.
+    return [...new Set(splitNul(out).map((rel) => rel.replace(/^\n+/, "")).filter(Boolean))];
+  }
+
+  /** Sends one commit to origin as the branch. Never forced, with the project's hooks, and nothing else goes along. */
+  async push(worktreePath: string, commit: string, branch: string, timeoutMs = 600_000): Promise<void> {
+    await runRemoteGit(["push", "--no-follow-tags", "--recurse-submodules=no", "origin", `${commit}:refs/heads/${branch}`],
+      worktreePath, timeoutMs);
   }
 
   async headCommit(worktreePath: string): Promise<string> {
