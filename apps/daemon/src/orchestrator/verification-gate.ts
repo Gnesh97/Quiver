@@ -11,12 +11,11 @@ import type {
   Workspace
 } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import { NO_VERDICT_FINDING } from "@acp/shared";
+import { MAX_PROMPT_CHARS, NO_VERDICT_FINDING, promptCost } from "@acp/shared";
 import { childEnv, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
 import { codexEnv, type ProviderPool } from "./provider-pool.js";
 
 const execFileAsync = promisify(execFile);
-const MAX_PROMPT_CHARS = 24_000;
 const MAX_OUTPUT_TAIL = 4_000;
 
 /** Keep the prompt below Windows' command-line limit while retaining its beginning. */
@@ -27,7 +26,7 @@ export function clampCliPrompt(prompt: string, maxChars = MAX_PROMPT_CHARS): str
   let length = 0;
   let end = 0;
   for (const character of prompt) {
-    const cost = character === "\\" || character === '"' ? 2 : character.length;
+    const cost = promptCost(character);
     if (length + cost > limit) break;
     length += cost;
     end += character.length;
@@ -46,7 +45,7 @@ export function clampCliPrompt(prompt: string, maxChars = MAX_PROMPT_CHARS): str
   while (prefix && length + tail(prefix).length > limit) {
     const last = prefix.at(-1)!;
     const width = /[\uDC00-\uDFFF]/.test(last) ? 2 : 1;
-    length -= last === "\\" || last === '"' ? 2 : width;
+    length -= promptCost(prefix.slice(-width));
     prefix = prefix.slice(0, -width);
   }
   return prefix + tail(prefix);

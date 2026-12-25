@@ -35,6 +35,7 @@ import {
   type Workspace
 } from "@acp/shared";
 import { InsightStore } from "./insight-store.js";
+import { SkillDb } from "./skill-db.js";
 
 interface WorkspaceRow {
   id: string;
@@ -413,9 +414,11 @@ const mapEvent = (r: EventRow): Event => ({
 export class DaemonRepository {
   /** Account limits, run facts and repeated failures. */
   readonly insights: InsightStore;
+  readonly skills: SkillDb;
 
   constructor(private readonly db: Database.Database) {
     this.insights = new InsightStore(db);
+    this.skills = new SkillDb(db);
   }
 
   private withQuota(row: ProviderStateRow): ProviderState {

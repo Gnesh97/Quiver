@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  promptCost,
+  skillBudget,
+  SKILL_BUDGET_LIMIT,
+  SkillRefSchema,
   AdapterCapabilitiesSchema,
   EventSchema,
   DaemonConnectionInfoSchema,
@@ -565,5 +569,25 @@ describe("checkpoint and conflict schemas", () => {
   it("parses a rebase.status message with a null status", () => {
     const message = { kind: "rebase.status", taskId: "task_1", status: null };
     expect(WsServerMessageSchema.parse(message)).toEqual(message);
+  });
+});
+
+describe("@acp/shared skills", () => {
+  it("counts quotes and backslashes twice", () => {
+    expect(promptCost('a"b\\c')).toBe(7);
+    const prefix = TASK_PROFILES.quick_fix.promptPrefix;
+    const budget = skillBudget({ profile: "quick_fix", task: '"\\', skills: [{ cost: 10 }, { cost: 5 }] });
+    expect(budget).toEqual({ used: promptCost(prefix) + 19, limit: 23_500, over: false });
+    const room = SKILL_BUDGET_LIMIT - promptCost(prefix);
+    expect(skillBudget({ profile: "quick_fix", task: "", skills: [{ cost: room }] }).over).toBe(false);
+    expect(skillBudget({ profile: "quick_fix", task: "", skills: [{ cost: room + 1 }] }).over).toBe(true);
+  });
+
+  it("refuses an unknown skill scope", () => {
+    expect(SkillRefSchema.safeParse({ scope: "global", name: "bug-fix" }).success).toBe(true);
+    expect(SkillRefSchema.safeParse({ scope: "team", name: "bug-fix" }).success).toBe(false);
+    for (const name of ["Bug Fix", "con", "com1", "-a", "a".repeat(65)]) {
+      expect(SkillRefSchema.safeParse({ scope: "global", name }).success).toBe(false);
+    }
   });
 });
