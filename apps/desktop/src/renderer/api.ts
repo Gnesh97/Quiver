@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -66,6 +66,10 @@ export const daemonApi = {
     req<{ providers: ProviderState[] }>(c, "/api/providers/health-check", { method: "POST" }),
   resetCooldown: (c: DaemonConnection, id: string) =>
     req<{ provider: ProviderState }>(c, `/api/providers/${encodeURIComponent(id)}/reset-cooldown`, { method: "POST" }),
+  getRoutingReport: (c: DaemonConnection) =>
+    req<{ suggestions: RoutingSuggestion[]; totals: { membershipId: string; runs: number; units: number }[] }>(c, "/api/routing/suggestions"),
+  applyRoutingSuggestion: (c: DaemonConnection, { maxScore, from, to }: RoutingSuggestion) =>
+    req<{ ok: true }>(c, "/api/routing/suggestions/apply", { method: "POST", body: JSON.stringify({ maxScore, from, to }) }),
   previewDryRun: (c: DaemonConnection, body: CreateTaskInput) =>
     req<DryRunPreview>(c, "/api/tasks/dry-run", { method: "POST", body: JSON.stringify(body) }),
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>

@@ -7,7 +7,7 @@ import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, limitText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes }: {
+export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes, usage }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspace: Workspace | undefined;
@@ -21,6 +21,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
   connected: boolean;
   serviceOutdated: boolean;
   notes: React.ReactNode;
+  usage: React.ReactNode;
 }) {
   const failure = error ? toastFor(error) : null;
   return (
@@ -38,10 +39,11 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
           </div>
         )}
         <Tabs defaultValue="accounts" className="min-w-0 gap-3">
-          <TabsList className="w-full">
+          <TabsList className="h-auto w-full flex-wrap">
             <TabsTrigger value="accounts">AI accounts</TabsTrigger>
             <TabsTrigger value="project">Project</TabsTrigger>
             <TabsTrigger value="notes">Notes</TabsTrigger>
+            <TabsTrigger value="usage">Usage &amp; routing</TabsTrigger>
             <TabsTrigger value="service">Service</TabsTrigger>
           </TabsList>
           <TabsContent value="accounts" className="flex flex-col gap-3">
@@ -81,6 +83,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
           </TabsContent>
           {/* Stays mounted, so a note being written survives a look at another tab. */}
           <TabsContent value="notes" forceMount className="flex max-h-96 min-h-0 flex-col data-[state=inactive]:hidden">{notes}</TabsContent>
+          <TabsContent value="usage" className="flex flex-col gap-3">{usage}</TabsContent>
           <TabsContent value="service" className="flex flex-col gap-3">
             <p>{!connected ? "Not connected." : serviceOutdated ? "Running, from another version of the app." : "Running."}</p>
             <p className="text-xs text-muted-foreground">It keeps running after you close the window, so tasks can finish. Stop it before you update or uninstall the app.</p>

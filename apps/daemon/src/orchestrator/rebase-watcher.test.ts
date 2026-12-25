@@ -122,7 +122,7 @@ describe("conflict watcher", () => {
     expect((await h.watcher.updateFromMain(task.id)).result).toBe("conflict");
 
     expect(h.repo.getTask(task.id)!.status).toBe("needs_approval");
-    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "merge_conflict", title: "Update failed" }]);
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "merge_conflict", title: "Update failed", payload: { conflict: true } }]);
     expect(git(task.worktreePath!, "status", "--porcelain")).toBe("");
     expect(h.watcher.statuses()).toEqual({});
   });

@@ -1,4 +1,6 @@
-import type { EffortLevel, ModelTier, QuotaWindow, TokenUsage } from "@acp/shared";
+import { quotaUnits, type RunFact } from "@acp/core";
+import { NO_VERDICT_FINDING } from "@acp/shared";
+import type { EffortLevel, EvidenceBundlePayload, ModelTier, QuotaWindow, TokenUsage } from "@acp/shared";
 import type Database from "better-sqlite3";
 
 export interface RepeatedFailure {
@@ -64,6 +66,72 @@ export class InsightStore {
            output_tokens = COALESCE(output_tokens, 0) + excluded.output_tokens`
       )
       .run({ runId, ...usage });
+  }
+
+  /**
+   * The first run of every task started since then. Tasks whose outcome says nothing about the model are left out:
+   * still in work, stopped by the user, never started, or ended by a limit, a sign-in or a passing fault.
+   */
+  listRunFacts(sinceIso: string): RunFact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT r.id AS runId, r.task_id AS taskId, r.provider AS adapter, r.status, u.score, u.tier, u.effort,
+           COALESCE(u.input_tokens, 0) AS inputTokens, COALESCE(u.cached_input_tokens, 0) AS cachedInputTokens,
+           COALESCE(u.output_tokens, 0) AS outputTokens,
+           -- A run that only resolves a merge conflict corrects nothing the model did.
+           (SELECT COUNT(*) FROM task_runs x WHERE x.task_id = r.task_id) - 1
+             - (SELECT COUNT(*) FROM inbox_items i WHERE i.task_id = r.task_id AND i.kind = 'merge_conflict' AND i.status = 'approved'
+               -- Only a git conflict: the same kind of item also reports checks that failed while merging.
+               AND json_extract(i.payload_json, '$.conflict') = 1)
+             AS fixRuns,
+           EXISTS (SELECT 1 FROM diff_comments c WHERE c.task_id = r.task_id) AS commented,
+           (SELECT payload_json FROM artifacts a WHERE a.task_id = r.task_id AND a.run_id = r.id AND a.kind = 'evidence_bundle' ORDER BY a.rowid LIMIT 1) AS evidence
+         FROM task_runs r JOIN run_usage u ON u.run_id = r.id
+         WHERE r.started_at >= ? AND u.score IS NOT NULL
+           AND r.rowid = (SELECT MIN(x.rowid) FROM task_runs x WHERE x.task_id = r.task_id)
+           AND NOT EXISTS (SELECT 1 FROM task_runs x WHERE x.task_id = r.task_id AND x.error_class IN ('rate_limit', 'auth', 'transient'))
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = r.task_id AND e.type = 'run.stopped'
+             AND json_extract(e.payload_json, '$.by') = 'user')
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = r.task_id AND e.run_id = r.id AND e.type = 'run.started'
+             AND json_extract(e.payload_json, '$.skipVerification') = 1)
+           AND r.status NOT IN ('running', 'reconciled')
+           AND NOT (r.status = 'failed' AND r.exit_code IS NULL)`
+      )
+      .all(sinceIso) as Array<TokenUsage & {
+        runId: string; taskId: string; adapter: string; status: string; score: number; tier: ModelTier; effort: EffortLevel;
+        fixRuns: number; commented: number; evidence: string | null;
+      }>;
+    return rows.flatMap((row) => {
+      // Completed but never checked: not judged yet.
+      if (row.status === "completed" && !row.evidence) return [];
+      const evidence = row.evidence ? (JSON.parse(row.evidence) as EvidenceBundlePayload) : null;
+      // An audit no reviewer gave (nobody free, it did not run, or it said nothing usable) is no verdict on the work.
+      const audit = evidence?.audit?.reviewerMembershipId && !evidence.audit.summary.startsWith("Audit unavailable")
+        && !evidence.audit.findings.some((finding) => finding.summary === NO_VERDICT_FINDING)
+        ? evidence.audit : null;
+      if (evidence && !evidence.checks.length && !audit) return [];
+      const verified = Boolean(evidence && evidence.checks.every((check) => check.ok)
+        && !audit?.findings.some((finding) => finding.severity === "high"));
+      return [{
+        taskId: row.taskId, adapter: row.adapter, score: row.score, tier: row.tier, effort: row.effort,
+        units: quotaUnits(row),
+        passedFirstTime: row.status === "completed" && verified && row.fixRuns <= 0 && !row.commented
+      }];
+    });
+  }
+
+  /** What each account ran since then. */
+  listUsageTotals(sinceIso: string): { membershipId: string; runs: number; units: number }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT r.membership_id AS membershipId, COUNT(*) AS runs,
+           COALESCE(SUM(u.input_tokens), 0) AS inputTokens, COALESCE(SUM(u.cached_input_tokens), 0) AS cachedInputTokens,
+           COALESCE(SUM(u.output_tokens), 0) AS outputTokens
+         FROM task_runs r LEFT JOIN run_usage u ON u.run_id = r.id
+         WHERE r.started_at >= ? AND r.membership_id IS NOT NULL GROUP BY r.membership_id ORDER BY r.membership_id`
+      )
+      .all(sinceIso) as Array<TokenUsage & { membershipId: string; runs: number }>;
+    return rows.map((row) => ({ membershipId: row.membershipId, runs: row.runs, units: quotaUnits(row) }));
   }
 
   addFailure(input: { workspaceId: string; taskId: string; signature: string; title: string; sample: string }): void {

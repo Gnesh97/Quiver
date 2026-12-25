@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { ProvidersFileSchema, type QuotaWindow } from "@acp/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NO_VERDICT_FINDING, ProvidersFileSchema, type QuotaWindow } from "@acp/shared";
 import { openDatabase } from "./connection.js";
 import { InsightStore } from "./insight-store.js";
 import { runMigrations } from "./migrate.js";
@@ -136,6 +136,119 @@ describe("InsightStore", () => {
     db.prepare("DELETE FROM tasks WHERE id = ?").run(task.id);
     expect(count(db, "run_usage")).toBe(0);
     expect(count(db, "failure_signatures")).toBe(0);
+  });
+
+  it("lists how the first run of each task went", () => {
+    const { db, store } = openStore();
+    const repo = new DaemonRepository(db);
+    const workspace = repo.createWorkspace({ name: "facts", rootPath: "/facts" });
+    const first = (patch: { status?: "completed" | "failed" | "stopped"; errorClass?: "rate_limit"; exitCode?: number | null; check?: boolean | null } = {}) => {
+      const task = repo.createTask({ workspaceId: workspace.id, prompt: "p" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log", membershipId: "m1" });
+      store.saveRunRouting(run.id, { score: 5, tier: "balanced", effort: "medium" });
+      store.addRunUsage(run.id, { inputTokens: 1000, cachedInputTokens: 0, outputTokens: 0 });
+      repo.finishTaskRun(run.id, patch.status ?? "completed", patch.exitCode === undefined ? 0 : patch.exitCode, { errorClass: patch.errorClass });
+      if (patch.check !== null) {
+        repo.createArtifact({ taskId: task.id, runId: run.id, kind: "evidence_bundle", title: "e",
+          payload: { checks: [{ ok: patch.check ?? true }], audit: null } });
+      }
+      return { task, run };
+    };
+    const passed = first();
+    const failedCheck = first({ check: false });
+    const commented = first();
+    repo.createDiffComment({ taskId: commented.task.id, filePath: "a", startLine: 1, endLine: 1, body: "no" });
+    const fixed = first();
+    repo.createTaskRun({ taskId: fixed.task.id, provider: "codex-cli", pid: null, logPath: "log" });
+    first({ status: "failed", errorClass: "rate_limit" });
+    first({ status: "failed", exitCode: null });
+    first({ check: null });
+    const stopped = first({ status: "stopped", check: null });
+    repo.appendEvent({ taskId: stopped.task.id, runId: stopped.run.id, type: "run.stopped", payload: { by: "user" }, logOffset: null });
+
+    const facts = store.listRunFacts("2000-01-01T00:00:00.000Z");
+    expect(Object.fromEntries(facts.map((fact) => [fact.taskId, fact.passedFirstTime]))).toEqual({
+      [passed.task.id]: true, [failedCheck.task.id]: false, [commented.task.id]: false, [fixed.task.id]: false
+    });
+    expect(facts[0]).toMatchObject({ adapter: "codex-cli", score: 5, tier: "balanced", effort: "medium", units: 1 });
+    expect(store.listRunFacts("2999-01-01T00:00:00.000Z")).toEqual([]);
+    expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toEqual([{ membershipId: "m1", runs: 8, units: 8 }]);
+  });
+
+  /** Tasks with one completed run each, for the cases below. */
+  function judged() {
+    const { db, store } = openStore();
+    const repo = new DaemonRepository(db);
+    const workspace = repo.createWorkspace({ name: "judged", rootPath: "/judged" });
+    const add = (evidence: { checks: { ok: boolean }[]; audit: unknown }, skipVerification = false) => {
+      const task = repo.createTask({ workspaceId: workspace.id, prompt: "p" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log" });
+      store.saveRunRouting(run.id, { score: 5, tier: "balanced", effort: "medium" });
+      repo.appendEvent({ taskId: task.id, runId: run.id, type: "run.started", payload: { skipVerification }, logOffset: null });
+      repo.finishTaskRun(run.id, "completed", 0, {});
+      repo.createArtifact({ taskId: task.id, runId: run.id, kind: "evidence_bundle", title: "e", payload: evidence });
+      return { task, run };
+    };
+    const verdicts = () => Object.fromEntries(store.listRunFacts("2000-01-01T00:00:00.000Z").map((f) => [f.taskId, f.passedFirstTime]));
+    return { repo, add, verdicts };
+  }
+  const noVerdict = (summary: string, reviewerMembershipId: string | null) =>
+    ({ reviewerMembershipId, summary, findings: [{ severity: "high", summary }] });
+
+  it("counts a merge the user only has to retry as no fix run", () => {
+    const { repo, add, verdicts } = judged();
+    const { task, run } = add({ checks: [{ ok: true }], audit: null });
+    repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log" });
+    const item = repo.createInboxItem({ taskId: task.id, runId: run.id, kind: "merge_conflict", title: "t", detail: "d", payload: { retry: true } });
+    repo.resolveInboxItem(item.id, "approved");
+    expect(verdicts()).toEqual({ [task.id]: false });
+  });
+
+  it("counts only a git conflict as no fix run", () => {
+    const { repo, add, verdicts } = judged();
+    const merged = (payload: Record<string, unknown>) => {
+      const { task, run } = add({ checks: [{ ok: true }], audit: null });
+      repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log" });
+      repo.resolveInboxItem(repo.createInboxItem({ taskId: task.id, runId: run.id, kind: "merge_conflict", title: "t", detail: "d", payload }).id, "approved");
+      return task.id;
+    };
+    const conflicted = merged({ conflict: true });
+    const failedCheck = merged({});
+    expect(verdicts()).toEqual({ [conflicted]: true, [failedCheck]: false });
+  });
+
+  it("takes an audit without a usable verdict as none", () => {
+    const { add, verdicts } = judged();
+    const unusable = { reviewerMembershipId: "m2", summary: "chatter", findings: [{ severity: "high", summary: NO_VERDICT_FINDING }] };
+    const checked = add({ checks: [{ ok: true }], audit: unusable });
+    add({ checks: [], audit: unusable });
+    expect(verdicts()).toEqual({ [checked.task.id]: true });
+  });
+
+  it("reads each run's events and evidence through the task index", () => {
+    const { db, store } = openStore();
+    const prepare = vi.spyOn(db, "prepare");
+    store.listRunFacts("2000-01-01T00:00:00.000Z");
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${prepare.mock.calls[0]![0]}`).all("2000") as { detail: string }[];
+    const lookups = plan.map((row) => row.detail).filter((detail) => /^(SCAN|SEARCH) [ae]\b/.test(detail));
+    expect(lookups).toHaveLength(3);
+    for (const detail of lookups) expect(detail).toMatch(/^SEARCH .*task_id=\?/);
+  });
+
+  it("leaves out a run whose verification was skipped", () => {
+    const { add, verdicts } = judged();
+    add({ checks: [], audit: { reviewerMembershipId: "m2", summary: "fine", findings: [] } }, true);
+    expect(verdicts()).toEqual({});
+  });
+
+  it("leaves out a run nothing judged", () => {
+    const { add, verdicts } = judged();
+    add({ checks: [], audit: null });
+    add({ checks: [], audit: noVerdict("No eligible reviewer membership is available", null) });
+    add({ checks: [], audit: noVerdict("Audit unavailable (ETIMEDOUT)", "m2") });
+    const audited = add({ checks: [], audit: { reviewerMembershipId: "m2", summary: "fine", findings: [] } });
+    const checked = add({ checks: [{ ok: true }], audit: noVerdict("Audit unavailable (ETIMEDOUT)", "m2") });
+    expect(verdicts()).toEqual({ [audited.task.id]: true, [checked.task.id]: true });
   });
 });
 
