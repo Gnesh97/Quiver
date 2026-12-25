@@ -515,6 +515,29 @@ describe("skills of a continued task", () => {
     expect(prompt).toContain("# Repository Context");
   });
 
+  it("keeps the review comment whole beside long skills, and refuses a fix that has no room for it", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"), `${"x".repeat(18_000)} END OF SKILL`);
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const at = { taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, codeSnippet: `CODE ${"c".repeat(3_900)}` };
+
+    const fits = f.repo.createDiffComment({ ...at, body: `${"b".repeat(2_500)} END OF COMMENT` });
+    await f.orchestrator.runDiffCommentFix(task.id, fits.id);
+    await f.settled(task.id);
+    const prompt = clampCliPrompt(f.launches[1]!.input.prompt);
+    for (const part of ["END OF COMMENT", "CODE ccc", "END OF SKILL"]) expect(prompt).toContain(part);
+
+    const status = f.repo.getTask(task.id)!.status;
+    const tooLong = f.repo.createDiffComment({ ...at, body: '"'.repeat(4_000) });
+    await expect(f.orchestrator.runDiffCommentFix(task.id, tooLong.id)).rejects
+      .toMatchObject({ code: "BAD_REQUEST", message: expect.stringContaining("comment does not fit") });
+    expect(f.launches).toHaveLength(2);
+    expect(f.repo.getDiffComment(tooLong.id)!.status).toBe("open");
+    expect(f.repo.getTask(task.id)!.status).toBe(status);
+    expect(f.providerPool.getState("m1")!.activeRuns).toBe(0);
+  });
+
   it("starts no worker once a stop came in while the skills were read", async () => {
     const f = setup();
     const readOnlyPaths = f.skills.readOnlyPaths.bind(f.skills);

@@ -22,7 +22,7 @@ export interface CleanHandoffInput {
 
 /** Room for the headings around the parts, and for the mark that a cut leaves. */
 const HEADINGS = 200;
-const CUT_MARK = 60;
+export const CUT_MARK = 60;
 
 /** What is left for the text before `chosen`, so that the cut at the end of a prompt cannot reach into it. */
 export const roomBefore = (chosen: string): number => Math.max(0, MAX_PROMPT_CHARS - HEADINGS - CUT_MARK - promptCost(chosen));
