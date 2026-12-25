@@ -317,6 +317,8 @@ export class RunOrchestrator {
   private readonly pausedByTask = new Map<string, ActiveRun>();
   private portAllocation: Promise<unknown> = Promise.resolve();
   private stoppingAll = false;
+  /** Set by the first stopAll and never cleared: the daemon is going away. */
+  private stopped = false;
   private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
   private broadcast: (msg: WsServerMessage) => void;
@@ -666,6 +668,7 @@ export class RunOrchestrator {
 
   async stopAll(): Promise<void> {
     const ids = new Set([...this.activeByTask.keys(), ...this.transitioning]);
+    this.stopped = true;
     this.stoppingAll = true;
     try {
       await Promise.all(Array.from(ids, (id) => this.stopTask(id)));
@@ -818,6 +821,8 @@ export class RunOrchestrator {
       if (!task.worktreePath || !fs.existsSync(mark)) continue;
       try {
         await this.runExclusive(task.id, async () => {
+          // A removal runs cleanup commands, which must not outlive the daemon.
+          if (this.stopped) return;
           const workspace = this.deps.repo.getWorkspace(task.workspaceId);
           if (!workspace || !fs.existsSync(mark)) return;
           // Somebody worked in the folder after the removal failed; replaying it would delete that.
