@@ -12,6 +12,9 @@ const MAX_LINE_DESCRIPTION = 120;
 const WORST_DIR = "x".repeat(300);
 const PRIORITY: Record<SkillScope, number> = { project: 0, global: 1, cli: 2, builtin: 3 };
 
+/** Sorts what matters most first, where not every skill has room. */
+export const bySkillScope = (a: { scope: SkillScope }, b: { scope: SkillScope }): number => PRIORITY[a.scope] - PRIORITY[b.scope];
+
 /** What a chosen skill takes of a prompt. */
 export const skillCost = (name: string, body: string, files: string[]): number =>
   promptCost(selectedBlock([{ name, body, dir: WORST_DIR, files }]));

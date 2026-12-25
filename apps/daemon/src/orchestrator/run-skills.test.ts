@@ -10,12 +10,12 @@ import { CheckpointStore } from "../db/checkpoint-store.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
-import { SkillService } from "../skills/skill-service.js";
+import { SkillService, type FrozenSkill } from "../skills/skill-service.js";
 import { SpecEngine } from "../spec/spec-engine.js";
 import { Checkpoints } from "./checkpoints.js";
 import { ProviderPool } from "./provider-pool.js";
-import { RunOrchestrator } from "./run-orchestrator.js";
-import { VerificationGate } from "./verification-gate.js";
+import { RunOrchestrator, skillDirs } from "./run-orchestrator.js";
+import { clampCliPrompt, VerificationGate } from "./verification-gate.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -230,6 +230,13 @@ describe("skills of a run", () => {
     expect(path.basename(addDirs![0]!)).toBe(saved[0]!.hash);
     expect(saved[0]!.name).toBe("zz-chosen");
   }, 30_000);
+
+  it("gives up the folders of the least important skills first", () => {
+    const skill = (name: string, scope: SkillScope): FrozenSkill =>
+      ({ name, scope, hash: name, dir: `/${name}/${"d".repeat(1_900)}`, body: "", files: [], cost: 0 });
+    const dirs = skillDirs([skill("chosen", "builtin")], [skill("a", "builtin"), skill("b", "cli"), skill("c", "global"), skill("d", "project")]);
+    expect(dirs.map((dir) => dir.split("/")[1])).toEqual(["chosen", "d", "c"]);
+  });
 
   it("a task without skills has the same prompt as before apart from the catalog", async () => {
     const before = setup("claude-code", { withSkills: false });

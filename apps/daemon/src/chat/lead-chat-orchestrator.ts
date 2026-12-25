@@ -313,7 +313,7 @@ export class LeadChatOrchestrator {
 
       const attempt = await this.spawnTurn({
         session, workspace, membership, adapter, model, resumeId, active,
-        skillDirs: skillDirs([...active.skills, ...(catalog?.skills ?? [])]),
+        skillDirs: skillDirs(active.skills, catalog?.skills ?? []),
         prompt: (mcpAvailable) => {
           if (resumeId) return chosen ? `${turnText}\n\n${chosen}` : turnText;
           if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable, skills);

@@ -40,6 +40,7 @@ import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter, readCodexRollout } f
 import {
   allocatePortBlock,
   buildTaskEnv,
+  bySkillScope,
   childEnv,
   classifyEscalation,
   compileContext,
@@ -177,8 +178,9 @@ function isWithin(dir: string, roots: string[]): boolean {
 }
 
 /** The folders a CLI may read these skills from. The ones that no longer fit are still there through get_skill. */
-export function skillDirs(skills: FrozenSkill[]): string[] {
+export function skillDirs(chosen: FrozenSkill[], offered: FrozenSkill[]): string[] {
   let used = 0;
+  const skills = [...chosen, ...[...offered].sort(bySkillScope)];
   // 13: the flag, two quotes and a space each.
   return [...new Set(skills.map((skill) => skill.dir))].filter((dir) => (used += dir.length + 13) <= MAX_SKILL_DIR_CHARS);
 }
@@ -1539,7 +1541,7 @@ export class RunOrchestrator {
       const input = {
         mcpConfigFile, mcpBridge,
         cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
-        addDirs: this.deps.skills && skillDirs([...context.skills, ...offered]),
+        addDirs: this.deps.skills && skillDirs(context.skills, offered),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         readOnly
       };
