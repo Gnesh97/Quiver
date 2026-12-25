@@ -693,6 +693,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
       saved([
         toRead === 0 && "No new review comments",
+        // Nothing at all came back: the likely reasons are not visible in the app.
+        toRead === 0 && !result.skippedOutsiders && !result.outdated && "Only line comments are read, and a pending review must be submitted first",
         added > 0 && count(added, "new review comment", "new review comments"),
         updated > 0 && count(updated, "review comment changed on GitHub", "review comments changed on GitHub"),
         result.skippedOutsiders > 0 && `${result.skippedOutsiders} left out from people who are not an owner, member or collaborator`,
