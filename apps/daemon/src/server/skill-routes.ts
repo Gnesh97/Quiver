@@ -101,7 +101,7 @@ export function registerSkillRoutes(app: Hono, skills: SkillService, installer: 
     if (!scope.success) return c.json({ error: "Unknown kind of skill" }, 400);
     try {
       const ref = { scope: scope.data, name: c.req.param("name") };
-      return c.json({ skillMd: await skills.readSkillMd(ref, c.req.query("workspaceId") || null) });
+      return c.json(await skills.readSkillMd(ref, c.req.query("workspaceId") || null));
     } catch (err: unknown) {
       return failure(c, err);
     }

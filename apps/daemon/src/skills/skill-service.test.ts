@@ -204,7 +204,7 @@ describe("SkillService", () => {
     const file = path.join(skill(path.join(f.dataDir, "skills/mine")), "SKILL.md");
     fs.writeFileSync(file, raw);
     const save = (text: string) => f.service.save(ref("global", "mine"), null, text);
-    const shown = await f.service.readSkillMd(ref("global", "mine"), null);
+    const { skillMd: shown } = await f.service.readSkillMd(ref("global", "mine"), null);
 
     const refused = [
       shown,

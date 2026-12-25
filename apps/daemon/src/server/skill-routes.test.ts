@@ -119,7 +119,11 @@ describe("skill routes", () => {
     const own = skill(path.join(f.home, ".claude/skills/mine"));
 
     expect((await f.post("save", { scope: "global", name: "new-one", skillMd: md("new-one") })).status).toBe(200);
-    expect(await (await f.read("global", "new-one")).json()).toEqual({ skillMd: md("new-one") });
+    expect(await (await f.read("global", "new-one")).json()).toEqual({
+      skillMd: md("new-one"),
+      // The version that was read, so that an approval can name it.
+      hash: (await f.list()).skills.find((s: { name: string }) => s.name === "new-one").hash
+    });
     const imported = await f.post("import", { path: source, scope: "global" });
     expect(await imported.json()).toEqual({ skill: { scope: "global", name: "picked" } });
     expect((await f.post("delete", { scope: "global", name: "picked" })).status).toBe(200);

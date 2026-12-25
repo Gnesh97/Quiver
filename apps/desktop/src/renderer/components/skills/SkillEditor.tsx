@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SkillSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -9,10 +9,12 @@ import { keepLineEnds, skillFailure } from "@/lib/skills";
 import { cn } from "@/lib/utils";
 
 /** The text of a skill: to read, or to change when `onSave` is given. */
-export function SkillEditor({ conn, workspaceId, skill, onSave, onClose }: {
+export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose }: {
   conn: DaemonConnection;
   workspaceId: string | null;
   skill: SkillSummary;
+  /** The text is on the screen; `hash` names the version of the skill that it is from. */
+  onRead?: (hash: string) => void;
   /** Resolves to what the service found wrong, or null once it is saved. */
   onSave?: (skillMd: string) => Promise<string | null>;
   onClose: () => void;
@@ -23,15 +25,18 @@ export function SkillEditor({ conn, workspaceId, skill, onSave, onClose }: {
   const [failure, setFailure] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const readRef = useRef(onRead);
+  readRef.current = onRead;
   const changed = original !== null && keepLineEnds(original, text) !== original;
 
   useEffect(() => {
     let cancelled = false;
     daemonApi.readSkill(conn, { scope, name, workspaceId })
-      .then(({ skillMd }) => {
+      .then(({ skillMd, hash }) => {
         if (cancelled) return;
         setOriginal(skillMd);
         setText(skillMd);
+        readRef.current?.(hash);
       })
       .catch((error: unknown) => {
         if (!cancelled) setFailure(skillFailure(error instanceof Error ? error.message : String(error)));

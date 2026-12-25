@@ -192,7 +192,7 @@ export const daemonApi = {
   listSkills: (c: DaemonConnection, workspaceId: string | null) =>
     req<SkillList>(c, `/api/skills${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
   readSkill: (c: DaemonConnection, { scope, name, workspaceId }: SkillTarget) =>
-    req<{ skillMd: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
+    req<{ skillMd: string; hash: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
   setSkillEnabled: (c: DaemonConnection, body: SkillTarget & { enabled: boolean }) =>
     req<{ ok: true }>(c, "/api/skills/enabled", { method: "POST", body: JSON.stringify(body) }),
   saveSkill: (c: DaemonConnection, body: SkillTarget & { skillMd: string }) =>

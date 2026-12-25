@@ -17,6 +17,7 @@ import {
   cliSkillRoots,
   discoverCliSkills,
   listSkills,
+  loadSkillDir,
   locateCliSkills,
   parseSkillMd,
   readSkillDir,
@@ -284,8 +285,8 @@ export class SkillService {
     return { skills, cli: [...cli, ...(await this.movedSkills(shown))], warning: manyWarning(on.size) };
   }
 
-  /** The `SKILL.md` text of a listed skill, with secrets masked. */
-  async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<string> {
+  /** The `SKILL.md` text of a listed skill, with secrets masked, and the hash of the whole skill it was read from. */
+  async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<{ skillMd: string; hash: string }> {
     const workspace = workspaceId ? this.workspace(workspaceId) : null;
     const listed = await this.scan(workspace, ref.scope === "cli" ? await locateCliSkills(this.roots()) : []);
     const found = listed.find((s) => s.scope === ref.scope && s.name === ref.name);
@@ -297,7 +298,10 @@ export class SkillService {
       throw codedError("BAD_REQUEST", "This skill is a link to another place. Open it there.");
     }
     if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
-    return scrubSecretsAndPii(await fs.promises.readFile(file, "utf8")).text;
+    // From the same bytes, so that an approval names what was read. A broken skill has no hash and cannot be approved.
+    const loaded = await loadSkillDir(found.dir).catch(() => null);
+    const text = loaded ? loaded.contents.get("SKILL.md")!.toString("utf8") : await fs.promises.readFile(file, "utf8");
+    return { skillMd: scrubSecretsAndPii(text).text, hash: loaded?.pkg.hash ?? "" };
   }
 
   setEnabled(ref: SkillRef, workspaceId: string | null, enabled: boolean): void {

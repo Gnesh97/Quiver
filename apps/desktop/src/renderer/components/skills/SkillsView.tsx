@@ -3,7 +3,7 @@ import type { SkillSummary, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { COMMIT_NOTE, groupSkills, skillFailure, untrustedSkills, waitingCount, type SkillEntry } from "@/lib/skills";
+import { changedSkills, COMMIT_NOTE, groupSkills, markRead, markShown, shownVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
 import { useSkills } from "@/state/useSkills";
 import { CliSkillRow } from "./CliSkillRow";
 import { SkillEditor } from "./SkillEditor";
@@ -32,8 +32,10 @@ function Group({ title, note, detail, empty, children }: {
 }
 
 /** Asks once for all the skills a repository brought, and shows what is in them. */
-function TrustNotice({ skills, onRead, onTrust }: {
+function TrustNotice({ skills, changed, onRead, onTrust }: {
   skills: SkillSummary[];
+  /** The ones that are no longer what the user was shown. Allowing leaves them out until they are read again. */
+  changed: SkillSummary[];
   onRead: (skill: SkillSummary) => void;
   onTrust: () => Promise<string | null>;
 }) {
@@ -57,6 +59,7 @@ function TrustNotice({ skills, onRead, onTrust }: {
           <li key={skill.dir} className="flex flex-wrap items-start gap-x-4 gap-y-1">
             <div className="min-w-0 flex-1 basis-56">
               <p className="text-[13px] leading-6 [overflow-wrap:anywhere]">{skill.name}</p>
+              {changed.includes(skill) && <p role="status" className="text-xs leading-5 text-attention">Changed since you last saw it. Read it and its files again.</p>}
               <ul className="font-mono text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
                 {skill.files.map((file) => <li key={file}>{file}</li>)}
               </ul>
@@ -74,12 +77,12 @@ function TrustNotice({ skills, onRead, onTrust }: {
         ))}
       </ul>
       {failure && <p role="alert" className="text-xs leading-5 text-failed [overflow-wrap:anywhere]">{failure}</p>}
-      <Button type="button" size="sm" className="self-start" disabled={busy}
+      <Button type="button" size="sm" className="self-start" disabled={busy || changed.length === skills.length}
         onClick={() => {
           setBusy(true);
-          // Still here afterwards: a file changed since it was listed, so nothing was allowed for it.
+          // Still here afterwards: a file is not what was shown, so nothing was allowed for it.
           void onTrust().then((problem) => {
-            setFailure(problem ?? "Some skills changed since you opened this page. Read them again.");
+            setFailure(problem ?? "Some skills changed since you last saw them. Read them again.");
             setBusy(false);
           });
         }}>
@@ -103,7 +106,14 @@ function LoadingRows() {
 }
 
 /** Every skill Quiver knows, by where it lives, and what the agents may use. */
-export function SkillsView({ conn, project, revision }: { conn: DaemonConnection | null; project: Workspace | undefined; revision: number }) {
+export function SkillsView({ conn, project, revision, seen, onSeen }: {
+  conn: DaemonConnection | null;
+  project: Workspace | undefined;
+  revision: number;
+  /** Kept while the app is open: a skill that changes while another view is open was not read either. */
+  seen: SeenSkills;
+  onSeen: (update: (seen: SeenSkills) => SeenSkills) => void;
+}) {
   const workspaceId = project?.id ?? null;
   const { list, failure, loading, reload, change } = useSkills(conn, project?.id ?? "", revision);
   const [open, setOpen] = useState<{ skill: SkillSummary; editable: boolean } | null>(null);
@@ -117,6 +127,7 @@ export function SkillsView({ conn, project, revision }: { conn: DaemonConnection
   const [own, shared, builtin, found] = groupSkills(list?.skills ?? [], list?.cli ?? []);
   const untrusted = untrustedSkills(list?.skills ?? []);
   const waiting = waitingCount(list?.cli ?? []);
+  useEffect(() => { if (list) onSeen((prev) => markShown(prev, untrustedSkills(list.skills))); }, [list, onSeen]);
 
   function toggle(skill: SkillSummary, enabled: boolean) {
     return change(() => daemonApi.setSkillEnabled(conn!, { scope: skill.scope, name: skill.name, workspaceId, enabled }));
@@ -163,9 +174,9 @@ export function SkillsView({ conn, project, revision }: { conn: DaemonConnection
       {!list ? !failure && <LoadingRows /> : (<>
         {list.warning && <p role="status" className="px-1 text-xs leading-5 text-attention">{list.warning}</p>}
         {project && untrusted.length > 0 && (
-          <TrustNotice skills={untrusted} onRead={(skill) => setOpen({ skill, editable: false })}
+          <TrustNotice skills={untrusted} changed={changedSkills(seen, untrusted)} onRead={(skill) => setOpen({ skill, editable: false })}
             onTrust={async () => {
-              const problem = await change(() => daemonApi.trustSkills(conn!, project.id, untrusted.map(({ name, hash }) => ({ name, hash }))));
+              const problem = await change(() => daemonApi.trustSkills(conn!, project.id, shownVersions(seen, untrusted)));
               if (!problem) setRefocus((count) => count + 1);
               return problem;
             }} />
@@ -199,6 +210,10 @@ export function SkillsView({ conn, project, revision }: { conn: DaemonConnection
 
       {open && conn && (
         <SkillEditor key={open.skill.dir} conn={conn} workspaceId={workspaceId} skill={open.skill}
+          onRead={(hash) => {
+            onSeen((prev) => markRead(prev, open.skill, hash));
+            if (hash !== open.skill.hash) void reload();
+          }}
           onSave={open.editable ? (skillMd) => save(open.skill, skillMd) : undefined} onClose={() => setOpen(null)} />
       )}
     </div>

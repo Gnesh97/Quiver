@@ -38,6 +38,7 @@ import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer
 import { conflictWarning, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
+import type { SeenSkills } from "./lib/skills";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
 import { useDaemon } from "./state/useDaemon";
@@ -65,6 +66,7 @@ export function App() {
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   const [issueOpen, setIssueOpen] = useState(false);
+  const [seenSkills, setSeenSkills] = useState<SeenSkills>({});
   // The project that can use GitHub: it has a GitHub remote and gh is signed in.
   const [githubWs, setGithubWs] = useState<string | null>(null);
   useEffect(() => {
@@ -278,7 +280,7 @@ export function App() {
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
-          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} revision={skillsRevision} />}
+          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} revision={skillsRevision} seen={seenSkills} onSeen={setSeenSkills} />}
           {view === "chat" && (activeChat && conn ? (
             <>
               <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>

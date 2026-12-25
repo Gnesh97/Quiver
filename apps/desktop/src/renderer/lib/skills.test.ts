@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CliSkill, SkillSummary } from "@acp/shared";
-import { groupSkills, keepLineEnds, skillFailure, toolNames, untrustedSkills, waitingCount } from "./skills";
+import { changedSkills, groupSkills, keepLineEnds, markRead, markShown, shownVersions, skillFailure, toolNames, untrustedSkills, waitingCount } from "./skills";
 
 const skill = (patch: Partial<SkillSummary>): SkillSummary => ({
   scope: "global", name: "notes", description: "", dir: "/data/skills/notes", hash: "h", enabled: true, trusted: true,
@@ -52,6 +52,24 @@ describe("skills", () => {
     const fresh = skill({ scope: "project", trusted: false });
     expect(untrustedSkills([fresh, skill({ scope: "project" }), skill({ scope: "project", trusted: false, error: "Broken" })])).toEqual([fresh]);
     expect(groupSkills([fresh], [])[0].rows[0]!.tags.map((tag) => tag.text)).toEqual(["Not allowed yet"]);
+  });
+
+  it("allows a changed skill only after it was read again", () => {
+    const at = (hash: string, name = "house-style") => skill({ scope: "project", name, dir: `/repo/.quiver/skills/${name}`, trusted: false, hash });
+    const seen = markShown({}, [at("v1"), at("w1", "other")]);
+    expect(changedSkills(seen, [at("v1"), at("w1", "other")])).toEqual([]);
+    // A reload brings another version: it does not count as shown, and only the old one is sent.
+    const reloaded = [at("v2"), at("w1", "other")];
+    expect(markShown(seen, reloaded)).toBe(seen);
+    expect(changedSkills(seen, reloaded)).toEqual([at("v2")]);
+    expect(shownVersions(seen, reloaded)).toEqual([{ name: "house-style", hash: "v1" }, { name: "other", hash: "w1" }]);
+    const read = markRead(seen, at("v2"), "v2");
+    expect(changedSkills(read, reloaded)).toEqual([]);
+    expect(shownVersions(read, reloaded)[0]).toEqual({ name: "house-style", hash: "v2" });
+    // What was read can be newer than the list.
+    expect(shownVersions(markRead(seen, at("v2"), "v3"), reloaded)[0]!.hash).toBe("v3");
+    // Never shown: never sent.
+    expect(shownVersions({}, reloaded)).toEqual([]);
   });
 
   it("names the tools that have a skill", () => {
