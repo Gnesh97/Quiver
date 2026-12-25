@@ -406,6 +406,10 @@ export class SkillService {
     const existing = pickOwn(await this.scan(workspace, []), ref);
     // The same content is there already when an earlier approval was cut off.
     if (existing?.hash !== hash) {
+      // Any folder in the root is listed, also one that only holds the user's own files. Of a link, only the link goes.
+      if (existing && !isLink(existing.dir) && !lstat(path.join(existing.dir, "SKILL.md"))) {
+        throw codedError("CONFLICT", `The folder ${pkg.name} is not a skill, as it has no SKILL.md. Move or rename it first.`);
+      }
       if (existing && !replace) {
         throw Object.assign(codedError("CONFLICT", `A skill named ${pkg.name} already exists.`), { exists: true });
       }

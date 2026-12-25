@@ -188,6 +188,23 @@ describe("SkillInstaller", () => {
     expect(read(path.join(f.global, "demo"))).toBe(md("other"));
   });
 
+  it("does not replace a folder that is not a skill", async () => {
+    const f = await setup();
+    fs.mkdirSync(path.join(f.project, "demo"), { recursive: true });
+    fs.writeFileSync(path.join(f.project, "demo", "notes.txt"), "mine");
+    const request = await f.installer.propose(LINK, { workspaceId: f.workspace.id });
+
+    for (const replace of [false, true]) {
+      const refused = await f.installer.approve(request.id, "project", { replace }).catch((err: unknown) => err);
+      expect(refused).toMatchObject({ code: "CONFLICT", message: expect.stringMatching(/not a skill/) });
+      expect(refused).not.toHaveProperty("exists");
+    }
+
+    expect(fs.readdirSync(f.project)).toEqual(["demo"]);
+    expect(read(path.join(f.project, "demo"), "notes.txt")).toBe("mine");
+    expect(f.repo.skills.getInstall(request.id)!.status).toBe("pending");
+  });
+
   it("replaces a linked skill without touching what the link leads to", async () => {
     const f = await setup({ "SKILL.md": md("demo", "New") });
     const outside = path.join(f.base, "outside", "demo");
