@@ -1,0 +1,2 @@
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798195200,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false},"uuid":"00000000-0000-4000-8000-000000000001","session_id":"00000000-0000-4000-8000-000000000002"}
+{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"00000000-0000-4000-8000-000000000002","usage":{"input_tokens":2,"cache_creation_input_tokens":60419,"cache_read_input_tokens":0,"output_tokens":4}}
