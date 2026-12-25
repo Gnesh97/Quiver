@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  SkillNameSchema,
   SkillRefSchema,
   skillKey,
   type CliSkill,
@@ -62,7 +63,7 @@ export interface SkillCatalog {
 const MAX_ENABLED = 20;
 const MAX_SKILL_MD = 64 * 1024;
 
-const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) =>
+export const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) =>
   Object.assign(new Error(scrubSecretsAndPii(message).text), { code });
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -201,10 +202,13 @@ function pickOwn(listed: SkillSummary[], ref: SkillRef): SkillSummary | undefine
   return named;
 }
 
-/** Copies a checked package into `root/<name>`; nothing appears there unless the whole copy is right. */
-async function copyPackage(source: string, pkg: SkillPackage, root: string): Promise<string> {
+/**
+ * Copies a checked package into `root/<name>`; nothing appears there unless the whole copy is right.
+ * `old` is the skill it takes the place of, which stays when the copy fails.
+ */
+async function copyPackage(source: string, pkg: SkillPackage, root: string, old?: string): Promise<string> {
   const target = path.join(root, pkg.name);
-  if (lstat(target)) throw codedError("CONFLICT", `A skill named ${pkg.name} already exists.`);
+  if (lstat(target) && (!old || pathKey(old) !== pathKey(target))) throw codedError("CONFLICT", `A skill named ${pkg.name} already exists.`);
   await fs.promises.mkdir(root, { recursive: true });
   const staging = await fs.promises.mkdtemp(path.join(root, ".tmp-"));
   try {
@@ -216,7 +220,15 @@ async function copyPackage(source: string, pkg: SkillPackage, root: string): Pro
     if ((await readSkillDir(staging)).hash !== pkg.hash) {
       throw codedError("CONFLICT", "The skill changed while it was copied. Try again.");
     }
-    await renameRetry(staging, target);
+    const out = old ? await takeOut(old) : null;
+    try {
+      await renameRetry(staging, target);
+    } catch (err: unknown) {
+      if (out) await renameRetry(out, old!);
+      throw err;
+    }
+    // `rm` removes a link itself and never what it points to.
+    if (out) await removeLeftover(out);
     return target;
   } finally {
     await fs.promises.rm(staging, { recursive: true, force: true });
@@ -377,6 +389,32 @@ export class SkillService {
     });
   }
 
+  /**
+   * Puts downloaded files in place, if they are still the ones that `hash` names. The caller holds `exclusive`,
+   * so that its own record of the install and this belong together.
+   */
+  async placeDownload(
+    source: string, hash: string, scope: "project" | "global", workspaceId: string | null, replace: boolean
+  ): Promise<SkillRef> {
+    const workspace = scope === "project" ? this.workspace(workspaceId) : null;
+    const root = workspace ? this.projectRoot(workspace) : this.globalRoot();
+    const pkg = await readSkillDir(source).catch(() => null);
+    if (pkg?.hash !== hash || !SkillNameSchema.safeParse(pkg.name).success) {
+      throw codedError("CONFLICT", "The downloaded files are gone or have changed. Dismiss this request and add the link again.");
+    }
+    const ref: SkillRef = { scope, name: pkg.name };
+    const existing = pickOwn(await this.scan(workspace, []), ref);
+    // The same content is there already when an earlier approval was cut off.
+    if (existing?.hash !== hash) {
+      if (existing && !replace) {
+        throw Object.assign(codedError("CONFLICT", `A skill named ${pkg.name} already exists.`), { exists: true });
+      }
+      await copyPackage(source, pkg, root, existing?.dir);
+    }
+    if (workspace) this.repo.skills.trust(workspace.id, pkg.name, hash);
+    return ref;
+  }
+
   /** Approves what the user was shown, where it is still the same; a later change asks again. */
   async trustProject(workspaceId: string, shown: { name: string; hash: string }[]): Promise<void> {
     const workspace = this.workspace(workspaceId);
@@ -461,7 +499,7 @@ export class SkillService {
     // A CLI folder, and a skill in it, can be a link to somewhere else.
     const real = await Promise.all(roots.map((r) => realpathOr(r.root)));
     const skills = (await locateCliSkills(roots)).map((s) => s.realPath);
-    const ours = [this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.builtinDir, ...roots.map((r) => r.root)];
+    const ours = [this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.stagingRoot(), this.builtinDir, ...roots.map((r) => r.root)];
     // A link to a folder that holds the data folder would stop every task from editing its own worktree.
     const dataDir = await realpathOr(this.dataDir);
     const linked = [...real, ...skills].filter((target) => !isInside(target, dataDir));
@@ -768,6 +806,11 @@ export class SkillService {
     return path.join(this.dataDir, "skill-snapshots");
   }
 
+  /** Where downloaded skills wait for the user's approval. */
+  stagingRoot(): string {
+    return path.join(this.dataDir, "skill-staging");
+  }
+
   private projectIsLinked(workspace: Workspace): boolean {
     return [".quiver", path.join(".quiver", "skills")].some((part) => isLink(path.join(workspace.rootPath, part)));
   }
@@ -789,7 +832,7 @@ export class SkillService {
   }
 
   /** One change to the folders at a time: two at once could both pass the same check. */
-  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+  exclusive<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task);
     this.queue = run.catch(() => {});
     return run;

@@ -42,6 +42,7 @@ import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
 import { registerSkillRoutes } from "./skill-routes.js";
+import { SkillInstaller } from "../skills/skill-install.js";
 import type { SkillService } from "../skills/skill-service.js";
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
@@ -740,7 +741,9 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
     turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills };
-  if (deps.skills) registerSkillRoutes(app, deps.skills, broadcast);
+  if (deps.skills) {
+    registerSkillRoutes(app, deps.skills, new SkillInstaller({ repo: deps.repo, skills: deps.skills, onBroadcast: broadcast }), broadcast);
+  }
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));
 

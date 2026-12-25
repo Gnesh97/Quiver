@@ -30,15 +30,20 @@ interface InstallRow {
   created_at: string;
 }
 
-const mapInstall = (r: InstallRow): SkillInstallRequest => ({
-  id: r.id,
-  workspaceId: r.workspace_id,
-  chatSessionId: r.chat_session_id,
-  sourceUrl: r.source_url,
-  status: r.status,
-  ...(JSON.parse(r.payload_json) as Pick<SkillInstallRequest, "name" | "description" | "preview" | "files" | "hasScripts">),
-  createdAt: r.created_at
-});
+type InstallPayload = Pick<SkillInstallRequest, "name" | "description" | "preview" | "files" | "hasScripts"> & { hash: string };
+
+function mapInstall(r: InstallRow): SkillInstallRequest {
+  const { hash: _hash, ...shown } = JSON.parse(r.payload_json) as InstallPayload;
+  return {
+    id: r.id,
+    workspaceId: r.workspace_id,
+    chatSessionId: r.chat_session_id,
+    sourceUrl: r.source_url,
+    status: r.status,
+    ...shown,
+    createdAt: r.created_at
+  };
+}
 
 /** Skill choices, approvals, frozen task and run lists, and install requests. */
 export class SkillDb {
@@ -131,7 +136,8 @@ export class SkillDb {
     return rows.map((row) => ({ ...row, selected: Boolean(row.selected) }));
   }
 
-  createInstall(input: Omit<SkillInstallRequest, "status" | "createdAt">): SkillInstallRequest {
+  /** `hash` is of the downloaded files, which must still be the same when the user approves them. */
+  createInstall(input: Omit<SkillInstallRequest, "status" | "createdAt">, hash: string): SkillInstallRequest {
     const { id, workspaceId, chatSessionId, sourceUrl, name, description, preview, files, hasScripts } = input;
     const createdAt = new Date().toISOString();
     this.db
@@ -139,13 +145,18 @@ export class SkillDb {
         `INSERT INTO skill_installs (id, workspace_id, chat_session_id, source_url, status, payload_json, created_at)
          VALUES (?, ?, ?, ?, 'pending', ?, ?)`
       )
-      .run(id, workspaceId, chatSessionId, sourceUrl, JSON.stringify({ name, description, preview, files, hasScripts }), createdAt);
+      .run(id, workspaceId, chatSessionId, sourceUrl, JSON.stringify({ name, description, preview, files, hasScripts, hash }), createdAt);
     return { id, workspaceId, chatSessionId, sourceUrl, status: "pending", name, description, preview, files, hasScripts, createdAt };
   }
 
   getInstall(id: string): SkillInstallRequest | null {
     const row = this.db.prepare("SELECT * FROM skill_installs WHERE id = ?").get(id) as InstallRow | undefined;
     return row ? mapInstall(row) : null;
+  }
+
+  installHash(id: string): string | null {
+    const row = this.db.prepare("SELECT payload_json FROM skill_installs WHERE id = ?").get(id) as Pick<InstallRow, "payload_json"> | undefined;
+    return row ? (JSON.parse(row.payload_json) as InstallPayload).hash : null;
   }
 
   listInstalls(status?: SkillInstallRequest["status"]): SkillInstallRequest[] {

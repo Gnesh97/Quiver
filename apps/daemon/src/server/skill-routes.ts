@@ -1,9 +1,12 @@
 import type { Context, Hono } from "hono";
 import {
+  ApproveSkillInstallInputSchema,
   ImportSkillInputSchema,
+  ProposeSkillInputSchema,
   SaveSkillInputSchema,
   SetSkillEnabledInputSchema,
   SkillChoiceInputSchema,
+  SkillInstallRequestSchema,
   SkillScopeSchema,
   SkillTargetInputSchema,
   TrustSkillsInputSchema,
@@ -11,6 +14,7 @@ import {
   type WsServerMessage
 } from "@acp/shared";
 import { scrubSecretsAndPii } from "@acp/core";
+import type { SkillInstaller } from "../skills/skill-install.js";
 import type { SkillService } from "../skills/skill-service.js";
 
 type Schema<T> = {
@@ -24,11 +28,13 @@ const CODE_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as const
 function failure(c: Context, err: unknown) {
   const code = (err as { code?: string } | null)?.code;
   const message = scrub(err instanceof Error ? err.message : "Request failed");
-  return c.json({ error: message }, CODE_STATUS[code as keyof typeof CODE_STATUS] ?? 500);
+  // The app then asks whether to replace that skill.
+  const exists = (err as { exists?: boolean } | null)?.exists ? { exists: true } : {};
+  return c.json({ error: message, ...exists }, CODE_STATUS[code as keyof typeof CODE_STATUS] ?? 500);
 }
 
 /** Skill routes. The security middleware lets only the app token reach them, never an MCP token. */
-export function registerSkillRoutes(app: Hono, skills: SkillService, publish: (msg: WsServerMessage) => void): void {
+export function registerSkillRoutes(app: Hono, skills: SkillService, installer: SkillInstaller, publish: (msg: WsServerMessage) => void): void {
   const changed = () => publish({ kind: "skills.changed" });
 
   app.get("/api/skills", async (c) => {
@@ -40,6 +46,41 @@ export function registerSkillRoutes(app: Hono, skills: SkillService, publish: (m
         error: skill.error === null ? null : scrub(skill.error)
       }));
       return c.json({ ...list, cli });
+    } catch (err: unknown) {
+      return failure(c, err);
+    }
+  });
+
+  app.get("/api/skills/installs", (c) => {
+    const status = SkillInstallRequestSchema.shape.status.optional().safeParse(c.req.query("status"));
+    if (!status.success) return c.json({ error: "Unknown status" }, 400);
+    return c.json({ requests: installer.list(status.data) });
+  });
+
+  app.post("/api/skills/installs", async (c) => {
+    const parsed = ProposeSkillInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const { url, ...from } = parsed.data;
+    try {
+      return c.json({ request: await installer.propose(url, from) }, 201);
+    } catch (err: unknown) {
+      return failure(c, err);
+    }
+  });
+
+  app.post("/api/skills/installs/:id/approve", async (c) => {
+    const parsed = ApproveSkillInstallInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json(await installer.approve(c.req.param("id"), parsed.data.scope, { replace: parsed.data.replace }));
+    } catch (err: unknown) {
+      return failure(c, err);
+    }
+  });
+
+  app.post("/api/skills/installs/:id/dismiss", async (c) => {
+    try {
+      return c.json({ request: await installer.dismiss(c.req.param("id")) });
     } catch (err: unknown) {
       return failure(c, err);
     }

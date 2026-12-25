@@ -114,9 +114,10 @@ describe("SkillDb", () => {
     const created = skills.createInstall({
       id: "inst-1", workspaceId: ws.id, chatSessionId: null, sourceUrl: "https://github.com/o/r/tree/main/s",
       name: "s", description: "d", preview: "# s", files: [{ path: "SKILL.md", bytes: 3 }], hasScripts: false
-    });
+    }, "hash-1");
     expect(created.status).toBe("pending");
     expect(skills.getInstall("inst-1")).toEqual(created);
+    expect(skills.installHash("inst-1")).toBe("hash-1");
     expect(skills.listInstalls("pending")).toEqual([created]);
     expect(skills.finishInstall("inst-1", "dismissed")).toEqual({ ...created, status: "dismissed" });
     expect(skills.finishInstall("inst-1", "installed")).toBeNull();

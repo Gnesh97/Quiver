@@ -473,6 +473,17 @@ export const SkillInstallRequestSchema = z.object({
 });
 export type SkillInstallRequest = z.infer<typeof SkillInstallRequestSchema>;
 
+export const ProposeSkillInputSchema = z.object({
+  url: z.string().trim().min(1).max(2048),
+  workspaceId: SkillWorkspaceIdSchema,
+  chatSessionId: z.string().min(1).nullable().default(null)
+});
+export const ApproveSkillInstallInputSchema = z.object({
+  scope: z.enum(["project", "global"]),
+  /** Set only after the user has agreed to lose the skill that has the same name. */
+  replace: z.boolean().default(false)
+});
+
 export const TaskStatusSchema = z.enum([
   "queued",
   "running",
