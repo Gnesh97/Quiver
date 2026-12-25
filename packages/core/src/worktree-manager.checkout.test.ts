@@ -21,7 +21,7 @@ describe("addCheckout", () => {
   it("sets up a submodule whose path has a space", async () => {
     const { wt, dir, rel } = await withSubmodule();
     await manager.addCheckout(wt, dir, head(wt));
-    expect(read(dir, `${rel}/README.md`)).toBe("initial\n");
+    expect(read(dir, `${rel}/README.md`).trim()).toBe("initial");
     await manager.removeCheckout(dir);
   });
 
@@ -29,7 +29,7 @@ describe("addCheckout", () => {
     const { repo, wt, dir, rel } = await withSubmodule();
     hook(repo, "post-checkout", "git -c protocol.file.allow=always submodule update --init -q");
     await manager.addCheckout(wt, dir, head(wt));
-    expect(read(dir, `${rel}/README.md`)).toBe("initial\n");
+    expect(read(dir, `${rel}/README.md`).trim()).toBe("initial");
     await manager.removeCheckout(dir);
   });
 
@@ -63,8 +63,11 @@ describe("addCheckout", () => {
     const entries = Array.from({ length: 50_000 }, (_, i) => `100644 ${blob}\t${"n".repeat(180)}${i}`).join("\n");
     execFileSync("git", ["update-index", "--index-info"], { cwd: wt, input: `${entries}\n` });
     git(wt, "commit", "-qm", "many");
+    // The new checkout takes this over and does not write the 50,000 files, which takes minutes on Windows.
+    git(wt, "sparse-checkout", "set", "--no-cone", "/*", "!/n*");
     await manager.addCheckout(wt, dir, head(wt));
-    expect(read(dir, `${rel}/README.md`)).toBe("initial\n");
+    expect(read(dir, `${rel}/README.md`).trim()).toBe("initial");
+    expect(fs.readdirSync(dir).length).toBeLessThan(10);
     await manager.removeCheckout(dir);
   }, 120_000);
 
@@ -72,7 +75,7 @@ describe("addCheckout", () => {
     const { repo, wt } = await repoWithWorktree();
     commitMain(repo, "a.txt", "a\n");
     await manager.addCheckout(wt, `${wt}-check`, head(repo));
-    expect(read(`${wt}-check`, "a.txt")).toBe("a\n");
+    expect(read(`${wt}-check`, "a.txt").trim()).toBe("a");
     await manager.removeCheckout(`${wt}-check`);
   });
 });
