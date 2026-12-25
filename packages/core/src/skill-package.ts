@@ -25,6 +25,7 @@ const MAX_DESCRIPTION = 1024;
 export const SKILL_LIMITS = { skillMd: 64 * 1024, file: 256 * 1024, files: 50, total: 1024 * 1024, depth: 4 } as const;
 const MAX_ENTRIES = 200;
 const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|exe|com|dll|msi|msc|scr|lnk|reg|vbs|vbe|jse|wsf|wsh|hta|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|jar)$/i;
+const SHEBANG = Buffer.from("#!");
 
 export function parseSkillMd(text: string): { name: string; description: string; body: string } {
   const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -164,7 +165,8 @@ export async function loadSkillDir(dir: string): Promise<{ pkg: SkillPackage; co
   const pkg = {
     ...parseSkillMd(main.content.toString("utf8")),
     files: files.map((file) => ({ path: file.path, bytes: file.content.length })),
-    hasScripts: files.some((file) => /^scripts\//i.test(file.path) || SCRIPT.test(file.path)),
+    hasScripts: files.some((file) => /^scripts\//i.test(file.path) || SCRIPT.test(file.path) ||
+      file.content.subarray(0, 2).equals(SHEBANG)),
     hash: hashFiles(files),
   };
   return { pkg, contents: new Map(files.map((file) => [file.path, file.content])) };

@@ -49,6 +49,11 @@ describe("skill package", () => {
     expect((await readSkillDir(write("p", { "SKILL.md": md(), "ref/a.md": "a" }))).hasScripts).toBe(false);
   });
 
+  it("counts a file that starts with #! as a script", async () => {
+    expect((await readSkillDir(write("s", { "SKILL.md": md(), "tools/run": "#!/bin/sh\necho hi\n" }))).hasScripts).toBe(true);
+    expect((await readSkillDir(write("t", { "SKILL.md": md(), "a.md": "Start with\n#!/bin/sh\n" }))).hasScripts).toBe(false);
+  });
+
   it("refuses a name with a space or a reserved Windows name", async () => {
     for (const name of ["my skill", "con", "lpt1", "Demo", "-a", "a".repeat(65)]) {
       expect(() => parseSkillMd(md(name)), name).toThrow(/name/);
