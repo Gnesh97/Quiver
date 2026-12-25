@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import { RoutingFileSchema, type RoutingSuggestion } from "@acp/shared";
 
@@ -16,6 +17,8 @@ export function applyRoutingSuggestion(filePath: string, s: RoutingSuggestion): 
   return applied;
 }
 
+const conflict = (message: string) => Object.assign(new Error(message), { code: "CONFLICT" });
+
 async function apply(filePath: string, s: RoutingSuggestion): Promise<void> {
   // A link keeps pointing at the user's own file.
   const target = await fs.promises.realpath(filePath);
@@ -25,23 +28,44 @@ async function apply(filePath: string, s: RoutingSuggestion): Promise<void> {
   RoutingFileSchema.parse(doc.toJS());
 
   const matrix = doc.get("matrix");
-  const row = isSeq(matrix) ? matrix.items.find((item) => isMap(item) && item.get("maxScore") === s.maxScore) : undefined;
+  const index = isSeq(matrix) ? matrix.items.findIndex((item) => isMap(item) && item.get("maxScore") === s.maxScore) : -1;
+  const row = isSeq(matrix) ? matrix.items[index] : undefined;
   const tier = isMap(row) ? row.get("tier", true) : undefined;
   const effort = isMap(row) ? row.get("effort", true) : undefined;
   if (!isScalar(tier) || !isScalar(effort) || tier.value !== s.from.tier || effort.value !== s.from.effort) {
-    throw Object.assign(new Error("That routing rule changed meanwhile. Look at the new suggestions."), { code: "CONFLICT" });
+    throw conflict("That routing rule changed meanwhile. Look at the new suggestions.");
   }
-  tier.value = s.to.tier;
-  effort.value = s.to.effort;
-  RoutingFileSchema.parse(doc.toJS());
 
-  let next = doc.toString({ lineWidth: 0 });
-  if (source.includes("\r\n")) next = next.replace(/\r?\n/g, "\r\n");
+  // Splice the two values into the text as it is, the later one first so that the earlier offsets still hold.
+  let next = source;
+  for (const [node, value] of ([[tier, s.to.tier], [effort, s.to.effort]] as const).toSorted((a, b) => b[0].range![0] - a[0].range![0])) {
+    const [start, end] = node.range!;
+    const quote = /^["']/.exec(source.slice(start, end))?.[0] ?? "";
+    next = next.slice(0, start) + quote + value + quote + next.slice(end);
+  }
+  // A copy without shared objects, so that a value reached through an anchor counts as a difference.
+  const expected = JSON.parse(JSON.stringify(doc.toJS()));
+  Object.assign(expected.matrix[index], s.to);
+  const result = parseDocument(next);
+  if (result.errors.length || !isDeepStrictEqual(result.toJS(), expected)) {
+    throw conflict("That rule cannot be changed on its own (the file uses anchors). Edit routing.yaml by hand.");
+  }
+  RoutingFileSchema.parse(expected);
+
   await fs.promises.copyFile(target, `${target}.bak`);
   const temp = `${target}.${crypto.randomUUID()}.tmp`;
   try {
-    await fs.promises.writeFile(temp, next, "utf8");
+    const handle = await fs.promises.open(temp, "w");
+    try {
+      await handle.writeFile(next, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     for (let attempt = 1; ; attempt++) {
+      if (await fs.promises.readFile(target, "utf8") !== source) {
+        throw conflict("routing.yaml was edited meanwhile. Look at the new suggestions.");
+      }
       try {
         await fs.promises.rename(temp, target);
         return;

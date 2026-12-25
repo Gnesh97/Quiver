@@ -53,6 +53,50 @@ describe("applyRoutingSuggestion", () => {
     expect(read(filePath)).toBe(source.replace("effort: medium", "effort: high").replaceAll("\n", "\r\n"));
   });
 
+  it("keeps every other byte", async () => {
+    const odd = "\uFEFFversion: 1\r\ntierModels: { }\nmatrix:\r\n    -   {maxScore: 10,   tier: 'balanced',effort: \"medium\"}   # x  \r\n\r\n";
+    const filePath = file(odd);
+    await applyRoutingSuggestion(filePath, { ...suggestion, to: { tier: "frontier", effort: "high" } });
+    expect(read(filePath)).toBe(odd.replace("'balanced'", "'frontier'").replace('"medium"', '"high"'));
+  });
+
+  it("refuses a change that would reach other rows through an anchor", async () => {
+    const anchored = `${source.replace("effort: medium", "effort: &e medium")}note: *e\n`;
+    const filePath = file(anchored);
+    await expect(applyRoutingSuggestion(filePath, suggestion)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(read(filePath)).toBe(anchored);
+    expect(names(filePath)).toEqual(["routing.yaml"]);
+  });
+
+  it("flushes the new file to disk before renaming it", async () => {
+    const filePath = file();
+    const calls: string[] = [];
+    const open = fs.promises.open;
+    vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = () => { calls.push("sync"); return sync(); };
+      return handle;
+    });
+    const rename = fs.promises.rename;
+    vi.spyOn(fs.promises, "rename").mockImplementation((...args) => { calls.push("rename"); return rename(...args); });
+    await applyRoutingSuggestion(filePath, suggestion);
+    expect(calls).toEqual(["sync", "rename"]);
+  });
+
+  it("does not overwrite an edit made meanwhile", async () => {
+    const filePath = file();
+    const edited = `${source}# edited\n`;
+    const copy = fs.promises.copyFile;
+    vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
+      await copy(from, to);
+      fs.writeFileSync(filePath, edited);
+    });
+    await expect(applyRoutingSuggestion(filePath, suggestion)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(read(filePath)).toBe(edited);
+    expect(names(filePath)).toEqual(["routing.yaml", "routing.yaml.bak"]);
+  });
+
   it("refuses a row that changed meanwhile", async () => {
     const changed = source.replace("effort: medium", "effort: xhigh");
     const filePath = file(changed);

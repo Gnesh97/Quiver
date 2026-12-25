@@ -38,16 +38,23 @@ export function quotaUnits(u: TokenUsage): number {
 
 /** At most one change for each row of the matrix, from the tasks that ran in its score band. */
 export function suggestRouting(facts: RunFact[], matrix: RoutingFile["matrix"]): RoutingSuggestion[] {
-  const rows = [...matrix].sort((a, b) => a.maxScore - b.maxScore);
+  // As routeTask2D picks it: the first match in file order, the last row for scores above them all.
+  const rowFor = (score: number) => matrix.find((r) => score <= r.maxScore) ?? matrix[matrix.length - 1]!;
+  const scores = Array.from({ length: 11 }, (_, score) => score);
+  // Only rows some score reaches, lowest scores first.
+  const rows = [...new Set(scores.map(rowFor))];
   return rows.flatMap((row, i): RoutingSuggestion[] => {
     const lower = rows[i - 1];
     const upper = rows[i + 1];
+    // A change is written to the first row with this maxScore.
+    if (matrix.find((r) => r.maxScore === row.maxScore) !== row) return [];
     const from: RoutingPair = { tier: row.tier, effort: row.effort };
-    const band = facts.filter((f) => f.score > (lower?.maxScore ?? -1) && f.score <= row.maxScore);
+    const band = facts.filter((f) => rowFor(f.score) === row);
+    const mine = scores.filter((score) => rowFor(score) === row);
     const current = band.filter((f) => same(f, from));
     const rung = LADDER.findIndex((p) => same(p, from));
     const fits = (to: RoutingPair) => (!lower || strength(to) >= strength(lower)) && (!upper || strength(to) <= strength(upper));
-    const tasks = `Tasks scoring ${(lower?.maxScore ?? -1) + 1}-${row.maxScore}`;
+    const tasks = `Tasks scoring ${mine[0]}-${mine[mine.length - 1]}`;
     const suggest = (to: RoutingPair, basis: RunFact[], reason: string): RoutingSuggestion[] => {
       const cost = unitsPerPass(basis.filter((f) => f.units > 0));
       return fits(to)
@@ -67,8 +74,8 @@ export function suggestRouting(facts: RunFact[], matrix: RoutingFile["matrix"]):
       const tried = band.filter((f) => same(f, to));
       if (tried.length < MIN_SAMPLES || passRate(tried) < 0.6) return [];
       const ratios = [...new Set(tried.map((f) => f.adapter))].flatMap((adapter) => {
-        const mine = (list: RunFact[]) => list.filter((f) => f.adapter === adapter && f.units > 0);
-        const [a, b] = [mine(tried), mine(current)];
+        const own = (list: RunFact[]) => list.filter((f) => f.adapter === adapter && f.units > 0);
+        const [a, b] = [own(tried), own(current)];
         return a.length >= MIN_SAMPLES && b.length >= MIN_SAMPLES ? [unitsPerPass(a) / unitsPerPass(b)] : [];
       });
       // Cheaper with every tool that can be compared.
@@ -77,6 +84,9 @@ export function suggestRouting(facts: RunFact[], matrix: RoutingFile["matrix"]):
     if (better) return suggest(better.to, better.tried, `${tasks} cost less on ${name(better.to)} for each task that passes than on ${name(from)}.`);
 
     const down = rung > 0 ? LADDER[rung - 1] : undefined;
+    // Not back to a pair that would at once be stepped up again.
+    const failed = down ? band.filter((f) => same(f, down)) : [];
+    if (failed.length >= MIN_SAMPLES && passRate(failed) < 0.6) return [];
     return enough && down && passRate(current) >= 0.9 ? suggest(down, current, `${tasks} almost always pass: ${passed}. Try ${name(down)}.`) : [];
   });
 }

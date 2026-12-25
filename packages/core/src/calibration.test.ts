@@ -49,6 +49,24 @@ describe("suggestRouting", () => {
     expect(s!.reason).toMatch(/\btry\b/i);
   });
 
+  it("does not step down to a pair that already failed there", () => {
+    expect(suggestRouting([...runs(10, 10), ...runs(8, 2, { tier: "fast", effort: "medium" })], matrix)).toEqual([]);
+  });
+
+  it("reads the matrix the way routing does: first match, last row for the rest", () => {
+    const unsorted: RoutingFile["matrix"] = [
+      { maxScore: 6, tier: "balanced", effort: "medium" },
+      { maxScore: 3, tier: "fast", effort: "low" },
+      { maxScore: 8, tier: "balanced", effort: "high" }
+    ];
+    // Scores 0-3 never reach the second row, and 9-10 fall to the last one.
+    expect(suggestRouting(runs(8, 4, { score: 2 }), unsorted)).toEqual([expect.objectContaining({ maxScore: 6 })]);
+    expect(suggestRouting(runs(8, 4, { score: 10, effort: "high" }), unsorted))
+      .toEqual([expect.objectContaining({ maxScore: 8, to: { tier: "frontier", effort: "high" } })]);
+    const short: RoutingFile["matrix"] = [{ maxScore: 3, tier: "fast", effort: "low" }, { maxScore: 6, tier: "balanced", effort: "medium" }];
+    expect(suggestRouting(runs(8, 4, { score: 9 }), short)).toEqual([expect.objectContaining({ maxScore: 6 })]);
+  });
+
   it("keeps the bands in order", () => {
     const flat: RoutingFile["matrix"] = [{ maxScore: 3, tier: "balanced", effort: "medium" }, { maxScore: 6, tier: "balanced", effort: "medium" }, { maxScore: 10, tier: "balanced", effort: "medium" }];
     // Down would fall below the band under it, up would pass the band above it.

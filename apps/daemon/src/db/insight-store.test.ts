@@ -174,6 +174,51 @@ describe("InsightStore", () => {
     expect(store.listRunFacts("2999-01-01T00:00:00.000Z")).toEqual([]);
     expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toEqual([{ membershipId: "m1", runs: 8, units: 8 }]);
   });
+
+  /** Tasks with one completed run each, for the cases below. */
+  function judged() {
+    const { db, store } = openStore();
+    const repo = new DaemonRepository(db);
+    const workspace = repo.createWorkspace({ name: "judged", rootPath: "/judged" });
+    const add = (evidence: { checks: { ok: boolean }[]; audit: unknown }, skipVerification = false) => {
+      const task = repo.createTask({ workspaceId: workspace.id, prompt: "p" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log" });
+      store.saveRunRouting(run.id, { score: 5, tier: "balanced", effort: "medium" });
+      repo.appendEvent({ taskId: task.id, runId: run.id, type: "run.started", payload: { skipVerification }, logOffset: null });
+      repo.finishTaskRun(run.id, "completed", 0, {});
+      repo.createArtifact({ taskId: task.id, runId: run.id, kind: "evidence_bundle", title: "e", payload: evidence });
+      return { task, run };
+    };
+    const verdicts = () => Object.fromEntries(store.listRunFacts("2000-01-01T00:00:00.000Z").map((f) => [f.taskId, f.passedFirstTime]));
+    return { repo, add, verdicts };
+  }
+  const noVerdict = (summary: string, reviewerMembershipId: string | null) =>
+    ({ reviewerMembershipId, summary, findings: [{ severity: "high", summary }] });
+
+  it("counts a merge the user only has to retry as no fix run", () => {
+    const { repo, add, verdicts } = judged();
+    const { task, run } = add({ checks: [{ ok: true }], audit: null });
+    repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log" });
+    const item = repo.createInboxItem({ taskId: task.id, runId: run.id, kind: "merge_conflict", title: "t", detail: "d", payload: { retry: true } });
+    repo.resolveInboxItem(item.id, "approved");
+    expect(verdicts()).toEqual({ [task.id]: false });
+  });
+
+  it("leaves out a run whose verification was skipped", () => {
+    const { add, verdicts } = judged();
+    add({ checks: [], audit: { reviewerMembershipId: "m2", summary: "fine", findings: [] } }, true);
+    expect(verdicts()).toEqual({});
+  });
+
+  it("leaves out a run nothing judged", () => {
+    const { add, verdicts } = judged();
+    add({ checks: [], audit: null });
+    add({ checks: [], audit: noVerdict("No eligible reviewer membership is available", null) });
+    add({ checks: [], audit: noVerdict("Audit unavailable (ETIMEDOUT)", "m2") });
+    const audited = add({ checks: [], audit: { reviewerMembershipId: "m2", summary: "fine", findings: [] } });
+    const checked = add({ checks: [{ ok: true }], audit: noVerdict("Audit unavailable (ETIMEDOUT)", "m2") });
+    expect(verdicts()).toEqual({ [audited.task.id]: true, [checked.task.id]: true });
+  });
 });
 
 describe("providers file", () => {
