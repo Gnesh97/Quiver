@@ -372,6 +372,16 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+export const GithubIssueSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  body: z.string().nullable().transform((body) => body ?? ""),
+  state: z.string(),
+  url: z.string(),
+  comments: z.array(z.object({ author: z.string(), authorAssociation: z.string(), body: z.string() }))
+});
+export type GithubIssue = z.infer<typeof GithubIssueSchema>;
+
 export const TaskSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
