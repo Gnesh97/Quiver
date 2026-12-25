@@ -319,6 +319,12 @@ describe("skill from GitHub", () => {
     expect((await fetched({ "skills/demo/a.md": "a\tb\r\nc\n" })).name).toBe("demo");
   });
 
+  it.skipIf(process.platform === "win32")("keeps the execute bit that git records", async () => {
+    await fetched({ "skills/demo/run": { mode: "100755", text: "x" }, "skills/demo/plain": "y" });
+    expect(fs.statSync(path.join(staging, "run")).mode & 0o100).toBe(0o100);
+    expect(fs.statSync(path.join(staging, "plain")).mode & 0o111).toBe(0);
+  });
+
   it("counts a file that git marks as executable as a script", async () => {
     expect((await fetched({ "skills/demo/run": { mode: "100755", text: "x" } })).hasScripts).toBe(true);
     expect((await fetched({ "skills/demo/run": { mode: "100644", text: "x" } })).hasScripts).toBe(false);

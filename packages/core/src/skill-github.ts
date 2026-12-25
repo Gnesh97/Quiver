@@ -5,7 +5,7 @@ import path from "node:path";
 import { hasSecret, scrubSecretsAndPii } from "./context-compiler.js";
 import { runGh } from "./github.js";
 import { ProcessError } from "./process-tree.js";
-import { readSkillDir, resolveInside, SKILL_LIMITS, type SkillPackage } from "./skill-package.js";
+import { fileMode, readSkillDir, resolveInside, SKILL_LIMITS, type SkillPackage } from "./skill-package.js";
 
 /**
  * Downloads one skill package from a github.com link. Everything GitHub answers is untrusted: the whole package is
@@ -295,14 +295,14 @@ export async function fetchSkill(url: string, stagingDir: string,
     const repo = `repos/${link.owner}/${link.repo}`;
     const { commit, entries } = await locate(get, repo, link);
     const files = await listFiles(get, repo, link, entries, stagingDir);
-    const loaded: { path: string; content: Buffer }[] = [];
-    for (const file of files) loaded.push({ path: file.path, content: await download(get, repo, file) });
+    const loaded: { path: string; content: Buffer; executable: boolean }[] = [];
+    for (const file of files) loaded.push({ ...file, content: await download(get, repo, file) });
     loaded.forEach(checkFile);
     for (const file of loaded) {
       const target = resolveInside(stagingDir, file.path);
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       // Two names that differ only in case are one file on some disks.
-      await fs.promises.writeFile(target, file.content, { flag: "wx" });
+      await fs.promises.writeFile(target, file.content, { flag: "wx", mode: fileMode(file.executable) });
     }
     const pkg = await readSkillDir(stagingDir);
     // YAML escapes can write what the file itself does not show.
