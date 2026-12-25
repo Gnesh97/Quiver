@@ -36,10 +36,14 @@ describe("startDaemon", () => {
     // Never settles: startup must not wait for it, and the real CLIs must not run in a test.
     const healthChecks = vi.spyOn(ProviderPool.prototype, "runHealthChecks").mockReturnValue(new Promise(() => {}));
 
+    // A replaced skill that a daemon that was killed had moved aside.
+    fs.mkdirSync(path.join(dataDir, "skills", ".replaced-0123abcd.mine.mine"), { recursive: true });
+
     const token = "d".repeat(64);
     const { port, db } = await startDaemon({ dataDir, port: 0, token });
     const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` } });
     expect(health.status).toBe(200);
+    expect(fs.readdirSync(path.join(dataDir, "skills"))).toEqual(["mine"]);
     expect(healthChecks).toHaveBeenCalledTimes(1);
     // Workers run below this directory and could read the token from any file in it.
     for (const entry of fs.readdirSync(dataDir, { recursive: true, withFileTypes: true })) {

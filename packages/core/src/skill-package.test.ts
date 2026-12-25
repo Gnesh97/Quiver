@@ -138,6 +138,14 @@ describe("skill package", () => {
     expect(fs.readdirSync(snapshots).sort()).toEqual([snap.hash, next.hash].sort());
   });
 
+  it.skipIf(process.platform === "win32")("a snapshot keeps execute bits", async () => {
+    const dir = write("s", { "SKILL.md": md(), "scripts/run": "x" });
+    fs.chmodSync(path.join(dir, "scripts", "run"), 0o755);
+    const snap = await snapshotSkill(dir, path.join(tmp, "snap"));
+    expect(fs.statSync(path.join(snap.dir, "scripts", "run")).mode & 0o100).toBe(0o100);
+    expect(fs.statSync(path.join(snap.dir, "SKILL.md")).mode & 0o111).toBe(0);
+  });
+
   it("refuses a file replaced between the check and the read", async () => {
     const dir = write("s", { "SKILL.md": md(), "a.md": "a" });
     const other = write("outside", { "secret.txt": "s" });

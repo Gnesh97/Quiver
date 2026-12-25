@@ -32,10 +32,10 @@ const LINK = "https://github.com/acme/app/tree/main/skills/demo";
 /** The same folder as another link, which is not taken for the same request. */
 const linkNo = (n: number) => `${LINK}#${n}`;
 const md = (name: string, body = `Body of ${name}`) => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
-const sha = (text: string) => createHash("sha1").update(text).digest("hex");
+const sha = (text: string | Buffer) => createHash("sha1").update(text).digest("hex");
 
 /** A GitHub API whose repository acme/app holds `files` in skills/demo; the files can be changed later. */
-async function fakeGithub(files: Record<string, string>) {
+async function fakeGithub(files: Record<string, string | Buffer>) {
   const state = { files, requests: 0 };
   const server = http.createServer((req, res) => {
     state.requests++;
@@ -53,7 +53,7 @@ async function fakeGithub(files: Record<string, string>) {
     if (kind === "commits" && id === "main") return void res.end(sha(""));
     if (kind === "trees" && trees[id!]) return void res.end(JSON.stringify({ tree: [...trees[id!]!.values()], truncated: false }));
     if (kind === "blobs" && blob !== undefined) {
-      return void res.end(JSON.stringify({ encoding: "base64", content: Buffer.from(blob).toString("base64") }));
+      return void res.end(JSON.stringify({ encoding: "base64", content: Buffer.from(blob as string).toString("base64") }));
     }
     res.writeHead(404).end("{}");
   });
@@ -67,7 +67,7 @@ async function fakeGithub(files: Record<string, string>) {
   return state;
 }
 
-async function setup(files: Record<string, string> = { "SKILL.md": md("demo") }) {
+async function setup(files: Record<string, string | Buffer> = { "SKILL.md": md("demo") }) {
   const github = await fakeGithub(files);
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-install-")));
   const [home, dataDir, builtinDir, root] = ["home", "data", "builtin", "repo"].map((name) => path.join(base, name)) as [string, string, string, string];
@@ -186,6 +186,68 @@ describe("SkillInstaller", () => {
     expect(refused).toMatchObject({ code: "CONFLICT" });
     expect(refused).not.toHaveProperty("exists");
     expect(read(path.join(f.global, "demo"))).toBe(md("other"));
+  });
+
+  it("does not replace a folder that is not a skill", async () => {
+    const f = await setup();
+    fs.mkdirSync(path.join(f.project, "demo"), { recursive: true });
+    fs.writeFileSync(path.join(f.project, "demo", "notes.txt"), "mine");
+    const request = await f.installer.propose(LINK, { workspaceId: f.workspace.id });
+
+    for (const replace of [false, true]) {
+      const refused = await f.installer.approve(request.id, "project", { replace }).catch((err: unknown) => err);
+      expect(refused).toMatchObject({ code: "CONFLICT", message: expect.stringMatching(/not a skill/) });
+      expect(refused).not.toHaveProperty("exists");
+    }
+
+    expect(fs.readdirSync(f.project)).toEqual(["demo"]);
+    expect(read(path.join(f.project, "demo"), "notes.txt")).toBe("mine");
+    expect(f.repo.skills.getInstall(request.id)!.status).toBe("pending");
+  });
+
+  describe("a replacement that was cut off", () => {
+    /** Every rename from the `nth` on fails, which leaves the disk as a daemon that was killed there does. */
+    async function cutOff(nth: number, folder = "demo") {
+      const f = await setup({ "SKILL.md": md("demo", "New") });
+      fs.mkdirSync(path.join(f.project, folder), { recursive: true });
+      fs.writeFileSync(path.join(f.project, folder, "SKILL.md"), md("demo", "Old"));
+      fs.writeFileSync(path.join(f.project, folder, "old.md"), "old");
+      const request = await f.installer.propose(LINK, { workspaceId: f.workspace.id });
+      const rename = fs.promises.rename;
+      let calls = 0;
+      const spy = vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+        if (++calls >= nth) throw new Error("killed");
+        await rename(from, to);
+      });
+      await f.installer.approve(request.id, "project", { replace: true }).catch(() => {});
+      spy.mockRestore();
+      return { ...f, request, backups: path.join(f.dataDir, "skills-backup") };
+    }
+
+    it.each(["demo", "Other.folder"])("puts the old skill back into %s", async (folder) => {
+      const f = await cutOff(2, folder);
+      expect(fs.existsSync(path.join(f.project, folder))).toBe(false);
+
+      await f.service.restoreReplaced();
+
+      expect(fs.readdirSync(f.project)).toEqual([folder]);
+      expect(read(path.join(f.project, folder))).toBe(md("demo", "Old"));
+      expect(read(path.join(f.project, folder), "old.md")).toBe("old");
+      await f.installer.approve(f.request.id, "project", { replace: true });
+      expect(fs.readdirSync(f.project)).toEqual(["demo"]);
+      expect(read(path.join(f.project, "demo"))).toBe(md("demo", "New"));
+    });
+
+    it("keeps the old skill as a backup when the new one is in place", async () => {
+      const f = await cutOff(3, "Other.folder");
+
+      await f.service.restoreReplaced();
+
+      expect(fs.readdirSync(f.project)).toEqual(["demo"]);
+      expect(read(path.join(f.project, "demo"))).toBe(md("demo", "New"));
+      const [backup] = fs.readdirSync(f.backups);
+      expect(read(path.join(f.backups, backup!))).toBe(md("demo", "Old"));
+    });
   });
 
   it("replaces a linked skill without touching what the link leads to", async () => {
@@ -310,7 +372,7 @@ describe("SkillInstaller", () => {
   });
 
   it("does not show a file that is not text", async () => {
-    const f = await setup({ "SKILL.md": md("demo"), "a.bin": "a\0b" });
+    const f = await setup({ "SKILL.md": md("demo"), "a.bin": Buffer.from([0xff, 0]) });
     const request = await f.installer.propose(LINK);
     await expect(f.installer.readFile(request.id, "a.bin")).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringMatching(/"a\.bin" is not text/) });
   });

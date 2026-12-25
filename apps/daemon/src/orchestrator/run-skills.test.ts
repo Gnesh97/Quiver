@@ -602,6 +602,24 @@ describe("skills of a continued task", () => {
     expect(prompt).not.toContain("## about.txt");
   });
 
+  it("searches for the name of the reviewed file when the comment has no words to search for", async () => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "index.txt"), "see README.md\n");
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "files"], { cwd: f.ws.rootPath });
+    const { task } = await f.orchestrator.startTask(f.ws, "one two three four five six seven eight nine ten");
+    await f.settled(task.id);
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "Fix it" });
+    const { run } = await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", "Cannot find module './x'", {});
+    const restarted = f.newOrchestrator();
+    cleanups.push(() => restarted.stopAll());
+    await restarted.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    expect(f.launches[2]!.input.prompt).toContain("## index.txt");
+  });
+
   it("saves no comment whose fix is refused for its length", async () => {
     const f = setup();
     write(path.join(f.global, "mine"), "x".repeat(18_000));

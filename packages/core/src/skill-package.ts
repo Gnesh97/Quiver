@@ -59,7 +59,10 @@ function isSafeSegment(segment: string): boolean {
     && !RESERVED.test(segment.split(".")[0]!.trimEnd());
 }
 
-type LoadedFile = { path: string; content: Buffer };
+type LoadedFile = { path: string; content: Buffer; executable: boolean };
+
+/** For a new file; the umask takes away what others may not do. Windows has no execute bit. */
+export const fileMode = (executable: boolean): number => (executable ? 0o777 : 0o666);
 
 /** A zero means the platform did not report the value, so there is nothing to compare. */
 function sameId(a: bigint, b: bigint): boolean {
@@ -139,7 +142,7 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
       if (content.length > limit) throw new Error(`${shown} is larger than ${limit / 1024} KB`);
       total += content.length;
       if (total > SKILL_LIMITS.total) throw new Error("A skill can be at most 1 MB");
-      files.push({ path: rel, content });
+      files.push({ path: rel, content, executable: (stat.mode & 0o111n) !== 0n });
     }
   }
   await walk([]);
@@ -211,7 +214,7 @@ export async function snapshotSkill(dir: string, snapshotsDir: string): Promise<
     for (const file of files) {
       const target = path.join(staging, ...file.path.split("/"));
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      await fs.promises.writeFile(target, file.content, { flag: "wx" });
+      await fs.promises.writeFile(target, file.content, { flag: "wx", mode: fileMode(file.executable) });
     }
     if ((await readSkillDir(staging)).hash !== hash) throw new Error("The snapshot copy differs from the skill");
     const target = path.join(snapshotsDir, hash);
