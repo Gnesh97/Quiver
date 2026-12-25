@@ -328,6 +328,34 @@ describe("publishing a task as a draft pull request", () => {
     expect(fs.existsSync(worktreePath)).toBe(true);
   });
 
+  it("removes a test database of checks that has no checkout, and no task's own", async () => {
+    const { id } = await setup();
+    const tmp = (name: string) => path.join(dir, "data", "tmp", name);
+    const names = [`${id}-check-0000abcd`, id, `${id}-check-mine`];
+    for (const name of names) fs.mkdirSync(tmp(name), { recursive: true });
+    await orchestrator.retryPendingRemovals();
+    expect(names.map((name) => fs.existsSync(tmp(name)))).toEqual([false, true, true]);
+  });
+
+  it("starts although the folder of the checks cannot be listed", async () => {
+    await setup();
+    const checks = orchestrator.checkDir("");
+    fs.mkdirSync(checks, { recursive: true });
+    const readdir = fs.readdirSync;
+    const spy = vi.spyOn(fs, "readdirSync").mockImplementation(((target: string, options: never) => {
+      if (path.resolve(target) === path.resolve(checks)) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return readdir(target, options);
+    }) as typeof fs.readdirSync);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(orchestrator.retryPendingRemovals()).resolves.toBeUndefined();
+      expect(logged).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      logged.mockRestore();
+    }
+  });
+
   it("leaves a checkout of the user next to the task's folder alone", async () => {
     const { publish, worktreePath } = await setup();
     const own = `${worktreePath}.check`;

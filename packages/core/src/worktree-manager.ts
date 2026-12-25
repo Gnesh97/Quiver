@@ -241,23 +241,45 @@ export class WorktreeManager {
     await this.addSubmodules(worktreePath, dir, dir, commit);
   }
 
-  /** Clones from the copies on disk, which are only read: no network, and no write to any settings of theirs. */
+  /**
+   * Clones from the copies on disk, which are only read: no network, and no write to any settings of theirs.
+   * A submodule that is already there, e.g. through a post-checkout hook, is kept when it is at the pinned commit.
+   */
   private async addSubmodules(source: string, target: string, checkout: string, commit: string): Promise<void> {
-    for (const entry of splitNul(await runGit(["ls-tree", "-r", "-z", "--full-tree", commit], target))) {
-      const [info = "", rel = ""] = entry.split("\t");
-      const [mode, , sha = ""] = info.split(" ");
+    for (const { rel, sha } of await this.listSubmodules(target, commit)) {
       const from = path.join(source, rel);
-      if (mode !== GITLINK_MODE || !fs.existsSync(path.join(from, ".git"))) continue;
+      if (!fs.existsSync(path.join(from, ".git"))) continue;
       const to = path.join(target, rel);
       try {
-        await this.runInWorktree(["clone", "--quiet", "--shared", "--no-checkout", "--", from, to], checkout);
-        await this.runInWorktree(["-C", to, "checkout", "--quiet", "--detach", sha], checkout);
+        if (!fs.existsSync(path.join(to, ".git"))) {
+          await this.runInWorktree(["clone", "--quiet", "--shared", "--no-checkout", "--", from, to], checkout);
+          await this.runInWorktree(["-C", to, "checkout", "--quiet", "--detach", sha], checkout);
+        } else if ((await runGit(["rev-parse", "HEAD"], to)).trim() !== sha) {
+          throw new Error(`${to} already holds another commit than ${sha}.`);
+        }
       } catch (err: unknown) {
         throw new Error(`The submodule ${rel} could not be set up from ${from}. Run "git submodule update --init" there.\n` +
           (err as Error).message);
       }
       await this.addSubmodules(from, to, checkout, sha);
     }
+  }
+
+  /** The submodules .gitmodules names in the commit. Listing all of its files may exceed the output limit. */
+  private async listSubmodules(repoDir: string, commit: string): Promise<{ rel: string; sha: string }[]> {
+    if (!(await this.refExists(repoDir, `${commit}:.gitmodules`))) return [];
+    const paths = splitNul(await runGit(["config", "--blob", `${commit}:.gitmodules`, "--list", "-z"], repoDir))
+      .flatMap((entry) => /^submodule\..*\.path\n(.+?)\/*$/.exec(entry)?.[1] ?? []);
+    const found: { rel: string; sha: string }[] = [];
+    // In parts, as a command line is short on Windows.
+    for (let i = 0; i < paths.length; i += 100) {
+      for (const entry of splitNul(await runGit(["ls-tree", "-z", "--full-tree", commit, "--", ...paths.slice(i, i + 100)], repoDir))) {
+        const tab = entry.indexOf("\t");
+        const [mode, , sha = ""] = entry.slice(0, tab).split(" ");
+        if (mode === GITLINK_MODE) found.push({ rel: entry.slice(tab + 1), sha });
+      }
+    }
+    return found;
   }
 
   /** Deletes such a checkout with all that is in it. Links go first, so that nothing they lead to is deleted. */
