@@ -90,7 +90,10 @@ export class DagScheduler {
     const { repo, orchestrator, worktreeManager } = this.deps;
     const workspace = repo.getWorkspace(workspaceId);
     if (!workspace) return;
-    for (const { id } of repo.listQueuedDagTasks().filter((task) => task.workspaceId === workspaceId)) {
+    // What a person started goes before the tasks of a spec.
+    const queued = [...orchestrator.waitingTasks(workspaceId),
+      ...repo.listQueuedDagTasks().filter((task) => task.workspaceId === workspaceId).map(({ id }) => ({ id, options: {} }))];
+    for (const { id, options } of queued) {
       // Re-read each time: an earlier start takes long enough for tasks to be stopped or parents to change.
       const ready = () => {
         const task = repo.getTask(id);
@@ -104,11 +107,11 @@ export class DagScheduler {
       if (!task) continue;
       try {
         await orchestrator.startTask(workspace, task.prompt, {
-          taskId: task.id, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined
+          ...options, taskId: task.id, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined
         });
       } catch (err: unknown) {
         const { code } = err as { code?: string };
-        if (!["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] DAG task ${task.id} failed to start:`, err);
+        if (!["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] queued task ${task.id} failed to start:`, err);
       }
     }
   }

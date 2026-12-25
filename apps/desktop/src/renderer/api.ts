@@ -73,7 +73,7 @@ export const daemonApi = {
   previewDryRun: (c: DaemonConnection, body: CreateTaskInput) =>
     req<DryRunPreview>(c, "/api/tasks/dry-run", { method: "POST", body: JSON.stringify(body) }),
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
-    req<{ task: Task; run: TaskRun }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
+    req<{ task: Task; run: TaskRun | null }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[]; checkpoints: Checkpoint[]; mergeBlocker: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
   rewind: (c: DaemonConnection, checkpointId: string, body: RewindInput) =>

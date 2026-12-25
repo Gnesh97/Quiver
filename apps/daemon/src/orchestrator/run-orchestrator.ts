@@ -458,6 +458,33 @@ export class RunOrchestrator {
     };
   }
 
+  /** Options of the tasks that wait for a busy account. In memory: a restart fails them, like any task without a run. */
+  private readonly waiting = new Map<string, StartTaskOptions>();
+
+  /** As startTask, but when every usable account is only busy, the task waits for one instead of being refused. */
+  async startOrQueue(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<{ task: Task; run: TaskRun | null }> {
+    try {
+      return await this.startTask(workspace, prompt, options);
+    } catch (err: unknown) {
+      const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
+      if ((err as { code?: string }).code !== "NO_MEMBERSHIP" || !usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
+      const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix" });
+      this.waiting.set(task.id, options);
+      this.broadcast({ kind: "task.updated", task });
+      this.emitEvent(task.id, null, "task.warning", { summary: "Every account that can run this task is busy. It starts by itself when one is free." });
+      return { task, run: null };
+    }
+  }
+
+  /** The waiting tasks of one project, oldest first, with what they were started with. */
+  waitingTasks(workspaceId: string): Array<{ id: string; options: StartTaskOptions }> {
+    for (const id of this.waiting.keys()) {
+      if (this.deps.repo.getTask(id)?.status !== "queued") this.waiting.delete(id);
+    }
+    return [...this.waiting].filter(([id]) => this.deps.repo.getTask(id)!.workspaceId === workspaceId)
+      .map(([id, options]) => ({ id, options }));
+  }
+
   async startTask(
     workspace: Workspace,
     prompt: string,
@@ -738,8 +765,8 @@ export class RunOrchestrator {
       return this.activeByTask.has(taskId) ? this.killActive(taskId) : true;
     }
     const task = this.deps.repo.getTask(taskId);
-    // A DAG task waiting for its turn has no process; failing it keeps the scheduler away.
-    if (task?.status === "queued" && task.specArtifactId && !this.activeByTask.has(taskId)) {
+    // A task waiting for its turn has no process; failing it keeps the scheduler away.
+    if (task?.status === "queued" && (task.specArtifactId || this.waiting.has(taskId)) && !this.activeByTask.has(taskId)) {
       this.setTaskStatus(taskId, "failed");
       return true;
     }
