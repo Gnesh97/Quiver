@@ -23,11 +23,11 @@ Add a test that fails for the reason you just described. Run it and read the fai
 
 ## 4. Make the smallest fix
 
-Change only what the root cause requires. Do not rename, reformat or tidy nearby code in the same change. Do not hide the symptom with a broad catch, a retry, a longer timeout or a special case for the reported input. If the right fix is large or changes public behavior, describe the options and ask first.
+Change only what the root cause requires. Do not rename, reformat or tidy nearby code in the same change. Do not hide the symptom with a broad catch, a retry, a longer timeout or a special case for the reported input. If the right fix is large or changes public behavior, describe the options and ask first; if you cannot ask, stop and report.
 
 ## 5. Verify
 
-Run the new test, then the tests around the changed code, then the type check or build the project uses. Repeat the original reproduction steps. Remove temporary logging and scratch files.
+Run the new test, then the tests around the changed code, then the type check or build the project uses. Repeat the original reproduction steps. Remove temporary logging and scratch files that you added.
 
 If two or three fixes in a row have failed, stop. Your explanation is probably wrong. Return to step 2 with what you learned.
 

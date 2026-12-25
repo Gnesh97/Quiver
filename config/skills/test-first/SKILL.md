@@ -19,7 +19,7 @@ Take one behavior at a time.
 
 2. **Pass.** Write the least code that makes this test pass. Skip options, layers and settings that no test asks for. Run the test again and the ones around it.
 
-3. **Simplify.** With everything green, remove duplication, improve names and delete code that is no longer needed. Add no behavior here. Run the tests after the cleanup.
+3. **Simplify.** With everything green, remove duplication, improve names and delete code that this change added or replaced and that is no longer needed. Add no behavior here. Run the tests after the cleanup.
 
 Then pick the next behavior and repeat.
 
@@ -34,7 +34,7 @@ Then pick the next behavior and repeat.
 
 Do not weaken, skip or delete a failing test to get a green run. If a test is wrong, explain why before changing it. Do not add test-only methods or flags to production code.
 
-If you already wrote code without a test, write the test, then break the code briefly to see the test fail.
+If you already wrote code without a test, write the test, then break the code briefly to see the test fail, and restore the code you broke.
 
 ## Finish
 
