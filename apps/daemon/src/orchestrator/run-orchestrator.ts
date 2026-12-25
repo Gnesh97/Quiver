@@ -413,7 +413,13 @@ export class RunOrchestrator {
     const pool = this.deps.providerPool;
     const scored = await this.scoreTask(workspace, input.prompt ?? "", input.profile ?? "quick_fix", input.override);
     const selected = pool?.select({ preferredId: input.membershipId, adapterFilter: input.provider, ...this.accountOptions(scored?.tier) });
-    const membership = selected?.membership ?? null;
+    const free = selected?.membership ?? null;
+    // As startOrQueue: a task whose account is only busy can still be started, and waits.
+    const busy = pool && (!free || (input.membershipId && free.id !== input.membershipId))
+      ? pool.selectMembership({ preferredId: input.membershipId, adapterFilter: input.provider, ignoreConcurrency: true })
+      : null;
+    const waits = busy !== null && (!input.membershipId || busy.id === input.membershipId);
+    const membership = waits ? busy : free;
     const adapterId = membership?.adapter ?? (pool ? null : (input.provider ?? DEFAULT_ADAPTER_ID));
     const capabilities = adapterId ? this.resolveAdapter(adapterId).capabilities : null;
     const dirtyRepo = await this.deps.worktreeManager.isDirty(workspace.rootPath);
@@ -424,7 +430,8 @@ export class RunOrchestrator {
     if (input.membershipId && membership && membership.id !== input.membershipId) {
       warnings.push(`Requested membership ${input.membershipId} is unavailable; ${membership.id} will be used.`);
     }
-    if (selected?.reason) warnings.push(selected.reason);
+    if (waits) warnings.push("The account is busy, so the task will wait and start by itself.");
+    else if (selected?.reason) warnings.push(selected.reason);
     if (capabilities && !capabilities.supportsMidFlightSteering) {
       warnings.push(
         capabilities.supportsSessionResume
@@ -447,6 +454,7 @@ export class RunOrchestrator {
       workspaceId: workspace.id,
       profile: input.profile ?? "quick_fix",
       selectedMembershipId: membership?.id ?? null,
+      waits,
       adapter: adapterId,
       fallbackOrder: pool?.getFallbackOrder(membership?.id ?? null) ?? [],
       branchName: "acp/<task-id>",

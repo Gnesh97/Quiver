@@ -346,6 +346,8 @@ describe("DagScheduler", () => {
     const third = await f.orchestrator.startOrQueue(f.workspace, "three", {});
     expect([first.run, second.run, third.run].map(Boolean)).toEqual([true, false, false]);
     expect(f.repo.getTask(second.task.id)?.status).toBe("queued");
+    // A preview must not block Run, or a previewed task would never reach the queue.
+    expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" })).toMatchObject({ selectedMembershipId: "m1", waits: true });
 
     // A stopped one never starts.
     expect(await f.orchestrator.stopTask(third.task.id)).toBe(true);
