@@ -2,12 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AcpProjectConfig, Checkpoint, Task, Workspace } from "@acp/shared";
-import { captureWorktreeSnapshot, effectiveDenyPaths, matchDenyPath, WorktreeBootstrapManager } from "@acp/core";
+import { captureWorktreeSnapshot, deleteCheckpointRefs, effectiveDenyPaths, matchDenyPath, WorktreeBootstrapManager } from "@acp/core";
 import type { CheckpointStore } from "../db/checkpoint-store.js";
 import { pathRules } from "./merge-queue.js";
 
 /** A denied directory can be a whole dependency tree; its files are compared up to this number. */
 const MAX_DENIED_FILES = 5000;
+const MAX_PER_TASK = 50;
 
 const checkpointRef = (taskId: string, id: string) => `refs/acp/checkpoints/${taskId}/${id}`;
 
@@ -84,7 +85,21 @@ export class Checkpoints {
     const snapshot = await this.snapshot(task, workspace, configs, id);
     const parent = store.getLatestByTask(task.id) ??
       (task.parentCheckpointId ? store.getById(task.parentCheckpointId) : null);
-    return store.insert({ id, taskId: task.id, runId, parentId: parent?.id ?? null, ...snapshot, eventId, logOffset, label });
+    const checkpoint = store.insert({ id, taskId: task.id, runId, parentId: parent?.id ?? null, ...snapshot, eventId, logOffset, label });
+    for (const old of store.deleteOldestBeyond(task.id, MAX_PER_TASK)) {
+      await deleteCheckpointRefs(workspace.rootPath, checkpointRef(task.id, old.id));
+    }
+    return checkpoint;
+  }
+
+  /**
+   * For a task whose changes are deleted. Deleting a task or workspace row drops the records but not the git refs,
+   * so whatever removes such a row must call this first.
+   */
+  async deleteAll(workspace: Workspace, taskId: string): Promise<void> {
+    // The whole prefix, which also covers the ref of a conflict check.
+    await deleteCheckpointRefs(workspace.rootPath, `refs/acp/checkpoints/${taskId}`);
+    this.deps.store.deleteOldestBeyond(taskId, 0);
   }
 
   /** A commit of the work folder as it is now, for a conflict check. It gets no record. */

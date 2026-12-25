@@ -871,6 +871,11 @@ export class RunOrchestrator {
     const updated = task.status === "done" ? current : this.deps.repo.updateTaskStatus(taskId, "failed")!;
     this.broadcast({ kind: "task.updated", task: updated });
     if (failure) throw conflict("The task's files could not be deleted. Close any program that uses them and try again.");
+    // A merged task keeps them: cleaning up its folder does not undo its work.
+    if (task.status !== "done") {
+      await this.deps.checkpoints?.deleteAll(workspace, taskId)
+        .catch((err: unknown) => console.error("[acp-daemon] restore points could not be deleted:", err));
+    }
     this.emitEvent(taskId, null, "task.discarded", { summary: "Task changes deleted" });
     return updated;
   }

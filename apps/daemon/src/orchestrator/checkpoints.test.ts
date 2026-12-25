@@ -120,3 +120,68 @@ describe("restore points", () => {
       .toEqual([expect.stringContaining("A restore point could not be saved for this run.")]);
   });
 });
+
+const refs = (h: Harness, taskId: string) =>
+  git(h.root, "for-each-ref", "--format=%(refname)", `refs/acp/checkpoints/${taskId}`).split("\n").filter(Boolean);
+
+describe("restore point cleanup", () => {
+  const work = writes({ "work.txt": "work\n" });
+  const capture = (h: Harness, task: Task) => h.checkpoints.capture({
+    task, workspace: h.workspace, configs: [null], runId: null, eventId: null, logOffset: null, label: "manual"
+  });
+
+  it("keeps 50 per task and removes the refs of the others", async () => {
+    const h = await setup();
+    const task = await h.task({ "work.txt": "x" });
+    const other = await h.task({ "work.txt": "y" });
+    await capture(h, other);
+    const oldest = await capture(h, task);
+    const head = git(h.root, "rev-parse", "main").trim();
+    for (let i = 0; i < 48; i++) {
+      h.store.insert({ taskId: task.id, runId: null, parentId: null, commitSha: head, treeSha: head,
+        eventId: null, logOffset: null, label: `old ${i}` });
+    }
+    await capture(h, task);
+    expect(h.store.countByTask(task.id)).toBe(50);
+    expect(refs(h, task.id)).toContain(`refs/acp/checkpoints/${task.id}/${oldest.id}`);
+
+    await capture(h, task);
+
+    expect(h.store.countByTask(task.id)).toBe(50);
+    expect(refs(h, task.id)).not.toContain(`refs/acp/checkpoints/${task.id}/${oldest.id}`);
+    expect(refs(h, other.id)).toHaveLength(1);
+  });
+
+  it("deletes restore points with the task's changes", async () => {
+    const h = await setup({ agent: work });
+    const task = await run(h);
+    expect(refs(h, task.id)).toHaveLength(1);
+
+    await h.orchestrator.discardTask(task.id);
+
+    expect(h.store.listByTask(task.id)).toEqual([]);
+    expect(refs(h, task.id)).toEqual([]);
+  });
+
+  it("keeps them when a merged task's folder is cleaned up", async () => {
+    const h = await setup({ agent: work });
+    const task = await run(h);
+    h.repo.updateTaskStatus(task.id, "done");
+
+    await h.orchestrator.discardTask(task.id);
+
+    expect(h.store.listByTask(task.id)).toHaveLength(1);
+    expect(refs(h, task.id)).toHaveLength(1);
+  });
+
+  it("keeps them after a merge", async () => {
+    const h = await setup({ agent: work });
+    const task = await run(h);
+
+    await h.land(task);
+
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "done", worktreePath: null });
+    expect(h.store.listByTask(task.id)).toHaveLength(1);
+    expect(refs(h, task.id)).toHaveLength(1);
+  });
+});
