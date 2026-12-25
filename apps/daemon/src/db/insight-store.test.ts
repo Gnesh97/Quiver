@@ -137,6 +137,43 @@ describe("InsightStore", () => {
     expect(count(db, "run_usage")).toBe(0);
     expect(count(db, "failure_signatures")).toBe(0);
   });
+
+  it("lists how the first run of each task went", () => {
+    const { db, store } = openStore();
+    const repo = new DaemonRepository(db);
+    const workspace = repo.createWorkspace({ name: "facts", rootPath: "/facts" });
+    const first = (patch: { status?: "completed" | "failed" | "stopped"; errorClass?: "rate_limit"; exitCode?: number | null; check?: boolean | null } = {}) => {
+      const task = repo.createTask({ workspaceId: workspace.id, prompt: "p" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log", membershipId: "m1" });
+      store.saveRunRouting(run.id, { score: 5, tier: "balanced", effort: "medium" });
+      store.addRunUsage(run.id, { inputTokens: 1000, cachedInputTokens: 0, outputTokens: 0 });
+      repo.finishTaskRun(run.id, patch.status ?? "completed", patch.exitCode === undefined ? 0 : patch.exitCode, { errorClass: patch.errorClass });
+      if (patch.check !== null) {
+        repo.createArtifact({ taskId: task.id, runId: run.id, kind: "evidence_bundle", title: "e",
+          payload: { checks: [{ ok: patch.check ?? true }], audit: null } });
+      }
+      return { task, run };
+    };
+    const passed = first();
+    const failedCheck = first({ check: false });
+    const commented = first();
+    repo.createDiffComment({ taskId: commented.task.id, filePath: "a", startLine: 1, endLine: 1, body: "no" });
+    const fixed = first();
+    repo.createTaskRun({ taskId: fixed.task.id, provider: "codex-cli", pid: null, logPath: "log" });
+    first({ status: "failed", errorClass: "rate_limit" });
+    first({ status: "failed", exitCode: null });
+    first({ check: null });
+    const stopped = first({ status: "stopped", check: null });
+    repo.appendEvent({ taskId: stopped.task.id, runId: stopped.run.id, type: "run.stopped", payload: { by: "user" }, logOffset: null });
+
+    const facts = store.listRunFacts("2000-01-01T00:00:00.000Z");
+    expect(Object.fromEntries(facts.map((fact) => [fact.taskId, fact.passedFirstTime]))).toEqual({
+      [passed.task.id]: true, [failedCheck.task.id]: false, [commented.task.id]: false, [fixed.task.id]: false
+    });
+    expect(facts[0]).toMatchObject({ adapter: "codex-cli", score: 5, tier: "balanced", effort: "medium", units: 1 });
+    expect(store.listRunFacts("2999-01-01T00:00:00.000Z")).toEqual([]);
+    expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toEqual([{ membershipId: "m1", runs: 8, units: 8 }]);
+  });
 });
 
 describe("providers file", () => {

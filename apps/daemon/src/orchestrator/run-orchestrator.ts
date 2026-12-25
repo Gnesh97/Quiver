@@ -1460,7 +1460,7 @@ export class RunOrchestrator {
 
     if (stopMode !== "none") {
       this.deps.repo.finishTaskRun(runId, "stopped", code);
-      this.emitEvent(taskId, runId, "run.stopped", { exitCode: code });
+      this.emitEvent(taskId, runId, "run.stopped", { exitCode: code, by: stopMode });
       if (stopMode === "user") this.setTaskStatus(taskId, "failed");
       return;
     }

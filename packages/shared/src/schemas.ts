@@ -111,6 +111,22 @@ export const RoutingFileSchema = z.object({
 });
 export type RoutingFile = z.infer<typeof RoutingFileSchema>;
 
+export const RoutingPairSchema = z.object({ tier: ModelTierSchema, effort: EffortLevelSchema });
+export type RoutingPair = z.infer<typeof RoutingPairSchema>;
+
+/** One row of the matrix that real runs say should change. */
+export const RoutingSuggestionSchema = z.object({
+  maxScore: z.number().int().min(0).max(10),
+  from: RoutingPairSchema,
+  to: RoutingPairSchema,
+  samples: z.number().int().positive(),
+  firstPassRate: z.number().min(0).max(1),
+  /** Null when no run reported tokens, or none passed. */
+  unitsPerPass: z.number().nullable(),
+  reason: z.string()
+});
+export type RoutingSuggestion = z.infer<typeof RoutingSuggestionSchema>;
+
 export const ContextSummarySchema = z.object({
   filesIncluded: z.number().int().nonnegative(),
   totalTokensEstimate: z.number().int().nonnegative(),
