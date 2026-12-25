@@ -79,29 +79,104 @@ async function makeLink(target: string, at: string): Promise<void> {
   await fs.promises.symlink(target, at, process.platform === "win32" ? "junction" : "dir");
 }
 
-/** Moves a real folder; across drives it is copied first, and the source goes only when the copy is whole. */
-async function moveDir(from: string, to: string): Promise<void> {
+const suffix = (): string => randomUUID().slice(0, 8);
+
+const realpathOr = (target: string): Promise<string> => fs.promises.realpath(target).catch(() => target);
+
+/** Where an entry really is, without following the entry itself: its folder can be a link too. */
+async function physical(entry: string): Promise<string> {
+  return path.join(await realpathOr(path.dirname(entry)), path.basename(entry));
+}
+
+/** One path per real link: two CLI folders can be the same folder. */
+async function uniqueLinks(links: string[]): Promise<Map<string, string>> {
+  const unique = new Map<string, string>();
+  for (const link of links) {
+    const key = pathKey(await physical(link));
+    if (!unique.has(key)) unique.set(key, link);
+  }
+  return unique;
+}
+
+/** Whether `link` ends at `target`, also when `target` is away. `known` are links that are put back with it. */
+async function leadsTo(link: string, target: string, known: Map<string, string>): Promise<boolean> {
+  const real = await fs.promises.realpath(link).catch(() => null);
+  if (real !== null) return pathKey(real) === pathKey(target);
+  let at = link;
+  for (let hops = 0; hops < 40 && isLink(at); hops++) {
+    const to = (await fs.promises.readlink(at)).replace(/^\\\\\?\\/, "");
+    at = await physical(path.resolve(await realpathOr(path.dirname(at)), to));
+    if (pathKey(at) === pathKey(target) || (at !== link && known.has(pathKey(at)))) return true;
+  }
+  return false;
+}
+
+/** Whether `dir` holds nothing that `whole` does not have: what a removal or a copy that was cut off leaves. */
+async function isPartOf(dir: string, whole: string): Promise<boolean> {
+  try {
+    if (!lstat(dir)?.isDirectory() || !lstat(whole)?.isDirectory()) return false;
+    for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+      const [a, b] = [path.join(dir, entry.name), path.join(whole, entry.name)];
+      if (entry.isDirectory()) {
+        if (!(await isPartOf(a, b))) return false;
+        continue;
+      }
+      const [part, full] = [lstat(a), lstat(b)];
+      if (!part?.isFile() || !full?.isFile() || part.size > full.size) return false;
+      const content = await fs.promises.readFile(a);
+      if (!content.equals((await fs.promises.readFile(b)).subarray(0, content.length))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Puts a whole folder at `to`, which must be free. True when it was renamed; false when it is on
+ * another drive and was copied, so that `from` is still there. On an error `from` is untouched.
+ */
+async function placeDir(from: string, to: string): Promise<boolean> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
   try {
     await fs.promises.rename(from, to);
-    return;
+    return true;
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
   }
+  // One that is already there is from a copy that was cut off, or not ours at all.
+  const partial = lstat(`${to}.partial`) ? `${to}.partial-${suffix()}` : `${to}.partial`;
   try {
-    await fs.promises.cp(from, to, { recursive: true, verbatimSymlinks: true });
+    await fs.promises.cp(from, partial, { recursive: true, verbatimSymlinks: true });
+    await fs.promises.rename(partial, to);
+    return false;
   } catch (err: unknown) {
-    await fs.promises.rm(to, { recursive: true, force: true });
+    await removeLeftover(partial);
     throw err;
   }
-  try {
-    // `rm` removes a link itself and never what it points to.
-    await fs.promises.rm(from, { recursive: true });
-  } catch (err: unknown) {
-    await fs.promises.cp(to, from, { recursive: true, verbatimSymlinks: true });
-    await fs.promises.rm(to, { recursive: true, force: true });
-    throw err;
+}
+
+/** Removes a copy that is no longer needed. What cannot be removed only takes up space. */
+async function removeLeftover(dir: string): Promise<void> {
+  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+}
+
+/** Takes a folder out of its root in one step, so that a removal that fails cannot leave half a skill there. */
+async function takeOut(dir: string): Promise<string> {
+  const out = path.join(path.dirname(dir), `.removed-${suffix()}`);
+  await fs.promises.rename(dir, out);
+  return out;
+}
+
+/** The skill to change. Two folders can hold the same name; then the one that is called so is meant. */
+function pickOwn(listed: SkillSummary[], ref: SkillRef): SkillSummary | undefined {
+  const same = listed.filter((s) => s.scope === ref.scope && s.name === ref.name);
+  if (same.length < 2) return same[0];
+  const named = same.find((s) => path.basename(s.dir) === ref.name);
+  if (!named) {
+    throw codedError("CONFLICT", `More than one folder holds a skill named ${ref.name}. Rename or remove one of them first.`);
   }
+  return named;
 }
 
 /** Copies a checked package into `root/<name>`; nothing appears there unless the whole copy is right. */
@@ -146,7 +221,12 @@ export class SkillService {
   async list(workspaceId: string | null): Promise<SkillList> {
     const workspace = workspaceId ? this.workspace(workspaceId) : null;
     const found = await this.discover();
-    const cli = found.map(({ path: at, realPath, name, description, nativeAdapters, error }): CliSkill => {
+    const { unfinished, links } = await this.unfinishedMoves(found);
+    const shown = found.filter(
+      // A link that a move did not get to remove belongs to that move, not to a skill of its own.
+      (s) => !unfinished.has(s.realPath) && !(s.error !== null && isLink(s.path) && links.has(pathKey(s.path)))
+    );
+    const cli = shown.map(({ path: at, realPath, name, description, nativeAdapters, error }): CliSkill => {
       const choice = this.repo.skills.choice(realPath)?.choice ?? "pending";
       // A skill that was moved and is there again is a new one to decide about.
       return { path: at, realPath, name, description, nativeAdapters, choice: choice === "moved" ? "pending" : choice, error };
@@ -167,7 +247,7 @@ export class SkillService {
       error
     }));
     const on = new Set(skills.filter((s) => s.enabled && s.trusted && s.error === null).map((s) => s.name));
-    return { skills, cli: [...cli, ...(await this.movedSkills(found))], warning: manyWarning(on.size) };
+    return { skills, cli: [...cli, ...(await this.movedSkills(shown))], warning: manyWarning(on.size) };
   }
 
   setEnabled(ref: SkillRef, workspaceId: string | null, enabled: boolean): void {
@@ -188,12 +268,14 @@ export class SkillService {
       }
       if (parsed.name !== ref.name) throw codedError("BAD_REQUEST", `The name in SKILL.md must stay ${ref.name}.`);
 
-      const existing = (await this.scan(workspace, [])).find((s) => s.scope === ref.scope && s.name === ref.name);
+      const existing = pickOwn(await this.scan(workspace, []), ref);
       const dir = existing?.dir ?? path.join(root, ref.name);
       if (!existing && lstat(dir)) throw codedError("CONFLICT", `The folder ${ref.name} already holds another skill.`);
       const file = path.join(dir, "SKILL.md");
       if (isLink(dir) || isLink(file)) throw codedError("BAD_REQUEST", "This skill is a link to another place. Edit it there.");
 
+      // An edit must not approve the other files of a skill that the user has not allowed.
+      const trusted = !existing || (workspace !== null && this.repo.skills.isTrusted(workspace.id, existing.name, existing.hash));
       await fs.promises.mkdir(dir, { recursive: true });
       const staging = path.join(dir, `.${randomUUID()}.tmp`);
       try {
@@ -202,17 +284,17 @@ export class SkillService {
       } finally {
         await fs.promises.rm(staging, { force: true });
       }
-      if (workspace) await this.trustDir(workspace.id, dir);
+      if (workspace && trusted) await this.trustDir(workspace.id, dir);
     });
   }
 
   remove(ref: SkillRef, workspaceId: string | null): Promise<void> {
     return this.exclusive(async () => {
       const { workspace } = this.writableRoot(ref, workspaceId);
-      const skill = (await this.scan(workspace, [])).find((s) => s.scope === ref.scope && s.name === ref.name);
+      const skill = pickOwn(await this.scan(workspace, []), ref);
       if (!skill) throw codedError("NOT_FOUND", "Skill not found.");
       if (isLink(skill.dir)) await fs.promises.unlink(skill.dir);
-      else await fs.promises.rm(skill.dir, { recursive: true });
+      else await fs.promises.rm(await takeOut(skill.dir), { recursive: true });
     });
   }
 
@@ -265,6 +347,9 @@ export class SkillService {
       const skill = (await this.discover()).find((s) => pathKey(s.realPath) === pathKey(realPath));
       if (!skill) throw codedError("NOT_FOUND", "Skill not found.");
       if (choice !== "move") {
+        if ((await this.unfinishedMoves([skill])).unfinished.size) {
+          throw codedError("CONFLICT", "Moving this skill did not finish. Undo the move first.");
+        }
         this.repo.skills.setChoice(skill.realPath, { choice });
         return;
       }
@@ -279,37 +364,49 @@ export class SkillService {
       if (!backupPath && !links.length) throw codedError("NOT_FOUND", "There is nothing to undo for this skill.");
       // A backup that is gone with the folder in place means the move never happened.
       const restore = backupPath !== null && lstat(backupPath) !== undefined;
-      if (restore && lstat(realPath)) throw codedError("CONFLICT", "Something else is where the skill was. Move it away first.");
-      if (!restore && !lstat(realPath)) throw codedError("CONFLICT", "The original folder or its backup is gone.");
-      const missing: string[] = [];
-      for (const link of links) {
-        if (!lstat(link)) missing.push(link);
-        else if (!isLink(link) || (await fs.promises.realpath(link).catch(() => "")) !== realPath) {
+      const inPlace = lstat(realPath) !== undefined;
+      if (restore && inPlace && !(await isPartOf(realPath, backupPath))) {
+        throw codedError("CONFLICT", "Something else is where the skill was. Move it away first.");
+      }
+      if (!restore && !inPlace) throw codedError("CONFLICT", "The original folder or its backup is gone.");
+      const unique = await uniqueLinks(links);
+      for (const link of unique.values()) {
+        if (lstat(link) && !(await leadsTo(link, realPath, unique))) {
           throw codedError("CONFLICT", "Something else is where a link to the skill was. Move it away first.");
         }
       }
       const pkg = await readSkillDir(restore ? backupPath : realPath).catch(() => null);
 
-      if (restore) await moveDir(backupPath, realPath);
+      // What is left of the original is set aside and never deleted.
+      const aside = restore && inPlace
+        ? path.join(path.dirname(realPath), `.${path.basename(realPath)}.partial-${suffix()}`)
+        : null;
+      if (aside) await fs.promises.rename(realPath, aside);
       const made: string[] = [];
+      let placed = false;
+      let renamed = false;
       try {
-        for (const link of missing) {
+        if (restore) {
+          renamed = await placeDir(backupPath, realPath);
+          placed = true;
+        }
+        for (const link of unique.values()) {
+          if (lstat(link)) continue;
           await makeLink(realPath, link);
           made.push(link);
         }
       } catch (err: unknown) {
-        for (const link of made) await fs.promises.unlink(link);
-        if (restore) await moveDir(realPath, backupPath);
+        // The record stays, so whatever cannot be put back here can still be undone later.
+        for (const link of made) await fs.promises.unlink(link).catch(() => {});
+        if (renamed) await fs.promises.rename(realPath, backupPath!).catch(() => {});
+        else if (placed) await removeLeftover(realPath);
+        if (aside && !lstat(realPath)) await fs.promises.rename(aside, realPath).catch(() => {});
         throw err;
       }
       // Quiver's copy goes, unless the user has changed it since.
-      if (pkg) {
-        const copy = path.join(this.globalRoot(), pkg.name);
-        if (!isLink(copy) && (await readSkillDir(copy).catch(() => null))?.hash === pkg.hash) {
-          await fs.promises.rm(copy, { recursive: true });
-        }
-      }
+      if (pkg) await this.dropCopy(pkg, realPath);
       this.repo.skills.setChoice(realPath, { choice: "pending", backupPath: null, links: [] });
+      if (placed && !renamed) await removeLeftover(backupPath!);
     });
   }
 
@@ -365,11 +462,18 @@ export class SkillService {
 
   private async move(skill: DiscoveredSkill): Promise<void> {
     const { realPath } = skill;
-    for (const own of [this.dataDir, this.builtinDir]) {
+    for (const own of [this.dataDir, this.builtinDir, this.globalRoot(), this.backupRoot()]) {
       const real = await fs.promises.realpath(own).catch(() => own);
       if (isInside(real, realPath) || isInside(realPath, real)) {
         throw codedError("BAD_REQUEST", "This skill already belongs to Quiver.");
       }
+    }
+    const before = this.repo.skills.choice(realPath);
+    if (before?.backupPath && lstat(before.backupPath)) {
+      throw codedError(
+        "CONFLICT",
+        `An earlier move of this skill still has its backup in ${before.backupPath}. Undo that move or put the backup elsewhere first.`
+      );
     }
     let pkg: SkillPackage;
     try {
@@ -381,21 +485,24 @@ export class SkillService {
       throw codedError("CONFLICT", `A skill named ${pkg.name} already exists.`);
     }
     // A link is only ever removed; the folder moves only if a CLI folder really holds it.
-    const links = skill.entries.filter(isLink);
-    const backupPath = links.length < skill.entries.length
-      ? path.join(this.dataDir, "skills-backup", `${pkg.name}-${randomUUID().slice(0, 8)}`)
+    const links = [...(await uniqueLinks(skill.entries.filter(isLink))).values()];
+    const backupPath = skill.entries.some((entry) => !isLink(entry))
+      ? path.join(this.backupRoot(), `${pkg.name}-${suffix()}`)
       : null;
+    // Links of an earlier move that were never put back stay known.
+    const recorded = [...(await uniqueLinks([...links, ...(before?.links ?? [])])).values()];
 
-    const before = this.repo.skills.choice(realPath);
     const copy = await copyPackage(realPath, pkg, this.globalRoot());
     const removed: string[] = [];
-    let moved = false;
+    let backedUp = false;
     try {
       // Recorded first, so that a move that is cut off can still be undone.
-      this.repo.skills.setChoice(realPath, { choice: "moved", backupPath, links });
+      this.repo.skills.setChoice(realPath, { choice: "moved", backupPath, links: recorded });
       if (backupPath) {
-        await moveDir(realPath, backupPath);
-        moved = true;
+        const renamed = await placeDir(realPath, backupPath);
+        backedUp = true;
+        // `rm` removes a link itself and never what it points to.
+        if (!renamed) await fs.promises.rm(realPath, { recursive: true });
       }
       for (const link of links) {
         if (!isLink(link)) continue;
@@ -403,32 +510,76 @@ export class SkillService {
         removed.push(link);
       }
     } catch (err: unknown) {
-      if (moved) await moveDir(backupPath!, realPath);
-      for (const link of removed) await makeLink(realPath, link);
+      try {
+        if (backedUp) await this.putBack(backupPath!, realPath, pkg.hash);
+        for (const link of removed) await makeLink(realPath, link);
+      } catch {
+        // Nothing is deleted now: the record leads Undo to the backup, and Quiver's copy stays too.
+        throw codedError(
+          "CONFLICT",
+          `The skill was only partly moved and could not be put back. All its files are in ${copy}. Close the programs that use it, then undo the move.`
+        );
+      }
       this.repo.skills.setChoice(realPath, before ?? { choice: "pending", backupPath: null, links: [] });
-      await fs.promises.rm(copy, { recursive: true, force: true });
+      await removeLeftover(copy);
       throw err;
     }
+  }
+
+  /** Makes the original whole again from its backup, which goes only once that is certain. */
+  private async putBack(backupPath: string, realPath: string, hash: string): Promise<void> {
+    // Only what is missing is copied: a file that is still there must not be cut short.
+    if (lstat(realPath)) await fs.promises.cp(backupPath, realPath, { recursive: true, verbatimSymlinks: true, force: false });
+    else await placeDir(backupPath, realPath);
+    if ((await readSkillDir(realPath)).hash !== hash) throw new Error("The skill is not whole");
+    await removeLeftover(backupPath);
+  }
+
+  /** Removes Quiver's copy of a skill that is back in its place, unless it changed or is that very folder. */
+  private async dropCopy(pkg: SkillPackage, restored: string): Promise<void> {
+    const copy = path.join(this.globalRoot(), pkg.name);
+    if (!lstat(copy) || isLink(copy)) return;
+    const [a, b] = (await Promise.all([copy, restored].map((dir) => fs.promises.realpath(dir)))).map(pathKey) as [string, string];
+    if (isInside(a, b) || isInside(b, a)) return;
+    if ((await readSkillDir(copy).catch(() => null))?.hash !== pkg.hash) return;
+    await removeLeftover(await takeOut(copy));
+  }
+
+  /** The moves that were cut off with the skill still in place, and every link that a move recorded. */
+  private async unfinishedMoves(found: DiscoveredSkill[]): Promise<{ unfinished: Set<string>; links: Set<string> }> {
+    const unfinished = new Set<string>();
+    for (const { realPath } of found) {
+      const record = this.repo.skills.choice(realPath);
+      if (record?.choice !== "moved") continue;
+      const { backupPath, links } = record;
+      const open = backupPath
+        ? !lstat(backupPath) || (await isPartOf(realPath, backupPath))
+        : links.some((link) => lstat(link));
+      if (open) unfinished.add(realPath);
+    }
+    const moved = this.repo.skills.listChoices().filter((c) => c.choice === "moved");
+    return { unfinished, links: new Set(moved.flatMap((c) => c.links).map(pathKey)) };
   }
 
   /** Skills that are no longer in any CLI folder because they were moved. */
   private async movedSkills(found: DiscoveredSkill[]): Promise<CliSkill[]> {
     const present = new Set(found.map((s) => pathKey(s.realPath)));
-    const roots = this.roots();
+    const roots = await Promise.all(this.roots().map(async (r) => ({ ...r, real: pathKey(await realpathOr(r.root)) })));
     const gone = this.repo.skills
       .listChoices()
       .filter((c) => (c.backupPath || c.links.length) && !present.has(pathKey(c.realPath)));
     return Promise.all(
       gone.map(async ({ realPath, backupPath, links }): Promise<CliSkill> => {
-        const paths = [realPath, ...links];
+        // A CLI folder can itself be a link, so real folders are compared.
+        const folders = new Set(await Promise.all([realPath, ...links].map(async (p) => pathKey(await realpathOr(path.dirname(p))))));
         const base = {
           path: links[0] ?? realPath,
           realPath,
-          nativeAdapters: [...new Set(roots.filter((r) => paths.some((p) => path.dirname(p) === r.root)).flatMap((r) => r.adapters))],
+          nativeAdapters: [...new Set(roots.filter((r) => folders.has(r.real)).flatMap((r) => r.adapters))],
           choice: "moved" as const
         };
         try {
-          const { name, description } = await readSkillDir(backupPath ?? realPath);
+          const { name, description } = await readSkillDir(backupPath && lstat(backupPath) ? backupPath : realPath);
           return { ...base, name, description: scrubSecretsAndPii(description).text, error: null };
         } catch (err: unknown) {
           return { ...base, name: path.basename(realPath), description: "", error: scrubSecretsAndPii(messageOf(err)).text };
@@ -455,8 +606,7 @@ export class SkillService {
     const dir = path.join(snapshots, skill.hash);
     let pkg = await readSkillDir(dir).catch(() => null);
     if (pkg?.hash !== skill.hash) {
-      // An altered snapshot would otherwise be kept, since it already has the name.
-      await fs.promises.rm(dir, { recursive: true, force: true });
+      // This also replaces an altered snapshot, in one step: another run may be reading it.
       const made = await snapshotSkill(skill.dir, snapshots);
       // Approval was for this hash, so other content must not slip in.
       if (made.hash !== skill.hash) throw new Error(`The skill ${skill.name} changed. Try again.`);
@@ -491,6 +641,10 @@ export class SkillService {
 
   private globalRoot(): string {
     return path.join(this.dataDir, "skills");
+  }
+
+  private backupRoot(): string {
+    return path.join(this.dataDir, "skills-backup");
   }
 
   private snapshotRoot(): string {
