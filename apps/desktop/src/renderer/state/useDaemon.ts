@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, BranchRebaseStatus, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, BranchRebaseStatus, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, PlaybookSuggestion, ProviderState, SavePlaybookInput, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -79,6 +79,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
+  const [problems, setProblems] = useState<{ workspaceId: string; items: PlaybookSuggestion[] }>({ workspaceId: "", items: [] });
+  const [problemsRevision, setProblemsRevision] = useState(0);
   const [specs, setSpecs] = useState<Artifact[]>([]);
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
@@ -197,6 +199,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         ws = new WebSocket(c.wsUrl);
         // A health check that finished before the socket opened was not broadcast to it.
         ws.onopen = () => {
+          setProblemsRevision((revision) => revision + 1);
           daemonApi.getRebaseStatus(c)
             .then(({ items }) => { if (!cancelled) setRebaseStatus(items); })
             .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
@@ -236,6 +239,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
             } else if (msg.kind === "memory.updated") {
               // Refetch so the active search and superseded filter stay server-accurate.
               setMemoryRevision((revision) => revision + 1);
+            } else if (msg.kind === "playbooks.updated") {
+              setProblemsRevision((revision) => revision + 1);
             } else if (msg.kind === "provider.updated") {
               setProviders((prev) => upsertProvider(prev, msg.provider));
             } else if (msg.kind === "providers.synced") {
@@ -344,6 +349,15 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }, [conn, selectedWs, memoryFilter, memoryRevision]);
 
   useEffect(() => {
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.listPlaybooks(conn, selectedWs)
+      .then(({ playbooks }) => { if (!cancelled) setProblems({ workspaceId: selectedWs, items: playbooks }); })
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs, problemsRevision]);
+
+  useEffect(() => {
     if (!conn || !selectedChatId) return;
     let cancelled = false;
     daemonApi.getChatDetail(conn, selectedChatId)
@@ -442,6 +456,25 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       saved("Note saved");
       setMemoryRevision((revision) => revision + 1);
     });
+  }
+
+  /** Read again even when it failed: the card may have been handled elsewhere. */
+  async function handleProblem(action: (c: DaemonConnection) => Promise<unknown>): Promise<boolean> {
+    if (!conn) return false;
+    const done = await runAction(async () => { await action(conn); });
+    setProblemsRevision((revision) => revision + 1);
+    return done;
+  }
+
+  async function handleSaveProblem(signature: string, input: SavePlaybookInput): Promise<boolean> {
+    const done = await handleProblem((c) => daemonApi.savePlaybook(c, selectedWs, signature, input));
+    if (done && input.target === "agents") toast.warning("AGENTS.md changed. Commit it before starting new tasks.", { duration: 10_000 });
+    else if (done) saved("Note saved");
+    return done;
+  }
+
+  function handleIgnoreProblem(signature: string) {
+    return handleProblem((c) => daemonApi.dismissPlaybook(c, selectedWs, signature));
   }
 
   async function handleAddWorkspace() {
@@ -723,7 +756,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   return {
     conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId,
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
-    instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec,
+    instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, pill: usablePill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,

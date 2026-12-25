@@ -292,6 +292,42 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("saves a repeated problem to Notes", async () => {
+    // Three tasks of the project that failed the same way, written beside the running service.
+    const Database = createRequire(path.join(root, "apps/daemon/package.json"))("better-sqlite3") as new (file: string) => {
+      prepare(sql: string): { run(...values: unknown[]): unknown };
+      close(): void;
+    };
+    const db = new Database(path.join(dirs.data, "acp.sqlite"));
+    try {
+      const now = new Date().toISOString();
+      for (let i = 0; i < 3; i++) {
+        db.prepare("INSERT INTO tasks (id, workspace_id, prompt, status, created_at, updated_at) SELECT ?, id, 'p', 'failed', ?, ? FROM workspaces LIMIT 1")
+          .run(`task_problem${i}`, now, now);
+        db.prepare("INSERT INTO failure_signatures (workspace_id, task_id, signature, title, sample, created_at) SELECT workspace_id, id, 'e2e', 'Error: no database', 'Error: no database', ? FROM tasks WHERE id = ?")
+          .run(now, `task_problem${i}`);
+      }
+    } finally {
+      db.close();
+    }
+    await page.reload();
+    await button("Settings").click();
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await dialog.getByRole("tab", { name: "Notes" }).click();
+    const card = dialog.getByRole("article", { name: "Repeated problem" });
+    await card.getByText("Repeated problem: seen in 3 tasks").waitFor();
+    await card.getByRole("textbox", { name: "Note for the next tasks" }).fill("Start the database first.");
+    await card.getByRole("button", { name: "Add to Notes" }).click();
+    await card.waitFor({ state: "detached" });
+    await dialog.getByText("Start the database first.").waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    // The reload opened a new chat; the zoom step below starts from a new quick task.
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New quick task" }).click();
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { MemoryKindSchema } from "@acp/shared";
-import type { CreateMemoryInput, MemoryItem, MemoryKind } from "@acp/shared";
+import type { CreateMemoryInput, MemoryItem, MemoryKind, PlaybookSuggestion, SavePlaybookInput } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { field } from "@/lib/field";
 
@@ -10,6 +10,9 @@ export interface MemoryFilter {
 }
 
 interface MemoryPanelProps {
+  problems: PlaybookSuggestion[];
+  onSaveProblem: (signature: string, input: SavePlaybookInput) => Promise<boolean>;
+  onIgnoreProblem: (signature: string) => Promise<boolean>;
   items: MemoryItem[];
   filter: MemoryFilter;
   onFilterChange: (filter: MemoryFilter) => void;
@@ -60,13 +63,44 @@ function MemoryForm({ initial, submitLabel, onSubmit, onCancel }: {
   );
 }
 
-export function MemoryPanel({ items, filter, onFilterChange, onAdd, onSupersede }: MemoryPanelProps) {
+function RepeatedProblem({ problem, onSave, onIgnore }: {
+  problem: PlaybookSuggestion;
+  onSave: MemoryPanelProps["onSaveProblem"];
+  onIgnore: MemoryPanelProps["onIgnoreProblem"];
+}) {
+  const [content, setContent] = useState(problem.sample);
+  const [busy, setBusy] = useState(false);
+
+  async function act(action: () => Promise<boolean>) {
+    setBusy(true);
+    await action();
+    setBusy(false);
+  }
+  const save = (target: SavePlaybookInput["target"]) =>
+    void act(() => onSave(problem.signature, { title: problem.title, content: content.trim(), target }));
+
+  return (
+    <article aria-label="Repeated problem" className="space-y-1 rounded-md border border-attention/40 bg-card p-2">
+      <p className="text-attention">Repeated problem: seen in {problem.taskCount} tasks</p>
+      <h3 className="break-words font-medium text-foreground">{problem.title}</h3>
+      <textarea aria-label="Note for the next tasks" maxLength={4000} value={content} onChange={(e) => setContent(e.target.value)} className={`min-h-20 resize-y ${field}`} />
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void act(() => onIgnore(problem.signature))}>Ignore</Button>
+        <Button size="sm" variant="outline" type="button" disabled={busy || !content.trim()} onClick={() => save("agents")}>Add to AGENTS.md</Button>
+        <Button size="sm" variant="secondary" type="button" disabled={busy || !content.trim()} onClick={() => save("notes")}>Add to Notes</Button>
+      </div>
+    </article>
+  );
+}
+
+export function MemoryPanel({ problems, onSaveProblem, onIgnoreProblem, items, filter, onFilterChange, onAdd, onSupersede }: MemoryPanelProps) {
   const [adding, setAdding] = useState(false);
   const [supersedingId, setSupersedingId] = useState<string | null>(null);
 
   return (
     <section aria-label="Project notes" className="flex min-h-0 flex-col overflow-hidden">
       <div className="min-h-0 space-y-2 overflow-auto text-xs">
+          {problems.map((problem) => <RepeatedProblem key={problem.signature} problem={problem} onSave={onSaveProblem} onIgnore={onIgnoreProblem} />)}
           <input type="search" aria-label="Search notes" placeholder="Search notes..." value={filter.q}
             onChange={(e) => onFilterChange({ ...filter, q: e.target.value })} className={field} />
           <div className="flex items-center justify-between gap-2">
