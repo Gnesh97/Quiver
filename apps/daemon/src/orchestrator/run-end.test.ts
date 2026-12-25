@@ -46,7 +46,7 @@ describe("while a finished run's files are saved", () => {
     const calls: string[] = [];
     const membership = { id: "m1", adapter: "codex-cli", binary: process.execPath } as ProviderMembershipConfig;
     const pool = {
-      selectMembership: () => membership, acquireSlot: () => calls.push("acquire"), releaseSlot: () => calls.push("release")
+      select: () => ({ membership }), selectMembership: () => membership, acquireSlot: () => calls.push("acquire"), releaseSlot: () => calls.push("release")
     } as unknown as ProviderPool;
     const orchestrator = new RunOrchestrator({
       repo: h.repo, worktreeManager: h.worktreeManager, dataDir: h.dataDir, providerPool: pool, checkpoints: h.checkpoints,

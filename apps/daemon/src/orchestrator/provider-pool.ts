@@ -1,7 +1,30 @@
-import type { ErrorRules, ProviderMembershipConfig, ProviderState } from "@acp/shared";
+import os from "node:os";
+import path from "node:path";
+import type { ErrorRules, ProviderMembershipConfig, ProviderState, QuotaWindow } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import type { ProvidersConfigLoader } from "@acp/core";
+import { orderByQuota, usedRatio, type ProvidersConfigLoader } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+
+/** Added to the environment of every codex process of an account that has its own CODEX_HOME. */
+export function codexEnv(m: ProviderMembershipConfig | null): Record<string, string> {
+  return m?.adapter === "codex-cli" && m.codexHome ? { CODEX_HOME: path.resolve(m.codexHome) } : {};
+}
+
+/** The folder a codex account writes its sessions to. */
+export function codexHomeOf(m: ProviderMembershipConfig): string {
+  return path.resolve(m.codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"));
+}
+
+export interface SelectOptions {
+  preferredId?: string;
+  adapterFilter?: string;
+  excludeIds?: Set<string>;
+  /** Lead Chat turns are not slot-bound, so a busy membership stays eligible. */
+  ignoreConcurrency?: boolean;
+  /** Heavy work stays on an account with a top model while there is room. */
+  weight?: "routine" | "heavy";
+  hasTopModel?: (adapterId: string) => boolean;
+}
 
 export class ProviderPool {
   private readonly activeCounts = new Map<string, number>();
@@ -57,37 +80,57 @@ export class ProviderPool {
     return row ? this.overlayActive(row) : null;
   }
 
-  selectMembership(opts?: {
-    preferredId?: string;
-    adapterFilter?: string;
-    excludeIds?: Set<string>;
-    /** Lead Chat turns are not slot-bound, so a busy membership stays eligible. */
-    ignoreConcurrency?: boolean;
-  }): ProviderMembershipConfig | null {
+  selectMembership(opts?: SelectOptions): ProviderMembershipConfig | null {
+    return this.select(opts).membership;
+  }
+
+  /** selectMembership, plus why the account that comes first by priority was passed over. */
+  select(opts?: SelectOptions): { membership: ProviderMembershipConfig | null; reason?: string } {
     const excludeIds = opts?.excludeIds ?? new Set<string>();
-    const candidates = this.configLoader
-      .getConfig()
-      .memberships.filter(
-        (m) => m.enabled && !excludeIds.has(m.id) && (!opts?.adapterFilter || m.adapter === opts.adapterFilter)
-      )
-      .sort((a, b) => a.priority - b.priority);
+    const { memberships, quota } = this.configLoader.getConfig();
+    const now = Date.now();
+    const used = new Map<string, number>();
 
     const isAvailable = (m: ProviderMembershipConfig) => {
       const state = this.getState(m.id);
       if (!state) return true;
-      if (state.cooldownUntil && Date.parse(state.cooldownUntil) > Date.now()) return false;
+      if (state.cooldownUntil && Date.parse(state.cooldownUntil) > now) return false;
       if (state.healthStatus === "unavailable") return false;
       const windowActive =
-        state.windowStartedAt !== null && Date.now() - Date.parse(state.windowStartedAt) < m.windowDurationSec * 1000;
+        state.windowStartedAt !== null && now - Date.parse(state.windowStartedAt) < m.windowDurationSec * 1000;
       if (windowActive && state.windowCount >= m.windowLimit) return false;
+      used.set(m.id, usedRatio(state, state.quota, m.windowDurationSec, now, quota.criticalRatio));
       return opts?.ignoreConcurrency === true || state.activeRuns < m.concurrencyLimit;
     };
 
-    if (opts?.preferredId) {
-      const preferred = candidates.find((m) => m.id === opts.preferredId);
-      if (preferred && isAvailable(preferred)) return preferred;
-    }
-    return candidates.find(isAvailable) ?? null;
+    const available = memberships
+      .filter((m) => m.enabled && !excludeIds.has(m.id) && (!opts?.adapterFilter || m.adapter === opts.adapterFilter))
+      .sort((a, b) => a.priority - b.priority)
+      .filter(isAvailable);
+    const preferred = available.find((m) => m.id === opts?.preferredId);
+    if (preferred) return { membership: preferred };
+
+    const usedOf = (id: string) => used.get(id) ?? 0;
+    const [chosen] = orderByQuota(available, usedOf, {
+      ...quota,
+      weight: opts?.weight ?? "routine",
+      hasTopModel: (id) => opts?.hasTopModel?.(available.find((m) => m.id === id)!.adapter) ?? true
+    });
+    const first = available[0];
+    if (!chosen || !first || chosen === first) return { membership: chosen ?? null };
+    const reason = usedOf(first.id) >= quota.criticalRatio
+      ? `${first.label} is near its limit, so ${chosen.label} takes this task.`
+      : usedOf(first.id) > usedOf(chosen.id)
+        ? `${first.label} has less room left, so ${chosen.label} takes this task.`
+        : `${chosen.label} has a top model, so it takes this heavy task.`;
+    return { membership: chosen, reason };
+  }
+
+  /** Keeps what a CLI reported about its account limits. */
+  observeQuota(membershipId: string, windows: QuotaWindow[]): void {
+    if (windows.length === 0) return;
+    for (const window of windows) this.repo.insights.saveQuota(membershipId, window);
+    this.emit(membershipId);
   }
 
   getMembership(membershipId: string): ProviderMembershipConfig | null {

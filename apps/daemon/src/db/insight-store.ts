@@ -42,6 +42,11 @@ export class InsightStore {
       .run({ runId, score: routing.score, tier: routing.tier, effort: routing.effort });
   }
 
+  runRouting(runId: string): { score: number; tier: ModelTier; effort: EffortLevel } | null {
+    const row = this.db.prepare("SELECT score, tier, effort FROM run_usage WHERE run_id = ? AND score IS NOT NULL").get(runId);
+    return (row as { score: number; tier: ModelTier; effort: EffortLevel } | undefined) ?? null;
+  }
+
   addRunUsage(runId: string, usage: TokenUsage): void {
     this.db
       .prepare(

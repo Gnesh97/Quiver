@@ -34,6 +34,7 @@ import {
   type TaskStatus,
   type Workspace
 } from "@acp/shared";
+import { InsightStore } from "./insight-store.js";
 
 interface WorkspaceRow {
   id: string;
@@ -396,7 +397,16 @@ const mapEvent = (r: EventRow): Event => ({
 });
 
 export class DaemonRepository {
-  constructor(private readonly db: Database.Database) {}
+  /** Account limits, run facts and repeated failures. */
+  readonly insights: InsightStore;
+
+  constructor(private readonly db: Database.Database) {
+    this.insights = new InsightStore(db);
+  }
+
+  private withQuota(row: ProviderStateRow): ProviderState {
+    return { ...mapProviderState(row), quota: this.insights.listQuota(row.membership_id) };
+  }
 
   createWorkspace(input: {
     name: string;
@@ -746,12 +756,12 @@ export class DaemonRepository {
 
   listProviderStates(): ProviderState[] {
     const rows = this.db.prepare("SELECT * FROM provider_state ORDER BY priority ASC, membership_id ASC").all() as ProviderStateRow[];
-    return rows.map(mapProviderState);
+    return rows.map((row) => this.withQuota(row));
   }
 
   getProviderState(membershipId: string): ProviderState | null {
     const row = this.db.prepare("SELECT * FROM provider_state WHERE membership_id = ?").get(membershipId) as ProviderStateRow | undefined;
-    return row ? mapProviderState(row) : null;
+    return row ? this.withQuota(row) : null;
   }
 
   updateProviderHealth(membershipId: string, status: ProviderHealthStatus, lastError: string | null): void {
