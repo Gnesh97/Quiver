@@ -52,13 +52,15 @@ export function prTitle(task: Pick<Task, "prompt">, roots?: string[]): string {
   return inert(cleanPublicText(task.prompt, roots)).trim().split(/\r?\n/)[0]!.slice(0, MAX_TITLE);
 }
 
-export function buildPrBody({ task, evidence, issueNumber, roots }: {
+export function buildPrBody({ task, evidence, issueNumber, closes = true, roots }: {
   task: Pick<Task, "prompt">;
   evidence: {
     checks: EvidenceBundlePayload["checks"];
     audit: Pick<NonNullable<EvidenceBundlePayload["audit"]>, "summary" | "findings"> | null;
   };
   issueNumber: number | null;
+  /** False when this pull request is only a part of what the issue asks. */
+  closes?: boolean;
   roots?: string[];
 }): string {
   const clean = (text: string, max: number) => inert(cleanPublicText(text, roots)).slice(0, max);
@@ -74,6 +76,6 @@ export function buildPrBody({ task, evidence, issueNumber, roots }: {
       ...checks.map((c) => `| ${c.name} | ${cell(c.command)} | ${c.ok ? "Passed" : "Failed"} |`)].join("\n"),
     "## Review",
     audit ? [clean(audit.summary, MAX_SUMMARY), ...(findings.length > 0 ? [findings.join("\n")] : [])].join("\n\n") : "No review is available.",
-    ...(issueNumber ? [`Closes #${issueNumber}`] : [])
+    ...(issueNumber ? [`${closes ? "Closes" : "Part of"} #${issueNumber}`] : [])
   ].join("\n\n") + "\n";
 }

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadAcpConfig, WorktreeManager } from "@acp/core";
+import { loadAcpConfig, WorktreeBootstrapManager, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -137,6 +137,44 @@ describe("publishing a task as a draft pull request", () => {
     expect(create!.stdin).not.toContain(dir);
     expect(repo.getTask(id)).toMatchObject({ prNumber: 5, prUrl: PR_URL, status: "ready_to_merge" });
     expect(repo.listEventsByTask(id).map((event) => event.type)).toContain("task.pr_opened");
+  });
+
+  it("only refers to the issue from one task of a larger spec", async () => {
+    const { id, workspace, publish } = await setup();
+    const spec = repo.createArtifact({ workspaceId: workspace.id, taskId: null, runId: null, kind: "spec", title: "Spec",
+      payload: { plan: { nodes: [{ key: "api" }, { key: "ui" }] } } });
+    db.prepare("UPDATE tasks SET spec_artifact_id = ? WHERE id = ?").run(spec.id, id);
+    expect((await publish()).status).toBe(200);
+    expect(creates()[0]!.stdin).toContain("Part of #12");
+    expect(creates()[0]!.stdin).not.toContain("Closes #12");
+  });
+
+  it("does not take a pull request of the branch into another base for its own", async () => {
+    const { branch, publish } = await setup();
+    answer({ prs: [{ number: 3, url: "https://github.com/acme/app/pull/3", head: branch, base: "release" }] });
+    expect(await publish()).toMatchObject({ status: 200, body: { created: true } });
+  });
+
+  it("never sends a bootstrap copy, also once the project no longer copies it", async () => {
+    const { worktreePath, branch, publish } = await setup();
+    fs.writeFileSync(path.join(root, "local.cfg"), "private\n");
+    const config = loadAcpConfig(root)!;
+    await new WorktreeBootstrapManager().apply({ repoPath: root, worktreePath,
+      config: { ...config, bootstrap: { ...config.bootstrap, copy: ["local.cfg"] } } });
+    expect(fs.existsSync(path.join(worktreePath, "local.cfg"))).toBe(true);
+    expect((await publish()).status).toBe(200);
+    expect(git(bare, "ls-tree", "-r", "--name-only", branch)).not.toContain("local.cfg");
+  });
+
+  it("finds a secret below a file name git quotes", async () => {
+    if (process.platform === "win32") return; // Windows has no such file names.
+    const { publish, commit, worktreePath } = await setup();
+    fs.writeFileSync(path.join(worktreePath, 'release "draft".txt'), `ghp_${"a".repeat(30)}\n`);
+    git(worktreePath, "add", "-A");
+    git(worktreePath, "commit", "-qm", "draft");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("A secret: release");
   });
 
   it("refuses while main has unpushed commits", async () => {

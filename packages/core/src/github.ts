@@ -24,13 +24,24 @@ export function githubRepoOf(url: string): string | null {
   return !match || [match[1], match[2]].some((part) => part === "." || part === "..") ? null : `${match[1]}/${match[2]}`;
 }
 
+/** Only the active account: an expired second one must not count. Older gh has no flag for that. */
+async function authStatus(repoPath: string): Promise<void> {
+  const args = ["auth", "status", "--hostname", "github.com"];
+  try {
+    await runGh([...args, "--active"], repoPath, { timeoutMs: 15_000 });
+  } catch (err: unknown) {
+    if (!(err instanceof ProcessError && err.stderr.includes("unknown flag: --active"))) throw err;
+    await runGh(args, repoPath, { timeoutMs: 15_000 });
+  }
+}
+
 export async function githubState(repoPath: string): Promise<GithubState> {
   const url = await runProcess("git", ["remote", "get-url", "origin"], { cwd: repoPath, timeoutMs: 15_000 })
     .then(({ stdout }) => stdout.trim(), () => "");
   const repo = githubRepoOf(url);
   if (!repo) return { state: "no_remote", repo: null };
   try {
-    await runGh(["auth", "status", "--hostname", "github.com"], repoPath, { timeoutMs: 15_000 });
+    await authStatus(repoPath);
   } catch (err: unknown) {
     return { state: err instanceof ProcessError && err.reason === "ENOENT" ? "gh_missing" : "signed_out", repo };
   }
@@ -42,7 +53,7 @@ export function parseIssueRef(input: string, repo: string): number {
   const text = input.trim();
   const prefix = `https://github.com/${repo}/issues/`;
   const digits = text.toLowerCase().startsWith(prefix.toLowerCase())
-    ? text.slice(prefix.length).replace(/\/$/, "")
+    ? text.slice(prefix.length).split(/[?#]/, 1)[0]!.replace(/\/$/, "")
     : text.replace(/^#/, "");
   const number = /^\d+$/.test(digits) ? Number(digits) : 0;
   if (!Number.isSafeInteger(number) || number < 1) throw new Error(`Enter an issue number or an issue link from ${repo}.`);
@@ -79,10 +90,11 @@ function pullRequestAt(text: string): PullRequest | null {
 
 /**
  * The open pull request of a branch of this repository; one from a fork with the same branch name is not ours.
- * With `number`, only that one.
+ * With `number`, only that one; without, only one into `base`.
  */
-export async function findOpenPullRequest(repoPath: string, repo: string, branch: string, number?: number | null): Promise<PullRequest | null> {
-  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open",
+export async function findOpenPullRequest(repoPath: string, repo: string, branch: string, base: string,
+  number?: number | null): Promise<PullRequest | null> {
+  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open", ...(number ? [] : ["--base", base]),
     "--json", "number,url,isCrossRepository"], repoPath);
   const found = (JSON.parse(output) as { number?: number; url?: string; isCrossRepository?: boolean }[])
     .find((pr) => !pr.isCrossRepository && (!number || pr.number === number));

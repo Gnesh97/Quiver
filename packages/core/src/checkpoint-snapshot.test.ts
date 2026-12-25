@@ -258,6 +258,20 @@ describe("captureWorktreeSnapshot time limit", () => {
   }, 30_000);
 });
 
+describe("removing the temporary folder", () => {
+  it("retries a folder Windows still calls not empty", async () => {
+    const { wt } = await repoWithWorktree();
+    const tmp = outsideDir();
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, tmp);
+    vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY" });
+    });
+    await captureWorktreeSnapshot(wt, REF, none);
+    vi.restoreAllMocks();
+    expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+});
+
 describe("verifyCommitExists", () => {
   it("verifies commits", async () => {
     const { repo } = await repoWithWorktree();

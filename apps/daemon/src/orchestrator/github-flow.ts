@@ -1,5 +1,5 @@
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, WRITERS, type IssuePreviewInput, type DiffComment, type IssueSelection, type Task, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type Workspace } from "@acp/shared";
 import {
   buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
   ProcessError, prTitle, scrubSecretsAndPii, type GithubState, type WorktreeManager
@@ -62,7 +62,8 @@ export class GithubFlow {
     // The hash stays that of the full text, so a shorter prompt still matches what the user saw.
     const prompt = maxChars === undefined ? built.prompt : buildIssuePrompt(issue, { ...options, maxChars }).prompt;
     const title = scrubSecretsAndPii(issue.title).text;
-    return { number, title, url: issue.url, state: issue.state, ...built, prompt };
+    const specTruncated = buildIssuePrompt(issue, { ...options, maxChars: SPEC_ISSUE_CHARS }).truncated;
+    return { number, title, url: issue.url, state: issue.state, ...built, prompt, specTruncated };
   }
 
   /** Reads the issue again: the agent gets what the user saw, or nothing. */
@@ -137,7 +138,7 @@ export class GithubFlow {
     }
     const roots = [worktreePath, rootPath, dataDir, os.homedir()];
     const config = approvedConfig(workspace, "the pull request cannot be tested");
-    const rules = pathRules(config);
+    const rules = pathRules(config, worktreePath);
 
     await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
     const remoteBase = `refs/remotes/origin/${base}`;
@@ -170,7 +171,7 @@ export class GithubFlow {
     }
     // Also after a create that failed or whose answer got lost: never a second pull request.
     let pr = await onGithub("The pull requests of this branch could not be read",
-      findOpenPullRequest(rootPath, remoteRepo, branch, task.prNumber));
+      findOpenPullRequest(rootPath, remoteRepo, branch, base, task.prNumber));
     if (task.prNumber && !pr) {
       throw codedError("CONFLICT", `The task's pull request #${task.prNumber} is not open, so nothing was sent. ` +
         "Reopen it on GitHub, then publish again.");
@@ -189,9 +190,12 @@ export class GithubFlow {
     orchestrator.setTaskStatus(task.id, "ready_to_merge");
     const created = !pr;
     if (!pr) {
+      const spec = task.specArtifactId ? repo.getArtifact(task.specArtifactId)?.payload as Partial<SpecPayload> | undefined : undefined;
       pr = await onGithub("The branch is on GitHub, but the pull request could not be opened", createDraftPullRequest(rootPath, remoteRepo, {
         base, head: branch, title: prTitle(task, roots),
-        body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots })
+        body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots,
+          // Merging one task of a larger spec must not close the issue the others still work on.
+          closes: (spec?.plan?.nodes.length ?? 0) <= 1 })
       }));
     }
     repo.setTaskPullRequest(task.id, pr.number, pr.url);

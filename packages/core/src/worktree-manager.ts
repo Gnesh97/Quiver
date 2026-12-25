@@ -543,7 +543,8 @@ export class WorktreeManager {
       for (const line of patch.split("\n")) {
         if (line.startsWith("diff ")) columns = 0;
         else if (line.startsWith("@@")) columns = line.indexOf(" ") - 1;
-        else if (columns === 0 && line.startsWith("+++ b/")) files.push(file = { path: line.slice(6).replace(/\t$/, ""), added: "" });
+        // git quotes a name with a quote, backslash or control character; the escapes are left in, the path is only shown.
+        else if (columns === 0 && /^\+\+\+ "?b\//.test(line)) files.push(file = { path: line.replace(/^\+\+\+ "?b\/|"?\t?$/g, ""), added: "" });
         else if (columns > 0 && line.startsWith("+".repeat(columns))) file!.added += `${line.slice(columns)}\n`;
       }
       commits.push({ sha, message, files });

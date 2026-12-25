@@ -17,7 +17,10 @@ function fail(message) {
 
 if (scenario.hang) setInterval(() => {}, 1000);
 else if (args[0] === "auth") {
+  const active = args.includes("--active");
+  if (active && scenario.noActiveFlag) fail("unknown flag: --active");
   if (scenario.signedOut) fail("You are not logged into any GitHub hosts.");
+  if (scenario.inactiveExpired && !active) fail("The token of another account is invalid.");
 } else if (args[0] === "issue" && args[1] === "view") {
   const issue = scenario.issues?.[args[2]];
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
@@ -27,7 +30,8 @@ else if (args[0] === "auth") {
   // As gh does with --slurp: one array for each page.
   process.stdout.write(JSON.stringify(scenario.reviewComments ?? [[]]));
 } else if (args[0] === "pr" && args[1] === "list") {
-  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head"));
+  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head") &&
+    (!args.includes("--base") || (pr.base ?? option("--base")) === option("--base")));
   process.stdout.write(JSON.stringify(open.map(({ number, url }) => ({ number, url }))));
 } else if (args[0] === "pr" && args[1] === "create") {
   if (scenario.createFails) fail("GraphQL: something went wrong");
