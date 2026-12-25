@@ -18,6 +18,8 @@ export interface CleanHandoffInput {
   chosenSkills?: string;
   catalog?: string;
   skills?: string;
+  /** Room that the caller needs after the chosen skills; the reason and the notes give up at most half of theirs for it. */
+  reserve?: number;
 }
 
 /** Room for the headings around the parts, and for the mark that a cut leaves. */
@@ -32,10 +34,11 @@ export const fit = (text: string, room: number): string =>
   promptCost(text) <= room ? text : clampCliPrompt(text, room - CUT_MARK);
 
 /** The task keeps its place first, as it was checked to fit beside the skills; the reason and the notes share the rest. */
-function fitBefore(chosen: string, task: string, reason: string, notes: string[]): { task: string; reason: string; notes: string[] } {
+function fitBefore(chosen: string, task: string, reason: string, notes: string[], reserve: number): { task: string; reason: string; notes: string[] } {
   const room = roomBefore(chosen);
   task = fit(task, room);
-  const rest = Math.max(0, room - promptCost(task));
+  const free = Math.max(0, room - promptCost(task));
+  const rest = free - Math.min(reserve, free / 2);
   reason = fit(reason, Math.max(rest / 2, rest - promptCost(notes.join("\n"))));
   const forNotes = Math.max(0, rest - promptCost(reason));
   // The newest note counts most.
@@ -56,7 +59,7 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
 
   const whole = { task: input.originalPrompt, reason: input.reason, notes: input.steering ?? [] };
   const { task, reason, notes } = input.chosenSkills
-    ? fitBefore(input.chosenSkills, whole.task, whole.reason, whole.notes)
+    ? fitBefore(input.chosenSkills, whole.task, whole.reason, whole.notes, input.reserve ?? 0)
     : whole;
   const parts = [
     "# Clean Handoff Context",

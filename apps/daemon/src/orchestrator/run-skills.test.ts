@@ -538,6 +538,22 @@ describe("skills of a continued task", () => {
     expect(f.providerPool.getState("m1")!.activeRuns).toBe(0);
   });
 
+  it("keeps the review comment in an approved recovery with a larger context", async () => {
+    const f = setup();
+    const { task } = await f.orchestrator.startTask(f.ws, "do it");
+    await f.settled(task.id);
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1,
+      codeSnippet: "c".repeat(4_000), body: `${"b".repeat(3_900)} END OF COMMENT` });
+    const { run } = await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", `Cannot find module ${"r".repeat(3_900)}`, {});
+    await f.orchestrator.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const prompt = clampCliPrompt(f.launches[2]!.input.prompt);
+    expect(prompt).toContain("END OF COMMENT");
+    expect(prompt).toContain("# Repository Context");
+  });
+
   it("starts no worker once a stop came in while the skills were read", async () => {
     const f = setup();
     const readOnlyPaths = f.skills.readOnlyPaths.bind(f.skills);
@@ -571,6 +587,22 @@ describe("skills of a continued task", () => {
     await stopped;
     expect(f.launches).toHaveLength(0);
     expect(f.repo.getTask(task.id)!.status).toBe("queued");
+  });
+
+  it("keeps the larger context of an approved recovery beside long skills", async () => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "AGENTS.md"), "REPO RULES\n");
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "rules"], { cwd: f.ws.rootPath });
+    write(path.join(f.global, "mine"), `${"x".repeat(20_000)} END OF SKILL`);
+    for (let i = 0; i < 40; i++) write(path.join(f.global, `other-${i}`));
+    const { task, run } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", `Cannot find module './x' ${"r".repeat(3_900)}`, {});
+    await f.orchestrator.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const prompt = clampCliPrompt(f.launches[1]!.input.prompt);
+    for (const part of ["Cannot find module", "## Original Task\ndo it", "END OF SKILL", "# Repository Context", "REPO RULES"]) expect(prompt).toContain(part);
   });
 
   it("tells the MCP server which run asks, and records a skill read by path once", async () => {

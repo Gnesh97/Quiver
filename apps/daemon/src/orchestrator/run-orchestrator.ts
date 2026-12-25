@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   AcpProjectConfigSchema,
+  MAX_PROMPT_CHARS,
   promptCost,
   skillBudget,
   TASK_PROFILES,
@@ -67,7 +68,7 @@ import { recordSkillUse, skillsReadByEvent } from "../mcp/skill-tools.js";
 import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
-import { buildCleanHandoffPrompt } from "./clean-handoff.js";
+import { buildCleanHandoffPrompt, CUT_MARK } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
 import type { Checkpoints } from "./checkpoints.js";
@@ -320,6 +321,9 @@ const skillsDoNotFit = (advice: string): Error =>
 /** get_skill goes by name, so a newly chosen skill replaces the one that has its name, also an older copy of itself. */
 const mergeByName = <T extends SkillRef>(known: T[], added: T[]): T[] =>
   [...known.filter((skill) => !added.some((a) => a.name === skill.name)), ...added];
+
+/** What an approved recovery keeps free for the repository context it was approved to get. */
+const EXPANDED_CONTEXT_ROOM = 4_000;
 
 const lostSkills = (names: string[]): string =>
   `The saved copy of these skills is missing or was changed, so the task goes on without them: ${names.join(", ")}.`;
@@ -1991,17 +1995,25 @@ export class RunOrchestrator {
         const effort = EFFORT_ORDER[Math.min(EFFORT_ORDER.indexOf(context.effort ?? "medium") + 1, EFFORT_ORDER.length - 1)]!;
         context = { ...context, tier, effort, model: this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[tier] ?? null };
       }
-      prompt = await this.handoffPrompt(context, recentLines, `Circuit breaker approved: ${item.detail}`);
-      if (escalation === "context_error") {
-        const compiled = await compileContext({ repoPath: context.worktreePath, prompt: context.rawPrompt,
-          tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths });
+      const compiled = escalation === "context_error"
+        ? await compileContext({ repoPath: context.worktreePath, prompt: context.rawPrompt,
+            tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths })
+        : null;
+      const expanded = compiled ? `\n\n# Repository Context\n${compiled.compiledText}` : "";
+      const reserve = Math.min(EXPANDED_CONTEXT_ROOM, promptCost(expanded));
+      const handoff = await this.handoffPrompt(context, recentLines, `Circuit breaker approved: ${item.detail}`, reserve);
+      prompt = handoff;
+      if (compiled) {
         // Reserve space for expanded context while retaining the reason, original
         // task and current diff at the beginning of the Clean Handoff. Skills do not count: chosen ones must stay whole.
-        const { promptText, catalog } = prompt;
+        const { promptText, catalog } = handoff;
         const chosen = selectedBlock(context.skills);
-        const head = chosen ? promptText.slice(0, promptText.indexOf(chosen) + chosen.length) : "";
-        const kept = clampCliPrompt(promptText, 8000 + promptCost(head) + promptCost(catalog?.block ?? ""));
-        prompt = { catalog, promptText: `${kept}\n\n# Repository Context\n${compiled.compiledText}` };
+        // The last text that must stay: the chosen skills, which follow the task, or else the comment that is being fixed.
+        const last = chosen || (context.diffCommentId ? context.rawPrompt : "");
+        const head = promptCost(promptText.slice(0, promptText.indexOf(last) + last.length));
+        const limit = Math.min(8000 + head + promptCost(catalog?.block ?? ""), MAX_PROMPT_CHARS - reserve);
+        // The catalog, the diff and the output make room for the context, the chosen skills do not.
+        prompt = { catalog, promptText: clampCliPrompt(promptText, chosen ? Math.max(limit, head + CUT_MARK) : limit) + expanded };
         contextSummary = compiled.summary;
       }
     }
@@ -2127,7 +2139,7 @@ export class RunOrchestrator {
     this.broadcast({ kind: "diff.comment.updated", comment });
   }
 
-  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog">>> {
+  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog">>> {
     let diff: string;
     try {
       diff = await this.deps.worktreeManager.getDiff(context.worktreePath, context.workspace.mainBranch);
@@ -2146,6 +2158,7 @@ export class RunOrchestrator {
       catalog: catalog?.block,
       skills: this.skillsText(context.profile, context.rawPrompt) || undefined,
       steering: context.steering,
+      reserve,
       constraints:
         context.profile === "cross_review"
           ? "Do not edit files. This task is a read-only cross-review."
