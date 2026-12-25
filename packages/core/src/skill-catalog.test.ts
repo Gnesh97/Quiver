@@ -1,0 +1,109 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promptCost, type CliSkill, type SkillSummary } from "@acp/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { catalogBlock, listSkills, resolveCatalog, selectedBlock } from "./skill-catalog.js";
+
+let tmp: string;
+beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-cat-")); });
+afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+const at = (...parts: string[]) => path.join(tmp, ...parts);
+
+function skill(root: string, name: string, description = "Does a thing", body = "Body"): string {
+  const dir = at(root, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`);
+  return dir;
+}
+
+function list(cli: { dir: string; roots: string[]; choice: CliSkill["choice"] }[] = []) {
+  return listSkills({ builtin: at("builtin"), global: at("global"), project: at("project"), cli });
+}
+
+const open = { disabled: new Set<string>(), trusted: () => true, nativeRoots: [] as string[] };
+const picked = (skills: SkillSummary[]) => skills.map((s) => `${s.scope}:${s.name}`);
+
+describe("skill catalog", () => {
+  it("lists a chosen skill's extra files with how to read them", async () => {
+    const dir = skill("global", "extra");
+    fs.mkdirSync(path.join(dir, "references"));
+    fs.writeFileSync(path.join(dir, "references", "api.md"), "api");
+    const [listed] = await list();
+    const text = selectedBlock([{ name: "extra", body: "Body", dir, files: listed!.files }]);
+    expect(text).toContain("## extra\nBody\n\nFiles in this skill:\n- references/api.md\n");
+    expect(text).toContain(`Read one with get_skill_file("extra", "<path>"), or read ${dir}/<path> (read only).`);
+    expect(text).not.toContain("- SKILL.md");
+    expect(listed!.cost).toBe(promptCost(text));
+    expect(selectedBlock([{ name: "plain", body: "Body", dir, files: ["SKILL.md"] }])).not.toContain("get_skill_file");
+    expect(selectedBlock([])).toBe("");
+  });
+
+  it("project wins over global, global over builtin", async () => {
+    for (const root of ["builtin", "global", "project"]) skill(root, "all");
+    for (const root of ["builtin", "global"]) skill(root, "two");
+    const cli = [skill("cli", "two"), skill("cli", "one")].map((dir) => ({ dir, roots: [at("cli")], choice: "keep" as const }));
+    skill("builtin", "one");
+    const skills = await list(cli);
+    expect(picked(resolveCatalog(skills, open))).toEqual(["project:all", "cli:one", "global:two"]);
+    const off = new Set(["project:all", "global:two"]);
+    expect(picked(resolveCatalog(skills, { ...open, disabled: off }))).toEqual(["global:all", "cli:one", "cli:two"]);
+  });
+
+  it("leaves out an untrusted project skill", async () => {
+    skill("global", "same");
+    skill("project", "same");
+    skill("project", "ok");
+    const skills = await list();
+    const hash = skills.find((s) => s.name === "ok")!.hash;
+    const trusted = (name: string, h: string) => name === "ok" && h === hash;
+    expect(picked(resolveCatalog(skills, { ...open, trusted }))).toEqual(["project:ok", "global:same"]);
+  });
+
+  it("leaves a kept CLI skill out of its own CLI only", async () => {
+    const dir = skill("cli", "kept");
+    const skills = await list([{ dir, roots: [at("claude"), at("agents")], choice: "keep" }]);
+    expect(picked(resolveCatalog(skills, { ...open, nativeRoots: [at("codex")] }))).toEqual(["cli:kept"]);
+    expect(resolveCatalog(skills, { ...open, nativeRoots: [at("codex"), at("agents") + path.sep] })).toEqual([]);
+  });
+
+  it("leaves out ignored and undecided CLI skills", async () => {
+    const skills = await list([
+      { dir: skill("cli", "ignored"), roots: [at("cli")], choice: "ignore" },
+      { dir: skill("cli", "undecided"), roots: [at("cli")], choice: "pending" }
+    ]);
+    expect(picked(skills)).toEqual(["cli:ignored", "cli:undecided"]);
+    expect(resolveCatalog(skills, open)).toEqual([]);
+  });
+
+  it("one broken skill does not stop the others", async () => {
+    skill("global", "good");
+    fs.mkdirSync(at("global", "bad"));
+    fs.writeFileSync(at("global", "bad", "SKILL.md"), "no frontmatter");
+    fs.writeFileSync(at("global", "note.txt"), "not a skill");
+    const skills = await list();
+    expect(picked(skills)).toEqual(["global:bad", "global:good"]);
+    expect(skills[0]).toMatchObject({ error: "SKILL.md has no frontmatter block", hash: "", cost: 0, files: [] });
+    expect(picked(resolveCatalog(skills, open))).toEqual(["global:good"]);
+  });
+
+  it("cuts the catalog at 4000 characters and says how many are missing", () => {
+    const header = '# Available skills\nRead a skill before you do work it describes: call get_skill("<name>"). If that tool is missing or fails, read /snap/<folder>/SKILL.md (read only).';
+    expect(catalogBlock([{ name: "a", description: "Line one\n# two", hash: "h1" }], "/snap")).toEqual({
+      text: `${header}\n- a: Line one # two [h1]`,
+      omitted: 0
+    });
+    const secret = `sk-${"a".repeat(30)}`;
+    expect(catalogBlock([{ name: "s", description: `${"x".repeat(100)} ${secret}`, hash: "h" }], "/snap").text).not.toContain("sk-a");
+    const many = Array.from({ length: 60 }, (_, i) => ({ name: `s${i}`, description: "d".repeat(500), hash: "f".repeat(64) }));
+    const { text, omitted } = catalogBlock(many, "/snap");
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(omitted).toBeGreaterThan(0);
+    const lines = text.split("\n").filter((line) => line.startsWith("- "));
+    expect(lines).toHaveLength(60 - omitted);
+    expect(lines[0]).toBe(`- s0: ${"d".repeat(119)}… [${"f".repeat(64)}]`);
+    expect(text.endsWith(`\n(${omitted} more skills are not listed.)`)).toBe(true);
+    expect(catalogBlock([], "/snap")).toEqual({ text: "", omitted: 0 });
+  });
+});

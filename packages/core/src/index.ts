@@ -19,3 +19,4 @@ export * from "./github.js";
 export * from "./issue-context.js";
 export * from "./pr-body.js";
 export * from "./skill-package.js";
+export * from "./skill-catalog.js";
