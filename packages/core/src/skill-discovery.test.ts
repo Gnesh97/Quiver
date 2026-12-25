@@ -7,7 +7,7 @@ import { cliSkillRoots, discoverCliSkills } from "./skill-discovery.js";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
-  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
 });
 
 function tempHome(): string {

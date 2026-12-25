@@ -7,7 +7,7 @@ import { catalogBlock, listSkills, resolveCatalog, selectedBlock } from "./skill
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-cat-")); });
-afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); });
 
 const at = (...parts: string[]) => path.join(tmp, ...parts);
 
@@ -26,6 +26,15 @@ const open = { disabled: new Set<string>(), trusted: () => true, nativeRoots: []
 const picked = (skills: SkillSummary[]) => skills.map((s) => `${s.scope}:${s.name}`);
 
 describe("skill catalog", () => {
+  it("lists the folder called like the skill before another that holds its name", async () => {
+    skill("global", "mine");
+    const copy = path.join(at("global"), "a-copy");
+    fs.cpSync(path.join(at("global"), "mine"), copy, { recursive: true });
+    const skills = await list();
+    expect(skills.map((s) => path.basename(s.dir))).toEqual(["mine", "a-copy"]);
+    expect(resolveCatalog(skills, open).map((s) => path.basename(s.dir))).toEqual(["mine"]);
+  });
+
   it("lists a chosen skill's extra files with how to read them", async () => {
     const dir = skill("global", "extra");
     fs.mkdirSync(path.join(dir, "references"));

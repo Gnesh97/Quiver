@@ -82,7 +82,10 @@ export async function listSkills(roots: {
   for (const source of roots.cli) {
     skills.push({ ...(await readSummary("cli", source.dir)), choice: source.choice, roots: source.roots });
   }
-  return skills.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : PRIORITY[a.scope] - PRIORITY[b.scope]));
+  // Of two folders with one name, the one that is called so comes first: it is the one that is edited and removed.
+  const other = (skill: ListedSkill) => Number(path.basename(skill.dir) !== skill.name);
+  return skills.sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : PRIORITY[a.scope] - PRIORITY[b.scope] || other(a) - other(b));
 }
 
 function folderKey(dir: string): string {

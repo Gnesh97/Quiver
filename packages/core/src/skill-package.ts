@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "yaml";
+import { renameRetry } from "./rename-retry.js";
 
 /** Reading and checking `SKILL.md` packages. Nothing inside a package is ever run. */
 
@@ -209,8 +210,8 @@ export async function snapshotSkill(dir: string, snapshotsDir: string): Promise<
     const target = path.join(snapshotsDir, hash);
     if (!(await isSnapshot(target, hash))) {
       try {
-        if (fs.lstatSync(target, { throwIfNoEntry: false })) await fs.promises.rename(target, aside);
-        await fs.promises.rename(staging, target);
+        if (fs.lstatSync(target, { throwIfNoEntry: false })) await renameRetry(target, aside);
+        await renameRetry(staging, target);
       } catch (err: unknown) {
         // Another launch froze the same content first.
         if (!(await isSnapshot(target, hash))) throw err;

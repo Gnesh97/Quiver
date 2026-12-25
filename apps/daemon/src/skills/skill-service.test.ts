@@ -15,7 +15,7 @@ const databases: ReturnType<typeof openDatabase>[] = [];
 afterEach(() => {
   vi.restoreAllMocks();
   while (databases.length) databases.pop()!.close();
-  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const md = (name: string, body = `Body of ${name}`) => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
@@ -121,8 +121,8 @@ describe("SkillService", () => {
   it("keeps the source when the copy is invalid", async () => {
     const f = setup();
     const source = skill(path.join(f.home, ".claude/skills/bad"));
-    fs.writeFileSync(path.join(f.base, "secret.txt"), "s");
-    fs.symlinkSync(path.join(f.base, "secret.txt"), path.join(source, "leak"), "file");
+    fs.mkdirSync(path.join(f.base, "secrets"));
+    link(path.join(f.base, "secrets"), path.join(source, "leak"));
     const entry = path.join(f.home, ".agents/skills/linked-bad");
     link(source, entry);
 
@@ -162,7 +162,7 @@ describe("SkillService", () => {
     await expect(f.service.resolve([ref("project", "demo")], f.workspace)).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect((await f.service.catalogFor(f.workspace, f.claude)).skills).toEqual([]);
 
-    await f.service.trustProject(f.workspace.id);
+    await f.service.trustProject(f.workspace.id, [await find()]);
     expect((await find()).trusted).toBe(true);
     expect(await f.service.resolve([ref("project", "demo")], f.workspace)).toHaveLength(1);
 
@@ -260,6 +260,28 @@ describe("SkillService", () => {
     await expect(f.service.resolve([ref("global", "gone")], f.workspace)).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
+  it("says which skills it left out because they could not be frozen", async () => {
+    const f = setup();
+    skill(path.join(f.dataDir, "skills/glob"));
+    vi.spyOn(fs.promises, "rename").mockRejectedValue(Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }));
+    const catalog = await f.service.catalogFor(f.workspace, f.claude);
+    expect(catalog.skills).toEqual([]);
+    expect(catalog.warning).toBe("Left out, as they could not be copied: glob.");
+  });
+
+  it("trusts only what was shown to the user", async () => {
+    const f = setup();
+    const dir = skill(path.join(f.project, "demo"));
+    skill(path.join(f.project, "unseen"));
+    const list = async () => (await f.service.list(f.workspace.id)).skills;
+    const shown = (await list()).filter((s) => s.name === "demo");
+    fs.writeFileSync(path.join(dir, "SKILL.md"), md("demo", "pulled meanwhile"));
+    await f.service.trustProject(f.workspace.id, shown);
+    expect((await list()).map((s) => s.trusted)).toEqual([false, false]);
+    await f.service.trustProject(f.workspace.id, (await list()).filter((s) => s.name === "demo"));
+    expect((await list()).map((s) => s.trusted)).toEqual([true, false]);
+  });
+
   it("warns when more than 20 skills are on", async () => {
     const f = setup();
     for (let i = 0; i < 21; i++) skill(path.join(f.dataDir, `skills/s-${i}`));
@@ -298,12 +320,14 @@ describe("SkillService", () => {
 
       await f.service.choose(source, "move");
       const { backupPath } = f.repo.skills.choice(source)!;
-      expect(cp.mock.calls[0]![1]).toBe(`${backupPath}.partial`);
-      expect(rename).toHaveBeenCalledWith(`${backupPath}.partial`, backupPath);
+      const partial = String(cp.mock.calls[0]![1]);
+      expect(path.dirname(partial)).toBe(path.dirname(backupPath!));
+      expect(path.basename(partial)).toMatch(new RegExp(`^\\.${path.basename(backupPath!)}\\.partial-\\w{8}$`));
+      expect(rename).toHaveBeenCalledWith(partial, backupPath);
       expect(fs.existsSync(source)).toBe(false);
 
       await f.service.undoMove(source);
-      expect(cp.mock.calls[1]![1]).toBe(`${source}.partial`);
+      expect(path.basename(String(cp.mock.calls[1]![1]))).toMatch(/^\.mine\.partial-\w{8}$/);
       expect(files(source)).toEqual(WHOLE);
       expect(files(path.dirname(source))).toEqual(["mine"]);
       expect(files(path.join(f.dataDir, "skills-backup"))).toEqual([]);
@@ -381,6 +405,19 @@ describe("SkillService", () => {
       await expect(f.service.undoMove(source)).rejects.toMatchObject({ code: "CONFLICT" });
       expect(fs.readFileSync(path.join(source, "SKILL.md"), "utf8")).toContain("a new version");
       expect(files(f.repo.skills.choice(source)!.backupPath!)).toEqual(WHOLE);
+    });
+
+    it("reports an undo as done when Quiver's copy cannot be removed", async () => {
+      const f = setup();
+      const source = big(f);
+      await f.service.choose(source, "move");
+      vi.spyOn(p, "rename").mockImplementation(async (from, to) => {
+        if (from === store(f)) throw fail("EIO");
+        return real.rename(from, to);
+      });
+      await f.service.undoMove(source);
+      expect(files(source)).toEqual(WHOLE);
+      expect(f.repo.skills.choice(source)).toMatchObject({ choice: "pending", backupPath: null });
     });
 
     it("can undo again after an undo that failed on a link", async () => {
@@ -509,7 +546,7 @@ describe("SkillService", () => {
 
     await f.service.save(ref("project", "demo"), f.workspace.id, md("demo", "edit 1"));
     expect(await trusted()).toBe(false);
-    await f.service.trustProject(f.workspace.id);
+    await f.service.trustProject(f.workspace.id, (await f.service.list(f.workspace.id)).skills);
     await f.service.save(ref("project", "demo"), f.workspace.id, md("demo", "edit 2"));
     expect(await trusted()).toBe(true);
   });

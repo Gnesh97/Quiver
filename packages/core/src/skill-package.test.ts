@@ -11,7 +11,7 @@ let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-pkg-")); });
 afterEach(() => {
   vi.restoreAllMocks();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
 });
 
 /** Runs `change` once, right after the reader has checked `file` and before it opens it. */
@@ -251,7 +251,7 @@ describe("skill text and names that would break a prompt", () => {
       try {
         expect(() => resolveInside(root, `a${String.fromCharCode(code)}b.md`)).toThrow(/safe path/);
       } finally {
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
       }
     }
   });

@@ -18,6 +18,7 @@ import {
   listSkills,
   parseSkillMd,
   readSkillDir,
+  renameRetry,
   resolveCatalog,
   resolveCliHome,
   scrubSecretsAndPii,
@@ -139,16 +140,16 @@ async function isPartOf(dir: string, whole: string): Promise<boolean> {
 async function placeDir(from: string, to: string): Promise<boolean> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
   try {
-    await fs.promises.rename(from, to);
+    await renameRetry(from, to);
     return true;
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
   }
-  // One that is already there is from a copy that was cut off, or not ours at all.
-  const partial = lstat(`${to}.partial`) ? `${to}.partial-${suffix()}` : `${to}.partial`;
+  // A dot name, so that no CLI takes a copy that was cut off for a skill.
+  const partial = path.join(path.dirname(to), `.${path.basename(to)}.partial-${suffix()}`);
   try {
     await fs.promises.cp(from, partial, { recursive: true, verbatimSymlinks: true });
-    await fs.promises.rename(partial, to);
+    await renameRetry(partial, to);
     return false;
   } catch (err: unknown) {
     await removeLeftover(partial);
@@ -164,7 +165,7 @@ async function removeLeftover(dir: string): Promise<void> {
 /** Takes a folder out of its root in one step, so that a removal that fails cannot leave half a skill there. */
 async function takeOut(dir: string): Promise<string> {
   const out = path.join(path.dirname(dir), `.removed-${suffix()}`);
-  await fs.promises.rename(dir, out);
+  await renameRetry(dir, out);
   return out;
 }
 
@@ -194,7 +195,7 @@ async function copyPackage(source: string, pkg: SkillPackage, root: string): Pro
     if ((await readSkillDir(staging)).hash !== pkg.hash) {
       throw codedError("CONFLICT", "The skill changed while it was copied. Try again.");
     }
-    await fs.promises.rename(staging, target);
+    await renameRetry(staging, target);
     return target;
   } finally {
     await fs.promises.rm(staging, { recursive: true, force: true });
@@ -280,7 +281,7 @@ export class SkillService {
       const staging = path.join(dir, `.${randomUUID()}.tmp`);
       try {
         await fs.promises.writeFile(staging, skillMd, { flag: "wx" });
-        await fs.promises.rename(staging, file);
+        await renameRetry(staging, file);
       } finally {
         await fs.promises.rm(staging, { force: true });
       }
@@ -333,11 +334,12 @@ export class SkillService {
     });
   }
 
-  /** Approves the project's skills as they are now; a later change asks again. */
-  async trustProject(workspaceId: string): Promise<void> {
+  /** Approves what the user was shown, where it is still the same; a later change asks again. */
+  async trustProject(workspaceId: string, shown: { name: string; hash: string }[]): Promise<void> {
     const workspace = this.workspace(workspaceId);
     for (const skill of await this.scan(workspace, [])) {
-      if (skill.scope === "project" && skill.error === null) this.repo.skills.trust(workspaceId, skill.name, skill.hash);
+      const seen = shown.some((s) => s.name === skill.name && s.hash === skill.hash);
+      if (skill.scope === "project" && skill.error === null && seen) this.repo.skills.trust(workspaceId, skill.name, skill.hash);
     }
   }
 
@@ -381,7 +383,7 @@ export class SkillService {
       const aside = restore && inPlace
         ? path.join(path.dirname(realPath), `.${path.basename(realPath)}.partial-${suffix()}`)
         : null;
-      if (aside) await fs.promises.rename(realPath, aside);
+      if (aside) await renameRetry(realPath, aside);
       const made: string[] = [];
       let placed = false;
       let renamed = false;
@@ -398,13 +400,13 @@ export class SkillService {
       } catch (err: unknown) {
         // The record stays, so whatever cannot be put back here can still be undone later.
         for (const link of made) await fs.promises.unlink(link).catch(() => {});
-        if (renamed) await fs.promises.rename(realPath, backupPath!).catch(() => {});
+        if (renamed) await renameRetry(realPath, backupPath!).catch(() => {});
         else if (placed) await removeLeftover(realPath);
-        if (aside && !lstat(realPath)) await fs.promises.rename(aside, realPath).catch(() => {});
+        if (aside && !lstat(realPath)) await renameRetry(aside, realPath).catch(() => {});
         throw err;
       }
       // Quiver's copy goes, unless the user has changed it since.
-      if (pkg) await this.dropCopy(pkg, realPath);
+      if (pkg) await this.dropCopy(pkg, realPath).catch(() => {}); // The original is back; a copy that stays is harmless.
       this.repo.skills.setChoice(realPath, { choice: "pending", backupPath: null, links: [] });
       if (placed && !renamed) await removeLeftover(backupPath!);
     });
@@ -424,17 +426,23 @@ export class SkillService {
     });
     const skills: FrozenSkill[] = [];
     const entries: { name: string; description: string; hash: string }[] = [];
+    const leftOut: string[] = [];
     for (const skill of chosen) {
       try {
         skills.push(await this.freeze(skill));
         entries.push(skill);
       } catch {
-        // It changed or broke since it was listed; the launch goes on without it.
+        // It changed, broke or could not be copied; the launch goes on without it.
+        leftOut.push(skill.name);
       }
     }
     const snapshotRoot = this.snapshotRoot();
     const { text, omitted } = catalogBlock(entries, snapshotRoot);
-    return { skills, snapshotRoot, block: text, warning: manyWarning(omitted > 0 ? Infinity : skills.length) };
+    const warnings = [
+      leftOut.length ? `Left out, as they could not be copied: ${leftOut.join(", ")}.` : null,
+      manyWarning(omitted > 0 ? Infinity : skills.length)
+    ].filter(Boolean);
+    return { skills, snapshotRoot, block: text, warning: warnings.join(" ") || null };
   }
 
   /** The skills the user chose, frozen. Any that cannot be used stops the request. */

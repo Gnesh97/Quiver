@@ -33,6 +33,14 @@ describe("scrubSecretsAndPii", () => {
 });
 
 describe("scrubSecretsAndPii credentials", () => {
+  it("masks an sk- key but not the middle of a word", () => {
+    const path = "references/task-management-guide.md";
+    expect(scrubSecretsAndPii(path)).toEqual({ text: path, maskedCount: 0 });
+    for (const prefix of ["=", "_", ""]) {
+      expect(scrubSecretsAndPii(`${prefix}sk-abcdefghijklmnop`).text).toBe(`${prefix}[REDACTED_SECRET]`);
+    }
+  });
+
   const masked = (text: string) => scrubSecretsAndPii(text).text;
 
   it("masks a JSON web token", () => {
