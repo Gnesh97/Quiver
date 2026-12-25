@@ -35,7 +35,6 @@ describe("skill catalog", () => {
     expect(text).toContain("## extra\nBody\n\nFiles in this skill:\n- references/api.md\n");
     expect(text).toContain(`Read one with get_skill_file("extra", "<path>"), or read ${dir}/<path> (read only).`);
     expect(text).not.toContain("- SKILL.md");
-    expect(listed!.cost).toBe(promptCost(text));
     expect(selectedBlock([{ name: "plain", body: "Body", dir, files: ["SKILL.md"] }])).not.toContain("get_skill_file");
     expect(selectedBlock([])).toBe("");
   });
@@ -105,5 +104,59 @@ describe("skill catalog", () => {
     expect(lines[0]).toBe(`- s0: ${"d".repeat(119)}… [${"f".repeat(64)}]`);
     expect(text.endsWith(`\n(${omitted} more skills are not listed.)`)).toBe(true);
     expect(catalogBlock([], "/snap")).toEqual({ text: "", omitted: 0 });
+  });
+
+  it("strips control characters from the catalog and the chosen skills", () => {
+    const catalog = catalogBlock([{ name: "c", description: "a\u0000b\u0001c", hash: "h" }], "/snap").text;
+    expect(catalog).toContain("- c: abc [h]");
+    const text = selectedBlock([{ name: "c", body: "one\u0000\u001b\r\ttwo\nthree", dir: "/snap/h", files: ["SKILL.md"] }]);
+    expect(text).toContain("## c\none\ttwo\nthree");
+  });
+
+  it("lets a kept CLI skill of the launching CLI keep its name from a builtin", async () => {
+    for (const name of ["plain", "glob", "proj"]) skill("builtin", name);
+    skill("global", "glob");
+    skill("project", "proj");
+    const cli = ["plain", "glob", "proj"].map((name) => ({ dir: skill("cli", name), roots: [at("cli")], choice: "keep" as const }));
+    const own = resolveCatalog(await list(cli), { ...open, nativeRoots: [at("cli")] });
+    expect(picked(own)).toEqual(["global:glob", "project:proj"]);
+  });
+
+  it("counts the cost with a snapshot path at least as long as the daemon's", async () => {
+    const dir = skill("global", "extra");
+    fs.writeFileSync(path.join(dir, "notes.md"), "n");
+    const [listed] = await list();
+    const worst = selectedBlock([{ name: "extra", body: "Body", dir: "x".repeat(300), files: listed!.files }]);
+    expect(listed!.cost).toBe(promptCost(worst));
+  });
+
+  it("leaves file names that look like secrets out of a chosen skill's list", () => {
+    const secret = `sk-${"a".repeat(30)}.txt`;
+    const text = selectedBlock([{ name: "s", body: "Body", dir: "/snap/h", files: ["SKILL.md", "ok.md", secret] }]);
+    expect(text).toContain("- ok.md");
+    expect(text).not.toContain(secret);
+    expect(selectedBlock([{ name: "s", body: "Body", dir: "/snap/h", files: ["SKILL.md", secret] }])).not.toContain("get_skill_file");
+  });
+
+  it("drops the lowest priority skills first when the catalog is cut", () => {
+    const entries = (["builtin", "cli", "global", "project"] as const).flatMap((scope) =>
+      Array.from({ length: 6 }, (_, i) => ({ scope, name: `${scope}-${i}`, description: "d".repeat(120), hash: "f".repeat(64) }))
+    );
+    const { text, omitted } = catalogBlock(entries, "/snap");
+    const shown = (scope: string) => text.split("\n").filter((line) => line.startsWith(`- ${scope}-`)).length;
+    expect(omitted).toBeGreaterThan(0);
+    expect(omitted).toBeLessThan(6);
+    for (const scope of ["project", "global", "cli"]) expect(shown(scope)).toBe(6);
+    expect(shown("builtin")).toBe(6 - omitted);
+  });
+
+  it("refuses a project skill folder that is a link", async () => {
+    const outside = skill("outside", "linked");
+    fs.mkdirSync(at("project"));
+    fs.symlinkSync(outside, at("project", "linked"), process.platform === "win32" ? "junction" : "dir");
+    const skills = await list();
+    expect(skills).toMatchObject([{ scope: "project", name: "linked", hash: "", files: [] }]);
+    expect(skills[0]!.error).toMatch(/link/);
+    expect(resolveCatalog(skills, open)).toEqual([]);
   });
 });

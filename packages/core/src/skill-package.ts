@@ -47,13 +47,15 @@ export function parseSkillMd(text: string): { name: string; description: string;
   if (!about || about.length > MAX_DESCRIPTION) {
     throw new Error(`SKILL.md needs a description of 1 to ${MAX_DESCRIPTION} characters`);
   }
+  // A NUL in an argument makes every CLI launch throw; YAML can write one as "\0".
+  if (normalized.includes("\0") || about.includes("\0")) throw new Error("SKILL.md cannot contain a NUL character");
   return { name, description: about, body: normalized.slice(match[0].length).trim() };
 }
 
 /** A file or folder name that means the same thing on Windows as anywhere else. */
 function isSafeSegment(segment: string): boolean {
   return segment !== ""
-    && !/[<>:"/\\|?*\u0000-\u001f]/.test(segment)
+    && !/[<>:"/\\|?*\u0000-\u001f\u0085\u2028\u2029]/.test(segment)
     && !/[. ]$/.test(segment)
     && !RESERVED.test(segment.split(".")[0]!.trimEnd());
 }

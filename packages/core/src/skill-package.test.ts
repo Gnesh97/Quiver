@@ -237,3 +237,22 @@ describe("skill package", () => {
     expect(() => resolveInside(tmp, "a\nb")).toThrow('"a\\nb"');
   });
 });
+
+describe("skill text and names that would break a prompt", () => {
+  it("refuses a NUL in the description or the body", () => {
+    const md = (about: string, body: string) => `---\nname: n\ndescription: ${about}\n---\n${body}\n`;
+    expect(() => parseSkillMd(md("About", "a\u0000b"))).toThrow(/NUL/);
+    expect(() => parseSkillMd(md('"a\\0b"', "Body"))).toThrow(/NUL/);
+  });
+
+  it("refuses Unicode line breaks in a file name", () => {
+    for (const code of [0x85, 0x2028, 0x2029]) {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-break-"));
+      try {
+        expect(() => resolveInside(root, `a${String.fromCharCode(code)}b.md`)).toThrow(/safe path/);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+});
