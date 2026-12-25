@@ -460,6 +460,17 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("shows the skill the agent loaded", async () => {
+    await page.getByRole("textbox", { name: "Task prompt" }).fill("Fix the typo in the README");
+    await page.getByRole("textbox", { name: "Task prompt" }).press("Enter");
+    await page.getByText("Used skill: bug-fix", { exact: true }).waitFor();
+    await page.locator("main header").getByText("Needs your approval").waitFor();
+    // The zoom step below starts from a view without a task.
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New quick task" }).click();
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
