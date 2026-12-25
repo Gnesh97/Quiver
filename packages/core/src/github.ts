@@ -89,10 +89,11 @@ function pullRequestAt(text: string): PullRequest | null {
 
 /**
  * The open pull request of a branch of this repository; one from a fork with the same branch name is not ours.
- * With `number`, only that one.
+ * With `number`, only that one; without, only one into `base`.
  */
-export async function findOpenPullRequest(repoPath: string, repo: string, branch: string, number?: number | null): Promise<PullRequest | null> {
-  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open",
+export async function findOpenPullRequest(repoPath: string, repo: string, branch: string, base: string,
+  number?: number | null): Promise<PullRequest | null> {
+  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open", ...(number ? [] : ["--base", base]),
     "--json", "number,url,isCrossRepository"], repoPath);
   const found = (JSON.parse(output) as { number?: number; url?: string; isCrossRepository?: boolean }[])
     .find((pr) => !pr.isCrossRepository && (!number || pr.number === number));

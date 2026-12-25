@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AcpProjectConfig, Task, Workspace } from "@acp/shared";
-import { cleanPublicText, effectiveDenyPaths, loadAcpConfig, matchDenyPath, type WorktreeManager } from "@acp/core";
+import { bootstrappedPaths, cleanPublicText, effectiveDenyPaths, loadAcpConfig, matchDenyPath, type WorktreeManager } from "@acp/core";
 import { verificationCommandsApproved } from "./run-orchestrator.js";
 
 const MAX_LISTED_FILES = 20;
@@ -16,12 +16,12 @@ export interface PathRules {
   isEnvTarget: (rel: string) => boolean;
 }
 
-export function pathRules(config: AcpProjectConfig): PathRules {
+export function pathRules(config: AcpProjectConfig, worktreePath?: string): PathRules {
   const denyPaths = effectiveDenyPaths(config);
   const normalize = (rel: string) => path.posix.normalize(rel.replace(/\\/g, "/")).replace(/\/$/, "").toLowerCase();
   const { link, copy } = config.bootstrap;
   const envTarget = config.env.template ? normalize(config.env.target) : null;
-  const targets = [...link, ...copy, ...(envTarget ? [envTarget] : [])].map(normalize);
+  const targets = [...link, ...copy, ...(envTarget ? [envTarget] : []), ...(worktreePath ? bootstrappedPaths(worktreePath) : [])].map(normalize);
   const bootstrapped = (rel: string) => targets.some((target) => `${normalize(rel)}/`.startsWith(`${target}/`));
   return {
     blocked: (rel) => matchDenyPath(rel, denyPaths) || bootstrapped(rel),

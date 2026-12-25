@@ -168,7 +168,7 @@ export class MergeQueue {
     let dropped: string[] = [];
     for (let attempt = 0; ; attempt++) {
       const config = approvedConfig(workspace);
-      const rules = pathRules(config);
+      const rules = pathRules(config, worktreePath);
       // Once: on a retry the worktree also holds whatever the test commands left behind.
       if (attempt === 0) dropped = await commitTaskWork(worktreeManager, rootPath, worktreePath, commitMessage(task), rules);
       const merge = await gitStep(worktreePath, worktreeManager.mergeBase(worktreePath, mainBranch));

@@ -26,7 +26,8 @@ else if (args[0] === "auth") {
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
 } else if (args[0] === "pr" && args[1] === "list") {
-  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head"));
+  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head") &&
+    (!args.includes("--base") || (pr.base ?? option("--base")) === option("--base")));
   process.stdout.write(JSON.stringify(open.map(({ number, url }) => ({ number, url }))));
 } else if (args[0] === "pr" && args[1] === "create") {
   if (scenario.createFails) fail("GraphQL: something went wrong");
