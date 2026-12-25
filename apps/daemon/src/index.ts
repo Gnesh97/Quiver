@@ -156,10 +156,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     let shuttingDown = false;
     let wake: NodeJS.Timeout | undefined;
+    let expiry: NodeJS.Timeout | undefined;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
       clearInterval(wake);
+      clearInterval(expiry);
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
@@ -193,6 +195,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
         void rebaseWatcher.tick();
       }, 30_000);
       wake.unref();
+      void orchestrator.expireCheckpoints();
+      // Restore points age in days, so once an hour is plenty.
+      expiry = setInterval(() => void orchestrator.expireCheckpoints(), 60 * 60 * 1000);
+      expiry.unref();
     }
 
     return { server, port: address.port, token, dataDir, db };

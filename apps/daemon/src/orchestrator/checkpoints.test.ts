@@ -335,3 +335,32 @@ describe("a continued run", () => {
     expect(tree(h, h.store.listByTask(task.id)[1]!.commitSha)).not.toContain("private.txt");
   });
 });
+
+describe("restore points of merged tasks", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const work = writes({ "work.txt": "work\n" });
+
+  it("are deleted 14 days after the merge", async () => {
+    const h = await setup({ agent: work });
+    const task = await run(h);
+    await h.land(task);
+
+    await h.orchestrator.expireCheckpoints(Date.now() + 13 * DAY);
+    expect(h.store.listByTask(task.id)).toHaveLength(1);
+    expect(refs(h, task.id)).toHaveLength(1);
+
+    await h.orchestrator.expireCheckpoints(Date.now() + 15 * DAY);
+    expect(h.store.listByTask(task.id)).toEqual([]);
+    expect(refs(h, task.id)).toEqual([]);
+  });
+
+  it("stay while the task is not merged", async () => {
+    const h = await setup({ agent: work });
+    const task = await run(h);
+
+    await h.orchestrator.expireCheckpoints(Date.now() + 15 * DAY);
+
+    expect(h.store.listByTask(task.id)).toHaveLength(1);
+    expect(refs(h, task.id)).toHaveLength(1);
+  });
+});

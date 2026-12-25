@@ -71,6 +71,8 @@ export { clampCliPrompt } from "./verification-gate.js";
 const MAX_RECENT_LINES = 25;
 const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
+/** How long a merged task keeps its restore points. */
+const MERGED_CHECKPOINT_DAYS = 14;
 
 export interface McpEndpoint {
   baseUrl: string;
@@ -534,6 +536,27 @@ export class RunOrchestrator {
           throw err;
         }
         context = next;
+      }
+    }
+  }
+
+  /**
+   * Deletes the restore points of tasks that were merged long enough ago, so that their git refs do not keep
+   * objects in the repository for good. Never throws.
+   */
+  async expireCheckpoints(now = Date.now()): Promise<void> {
+    const { checkpoints, repo } = this.deps;
+    if (!checkpoints) return;
+    const before = now - MERGED_CHECKPOINT_DAYS * 24 * 60 * 60 * 1000;
+    for (const task of repo.listTasks()) {
+      if (this.stopped) return;
+      if (task.status !== "done" || checkpoints.list(task.id).length === 0) continue;
+      const merged = repo.listEventsByTask(task.id).findLast((event) => event.type === "merge.completed");
+      if (!merged || Date.parse(merged.createdAt) > before) continue;
+      try {
+        await checkpoints.deleteAll(repo.getWorkspace(task.workspaceId)!, task.id);
+      } catch (err: unknown) {
+        console.error(`[acp-daemon] old restore points of ${task.id} could not be deleted:`, err);
       }
     }
   }
