@@ -515,6 +515,41 @@ describe("skills of a continued task", () => {
     expect(prompt).toContain("# Repository Context");
   });
 
+  it("starts no worker once a stop came in while the skills were read", async () => {
+    const f = setup();
+    const readOnlyPaths = f.skills.readOnlyPaths.bind(f.skills);
+    let stopped: Promise<boolean> | undefined;
+    vi.spyOn(f.skills, "readOnlyPaths").mockImplementationOnce(async () => {
+      stopped = f.orchestrator.stopTask(f.repo.listTasks()[0]!.id);
+      return readOnlyPaths();
+    });
+
+    await expect(f.orchestrator.startTask(f.ws, "do it")).rejects.toMatchObject({ code: "STOPPED" });
+    await stopped;
+    expect(f.launches).toHaveLength(0);
+    const [first] = f.repo.listTasks();
+    expect(first).toMatchObject({ status: "failed", worktreePath: null });
+    expect(f.repo.listTaskRuns(first!.id)).toEqual([]);
+    expect(f.providerPool.getState("m1")!.activeRuns).toBe(0);
+  });
+
+  it("leaves a queued task queued when the service stops while its skills are read", async () => {
+    const f = setup();
+    f.providerPool.acquireSlot("m1");
+    const { task } = await f.orchestrator.startOrQueue(f.ws, "do it", {});
+    f.providerPool.releaseSlot("m1");
+    let stopped: Promise<void> | undefined;
+    vi.spyOn(f.skills, "readOnlyPaths").mockImplementationOnce(async () => {
+      stopped = f.orchestrator.stopAll();
+      return [];
+    });
+    const [waiting] = f.orchestrator.waitingTasks(f.ws.id);
+    await expect(f.orchestrator.startTask(f.ws, task.prompt, { ...waiting!.options, taskId: task.id })).rejects.toMatchObject({ code: "STOPPED" });
+    await stopped;
+    expect(f.launches).toHaveLength(0);
+    expect(f.repo.getTask(task.id)!.status).toBe("queued");
+  });
+
   it("tells the MCP server which run asks, and records a skill read by path once", async () => {
     const f = setup();
     write(path.join(f.global, "one"));

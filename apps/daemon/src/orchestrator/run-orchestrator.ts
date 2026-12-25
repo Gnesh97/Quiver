@@ -712,7 +712,8 @@ export class RunOrchestrator {
       } catch (err: unknown) {
         const next = this.nextAfterMissingBinary(context, err, options.provider);
         if (!next) {
-          this.setTaskStatus(context.taskId, "failed");
+          // As above: startTask decides about a queued row that was stopped before its run existed.
+          if (!options.taskId || (err as { code?: string }).code !== "STOPPED") this.setTaskStatus(context.taskId, "failed");
           await this.rollbackWorktree(context.taskId, context);
           throw err;
         }
@@ -1430,6 +1431,8 @@ export class RunOrchestrator {
     try {
       catalog = request.catalog === undefined ? await this.catalogFor(context) : request.catalog;
       readOnlyPaths = await this.deps.skills?.readOnlyPaths();
+      // No await from here until the process is spawned, so a stop cannot be missed in between.
+      if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
     } catch (err) {
       releaseSlot();
       throw err;
