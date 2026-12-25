@@ -1,8 +1,9 @@
 // Turning a task's work into commits that may leave its worktree: shared by the merge queue and by publishing.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { AcpProjectConfig, Task, Workspace } from "@acp/shared";
-import { effectiveDenyPaths, loadAcpConfig, matchDenyPath, scrubSecretsAndPii, type WorktreeManager } from "@acp/core";
+import { cleanPublicText, effectiveDenyPaths, loadAcpConfig, matchDenyPath, type WorktreeManager } from "@acp/core";
 import { verificationCommandsApproved } from "./run-orchestrator.js";
 
 const MAX_LISTED_FILES = 20;
@@ -42,8 +43,9 @@ export function listFiles(files: string[]): string {
   return files.slice(0, MAX_LISTED_FILES).join("\n") + (more > 0 ? `\nand ${more} more` : "");
 }
 
-export function commitMessage(task: Task): string {
-  const subject = scrubSecretsAndPii(task.prompt).text.trim().split(/\r?\n/)[0]!.slice(0, 72);
+export function commitMessage(task: Task, roots: string[] = [os.homedir()]): string {
+  // The commit may be published, so its subject holds no secrets and no paths of this machine.
+  const subject = cleanPublicText(task.prompt, roots).trim().split(/\r?\n/)[0]!.slice(0, 72);
   return `acp: ${subject}\n\nTask: ${task.id}`;
 }
 

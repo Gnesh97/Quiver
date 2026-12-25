@@ -18,9 +18,9 @@ const PACKAGE_DIRS = new Set(["node_modules", ".venv"]);
 // User settings that would stash edits or replay recorded resolutions behind our back.
 const MERGE = ["-c", "merge.autoStash=false", "-c", "rerere.enabled=false", "merge", "--no-edit"];
 
-async function runGit(args: string[], cwd: string): Promise<string> {
+async function runGit(args: string[], cwd: string, maxBuffer = 10 * 1024 * 1024): Promise<string> {
   const git = resolveExecutable("git", args, { cwd });
-  return (await execFileAsync(git.command, git.args, { cwd, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024 })).stdout;
+  return (await execFileAsync(git.command, git.args, { cwd, shell: false, windowsHide: true, maxBuffer })).stdout;
 }
 
 /** For git that talks to the remote: it may hang, and must never wait for a password nobody can type. */
@@ -141,6 +141,12 @@ export interface ChangedFiles {
   gitlinks: string[];
   /** Submodules of the branch that landing would remove. */
   removedGitlinks: string[];
+}
+
+export interface CommitAdditions {
+  sha: string;
+  message: string;
+  files: { path: string; added: string }[];
 }
 
 export interface ReposWithOwnWork {
@@ -519,6 +525,35 @@ export class WorktreeManager {
       "--end-of-options", `${base}..${head}`], repoPath);
     // git may put an empty line before the first path of a commit.
     return [...new Set(splitNul(out).map((rel) => rel.replace(/^\n+/, "")).filter(Boolean))];
+  }
+
+  /** What each commit of base..head brings with it: its message and, per file, the lines it adds. */
+  async commitAdditions(repoPath: string, base: string, head: string): Promise<CommitAdditions[]> {
+    const commits: CommitAdditions[] = [];
+    for (const sha of await this.commitsAhead(repoPath, base, head)) {
+      const message = await runGit(["log", "-1", "--no-show-signature", "--format=%B", "--end-of-options", sha], repoPath);
+      // A merge only adds what differs from all its parents; the rest comes from commits that are listed or on GitHub.
+      const patch = await runGit(["-c", "core.quotePath=false", "show", "--format=", "--no-show-signature", "--diff-merges=c",
+        "--unified=0", "--text", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+        "--end-of-options", sha], repoPath, 100 * 1024 * 1024);
+      const files: CommitAdditions["files"] = [];
+      let file: CommitAdditions["files"][number] | undefined;
+      // One column per parent; 0 while still in the header of a file.
+      let columns = 0;
+      for (const line of patch.split("\n")) {
+        if (line.startsWith("diff ")) columns = 0;
+        else if (line.startsWith("@@")) columns = line.indexOf(" ") - 1;
+        else if (columns === 0 && line.startsWith("+++ b/")) files.push(file = { path: line.slice(6).replace(/\t$/, ""), added: "" });
+        else if (columns > 0 && line.startsWith("+".repeat(columns))) file!.added += `${line.slice(columns)}\n`;
+      }
+      commits.push({ sha, message, files });
+    }
+    return commits;
+  }
+
+  /** Every address a push to origin goes to, with git's own rewrites (pushurl, pushInsteadOf) applied. */
+  async pushUrls(worktreePath: string): Promise<string[]> {
+    return (await runGit(["remote", "get-url", "--push", "--all", "origin"], worktreePath)).split(/\r?\n/).filter(Boolean);
   }
 
   /** Sends one commit to origin as the branch. Never forced, with the project's hooks, and nothing else goes along. */

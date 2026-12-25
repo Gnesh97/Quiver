@@ -17,12 +17,17 @@ export async function runGh(args: string[], cwd: string, opts: { timeoutMs?: num
 
 const REMOTE_RE = /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
+/** owner/name of a github.com address, or null for any other. */
+export function githubRepoOf(url: string): string | null {
+  const match = REMOTE_RE.exec(url);
+  return !match || [match[1], match[2]].some((part) => part === "." || part === "..") ? null : `${match[1]}/${match[2]}`;
+}
+
 export async function githubState(repoPath: string): Promise<GithubState> {
   const url = await runProcess("git", ["remote", "get-url", "origin"], { cwd: repoPath, timeoutMs: 15_000 })
     .then(({ stdout }) => stdout.trim(), () => "");
-  const match = REMOTE_RE.exec(url);
-  if (!match || [match[1], match[2]].some((part) => part === "." || part === "..")) return { state: "no_remote", repo: null };
-  const repo = `${match[1]}/${match[2]}`;
+  const repo = githubRepoOf(url);
+  if (!repo) return { state: "no_remote", repo: null };
   try {
     await runGh(["auth", "status", "--hostname", "github.com"], repoPath, { timeoutMs: 15_000 });
   } catch (err: unknown) {
@@ -71,11 +76,15 @@ function pullRequestAt(text: string): PullRequest | null {
   return match ? { url: match[0], number: Number(match[1]) } : null;
 }
 
-/** The open pull request of a branch of this repository; one from a fork with the same branch name is not ours. */
-export async function findOpenPullRequest(repoPath: string, repo: string, branch: string): Promise<PullRequest | null> {
+/**
+ * The open pull request of a branch of this repository; one from a fork with the same branch name is not ours.
+ * With `number`, only that one.
+ */
+export async function findOpenPullRequest(repoPath: string, repo: string, branch: string, number?: number | null): Promise<PullRequest | null> {
   const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--head", branch, "--state", "open",
     "--json", "number,url,isCrossRepository"], repoPath);
-  const found = (JSON.parse(output) as { url?: string; isCrossRepository?: boolean }[]).find((pr) => !pr.isCrossRepository);
+  const found = (JSON.parse(output) as { number?: number; url?: string; isCrossRepository?: boolean }[])
+    .find((pr) => !pr.isCrossRepository && (!number || pr.number === number));
   return found ? pullRequestAt(found.url ?? "") : null;
 }
 

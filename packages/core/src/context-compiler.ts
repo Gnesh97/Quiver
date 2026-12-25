@@ -46,6 +46,13 @@ export function scrubSecretsAndPii(text: string): { text: string; maskedCount: n
   return { text, maskedCount };
 }
 
+/** Whether text holds something that must not leave this machine. Addresses are not counted: code is full of them. */
+export function hasSecret(text: string): boolean {
+  // "ssh://git@host" names the account every git server has.
+  const plain = text.replace(/:\/\/git@/gi, "://");
+  return REDACTIONS.some(([pattern, replacement]) => replacement !== "[REDACTED_EMAIL]" && plain.search(pattern) >= 0);
+}
+
 function mergedDenyPaths(denyPaths: string[] = []): string[] {
   return [...new Set([...DEFAULT_DENY_PATHS, ...denyPaths])];
 }

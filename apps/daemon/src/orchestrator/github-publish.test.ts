@@ -73,8 +73,10 @@ async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } a
   for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"], ["core.autocrlf", "false"]]) {
     git(root, "config", key!, value!);
   }
-  // Fails while the worktree has a file named "broken".
-  const test = [{ command: process.execPath, args: ["-e", "process.exit(require('fs').existsSync('broken') ? 1 : 0)"] }];
+  // Fails while the worktree has a file named "broken", and commits while it has one named "moves".
+  const script = "const fs = require('fs'); if (fs.existsSync('moves')) require('child_process').execFileSync('git', ['commit', '--allow-empty', '-qm', 'moved']); " +
+    "process.exit(fs.existsSync('broken') ? 1 : 0)";
+  const test = [{ command: process.execPath, args: ["-e", script] }];
   fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, env: { denyPaths }, verify: { test } }));
   git(root, "add", ".");
   git(root, "commit", "-qm", "init");
@@ -211,6 +213,8 @@ describe("publishing a task as a draft pull request", () => {
   });
 
   it("never passes --force or --no-verify", async () => {
+    const trace = path.join(dir, "git-trace.log");
+    vi.stubEnv("GIT_TRACE", trace);
     const { branch, publish, worktreePath } = await setup();
     // The project's own hook runs, and its refusal holds.
     const hooks = path.join(dir, "hooks");
@@ -227,7 +231,113 @@ describe("publishing a task as a draft pull request", () => {
     git(worktreePath, "commit", "-q", "--amend", "-m", "rewritten");
     expect((await publish()).status).toBe(409);
     expect(remoteHead(branch)).toBe(published);
-    for (const call of ghCalls()) expect(call.args.join(" ")).not.toMatch(/--force|--no-verify/);
+    // What git itself was asked to do, after the push of the setup.
+    const pushes = fs.readFileSync(trace, "utf8").split("\n").flatMap((line) => / built-in: git push (.*)$/.exec(line)?.[1] ?? [])
+      .filter((args) => args.includes(`refs/heads/${branch}`));
+    expect(pushes).toHaveLength(3);
+    for (const args of pushes) {
+      expect(args).toMatch(new RegExp(`^--no-follow-tags --recurse-submodules=no origin [0-9a-f]{40}:refs/heads/${branch}$`));
+    }
+  });
+
+  it("refuses when git would push to another repository", async () => {
+    const { branch, publish } = await setup();
+    const refused = async () => {
+      const res = await publish();
+      expect(res.status).toBe(409);
+      expect(res.body.error).toContain("push address");
+      expect(remoteHead(branch)).toBe("");
+      expect(creates()).toEqual([]);
+    };
+    git(root, "config", "remote.origin.pushurl", "git@github.com:evil/app.git");
+    await refused();
+    // A second address next to the right one gets the branch too.
+    git(root, "config", "remote.origin.pushurl", "git@github.com:acme/app.git");
+    git(root, "config", "--add", "remote.origin.pushurl", path.join(dir, "elsewhere.git"));
+    await refused();
+    git(root, "config", "--unset-all", "remote.origin.pushurl");
+    git(root, "config", "url.git@github.com:evil/.pushInsteadOf", "git@github.com:acme/");
+    await refused();
+    git(root, "config", "--remove-section", "url.git@github.com:evil/");
+    expect((await publish()).status).toBe(200);
+  });
+
+  // Put together here, so that this file holds nothing that looks like a secret.
+  const secret = `ghp_${"a".repeat(30)}`;
+
+  it("refuses a secret in an added line, also one a later commit takes back", async () => {
+    const { branch, publish, commit, worktreePath } = await setup();
+    fs.writeFileSync(path.join(worktreePath, "config file.js"), `const key = "${secret}";\n`);
+    git(worktreePath, "add", "-A");
+    git(worktreePath, "commit", "-qm", "add config");
+    const bad = git(worktreePath, "rev-parse", "--short=10", "HEAD");
+    git(worktreePath, "rm", "-q", "config file.js");
+    git(worktreePath, "commit", "-qm", "remove config");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain(`config file.js in commit ${bad}`);
+    expect(res.body.error).not.toContain(secret);
+    expect(remoteHead(branch)).toBe("");
+  });
+
+  it("refuses a secret in a commit message", async () => {
+    const { branch, publish, commit, worktreePath } = await setup();
+    commit("a.txt", `use ${secret}`);
+    const bad = git(worktreePath, "rev-parse", "--short=10", "HEAD");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain(`message of commit ${bad}`);
+    expect(res.body.error).not.toContain(secret);
+    expect(remoteHead(branch)).toBe("");
+  });
+
+  it("refuses paths of this machine, but not addresses or look-alike paths", async () => {
+    const ok = await setup({ files: { "ok.txt": `ann@example.com ssh://git@github.com/a/b src${os.homedir().replace(/\\/g, "/")}/x\n` } });
+    expect((await ok.publish()).status).toBe(200);
+    const published = remoteHead(ok.branch);
+    for (const local of [root, ok.worktreePath, path.join(dir, "data"), os.homedir()]) {
+      fs.writeFileSync(path.join(ok.worktreePath, "local.txt"), `see ${local}/notes\n`);
+      const res = await ok.publish();
+      expect(res.body.error).toContain("local.txt in commit");
+      expect(remoteHead(ok.branch)).toBe(published);
+      git(ok.worktreePath, "reset", "-q", "--hard", published);
+    }
+  });
+
+  it("keeps paths and secrets of the task's text out of its own commit subject", async () => {
+    const { id, publish, worktreePath } = await setup();
+    db.prepare("UPDATE tasks SET prompt = ? WHERE id = ?").run(`Fix ${os.homedir()} and /opt/tool/bin ${secret}`, id);
+    expect((await publish()).status).toBe(200);
+    expect(git(worktreePath, "log", "-1", "--format=%s")).toBe("acp: Fix . and [path] [REDACTED_SECRET]");
+  });
+
+  it("does not open a second pull request once the task's own is closed", async () => {
+    const { branch, publish, worktreePath } = await setup();
+    expect((await publish()).status).toBe(200);
+    const published = remoteHead(branch);
+    answer({});
+    fs.writeFileSync(path.join(worktreePath, "feature.txt"), "newer\n");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("#5 is not open");
+    expect(remoteHead(branch)).toBe(published);
+    expect(creates()).toHaveLength(1);
+  });
+
+  it("refuses when the branch moved while it was tested", async () => {
+    const { branch, publish } = await setup({ files: { moves: "" } });
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("changed while the checks ran");
+    expect(remoteHead(branch)).toBe("");
+  });
+
+  it("remembers that the branch was sent when the pull request could not be opened", async () => {
+    const { id, publish } = await setup();
+    expect(repo.getTask(id)).toMatchObject({ branchPushed: false });
+    answer({ createFails: true });
+    expect((await publish()).status).toBe(409);
+    expect(repo.getTask(id)).toMatchObject({ branchPushed: true, prNumber: null });
   });
 
   it("keeps the task mergeable after a rejected push", async () => {

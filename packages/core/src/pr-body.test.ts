@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPrBody, cleanPublicText } from "./pr-body.js";
+import { buildPrBody, cleanPublicText, prTitle } from "./pr-body.js";
 
 const roots = ["/srv/data/worktrees/ws_1/task_1", "C:\\Users\\Ann Lee\\code\\app"];
 
@@ -41,5 +41,19 @@ describe("pull request text", () => {
     });
     expect(body).not.toMatch(/@\w/);
     expect(body).not.toMatch(/(close|fix|resolve)[sd]?:?\s+(\S*#\d|GH-\d|https:\S*\/issues\/\d)/i);
+  });
+
+  it("makes the title inert too", () => {
+    expect(prTitle({ prompt: "Thank @octocat, closes #3" })).not.toMatch(/@\w|closes #3/);
+  });
+
+  it("masks a folder only as a whole path segment", () => {
+    expect(cleanPublicText("src/root/x.ts /rootfs ./root", ["/root"])).toBe("src/root/x.ts /rootfs ./root");
+    expect(cleanPublicText("cd /root, then /root/a and file:///root.", ["/root"])).not.toContain("/root");
+  });
+
+  it("masks a file directly in the home folder", () => {
+    expect(cleanPublicText("edit ~/.npmrc or ~\\notes")).toBe("edit [path] or [path]");
+    expect(cleanPublicText("a~/b and HEAD~/c")).toBe("a~/b and HEAD~/c");
   });
 });

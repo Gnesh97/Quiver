@@ -11,16 +11,31 @@ const LOCAL_PATHS = [
   /file:\/\/[^\s"'`|<>()]*/gi,
   /(?<![\p{L}\p{N}_])[A-Za-z]:[\\/][^\s"'`|<>()]*/gu,
   /(?<![\\\p{L}\p{N}_])\\\\[\p{L}\p{N}_.$-]+\\[^\s"'`|<>()]*/gu,
-  /(?<![\p{L}\p{N}_.\/\\-])~?\/(?=[\p{L}\p{N}_.@+-]+\/)[^\s"'`|<>()]*/gu
+  /(?<![\p{L}\p{N}_.\/\\-])~[\\/][^\s"'`|<>()]+/gu,
+  /(?<![\p{L}\p{N}_.\/\\-])\/(?=[\p{L}\p{N}_.@+-]+\/)[^\s"'`|<>()]*/gu
 ];
+
+/** Finds a folder of this machine as whole path segments, with either slash. Null for "/", which every path has. */
+function folderPattern(root: string): RegExp | null {
+  const parts = root.replace(/[\\/]+$/, "").split(/[\\/]+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (parts.every((part) => !part)) return null;
+  // Neither "src/root" nor "/rootfs" is "/root".
+  return new RegExp(`(?<![\\p{L}\\p{N}_.\\-][\\\\/]*)${parts.join("[\\\\/]+")}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])`, "giu");
+}
+
+export function mentionsFolder(text: string, roots: string[]): boolean {
+  return roots.some((root) => {
+    const pattern = folderPattern(root);
+    return pattern !== null && text.search(pattern) >= 0;
+  });
+}
 
 /** For text others can read: no secrets, no addresses, no paths of this machine. `roots` become ".". */
 export function cleanPublicText(text: string, roots: string[] = []): string {
   // The longest first: a folder inside another one must not be cut in half.
   for (const root of [...roots].sort((a, b) => b.length - a.length)) {
-    const parts = root.split(/[\\/]+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    if (parts.filter(Boolean).length === 0) continue;
-    text = text.replace(new RegExp(parts.join("[\\\\/]+").replace(/(\[\\\\\/\]\+)$/, ""), "gi"), ".");
+    const pattern = folderPattern(root);
+    if (pattern) text = text.replace(pattern, ".");
   }
   for (const pattern of LOCAL_PATHS) text = text.replace(pattern, "[path]");
   return scrubSecretsAndPii(text).text;
@@ -34,7 +49,7 @@ function inert(text: string): string {
 }
 
 export function prTitle(task: Pick<Task, "prompt">, roots?: string[]): string {
-  return cleanPublicText(task.prompt, roots).trim().split(/\r?\n/)[0]!.slice(0, MAX_TITLE);
+  return inert(cleanPublicText(task.prompt, roots)).trim().split(/\r?\n/)[0]!.slice(0, MAX_TITLE);
 }
 
 export function buildPrBody({ task, evidence, issueNumber, roots }: {
@@ -53,7 +68,7 @@ export function buildPrBody({ task, evidence, issueNumber, roots }: {
   const findings = (audit?.findings ?? []).slice(0, MAX_FINDINGS)
     .map((f) => `- ${f.severity}${f.filePath ? `, ${line(f.filePath)}` : ""}: ${line(f.summary, 500)}`);
   return [
-    inert(prTitle(task, roots)),
+    prTitle(task, roots),
     "## Checks",
     ["| Check | Command | Result |", "| --- | --- | --- |",
       ...checks.map((c) => `| ${c.name} | ${cell(c.command)} | ${c.ok ? "Passed" : "Failed"} |`)].join("\n"),

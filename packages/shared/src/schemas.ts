@@ -422,6 +422,7 @@ export const TaskSchema = z.object({
   issueNumber: z.number().int().positive().nullable().default(null),
   prNumber: z.number().int().positive().nullable().default(null),
   prUrl: z.string().nullable().default(null),
+  branchPushed: z.boolean().default(false),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });

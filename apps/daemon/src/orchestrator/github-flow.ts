@@ -1,7 +1,7 @@
 import os from "node:os";
 import { EvidenceBundlePayloadSchema, type IssuePreviewInput, type IssueSelection, type Task, type Workspace } from "@acp/shared";
 import {
-  buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, findOpenPullRequest, githubState, parseIssueRef,
+  buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
   ProcessError, prTitle, scrubSecretsAndPii, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
@@ -107,6 +107,7 @@ export class GithubFlow {
     if (!branch.startsWith("acp/") || branch === base || (await worktreeManager.currentBranch(worktreePath)) !== branch) {
       throw codedError("CONFLICT", `The task's work folder is on another branch. Check out ${branch} in ${worktreePath}.`);
     }
+    const roots = [worktreePath, rootPath, dataDir, os.homedir()];
     const config = approvedConfig(workspace, "the pull request cannot be tested");
     const rules = pathRules(config);
 
@@ -115,10 +116,10 @@ export class GithubFlow {
     if ((await worktreeManager.commitsAhead(rootPath, remoteBase, `refs/heads/${base}`)).length > 0) {
       throw codedError("CONFLICT", `Your ${base} branch has commits that are not on GitHub. Push them first.`);
     }
-    await commitTaskWork(worktreeManager, rootPath, worktreePath, commitMessage(task), rules);
-    await checkBranch(worktreeManager, worktreePath, base, rules);
+    await commitTaskWork(worktreeManager, rootPath, worktreePath, commitMessage(task, roots), rules);
     // Exactly the checked and tested commit is sent, whatever happens to the branch meanwhile.
     const tested = await worktreeManager.headCommit(worktreePath);
+    await checkBranch(worktreeManager, worktreePath, base, rules);
     if ((await worktreeManager.commitsAhead(worktreePath, remoteBase, tested)).length === 0) {
       throw codedError("CONFLICT", "This task has no changes to publish.");
     }
@@ -127,6 +128,7 @@ export class GithubFlow {
       throw codedError("CONFLICT", "Commits of this task hold files that must not be published. Rewrite the branch so that no commit " +
         `contains them (git reset --soft ${base}, unstage them, commit again):\n${listFiles(denied)}`);
     }
+    await this.refusePrivate(worktreePath, remoteBase, tested, base, roots);
 
     const env = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
     const checks = await runVerifyCommands(config, worktreePath, env);
@@ -135,15 +137,30 @@ export class GithubFlow {
     if (failed) {
       throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
     }
+    if ((await worktreeManager.headCommit(worktreePath)) !== tested) {
+      throw codedError("CONFLICT", "The branch changed while the checks ran, so nothing was sent. Publish again.");
+    }
+    // Also after a create that failed or whose answer got lost: never a second pull request.
+    let pr = await onGithub("The pull requests of this branch could not be read",
+      findOpenPullRequest(rootPath, remoteRepo, branch, task.prNumber));
+    if (task.prNumber && !pr) {
+      throw codedError("CONFLICT", `The task's pull request #${task.prNumber} is not open, so nothing was sent. ` +
+        "Reopen it on GitHub, then publish again.");
+    }
+    // Last, as the checks could have changed git's settings. pushurl and pushInsteadOf may lead elsewhere than the address read before.
+    const targets = await worktreeManager.pushUrls(worktreePath);
+    if (targets.length === 0 || targets.some((url) => githubRepoOf(url)?.toLowerCase() !== remoteRepo.toLowerCase())) {
+      throw codedError("CONFLICT", `The push address of origin is not ${remoteRepo}, so nothing was sent. ` +
+        "Look at `git remote get-url --push --all origin` and remove pushurl or pushInsteadOf from your git settings.");
+    }
     if (stopRequested()) throw codedError("CONFLICT", "Stopped before anything was sent.");
 
     await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, branch));
-    // Also after a create that failed or whose answer got lost: never a second pull request.
-    let pr = await onGithub("The branch is on GitHub, but its pull requests could not be read",
-      findOpenPullRequest(rootPath, remoteRepo, branch));
+    repo.setTaskBranchPushed(task.id);
+    // Same status: tells the user's windows, also when no pull request follows.
+    orchestrator.setTaskStatus(task.id, "ready_to_merge");
     const created = !pr;
     if (!pr) {
-      const roots = [worktreePath, rootPath, dataDir, os.homedir()];
       pr = await onGithub("The branch is on GitHub, but the pull request could not be opened", createDraftPullRequest(rootPath, remoteRepo, {
         base, head: branch, title: prTitle(task, roots),
         body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots })
@@ -159,6 +176,23 @@ export class GithubFlow {
     // Same status: only broadcasts the pull request.
     orchestrator.setTaskStatus(task.id, "ready_to_merge");
     return { task: repo.getTask(task.id)!, url: pr.url, created };
+  }
+
+  /** Every commit is sent with its message and whatever it added, also what a later commit takes back. */
+  private async refusePrivate(worktreePath: string, remoteBase: string, head: string, base: string, roots: string[]): Promise<void> {
+    const found: string[] = [];
+    for (const { sha, message, files } of await this.deps.worktreeManager.commitAdditions(worktreePath, remoteBase, head)) {
+      const commit = `commit ${sha.slice(0, 10)}`;
+      const texts = [{ where: `message of ${commit}`, text: message }, ...files.map((f) => ({ where: `${f.path} in ${commit}`, text: f.added }))];
+      for (const { where, text } of texts) {
+        if (hasSecret(text)) found.push(`A secret: ${where}`);
+        if (mentionsFolder(text, roots)) found.push(`A path of this computer: ${where}`);
+      }
+    }
+    if (found.length > 0) {
+      throw codedError("CONFLICT", "Nothing was sent. Commits of this task hold text that must not be published. Remove it and rewrite " +
+        `the branch so that no commit contains it (git reset --soft ${base}, edit, commit again):\n${listFiles(found)}`);
+    }
   }
 
   private latestAudit(taskId: string) {
