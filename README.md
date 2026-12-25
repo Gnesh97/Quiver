@@ -18,7 +18,7 @@ The plan of a task before it runs, with the AI accounts:
 
 ## Install and run your first task
 
-**v0.3.0 is verified on Windows.** macOS and Linux support comes in later releases.
+**v0.4.0 is verified on Windows.** macOS and Linux support comes in later releases.
 
 ### 1. Install the tools it drives
 
