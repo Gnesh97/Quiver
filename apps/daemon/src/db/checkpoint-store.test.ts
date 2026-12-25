@@ -58,9 +58,9 @@ describe("CheckpointStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(9);
+    expect(db.pragma("user_version", { simple: true })).toBe(10);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old"))
-      .toEqual({ ...before, parent_checkpoint_id: null });
+      .toEqual({ ...(before as object), parent_checkpoint_id: null, issue_number: null, pr_number: null, pr_url: null });
     expect(new CheckpointStore(db).listByTask("task-old")).toEqual([]);
   });
 

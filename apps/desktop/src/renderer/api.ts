@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -20,6 +20,19 @@ declare global {
       notify(input: { title: string; body: string }): Promise<void>;
     };
   }
+}
+
+/** What an agent would get from an issue, as the daemon built it. */
+export interface IssuePreview {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  prompt: string;
+  includedComments: number;
+  excludedComments: number;
+  truncated: boolean;
+  hash: string;
 }
 
 async function req<T>(conn: DaemonConnection, path: string, init?: RequestInit): Promise<T> {
@@ -60,6 +73,10 @@ export const daemonApi = {
         body: JSON.stringify(allowBootstrapCommands === undefined ? {} : { allowBootstrapCommands })
       }
     ),
+  getGithubState: (c: DaemonConnection, workspaceId: string) =>
+    req<{ state: "ready" | "gh_missing" | "signed_out" | "no_remote"; repo: string | null }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/github`),
+  previewIssue: (c: DaemonConnection, workspaceId: string, body: IssuePreviewInput) =>
+    req<IssuePreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/issues/preview`, { method: "POST", body: JSON.stringify(body) }),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),
   runHealthCheck: (c: DaemonConnection) =>

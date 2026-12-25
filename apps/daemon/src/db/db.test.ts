@@ -33,7 +33,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(9);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(10);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -208,7 +208,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(9);
+    expect(db.pragma("user_version", { simple: true })).toBe(10);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
@@ -310,7 +310,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(9);
+    expect(db.pragma("user_version", { simple: true })).toBe(10);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -676,6 +676,36 @@ describe("Phase 3B repository", () => {
     expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([b.id, a.id]);
     expect(repo.setMergeQueuedAt(b.id, null)?.mergeQueuedAt).toBeNull();
     expect(repo.listMergeQueued(ws.id).map((t) => t.id)).toEqual([a.id]);
+  });
+});
+
+describe("GitHub columns", () => {
+  it("migrates 009 to 010", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    const migrations = new URL("./migrations/", import.meta.url);
+    for (const file of fs.readdirSync(migrations).filter((name) => /^00[1-9]_/.test(name)).sort()) {
+      db.exec(fs.readFileSync(new URL(file, migrations), "utf8"));
+    }
+    db.pragma("user_version = 9");
+    const now = "2026-12-25T06:00:00.000Z";
+    db.prepare("INSERT INTO workspaces (id, name, root_path, created_at, updated_at) VALUES ('ws', 'old', ?, ?, ?)").run(dir, now, now);
+    db.prepare("INSERT INTO tasks (id, workspace_id, prompt, status, created_at, updated_at) VALUES ('t', 'ws', 'p', 'done', ?, ?)").run(now, now);
+
+    runMigrations(db);
+
+    expect(db.pragma("user_version", { simple: true })).toBe(10);
+    expect(new DaemonRepository(db).getTask("t")).toMatchObject({ issueNumber: null, prNumber: null, prUrl: null });
+    const comment = db.prepare(
+      "INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, body, status, created_at, external_id) VALUES (?, 't', 'a', 1, 1, 'b', 'open', ?, ?)"
+    );
+    comment.run("c1", now, "99");
+    expect(() => comment.run("c2", now, "99")).toThrow(/UNIQUE/);
+    // Comments written in the app have no external id and are not bound by it.
+    comment.run("c3", now, null);
+    comment.run("c4", now, null);
   });
 });
 

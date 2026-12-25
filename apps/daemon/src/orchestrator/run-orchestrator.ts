@@ -217,6 +217,8 @@ export interface StartTaskOptions {
   chatSessionId?: string;
   /** The new task starts with the files of this restore point. */
   fromCheckpoint?: { id: string; commitSha: string };
+  /** The GitHub issue the task comes from. */
+  issueNumber?: number;
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
   /** Called once the task row exists, before the worktree is prepared. */
@@ -817,12 +819,12 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated, taskId, fromCheckpoint }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId, fromCheckpoint, issueNumber }: StartTaskOptions = {}
   ): Promise<RunContext> {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
       : this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile, chatSessionId,
-        parentCheckpointId: fromCheckpoint?.id });
+        parentCheckpointId: fromCheckpoint?.id, issueNumber });
     // A crash during an earlier start leaves a worktree and branch that would block this one.
     if (task.worktreePath) {
       const failure = await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,

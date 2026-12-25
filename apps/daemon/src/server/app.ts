@@ -10,6 +10,7 @@ import {
   CreateSpecInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
+  IssuePreviewInputSchema,
   MemoryKindSchema,
   ResolveInboxInputSchema,
   SendChatMessageInputSchema,
@@ -32,6 +33,7 @@ import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
 import type { Checkpoints } from "../orchestrator/checkpoints.js";
+import type { GithubFlow } from "../orchestrator/github-flow.js";
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
@@ -114,6 +116,7 @@ export interface DaemonAppDeps {
   checkpoints?: Checkpoints;
   rebaseWatcher?: RebaseWatcher;
   playbooks?: Playbooks;
+  githubFlow?: GithubFlow;
   /** Must stop everything that starts work by itself before it returns. */
   onShutdown?: () => void;
 }
@@ -325,14 +328,46 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     }
   });
 
+  const { githubFlow } = deps;
+  if (githubFlow) {
+    app.get("/api/workspaces/:id/github", async (c) => {
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      return c.json(await githubFlow.state(workspace));
+    });
+
+    app.post("/api/workspaces/:id/issues/preview", async (c) => {
+      const parsed = IssuePreviewInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      try {
+        return c.json(await githubFlow.preview(workspace, parsed.data));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+  }
+
   app.post("/api/tasks", async (c) => {
     const parsed = CreateTaskInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const { issue } = parsed.data;
+    let { prompt } = parsed.data;
+    if (issue) {
+      if (!githubFlow) return c.json({ error: "GitHub is not available" }, 404);
+      try {
+        prompt = await githubFlow.issuePrompt(workspace, issue, prompt);
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    }
     try {
-      const { prompt, profile, membershipId, provider } = parsed.data;
+      const { profile, membershipId, provider } = parsed.data;
       const result = await deps.orchestrator.startTask(workspace, prompt, {
+        issueNumber: issue?.number,
         profile,
         membershipId,
         provider,
@@ -630,7 +665,17 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (chatSessionId !== undefined && deps.repo.getChatSession(chatSessionId)?.workspaceId !== workspace.id) {
         return c.json({ error: "Chat session not found in this workspace" }, 400);
       }
-      return c.json({ spec: specEngine.start(workspace, parsed.data) }, 202);
+      const { issue } = parsed.data;
+      let { request } = parsed.data;
+      if (issue) {
+        if (!deps.githubFlow) return c.json({ error: "GitHub is not available" }, 404);
+        try {
+          request = await deps.githubFlow.issuePrompt(workspace, issue, request);
+        } catch (err: unknown) {
+          return codedError(c, err);
+        }
+      }
+      return c.json({ spec: specEngine.start(workspace, { request, chatSessionId }) }, 202);
     });
 
     app.post("/api/specs/:id/approve", async (c) => {

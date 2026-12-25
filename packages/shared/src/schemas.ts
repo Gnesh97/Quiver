@@ -337,9 +337,26 @@ export const SpecPayloadSchema = z.object({
 });
 export type SpecPayload = z.infer<typeof SpecPayloadSchema>;
 
+/** An issue as the user saw it: the daemon reads it again and refuses when the hash differs. */
+export const IssueSelectionSchema = z.object({
+  number: z.number().int().positive(),
+  includeOutsiders: z.boolean(),
+  hash: z.string().regex(/^[0-9a-f]{40}$/)
+});
+export type IssueSelection = z.infer<typeof IssueSelectionSchema>;
+
+export const IssuePreviewInputSchema = z.object({
+  ref: z.string().trim().min(1).max(500),
+  instructions: z.string().trim().max(4000).default(""),
+  includeOutsiders: z.boolean().default(false)
+});
+export type IssuePreviewInput = z.input<typeof IssuePreviewInputSchema>;
+
 export const CreateSpecInputSchema = z.object({
   request: z.string().trim().min(1).max(8000),
-  chatSessionId: z.string().optional()
+  chatSessionId: z.string().optional(),
+  /** `request` is then what the user asks for; the issue text is added to it. */
+  issue: IssueSelectionSchema.optional()
 });
 export type CreateSpecInput = z.infer<typeof CreateSpecInputSchema>;
 
@@ -399,6 +416,10 @@ export const TaskSchema = z.object({
   mergeQueuedAt: z.string().datetime().nullable().default(null),
   /** The restore point the task was started from. */
   parentCheckpointId: z.string().nullable().default(null),
+  /** The GitHub issue the task was started from, and the pull request opened for it. */
+  issueNumber: z.number().int().positive().nullable().default(null),
+  prNumber: z.number().int().positive().nullable().default(null),
+  prUrl: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -412,7 +433,9 @@ export const CreateTaskInputSchema = z.object({
   provider: z.string().trim().min(1).optional(),
   override: RoutingOverrideSchema.optional(),
   skipVerification: z.boolean().optional(),
-  chatSessionId: z.string().trim().min(1).optional()
+  chatSessionId: z.string().trim().min(1).optional(),
+  /** `prompt` is then what the user asks for; the issue text is added to it. */
+  issue: IssueSelectionSchema.optional()
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, BranchRebaseStatus, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, PlaybookSuggestion, ProviderState, SavePlaybookInput, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, BranchRebaseStatus, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, PlaybookSuggestion, ProviderState, SavePlaybookInput, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -712,11 +712,11 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
-  async function handleCreateSpec(request: string): Promise<Artifact | null> {
+  async function handleCreateSpec(request: string, issue?: IssueSelection): Promise<Artifact | null> {
     if (!conn || !selectedWs) return null;
     let created: Artifact | null = null;
     await runAction(async () => {
-      const { spec } = await daemonApi.createSpec(conn, selectedWs, { request });
+      const { spec } = await daemonApi.createSpec(conn, selectedWs, { request, issue });
       setSpecs((prev) => upsertSpec(prev, spec));
       created = spec;
     });
