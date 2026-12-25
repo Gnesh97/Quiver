@@ -6,12 +6,19 @@ export function slashQuery(text: string, caret: number): { query: string; start:
   return match ? { query: match[1]!, start: match.index } : null;
 }
 
+/** The text without the `/word` that chose a skill, and where the caret goes. */
+export function takeSlash(text: string, start: number, caret: number): { text: string; caret: number } {
+  return { text: text.slice(0, start) + text.slice(caret).replace(/^ /, ""), caret: start };
+}
+
+const isUsable = (skill: SkillSummary): boolean => skill.enabled && skill.trusted && !skill.error;
+
 const PRECEDENCE: SkillScope[] = ["project", "global", "cli", "builtin"];
 
 /** What the slash menu offers: one usable skill per name, names that start with the query first. */
 export function matchSkills(skills: SkillSummary[], query: string): SkillSummary[] {
   const usable = skills
-    .filter((skill) => skill.enabled && skill.trusted && !skill.error)
+    .filter(isUsable)
     .sort((a, b) => PRECEDENCE.indexOf(a.scope) - PRECEDENCE.indexOf(b.scope));
   const byName = new Map<string, SkillSummary>();
   for (const skill of usable) if (!byName.has(skill.name)) byName.set(skill.name, skill);
@@ -23,14 +30,19 @@ export function matchSkills(skills: SkillSummary[], query: string): SkillSummary
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
+/** What the chosen skills are now; `gone` names the ones that were turned off, deleted or changed since. */
+export function chosenSkills(refs: SkillRef[], skills: SkillSummary[] | null): { usable: SkillSummary[]; gone: string[] } {
+  if (!skills) return { usable: [], gone: [] };
+  const found = refs.map((ref) => skills.find((skill) => skill.scope === ref.scope && skill.name === ref.name && isUsable(skill)));
+  return { usable: found.filter((skill) => skill !== undefined), gone: refs.filter((_, i) => !found[i]).map((ref) => ref.name) };
+}
+
 /** The chosen skills of each box, under the same keys as `Drafts`. */
 export type SkillChips = Record<string, SkillRef[]>;
 
-/** The most a run accepts. */
-const MAX_CHIPS = 10;
-
+// More than a run takes is kept too: the composer says so, instead of a skill going missing unseen.
 const merge = (first: SkillRef[], second: SkillRef[]): SkillRef[] =>
-  [...first.filter((ref) => !second.some((other) => other.name === ref.name)), ...second].slice(0, MAX_CHIPS);
+  [...first.filter((ref) => !second.some((other) => other.name === ref.name)), ...second];
 
 export function addSkill(chips: SkillChips, key: string, { scope, name }: SkillRef): SkillChips {
   return { ...chips, [key]: merge(chips[key] ?? [], [{ scope, name }]) };
@@ -38,6 +50,11 @@ export function addSkill(chips: SkillChips, key: string, { scope, name }: SkillR
 
 export function removeSkill(chips: SkillChips, key: string, ref: SkillRef): SkillChips {
   return { ...chips, [key]: (chips[key] ?? []).filter((other) => other.scope !== ref.scope || other.name !== ref.name) };
+}
+
+/** Takes away what was sent; a skill chosen meanwhile stays. */
+export function removeSkills(chips: SkillChips, key: string, refs: SkillRef[] = []): SkillChips {
+  return refs.reduce((rest, ref) => removeSkill(rest, key, ref), chips);
 }
 
 export function moveSkills(chips: SkillChips, from: string, to: string): SkillChips {

@@ -1,6 +1,6 @@
 import { SKILL_BUDGET_LIMIT, skillBudget, type SkillSummary } from "@acp/shared";
 import { describe, expect, it } from "vitest";
-import { addSkill, matchSkills, moveSkills, removeSkill, slashQuery } from "./skill-input";
+import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills, slashQuery, takeSlash } from "./skill-input";
 
 const skill = (name: string, over: Partial<SkillSummary> = {}): SkillSummary => ({
   scope: "global", name, description: "", dir: name, hash: "h", enabled: true, trusted: true,
@@ -65,10 +65,14 @@ describe("chips", () => {
     expect(addSkill(addSkill({}, "k", a), "k", mine).k).toEqual([mine]);
   });
 
-  it("holds no more than a run takes", () => {
+  it("drops none when there are more than a run takes", () => {
     let chips = {};
     for (let i = 0; i < 11; i++) chips = addSkill(chips, "k", { scope: "global", name: `s${i}` });
-    expect((chips as Record<string, unknown[]>).k).toHaveLength(10);
+    expect((chips as Record<string, unknown[]>).k).toHaveLength(11);
+  });
+
+  it("takes away only the chips that were sent", () => {
+    expect(removeSkills({ k: [a, b], other: [a] }, "k", [a])).toEqual({ k: [b], other: [a] });
   });
 
   it("moves chips with a draft", () => {
@@ -76,6 +80,31 @@ describe("chips", () => {
     const still = { to: [b] };
     expect(moveSkills(still, "from", "to")).toBe(still);
     expect(moveSkills(still, "to", "to")).toBe(still);
+  });
+});
+
+describe("takeSlash", () => {
+  it("removes the typed word and says where the caret goes", () => {
+    expect(takeSlash("/rev", 0, 4)).toEqual({ text: "", caret: 0 });
+    expect(takeSlash("use /rev", 4, 8)).toEqual({ text: "use ", caret: 4 });
+  });
+
+  it("leaves one space between the words around it", () => {
+    expect(takeSlash("use /rev now", 4, 8)).toEqual({ text: "use now", caret: 4 });
+    expect(takeSlash("/rev now", 0, 4)).toEqual({ text: "now", caret: 0 });
+    expect(takeSlash("a\n/rev\nb", 2, 6)).toEqual({ text: "a\n\nb", caret: 2 });
+  });
+});
+
+describe("chosenSkills", () => {
+  it("tells the skills that can be used from the ones that are gone", () => {
+    const list = [skill("a"), skill("b", { enabled: false }), skill("c", { scope: "project" })];
+    const refs = [{ scope: "global", name: "a" }, { scope: "global", name: "b" }, { scope: "global", name: "c" }] as const;
+    expect(chosenSkills([...refs], list)).toEqual({ usable: [list[0]], gone: ["b", "c"] });
+  });
+
+  it("calls nothing gone before the list is read", () => {
+    expect(chosenSkills([{ scope: "global", name: "a" }], null)).toEqual({ usable: [], gone: [] });
   });
 });
 

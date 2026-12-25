@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers } from "./copy";
+import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -114,6 +114,15 @@ describe("copy", () => {
     expect(conflictWarning(status("behind_clean"), "main")).toBeNull();
     expect(conflictWarning(status("conflict", ["a"]), "main")).toBe("Conflicts with main in 1 file");
     expect(conflictWarning(status("conflict", ["a", "b"]), "trunk")).toBe("Conflicts with trunk in 2 files");
+  });
+
+  it("says why chosen skills cannot be sent", () => {
+    const fits = { used: 12_300, limit: 23_500, over: false };
+    expect(skillsProblem({ count: 10, gone: [], budget: fits })).toBeNull();
+    expect(skillsProblem({ count: 11, gone: [], budget: fits })).toBe("You can use up to 10 skills at once. Remove 1 to continue.");
+    expect(skillsProblem({ count: 1, gone: ["notes"], budget: fits })).toBe("The skill notes can't be used any more. Remove it to continue.");
+    expect(skillsProblem({ count: 1, gone: [], budget: { ...fits, over: true } })).toBe("Too long to send. Remove a skill or shorten the text.");
+    expect(skillsSize(fits)).toBe("Skills and text: 12,300 of 23,500 characters");
   });
 
   it("shows no internal jargon in user-visible text", () => {

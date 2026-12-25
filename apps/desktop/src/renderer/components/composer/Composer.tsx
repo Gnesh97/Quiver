@@ -1,21 +1,23 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArrowUp, Square } from "lucide-react";
+import type { SkillRef, SkillSummary, skillBudget } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
 import { cn } from "@/lib/utils";
+import { ChosenSkills, SkillMenu, useSkillMenu } from "./SkillPicker";
 
 const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: string; limit?: number }> = {
-  chat: { label: "Chat message", placeholder: "Ask anything about this project...", submit: "Send", limit: 8000 },
+  chat: { label: "Chat message", placeholder: "Ask anything about this project, or type / to add a skill...", submit: "Send", limit: 8000 },
   chatBusy: { label: "Chat message", placeholder: "The reply is on its way...", submit: "Send", limit: 8000 },
-  newTask: { label: "Task prompt", placeholder: "Describe the task...", submit: "Run" },
-  guide: { label: "Note for the agent", placeholder: "Guide the agent or add a note...", submit: "Guide", limit: 4000 }
+  newTask: { label: "Task prompt", placeholder: "Describe the task, or type / to add a skill...", submit: "Run" },
+  guide: { label: "Note for the agent", placeholder: "Guide the agent, or type / to add a skill...", submit: "Guide", limit: 4000 }
 };
 
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit, canSubmit, busyLabel, onStop, controls, hasProject }: {
+export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit, canSubmit, skills, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
@@ -25,6 +27,12 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   onChange: (value: string) => void;
   onSubmit: () => void;
   canSubmit: boolean;
+  /** Everything the slash menu can offer. */
+  skills: SkillSummary[];
+  /** The skills that go with this text. */
+  chosen: { refs: SkillRef[]; gone: string[]; budget: ReturnType<typeof skillBudget>; problem: string | null };
+  onAddSkill: (skill: SkillRef) => void;
+  onRemoveSkill: (skill: SkillRef) => void;
   /** Replaces the button text while the request is in flight. */
   busyLabel: string | null;
   /** Present while there is something to stop. */
@@ -34,6 +42,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   hasProject: boolean;
 }) {
   const text = MODE[mode];
+  const form = useRef<HTMLFormElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const before = useRef({ taskId, mode, value });
   // Further keys, Enter above all, must not land in a box the user did not choose.
@@ -41,8 +50,24 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
     if (boxSwapped(before.current, { taskId, mode, value })) box.current?.blur();
     before.current = { taskId, mode, value };
   });
+  const nextCaret = useRef<number | null>(null);
+  const menu = useSkillMenu({
+    box, value, skills,
+    onPick: (skill, rest) => {
+      nextCaret.current = rest.caret;
+      onChange(rest.text);
+      onAddSkill(skill);
+    }
+  });
+  // React puts the caret at the end when the text changes under it.
+  useLayoutEffect(() => {
+    if (nextCaret.current !== null) box.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+    nextCaret.current = null;
+  });
+  const problemId = useId();
   return (
     <form
+      ref={form}
       className="shrink-0 rounded-xl border bg-card transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30"
       onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
       <textarea
@@ -53,14 +78,20 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
         rows={2}
         maxLength={text.limit}
         value={value}
+        aria-describedby={chosen.problem ? problemId : undefined}
+        aria-invalid={chosen.problem ? true : undefined}
+        {...menu.boxProps}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
+          if (menu.onKeyDown(event)) return;
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
           if (canSubmit) onSubmit();
         }}
         className="field-sizing-content block max-h-48 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm leading-6 placeholder:text-subtle-foreground focus:outline-none"
       />
+      <ChosenSkills skills={chosen.refs} gone={chosen.gone} budget={chosen.budget} problem={chosen.problem} problemId={problemId}
+        onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
       <div className="flex flex-wrap items-center gap-2 p-2">
         <div role="group" aria-label="What to do with the text" className="flex rounded-lg bg-background p-0.5">
           {VIEWS.map(([id, label]) => (
@@ -81,6 +112,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
           )}
         </div>
       </div>
+      <SkillMenu menu={menu} anchor={form} />
     </form>
   );
 }
