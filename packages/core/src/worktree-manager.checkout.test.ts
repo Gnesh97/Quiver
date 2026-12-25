@@ -41,6 +41,13 @@ describe("addCheckout", () => {
     await manager.removeCheckout(dir);
   });
 
+  it("refuses a submodule that a hook edited without committing", async () => {
+    const { repo, wt, dir, rel } = await withSubmodule();
+    hook(repo, "post-checkout", "git -c protocol.file.allow=always submodule update --init -q\n" + `echo patched > '${rel}/README.md'`);
+    await expect(manager.addCheckout(wt, dir, head(wt))).rejects.toThrow(rel);
+    await manager.removeCheckout(dir);
+  });
+
   it("leaves a submodule empty that the task's folder has not initialised", async () => {
     const { wt, dir, rel } = await withSubmodule();
     git(wt, "submodule", "deinit", "-q", "-f", "--all");

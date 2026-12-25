@@ -243,7 +243,7 @@ export class WorktreeManager {
 
   /**
    * Clones from the copies on disk, which are only read: no network, and no write to any settings of theirs.
-   * A submodule that is already there, e.g. through a post-checkout hook, is kept when it is at the pinned commit.
+   * A submodule that is already there, e.g. through a post-checkout hook, is kept when it is exactly the pinned commit.
    */
   private async addSubmodules(source: string, target: string, checkout: string, commit: string): Promise<void> {
     for (const { rel, sha } of await this.listSubmodules(target, commit)) {
@@ -256,6 +256,9 @@ export class WorktreeManager {
           await this.runInWorktree(["-C", to, "checkout", "--quiet", "--detach", sha], checkout);
         } else if ((await runGit(["rev-parse", "HEAD"], to)).trim() !== sha) {
           throw new Error(`${to} already holds another commit than ${sha}.`);
+        } else if (await runGit(["status", "--porcelain", "--untracked-files=no"], to)) {
+          // The checks must not pass on edits that are not pushed.
+          throw new Error(`${to} already holds uncommitted changes.`);
         }
       } catch (err: unknown) {
         throw new Error(`The submodule ${rel} could not be set up from ${from}. Run "git submodule update --init" there.\n` +
