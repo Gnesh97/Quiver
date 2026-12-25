@@ -52,7 +52,8 @@ describe("local gh", () => {
   });
 
   it("accepts a number, #number and a matching url", () => {
-    for (const input of ["12", " #12 ", "https://github.com/acme/app/issues/12", "https://github.com/Acme/App/issues/12/"]) {
+    for (const input of ["12", " #12 ", "https://github.com/acme/app/issues/12", "https://github.com/Acme/App/issues/12/",
+      "https://github.com/acme/app/issues/12?notification_referrer_id=x", "https://github.com/acme/app/issues/12/#issuecomment-5"]) {
       expect(parseIssueRef(input, "acme/app"), input).toBe(12);
     }
   });
@@ -73,6 +74,17 @@ describe("local gh", () => {
     git("remote", "add", "origin", "git@github.com:acme/app.git");
     answer({ signedOut: true });
     expect(await githubState(dir)).toEqual({ state: "signed_out", repo: "acme/app" });
+  });
+
+  it("asks only about the active account, also with a gh that does not know how", async () => {
+    git("remote", "add", "origin", "git@github.com:acme/app.git");
+    // An expired second account fails a plain "auth status".
+    answer({ inactiveExpired: true });
+    expect((await githubState(dir)).state).toBe("ready");
+    answer({ noActiveFlag: true });
+    expect((await githubState(dir)).state).toBe("ready");
+    answer({ noActiveFlag: true, signedOut: true });
+    expect((await githubState(dir)).state).toBe("signed_out");
   });
 
   it("reports a missing gh", async () => {

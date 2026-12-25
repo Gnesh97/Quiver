@@ -62,7 +62,8 @@ export class GithubFlow {
     // The hash stays that of the full text, so a shorter prompt still matches what the user saw.
     const prompt = maxChars === undefined ? built.prompt : buildIssuePrompt(issue, { ...options, maxChars }).prompt;
     const title = scrubSecretsAndPii(issue.title).text;
-    return { number, title, url: issue.url, state: issue.state, ...built, prompt };
+    const specTruncated = buildIssuePrompt(issue, { ...options, maxChars: SPEC_ISSUE_CHARS }).truncated;
+    return { number, title, url: issue.url, state: issue.state, ...built, prompt, specTruncated };
   }
 
   /** Reads the issue again: the agent gets what the user saw, or nothing. */

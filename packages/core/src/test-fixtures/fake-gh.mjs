@@ -17,7 +17,10 @@ function fail(message) {
 
 if (scenario.hang) setInterval(() => {}, 1000);
 else if (args[0] === "auth") {
+  const active = args.includes("--active");
+  if (active && scenario.noActiveFlag) fail("unknown flag: --active");
   if (scenario.signedOut) fail("You are not logged into any GitHub hosts.");
+  if (scenario.inactiveExpired && !active) fail("The token of another account is invalid.");
 } else if (args[0] === "issue" && args[1] === "view") {
   const issue = scenario.issues?.[args[2]];
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");

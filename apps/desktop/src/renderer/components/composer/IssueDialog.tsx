@@ -85,6 +85,7 @@ export function IssueDialog({ conn, workspaceId, initialInstructions, busy, erro
           <pre aria-label="Text the agent gets" tabIndex={0}
             className="max-h-64 overflow-auto rounded-md border bg-card p-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{seen.prompt}</pre>
           {seen.truncated && <p className="text-xs text-muted-foreground">The issue is long, so only its beginning is sent.</p>}
+          {seen.specTruncated && <p className="text-xs text-muted-foreground">A spec gets less of it than a task: only the first 6,000 characters.</p>}
         </>)}
         {(outsiders > 0 || includeOutsiders) && (
           <label className="flex items-center gap-2 text-xs">
