@@ -18,6 +18,10 @@ const SHA = /^[0-9a-f]{40}$/;
 const MAX_RESPONSE = 4 * 1024 * 1024;
 /** How many places a branch name with slashes may end. */
 const MAX_REF_PARTS = 8;
+/** Files and folders listed for one package. */
+const MAX_ENTRIES = 100;
+/** For everything one link may ask of GitHub. */
+const DEADLINE_MS = 2 * 60_000;
 const SIGN_IN = "For a private repository, or a higher limit, sign in with `gh auth login`.";
 
 export function parseSkillUrl(url: string): SkillUrl {
@@ -31,7 +35,8 @@ export function parseSkillUrl(url: string): SkillUrl {
     throw refuse();
   }
   if (parsed.protocol !== "https:" || parsed.host !== "github.com" || parsed.username || parsed.password || parsed.search) throw refuse();
-  const [owner, repo, view, ...refAndPath] = parts;
+  const [owner, name, view, ...refAndPath] = parts;
+  const repo = name?.replace(/\.git$/, "");
   if (!owner || !repo || ![owner, repo].every((part) => PART.test(part) && part !== "." && part !== "..")) throw refuse();
   if (refAndPath.some((part) => part === "" || /[/\\\u0000-\u001f]/.test(part))) throw refuse();
   if (view === undefined) return { owner, repo, refAndPath: [], kind: "folder" };
@@ -64,12 +69,20 @@ async function readCapped(response: Response): Promise<string> {
 /** Asks without a sign-in first. The gh of this machine takes over when GitHub does not let that in. */
 function apiClient(fetchImpl: typeof fetch, gh: typeof runGh): Get {
   const base = (process.env.ACP_GITHUB_API || "https://api.github.com").replace(/\/+$/, "");
+  const deadline = Date.now() + DEADLINE_MS;
   let signedIn = false;
+
+  /** The time the next request may take. */
+  function timeLeft(most: number): number {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("GitHub took too long to send the skill.");
+    return Math.min(most, left);
+  }
 
   async function anonymous(apiPath: string, accept: string): Promise<string> {
     // Redirects are not followed: the answer must come from the host that was asked.
     const response = await fetchImpl(`${base}/${apiPath}`, {
-      headers: { accept, "user-agent": "quiver" }, redirect: "manual", signal: AbortSignal.timeout(30_000)
+      headers: { accept, "user-agent": "quiver" }, redirect: "manual", signal: AbortSignal.timeout(timeLeft(30_000))
     });
     if (response.ok) return readCapped(response);
     if (response.status >= 300 && response.status < 400) throw new Error("The repository has moved; use its new link.");
@@ -79,30 +92,35 @@ function apiClient(fetchImpl: typeof fetch, gh: typeof runGh): Get {
       throw new ApiError(`GitHub's rate limit is used up; try again later. ${SIGN_IN}`, 429);
     }
     const reason = response.status === 404 ? "GitHub did not find it." : `GitHub answered with status ${response.status}.`;
-    throw new ApiError(`${reason} ${SIGN_IN}`, response.status);
+    throw new ApiError([401, 403, 404].includes(response.status) ? `${reason} ${SIGN_IN}` : reason, response.status);
+  }
+
+  /** Status 0 when gh got no answer from GitHub, for one because nobody is signed in. */
+  async function viaGh(apiPath: string, accept: string): Promise<string> {
+    const timeoutMs = timeLeft(60_000);
+    try {
+      return await gh(["api", "--hostname", "github.com", "-H", `Accept: ${accept}`, apiPath], os.homedir(), { timeoutMs });
+    } catch (err: unknown) {
+      const status = err instanceof ProcessError ? Number(/HTTP (\d{3})/.exec(err.stderr)?.[1] ?? 0) : 0;
+      throw new ApiError(status === 404 ? "GitHub did not find it." : (err as Error).message, status);
+    }
   }
 
   return async (apiPath, raw = false) => {
     const accept = raw ? "application/vnd.github.sha" : "application/vnd.github+json";
-    const viaGh = () => gh(["api", "--hostname", "github.com", "-H", `Accept: ${accept}`, apiPath], os.homedir());
-    if (signedIn) {
-      try {
-        return await viaGh();
-      } catch (err: unknown) {
-        const status = err instanceof ProcessError ? Number(/HTTP (\d{3})/.exec(err.stderr)?.[1] ?? 0) : 0;
-        throw new ApiError((err as Error).message, status);
-      }
-    }
+    if (signedIn) return viaGh(apiPath, accept);
     try {
       return await anonymous(apiPath, accept);
     } catch (err: unknown) {
       if (!(err instanceof ApiError && [401, 403, 404, 429].includes(err.status))) throw err;
       try {
-        const answer = await viaGh();
+        const answer = await viaGh(apiPath, accept);
         signedIn = true;
         return answer;
-      } catch {
-        // No gh, not signed in, or not there for this account either.
+      } catch (ghErr: unknown) {
+        // "Not there" from a signed-in account is the real answer: the next split is tried, with no word about signing in.
+        if (isMissing(ghErr)) throw ghErr;
+        // No gh, not signed in, or refused for this account too.
         throw err;
       }
     }
@@ -166,7 +184,10 @@ async function locate(get: Get, repo: string, link: SkillUrl): Promise<TreeEntry
 async function listFiles(get: Get, repo: string, link: SkillUrl, top: TreeEntry[], stagingDir: string): Promise<Wanted[]> {
   const files: Wanted[] = [];
   let total = 0;
+  let listed = 0;
   async function walk(parts: string[], entries: TreeEntry[]): Promise<void> {
+    listed += entries.length;
+    if (listed > MAX_ENTRIES) throw new Error(`A skill can have at most ${MAX_ENTRIES} files and folders`);
     for (const entry of entries) {
       const at = [...parts, entry.path];
       const rel = at.join("/");
@@ -224,11 +245,15 @@ export async function fetchSkill(url: string, stagingDir: string,
     }
     return await readSkillDir(stagingDir);
   } catch (err: unknown) {
-    if (created) await fs.promises.rm(stagingDir, { recursive: true, force: true });
-    else {
-      for (const entry of await fs.promises.readdir(stagingDir)) {
-        await fs.promises.rm(path.join(stagingDir, entry), { recursive: true, force: true });
+    try {
+      if (created) await fs.promises.rm(stagingDir, { recursive: true, force: true });
+      else {
+        for (const entry of await fs.promises.readdir(stagingDir)) {
+          await fs.promises.rm(path.join(stagingDir, entry), { recursive: true, force: true });
+        }
       }
+    } catch {
+      // Why the download failed is what matters, and only that message is masked below.
     }
     // No cause: it would carry the unmasked text along.
     throw new Error(scrubSecretsAndPii((err as Error).message).text);

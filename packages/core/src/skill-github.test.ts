@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProcessError } from "./process-tree.js";
 import { fetchSkill, parseSkillUrl } from "./skill-github.js";
 
 const script = fileURLToPath(new URL("./test-fixtures/fake-gh.mjs", import.meta.url));
@@ -55,6 +56,8 @@ function repo(files: Record<string, Entry>, ref = "main"): Record<string, unknow
       const [name, ...rest] = file.slice(prefix.length).split("/") as [string, ...string[]];
       const full = prefix + name;
       if (rest.length) {
+        // Each folder is built once, or a large listing takes seconds.
+        if (entries.has(name)) continue;
         entries.set(name, { path: name, mode: "040000", type: "tree", sha: sha(`tree ${full}`) });
         tree(`${full}/`, sha(`tree ${full}`));
       } else if (typeof value === "string") {
@@ -208,5 +211,65 @@ describe("skill from GitHub", () => {
     const third = fakeFetch({}, moved);
     await expect(fetchSkill(folder, staging, { fetch: third.impl })).rejects.toThrow(/moved/);
     expect(third.seen).toHaveLength(1);
+  });
+
+  it("keeps trying the branch name for a signed-in user who is over the anonymous limit", async () => {
+    const limited = () => new Response("API rate limit exceeded", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    const routes = repo({ "skills/demo/SKILL.md": SKILL }, "feature/new-skill");
+    for (const status of [404, 422]) {
+      const gh = async (args: string[]): Promise<string> => {
+        const body = routes[args.at(-1)!];
+        if (body === undefined) throw new ProcessError("gh api", "1", "", `gh: No commit found (HTTP ${status})`);
+        return typeof body === "string" ? body : JSON.stringify(body);
+      };
+      const to = path.join(dir, `s${status}`);
+      const link = "https://github.com/acme/app/tree/feature/new-skill/skills/demo";
+      expect((await fetchSkill(link, to, { fetch: fakeFetch({}, limited).impl, runGh: gh })).name).toBe("demo");
+      const error = await fetchSkill("https://github.com/acme/app/tree/gone/x", to + "x",
+        { fetch: fakeFetch({}, limited).impl, runGh: gh }).then(() => null, (err: Error) => err);
+      expect(error?.message).toMatch(/does not lead/);
+      expect(error?.message).not.toMatch(/auth login|rate limit/i);
+    }
+  });
+
+  it("stops listing a folder after 100 entries, before reading another tree", async () => {
+    const files = Object.fromEntries([["skills/demo/SKILL.md", SKILL],
+      ...Array.from({ length: 100 }, (_, i) => [`skills/demo/d${i}/a`, "x"])]);
+    const { impl, seen } = fakeFetch(repo(files));
+    await expect(fetchSkill(folder, staging, { fetch: impl })).rejects.toThrow(/at most 100/);
+    // The commit, the root, skills and skills/demo.
+    expect(seen.filter((call) => call.url.includes("/trees/"))).toHaveLength(3);
+
+    const nested = fakeFetch(repo(Object.fromEntries([["skills/demo/SKILL.md", SKILL],
+      ...Array.from({ length: 60 }, (_, i) => [`skills/demo/d${i}/e/a`, "x"])])));
+    await expect(fetchSkill(folder, staging, { fetch: nested.impl })).rejects.toThrow(/at most 100/);
+    expect(nested.seen.filter((call) => call.url.includes("/trees/")).length).toBeLessThan(50);
+  });
+
+  it("gives up when the whole download takes too long", async () => {
+    const routes = fakeFetch(repo({ "skills/demo/SKILL.md": SKILL }));
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const slow = (async (input: string, init: RequestInit) => {
+      now += 50_000;
+      return routes.impl(input, init);
+    }) as typeof fetch;
+    await expect(fetchSkill(folder, staging, { fetch: slow })).rejects.toThrow(/too long/);
+    expect(routes.seen).toHaveLength(3);
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the first error when cleaning up fails", async () => {
+    const token = `ghp_${"a".repeat(36)}`;
+    vi.spyOn(fs.promises, "rm").mockRejectedValue(new Error(`EBUSY ${token}`));
+    const offline = (async () => { throw new Error(`connect failed ${token}`); }) as typeof fetch;
+    await expect(fetchSkill(folder, staging, { fetch: offline })).rejects.toThrow("connect failed [REDACTED_SECRET]");
+    vi.restoreAllMocks();
+  });
+
+  it("drops a trailing .git from the repository", () => {
+    expect(parseSkillUrl("https://github.com/acme/app.git").repo).toBe("app");
+    expect(parseSkillUrl("https://github.com/acme/app.git/tree/main/x").repo).toBe("app");
+    expect(() => parseSkillUrl("https://github.com/acme/.git")).toThrow();
   });
 });
