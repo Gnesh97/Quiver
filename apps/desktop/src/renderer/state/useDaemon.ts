@@ -81,6 +81,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [memoryRevision, setMemoryRevision] = useState(0);
   const [problems, setProblems] = useState<{ workspaceId: string; items: PlaybookSuggestion[] }>({ workspaceId: "", items: [] });
   const [problemsRevision, setProblemsRevision] = useState(0);
+  const [skillsRevision, setSkillsRevision] = useState(0);
   const [specs, setSpecs] = useState<Artifact[]>([]);
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
@@ -244,6 +245,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
               setMemoryRevision((revision) => revision + 1);
             } else if (msg.kind === "playbooks.updated") {
               setProblemsRevision((revision) => revision + 1);
+            } else if (msg.kind === "skills.changed") {
+              setSkillsRevision((revision) => revision + 1);
             } else if (msg.kind === "provider.updated") {
               setProviders((prev) => upsertProvider(prev, msg.provider));
             } else if (msg.kind === "providers.synced") {
@@ -817,6 +820,6 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
-    rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    skillsRevision, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }

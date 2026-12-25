@@ -39,7 +39,7 @@ function visibleText(): { file: string; text: string }[] {
   const renderer = new URL("..", import.meta.url);
   const files = (readdirSync(renderer, { recursive: true }) as string[])
     .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"));
-  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/checks.ts", "lib/setup.ts", "lib/activity.ts"];
+  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/checks.ts", "lib/setup.ts", "lib/activity.ts", "lib/skills.ts"];
   const out = sources.flatMap((file) => textIn(readFileSync(new URL(file.replaceAll("\\", "/"), renderer), "utf8")).map((text) => ({ file, text })));
   // copy.ts is the dictionary itself: every string it can return is read.
   const copy = readFileSync(new URL("lib/copy.ts", renderer), "utf8");

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ChevronsUpDown, FileText, Plus, Settings } from "lucide-react";
+import { BookOpen, ChevronsUpDown, FileText, Plus, Settings } from "lucide-react";
 import type { ChatSession, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { SIDEBAR_WIDTH, sidebarRows } from "@/lib/view";
 import { StatusDot } from "./StatusDot";
 
-export type View = "chat" | "task" | "specs";
+export type View = "chat" | "task" | "specs" | "skills";
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -27,6 +27,7 @@ interface SidebarProps {
   onSelectChat: (id: string) => void;
   onSelectTask: (task: Task) => void;
   onOpenSpecs: () => void;
+  onOpenSkills: () => void;
   onOpenSettings: () => void;
   accounts: ReactNode;
   /** A line under a task that needs a look before it is merged. */
@@ -114,6 +115,9 @@ export function Sidebar(props: SidebarProps) {
 
       <button type="button" aria-pressed={props.view === "specs"} onClick={props.onOpenSpecs} className={cn(row, props.view === "specs" && selected)}>
         <FileText aria-hidden="true" className="size-3.5" />Feature specs
+      </button>
+      <button type="button" aria-pressed={props.view === "skills"} onClick={props.onOpenSkills} className={cn(row, props.view === "skills" && selected)}>
+        <BookOpen aria-hidden="true" className="size-3.5" />Skills
       </button>
       <div className="border-t pt-2">{props.accounts}</div>
       <Button variant="ghost" className="justify-start" onClick={props.onOpenSettings}><Settings aria-hidden="true" />Settings</Button>

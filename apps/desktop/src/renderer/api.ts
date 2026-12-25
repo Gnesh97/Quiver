@@ -1,4 +1,5 @@
 import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { CliSkill, SkillRef, SkillSummary } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -37,6 +38,15 @@ export interface IssuePreview {
   specTruncated: boolean;
   hash: string;
 }
+
+export interface SkillList {
+  skills: SkillSummary[];
+  cli: CliSkill[];
+  warning: string | null;
+}
+
+/** A skill, and the project it is looked up in. */
+type SkillTarget = SkillRef & { workspaceId: string | null };
 
 async function req<T>(conn: DaemonConnection, path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${conn.baseUrl}${path}`, {
@@ -179,5 +189,21 @@ export const daemonApi = {
   stopChat: (c: DaemonConnection, chatId: string) =>
     req<{ ok: true }>(c, `/api/chats/${encodeURIComponent(chatId)}/stop`, { method: "POST" }),
   summarizeTaskInChat: (c: DaemonConnection, chatId: string, taskId: string) =>
-    req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/summarize-task`, { method: "POST", body: JSON.stringify({ taskId }) })
+    req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/summarize-task`, { method: "POST", body: JSON.stringify({ taskId }) }),
+  listSkills: (c: DaemonConnection, workspaceId: string | null) =>
+    req<SkillList>(c, `/api/skills${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
+  readSkill: (c: DaemonConnection, { scope, name, workspaceId }: SkillTarget) =>
+    req<{ skillMd: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
+  setSkillEnabled: (c: DaemonConnection, body: SkillTarget & { enabled: boolean }) =>
+    req<{ ok: true }>(c, "/api/skills/enabled", { method: "POST", body: JSON.stringify(body) }),
+  saveSkill: (c: DaemonConnection, body: SkillTarget & { skillMd: string }) =>
+    req<{ ok: true }>(c, "/api/skills/save", { method: "POST", body: JSON.stringify(body) }),
+  deleteSkill: (c: DaemonConnection, body: SkillTarget) =>
+    req<{ ok: true }>(c, "/api/skills/delete", { method: "POST", body: JSON.stringify(body) }),
+  trustSkills: (c: DaemonConnection, workspaceId: string, skills: { name: string; hash: string }[]) =>
+    req<{ ok: true }>(c, "/api/skills/trust", { method: "POST", body: JSON.stringify({ workspaceId, skills }) }),
+  chooseCliSkill: (c: DaemonConnection, realPath: string, choice: "move" | "keep" | "ignore") =>
+    req<{ ok: true }>(c, "/api/skills/cli-choice", { method: "POST", body: JSON.stringify({ realPath, choice }) }),
+  undoCliSkillMove: (c: DaemonConnection, realPath: string) =>
+    req<{ ok: true }>(c, "/api/skills/cli-undo", { method: "POST", body: JSON.stringify({ realPath }) })
 };

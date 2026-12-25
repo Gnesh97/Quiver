@@ -23,6 +23,7 @@ import { SpecPanel } from "./components/SpecPanel";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { HistoryTab } from "./components/inspector/HistoryTab";
 import { Inspector } from "./components/inspector/Inspector";
+import { SkillsView } from "./components/skills/SkillsView";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
@@ -59,7 +60,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   const [issueOpen, setIssueOpen] = useState(false);
@@ -244,7 +245,7 @@ export function App() {
               if (!task.chatSessionId || view !== "chat") setView("task");
               openTask(task.id);
             }}
-            onOpenSpecs={() => setView("specs")} onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={() => setSettingsOpen(true)}
             warningFor={warningFor}
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
@@ -257,6 +258,7 @@ export function App() {
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
+          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} revision={skillsRevision} />}
           {view === "chat" && (activeChat && conn ? (
             <>
               <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
@@ -320,7 +322,7 @@ export function App() {
               openTask(item.taskId);
               ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
             }} />
-          {view !== "specs" && (<>
+          {view !== "specs" && view !== "skills" && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate" title={instruction}>Unsent note: {instruction}</span>
