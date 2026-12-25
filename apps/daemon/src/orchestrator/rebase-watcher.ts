@@ -66,7 +66,7 @@ export class RebaseWatcher {
       if (merge.ok) return { task, result: "updated" as const };
       const runId = repo.listTaskRuns(taskId).at(-1)?.id ?? null;
       orchestrator.openInbox(taskId, runId, "merge_conflict", "Update failed",
-        `Merging ${mainBranch} conflicts in:\n${listFiles(merge.conflicts)}`, {});
+        `Merging ${mainBranch} conflicts in:\n${listFiles(merge.conflicts)}`, { conflict: true });
       return { task: repo.getTask(taskId)!, result: "conflict" as const };
     });
   }

@@ -9,6 +9,25 @@ import { RoutingFileSchema, type RoutingSuggestion } from "@acp/shared";
 const LOCKED = new Set(["EPERM", "EBUSY", "EACCES"]);
 let queue: Promise<unknown> = Promise.resolve();
 
+const editedMeanwhile = () => conflict("routing.yaml was edited meanwhile. Look at the new suggestions.");
+
+/**
+ * Sets the current file aside as the backup and puts the new one in its place, so that a save landing until then
+ * ends up in the backup rather than nowhere.
+ */
+async function swapIn(temp: string, target: string, source: string): Promise<void> {
+  const backup = `${target}.bak`;
+  await fs.promises.rename(target, backup);
+  try {
+    if (await fs.promises.readFile(backup, "utf8") !== source || fs.existsSync(target)) throw editedMeanwhile();
+    await fs.promises.rename(temp, target);
+  } catch (err) {
+    // A file saved here meanwhile is newer than the one set aside, so it stays.
+    if (!fs.existsSync(target)) await fs.promises.rename(backup, target);
+    throw err;
+  }
+}
+
 /** Changes one row of the matrix and nothing else; the file before the change stays in `<file>.bak`. */
 export function applyRoutingSuggestion(filePath: string, s: RoutingSuggestion): Promise<void> {
   // One at a time, so that two changes do not undo each other.
@@ -52,7 +71,6 @@ async function apply(filePath: string, s: RoutingSuggestion): Promise<void> {
   }
   RoutingFileSchema.parse(expected);
 
-  await fs.promises.copyFile(target, `${target}.bak`);
   const temp = `${target}.${crypto.randomUUID()}.tmp`;
   try {
     const handle = await fs.promises.open(temp, "w");
@@ -63,11 +81,10 @@ async function apply(filePath: string, s: RoutingSuggestion): Promise<void> {
       await handle.close();
     }
     for (let attempt = 1; ; attempt++) {
-      if (await fs.promises.readFile(target, "utf8") !== source) {
-        throw conflict("routing.yaml was edited meanwhile. Look at the new suggestions.");
-      }
+      // Checked first, so that the usual late edit leaves the old backup alone.
+      if (await fs.promises.readFile(target, "utf8") !== source) throw editedMeanwhile();
       try {
-        await fs.promises.rename(temp, target);
+        await swapIn(temp, target, source);
         return;
       } catch (err) {
         if (attempt === 5 || !LOCKED.has((err as NodeJS.ErrnoException).code ?? "")) throw err;

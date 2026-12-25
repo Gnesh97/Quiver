@@ -11,6 +11,7 @@ import type {
   Workspace
 } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
+import { NO_VERDICT_FINDING } from "@acp/shared";
 import { childEnv, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
 import { codexEnv, type ProviderPool } from "./provider-pool.js";
 
@@ -206,7 +207,7 @@ function parseAuditOutput(adapter: AdapterContract, output: string): { summary: 
       return { severity: grade === "medium" || grade === "low" ? grade : "high", summary: match[2]! };
     });
   // No verdict means nothing was reviewed, which must not pass as a clean audit.
-  if (findings.length === 0) findings.push({ severity: "high", summary: "Audit returned no parseable verdict" });
+  if (findings.length === 0) findings.push({ severity: "high", summary: NO_VERDICT_FINDING });
   return { summary: summary || "Audit produced no output", findings };
 }
 

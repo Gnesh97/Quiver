@@ -214,7 +214,8 @@ export class MergeQueue {
         const item = retry
           ? orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge needs your action", "No agent will work on this. Deal with the " +
             `problem below yourself, then approve this item and enqueue the merge again.\n\n${describeError(err)}`, { retry: true })
-          : orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge failed", describeError(err), {});
+          : orchestrator.openInbox(taskId, runId, "merge_conflict", "Merge failed", describeError(err),
+            (err as { conflict?: unknown }).conflict === true ? { conflict: true } : {});
         orchestrator.emitEvent(taskId, null, "merge.failed", { inboxId: item.id, summary: item.detail });
         return;
       }
@@ -254,7 +255,9 @@ export class MergeQueue {
         dropped = await this.checkLeftovers(rootPath, worktreePath, rules);
       }
       const merge = await gitStep(worktreePath, worktreeManager.mergeBase(worktreePath, mainBranch));
-      if (!merge.ok) throw new Error(`Merging ${mainBranch} conflicts in:\n${merge.conflicts.join("\n")}`);
+      if (!merge.ok) {
+        throw Object.assign(new Error(`Merging ${mainBranch} conflicts in:\n${merge.conflicts.join("\n")}`), { conflict: true });
+      }
 
       // The worker may have committed these itself.
       const { files, gitlinks, removedGitlinks } = await worktreeManager.listChangedFiles(worktreePath, mainBranch);

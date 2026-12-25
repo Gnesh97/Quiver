@@ -81,20 +81,33 @@ describe("applyRoutingSuggestion", () => {
     const rename = fs.promises.rename;
     vi.spyOn(fs.promises, "rename").mockImplementation((...args) => { calls.push("rename"); return rename(...args); });
     await applyRoutingSuggestion(filePath, suggestion);
-    expect(calls).toEqual(["sync", "rename"]);
+    expect(calls).toEqual(["sync", "rename", "rename"]);
   });
 
   it("does not overwrite an edit made meanwhile", async () => {
     const filePath = file();
     const edited = `${source}# edited\n`;
-    const copy = fs.promises.copyFile;
-    vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
-      await copy(from, to);
+    const open = fs.promises.open;
+    vi.spyOn(fs.promises, "open").mockImplementationOnce(async (...args) => {
       fs.writeFileSync(filePath, edited);
+      return open(...args);
     });
     await expect(applyRoutingSuggestion(filePath, suggestion)).rejects.toMatchObject({ code: "CONFLICT" });
     expect(read(filePath)).toBe(edited);
-    expect(names(filePath)).toEqual(["routing.yaml", "routing.yaml.bak"]);
+    expect(names(filePath)).toEqual(["routing.yaml"]);
+  });
+
+  it("keeps a save that lands after the last content check", async () => {
+    const filePath = file();
+    const edited = `${source}# edited\n`;
+    const rename = fs.promises.rename;
+    vi.spyOn(fs.promises, "rename").mockImplementationOnce(async (from, to) => {
+      fs.writeFileSync(filePath, edited);
+      await rename(from, to);
+    });
+    await expect(applyRoutingSuggestion(filePath, suggestion)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(read(filePath)).toBe(edited);
+    expect(names(filePath)).toEqual(["routing.yaml"]);
   });
 
   it("refuses a row that changed meanwhile", async () => {
@@ -118,7 +131,7 @@ describe("applyRoutingSuggestion", () => {
     const filePath = file();
     const rename = vi.spyOn(fs.promises, "rename").mockRejectedValueOnce(refusal()).mockRejectedValueOnce(refusal());
     await applyRoutingSuggestion(filePath, suggestion);
-    expect(rename).toHaveBeenCalledTimes(3);
+    expect(rename).toHaveBeenCalledTimes(4);
     expect(read(filePath)).toContain("effort: high");
 
     const locked = file();
@@ -126,6 +139,6 @@ describe("applyRoutingSuggestion", () => {
     await expect(applyRoutingSuggestion(locked, suggestion)).rejects.toThrow("locked");
     expect(rename).toHaveBeenCalledTimes(5);
     expect(read(locked)).toBe(source);
-    expect(names(locked)).toEqual(["routing.yaml", "routing.yaml.bak"]);
+    expect(names(locked)).toEqual(["routing.yaml"]);
   });
 });
