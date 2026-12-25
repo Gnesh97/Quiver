@@ -40,6 +40,14 @@ function parseRetryAfterSec(text: string): number | null {
   return null;
 }
 
+/** A longer wait is a misread number, and a huge one is no date at all. */
+const MAX_RETRY_AFTER_SEC = 8 * 24 * 3600;
+
+function cappedRetryAfterSec(text: string): number | null {
+  const sec = parseRetryAfterSec(text);
+  return sec === null ? null : Math.min(sec, MAX_RETRY_AFTER_SEC);
+}
+
 /** Wording of CLIs that a user's own provider file may predate; that file is never overwritten on upgrade. */
 const BUILT_IN_RATE_LIMIT = ["hit your ([\\w-]+ )?limit", "quota reached"];
 
@@ -56,7 +64,7 @@ export function classifyError(text: string, rules: ErrorRules): ClassifiedError 
       if (match) {
         return {
           errorClass,
-          retryAfterSec: errorClass === "rate_limit" ? parseRetryAfterSec(text) : null,
+          retryAfterSec: errorClass === "rate_limit" ? cappedRetryAfterSec(text) : null,
           matchedRule: pattern,
           // From the matching line on: a CLI's startup warnings would otherwise fill the summary.
           summary: text.slice(text.lastIndexOf("\n", match.index) + 1).trim().slice(0, 300)

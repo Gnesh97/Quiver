@@ -2,13 +2,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, QuotaWindow } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
-import { ProviderPool } from "./provider-pool.js";
+import { codexEnv, codexHomeOf, ProviderPool } from "./provider-pool.js";
 import { readRunLogs } from "../storage/jsonl-logger.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 
@@ -93,7 +93,7 @@ function setup(adapters: AdapterContract[], { codexHome, limit = 2 }: { codexHom
   };
   const routed = (taskId: string) => repo.listEventsByTask(taskId).find((e) => e.type === "routing.selected")!.payload;
   const usageRows = () => db.prepare("SELECT score, tier, effort, input_tokens FROM run_usage").all() as Array<Record<string, unknown>>;
-  return { repo, pool, orchestrator, ws, finished, routed, usageRows };
+  return { repo, pool, orchestrator, ws, finished, routed, usageRows, routingConfigLoader };
 }
 
 describe("account routing", () => {
@@ -157,6 +157,45 @@ describe("account routing", () => {
     await t.finished(task.id);
     expect(JSON.parse(readRunLogs(run.logPath)[0]!.line)).toMatchObject({ home: codexHome });
     expect(t.pool.getState("m1")!.quota).toMatchObject([{ window: "five_hour", usedRatio: 0.4 }]);
+  });
+
+  it("forgets the reported limits on a manual reset, not when a cooldown expires", async () => {
+    const t = setup([fakeAdapter("codex-cli", { utilization: 0.9 }), fakeAdapter("claude-code")]);
+    await t.finished((await t.orchestrator.startTask(t.ws, "p")).task.id);
+    t.repo.markProviderCooldown("m1", new Date(Date.now() - 1000).toISOString(), "429");
+    expect(t.pool.getState("m1")!.quota).toHaveLength(1);
+    expect(t.pool.resetCooldown("m1")!.quota).toEqual([]);
+  });
+
+  it("ends the run normally when reading usage or limits throws", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => error.mockRestore());
+    const broken = () => { throw new Error("odd report"); };
+    const t = setup([{ ...fakeAdapter("codex-cli"), readUsage: broken, readQuota: broken }, fakeAdapter("claude-code")]);
+    const { task } = await t.orchestrator.startTask(t.ws, "p");
+    await t.finished(task.id);
+    expect(t.repo.getTask(task.id)!.status).toBe("done");
+    expect(error).toHaveBeenCalled();
+  });
+
+  it("keeps no slot when routing for the chosen account throws", async () => {
+    const t = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
+    const config = t.routingConfigLoader.getConfig();
+    const tierModels = Object.defineProperty({ ...config.tierModels }, "claude-code", {
+      get: () => { throw new Error("bad routing"); }
+    });
+    vi.spyOn(t.routingConfigLoader, "getConfig").mockReturnValue({ ...config, tierModels });
+    await expect(t.orchestrator.startTask(t.ws, "p", { membershipId: "m2" })).rejects.toThrow("bad routing");
+    expect(t.pool.getState("m2")!.activeRuns).toBe(0);
+  });
+
+  it("expands ~ in a codex home the same way for the CLI and its session files", () => {
+    const home = path.join(os.homedir(), ".codex-two");
+    const m = { adapter: "codex-cli", codexHome: "~/.codex-two" } as Parameters<typeof codexHomeOf>[0];
+    expect(codexEnv(m)).toEqual({ CODEX_HOME: home });
+    expect(codexHomeOf(m)).toBe(home);
+    expect(codexHomeOf({ ...m, codexHome: "~" })).toBe(os.homedir());
+    expect(codexHomeOf({ ...m, codexHome: "rel/~x" })).toBe(path.resolve("rel/~x"));
   });
 
   it("saves score, tier and effort for every run", async () => {

@@ -516,8 +516,9 @@ export class RunOrchestrator {
     // No await from here until the slot is taken, so concurrent starts cannot exceed the limit.
     const { membership, reason: accountReason } = select(scored?.tier);
     const adapter = this.resolveAdapter(membership?.adapter ?? options.provider ?? DEFAULT_ADAPTER_ID);
-    if (membership) pool!.acquireSlot(membership.id);
+    // Before the slot is taken: nothing may throw between that and the try that releases it.
     const routing = scored?.route(adapter.id);
+    if (membership) pool!.acquireSlot(membership.id);
 
     let context: RunContext;
     try {
@@ -1359,9 +1360,14 @@ export class RunOrchestrator {
           active.externalSessionId = parsed.externalSessionId;
           this.deps.repo.updateTaskRunSession(run.id, parsed.externalSessionId);
         }
-        const usage = adapter.readUsage?.(parsed.data);
-        if (usage) this.deps.repo.insights.addRunUsage(run.id, usage);
-        if (membership) this.deps.providerPool!.observeQuota(membership.id, adapter.readQuota?.(parsed.data, new Date()) ?? []);
+        // Usage and limits are optional: reading them never changes how a run ends.
+        try {
+          const usage = adapter.readUsage?.(parsed.data);
+          if (usage) this.deps.repo.insights.addRunUsage(run.id, usage);
+          if (membership) this.deps.providerPool!.observeQuota(membership.id, adapter.readQuota?.(parsed.data, new Date()) ?? []);
+        } catch (err: unknown) {
+          console.error("[acp-daemon] usage could not be read:", err);
+        }
         pushBounded(active.recentLines, line, MAX_RECENT_LINES);
         if (parsed.type === "run.error") {
           pushBounded(active.recentErrorLines, parsed.summary, MAX_RECENT_ERROR_LINES);

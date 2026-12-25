@@ -79,6 +79,13 @@ describe("InsightStore", () => {
     ]);
   });
 
+  it("keeps the newer snapshot when an older one arrives late", () => {
+    const { store } = openStore();
+    store.saveQuota("m1", window({ usedRatio: 0.9 }));
+    store.saveQuota("m1", window({ usedRatio: 0.1, observedAt: "2026-12-25T09:00:00.000Z" }));
+    expect(store.listQuota("m1")).toEqual([window({ usedRatio: 0.9 })]);
+  });
+
   it("adds up usage of a run", () => {
     const { db, run, store } = openStore();
     store.addRunUsage(run.id, { inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });

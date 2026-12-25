@@ -12,6 +12,7 @@ export interface RepeatedFailure {
 export class InsightStore {
   constructor(private readonly db: Database.Database) {}
 
+  /** A report older than the stored one is dropped. */
   saveQuota(membershipId: string, w: QuotaWindow): void {
     this.db
       .prepare(
@@ -19,7 +20,8 @@ export class InsightStore {
          VALUES (@membershipId, @window, @usedRatio, @resetsAt, @status, @observedAt)
          ON CONFLICT(membership_id, window) DO UPDATE SET
            used_ratio = excluded.used_ratio, resets_at = excluded.resets_at,
-           status = excluded.status, observed_at = excluded.observed_at`
+           status = excluded.status, observed_at = excluded.observed_at
+         WHERE excluded.observed_at >= observed_at`
       )
       .run({ membershipId, ...w });
   }
@@ -31,6 +33,10 @@ export class InsightStore {
          FROM quota_snapshots WHERE membership_id = ? ORDER BY window`
       )
       .all(membershipId) as QuotaWindow[];
+  }
+
+  clearQuota(membershipId: string): void {
+    this.db.prepare("DELETE FROM quota_snapshots WHERE membership_id = ?").run(membershipId);
   }
 
   saveRunRouting(runId: string, routing: { score: number; tier: ModelTier; effort: EffortLevel }): void {

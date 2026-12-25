@@ -63,11 +63,19 @@ describe("claude usage and limits", () => {
     expect(claude.readQuota!(claudeResult, now)).toEqual([]);
   });
 
+  it("takes a model-specific weekly window only when it is used up", () => {
+    const read = (status: string) =>
+      claude.readQuota!({ type: "rate_limit_event", rate_limit_info: { status, rateLimitType: "seven_day_opus" } }, now);
+    expect(read("allowed")).toEqual([]);
+    expect(read("allowed_warning")).toEqual([]);
+    expect(read("rejected")).toMatchObject([{ window: "weekly", status: "exhausted" }]);
+  });
+
   it("takes resetsAt in seconds or milliseconds", () => {
     const read = (info: Record<string, unknown>) =>
       claude.readQuota!({ type: "rate_limit_event", rate_limit_info: info }, now);
     const iso = new Date(1798195200000).toISOString();
-    expect(read({ status: "allowed_warning", rateLimitType: "seven_day_opus", resetsAt: 1798195200000, utilization: 0.9 }))
+    expect(read({ status: "allowed_warning", rateLimitType: "seven_day", resetsAt: 1798195200000, utilization: 0.9 }))
       .toMatchObject([{ window: "weekly", usedRatio: 0.9, resetsAt: iso, status: "warning" }]);
     expect(read({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1798195200 }))
       .toMatchObject([{ resetsAt: iso, status: "exhausted" }]);
@@ -137,6 +145,14 @@ describe("codex usage and limits", () => {
     const old = codexHome();
     writeRollout(old, -3, [limits]);
     expect(await readCodexRollout(threadId, old, now)).toEqual([]);
+  });
+});
+
+describe("retry delay", () => {
+  it("is capped at 8 days", () => {
+    for (const text of [`rate limit, retry-after: ${"9".repeat(400)}`, "rate limit, try again in 999999999999 hours"]) {
+      expect(codex.classifyError(text, rules).retryAfterSec).toBe(8 * 24 * 3600);
+    }
   });
 });
 

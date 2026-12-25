@@ -5,14 +5,19 @@ import { getAdapter } from "@acp/adapters";
 import { orderByQuota, usedRatio, type ProvidersConfigLoader } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 
+/** A codex home as an absolute path. No shell reads providers.yaml, so a leading ~ is expanded here. */
+function resolveHome(dir: string): string {
+  return path.resolve(dir.replace(/^~(?=$|[\\/])/, () => os.homedir()));
+}
+
 /** Added to the environment of every codex process of an account that has its own CODEX_HOME. */
 export function codexEnv(m: ProviderMembershipConfig | null): Record<string, string> {
-  return m?.adapter === "codex-cli" && m.codexHome ? { CODEX_HOME: path.resolve(m.codexHome) } : {};
+  return m?.adapter === "codex-cli" && m.codexHome ? { CODEX_HOME: resolveHome(m.codexHome) } : {};
 }
 
 /** The folder a codex account writes its sessions to. */
 export function codexHomeOf(m: ProviderMembershipConfig): string {
-  return path.resolve(m.codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"));
+  return resolveHome(m.codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"));
 }
 
 export interface SelectOptions {
@@ -190,6 +195,8 @@ export class ProviderPool {
 
   resetCooldown(membershipId: string): ProviderState | null {
     this.repo.resetProviderCooldown(membershipId);
+    // A manual reset also distrusts what the CLI said; an expired cooldown does not come through here.
+    this.repo.insights.clearQuota(membershipId);
     const state = this.getState(membershipId);
     if (state) this.onUpdated?.(state);
     return state;

@@ -182,7 +182,9 @@ export class ClaudeCodeAdapter implements AdapterContract {
     const info = data.type === "rate_limit_event" ? asRecord(data.rate_limit_info) : null;
     const status = LIMIT_STATUS.get(info?.status);
     const type = String(info?.rateLimitType);
-    const window = type === "five_hour" ? "five_hour" : type.startsWith("seven_day") ? "weekly" : null;
+    // A model-specific week (seven_day_opus) says nothing about the account until it is used up.
+    const weekly = type === "seven_day" || (type.startsWith("seven_day_") && status === "exhausted");
+    const window = type === "five_hour" ? "five_hour" : weekly ? "weekly" : null;
     if (!info || !status || !window) return [];
     const { utilization, resetsAt } = info;
     return [{
