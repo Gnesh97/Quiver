@@ -345,6 +345,17 @@ describe("skills of a continued task", () => {
     expect(f.repo.getTask(task.id)!.status).toBe("done");
   });
 
+  it("a refused rewind asks to shorten the new message", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"), "x".repeat(9_000));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+
+    await expect(f.orchestrator.rewind(f.store.listByTask(task.id)[0]!.id, { prompt: "y".repeat(20_000) })).rejects
+      .toMatchObject({ code: "BAD_REQUEST", message: "The chosen skills do not fit. Shorten the new message." });
+    expect(f.repo.listTasks()).toHaveLength(1);
+  });
+
   it("rewind and comment fixes keep the task's skills", async () => {
     const f = setup();
     const dir = write(path.join(f.global, "mine"));

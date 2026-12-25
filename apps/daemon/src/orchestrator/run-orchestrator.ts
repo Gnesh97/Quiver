@@ -315,8 +315,8 @@ function pushBounded(buffer: string[], line: string, max: number): void {
   if (buffer.length > max) buffer.shift();
 }
 
-const skillsDoNotFit = (shorten: string): Error =>
-  Object.assign(new Error(`The chosen skills do not fit. Remove one or shorten the ${shorten}.`), { code: "BAD_REQUEST" });
+const skillsDoNotFit = (advice: string): Error =>
+  Object.assign(new Error(`The chosen skills do not fit. ${advice}.`), { code: "BAD_REQUEST" });
 
 const lostSkills = (names: string[]): string =>
   `The saved copy of these skills is missing or was changed, so the task goes on without them: ${names.join(", ")}.`;
@@ -431,7 +431,10 @@ export class RunOrchestrator {
     const refs = options.taskId ? [] : options.skills ?? [];
     const { skills: pinned, lost } = await this.deps.skills.pinned(pins, workspace);
     const skills = [...pinned, ...await this.deps.skills.resolve(refs, workspace)];
-    if (skills.length && skillBudget({ profile: options.profile ?? "quick_fix", task: prompt, skills }).over) throw skillsDoNotFit("task");
+    if (skills.length && skillBudget({ profile: options.profile ?? "quick_fix", task: prompt, skills }).over) {
+      // A rewind keeps the task's skills, so only the message can change.
+      throw skillsDoNotFit(options.fromCheckpoint ? "Shorten the new message" : "Remove one or shorten the task");
+    }
     return { skills, lost };
   }
 
@@ -872,7 +875,7 @@ export class RunOrchestrator {
       // Before the run is stopped, so that a refusal changes nothing.
       const { workspace, profile, rawPrompt, steering, skills: known } = active.context;
       addedSkills = await this.deps.skills.resolve(skills, workspace);
-      if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("note");
+      if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("Remove one or shorten the note");
       active = this.steerable(taskId);
     }
 
