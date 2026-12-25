@@ -446,6 +446,7 @@ describe("Daemon Phase 1A routes", () => {
     }
     expect(preview).toHaveBeenCalledWith(f.workspace, expect.objectContaining({ skills }), true);
     expect(start).toHaveBeenCalledWith(f.workspace, "p", expect.objectContaining({ skills }));
+    f.db.close();
   });
 
   it("hands the chosen skills to a note for a running task", async () => {
@@ -461,6 +462,7 @@ describe("Daemon Phase 1A routes", () => {
     expect(steer).toHaveBeenCalledWith(task.id, "go", skills);
     steer.mockRejectedValue(new Error("no active run"));
     expect((await send()).status).toBe(409);
+    f.db.close();
   });
 
   it("serves providers and a deterministic dry-run preview, and validates steer/reset input", async () => {
