@@ -107,7 +107,8 @@ async function stageLicenses() {
   // Stylesheets that CSS imports are compiled by Tailwind, so Vite does not list them.
   const styles = [...fs.readFileSync(path.join(renderer, "index.css"), "utf8").matchAll(/^@import "([^."][^"]*)";/gm)]
     .map(([, name]) => path.join(root, "apps/desktop/node_modules", name));
-  const bundled = packageDirs(JSON.parse(fs.readFileSync(path.join(root, "build/bundled-modules.json"), "utf8")));
+  const ids = JSON.parse(fs.readFileSync(path.join(root, "build/bundled-modules.json"), "utf8"));
+  const bundled = packageDirs(ids, path.join(root, "apps/desktop/node_modules/vite"));
   const installed = ["build/desktop", "build/sidecar/daemon"].flatMap((target) => installedPackages(path.join(root, target)));
   fs.writeFileSync(path.join(dir, "THIRD_PARTY_LICENSES.txt"), notices([...bundled, ...styles, ...installed]));
 }

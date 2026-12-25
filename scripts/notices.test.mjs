@@ -29,6 +29,12 @@ it("maps bundled module ids to their package folders", () => {
   expect(packageDirs(ids).sort()).toEqual([font, react].sort());
 });
 
+it("counts Vite when the bundle holds code that Vite itself added", () => {
+  const vite = path.join(root, "node_modules/vite");
+  expect(packageDirs(["\0vite/modulepreload-polyfill.js"], vite)).toEqual([vite]);
+  expect(packageDirs([path.join(root, "src/main.tsx")], vite)).toEqual([]);
+});
+
 it("prints each package once, with its license and notice files", () => {
   const a = pkg("x/a", { name: "a", version: "1.0.0", license: "MIT" }, { LICENSE: "Copyright A", "NOTICE.md": "Notice A", "index.js": "code" });
   const copy = pkg("y/a", { name: "a", version: "1.0.0", license: "MIT" }, { LICENSE: "Copyright A" });

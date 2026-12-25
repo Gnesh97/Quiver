@@ -12,9 +12,10 @@ export function installedPackages(dir) {
     .filter((found) => !readPackage(found).name.startsWith("@acp/"));
 }
 
-/** The package folders behind the module ids of a bundle. */
-export function packageDirs(ids) {
+/** The package folders behind the module ids of a bundle. Vite's own runtime helpers have virtual ids without a path. */
+export function packageDirs(ids, viteDir) {
   const dirs = ids.map((id) => /^\0?(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(id)?.[1]);
+  if (ids.some((id) => /^\0(vite\/|commonjsHelpers)/.test(id))) dirs.push(viteDir);
   return [...new Set(dirs.filter(Boolean).map((dir) => path.normalize(dir)))];
 }
 
