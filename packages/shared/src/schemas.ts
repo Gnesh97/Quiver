@@ -389,6 +389,70 @@ export const SkillRegistrySchema = z.object({
 });
 export type SkillRegistry = z.infer<typeof SkillRegistrySchema>;
 
+export const SkillScopeSchema = z.enum(["project", "global", "cli", "builtin"]);
+export type SkillScope = z.infer<typeof SkillScopeSchema>;
+
+/** A lower-case folder name that Windows accepts. */
+export const SkillNameSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
+  .refine((name) => !/^(con|nul|aux|prn|com[1-9]|lpt[1-9])$/.test(name), "Windows reserves this name");
+
+export const SkillRefSchema = z.object({ scope: SkillScopeSchema, name: SkillNameSchema });
+export type SkillRef = z.infer<typeof SkillRefSchema>;
+
+export const skillKey = (ref: SkillRef): string => `${ref.scope}:${ref.name}`;
+
+/** A skill chosen twice counts once: the run and task tables hold each one once. */
+const ChosenSkillsSchema = z
+  .array(SkillRefSchema)
+  .max(10)
+  .transform((refs) => [...new Map(refs.map((ref) => [skillKey(ref), ref])).values()])
+  .optional();
+
+export const SkillSummarySchema = z.object({
+  scope: SkillScopeSchema,
+  /** Not held to `SkillNameSchema`: a broken package is listed too, with its `error`. */
+  name: z.string(),
+  description: z.string(),
+  dir: z.string(),
+  hash: z.string(),
+  enabled: z.boolean(),
+  trusted: z.boolean(),
+  /** `promptCost` of the text the skill adds when it is chosen. */
+  cost: z.number().int().nonnegative(),
+  hasScripts: z.boolean(),
+  files: z.array(z.string()),
+  error: z.string().nullable()
+});
+export type SkillSummary = z.infer<typeof SkillSummarySchema>;
+
+export const CliSkillSchema = z.object({
+  path: z.string(),
+  realPath: z.string(),
+  name: z.string(),
+  description: z.string(),
+  nativeAdapters: z.array(z.string()),
+  choice: z.enum(["pending", "moved", "keep", "ignore"]),
+  error: z.string().nullable()
+});
+export type CliSkill = z.infer<typeof CliSkillSchema>;
+
+export const SkillInstallRequestSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().nullable(),
+  chatSessionId: z.string().nullable(),
+  sourceUrl: z.string(),
+  status: z.enum(["pending", "installed", "dismissed"]),
+  name: z.string(),
+  description: z.string(),
+  preview: z.string(),
+  files: z.array(z.object({ path: z.string(), bytes: z.number().int().nonnegative() })),
+  hasScripts: z.boolean(),
+  createdAt: z.string().datetime()
+});
+export type SkillInstallRequest = z.infer<typeof SkillInstallRequestSchema>;
+
 export const TaskStatusSchema = z.enum([
   "queued",
   "running",
@@ -464,12 +528,14 @@ export const CreateTaskInputSchema = z.object({
   skipVerification: z.boolean().optional(),
   chatSessionId: z.string().trim().min(1).optional(),
   /** `prompt` is then what the user asks for; the issue text is added to it. */
-  issue: IssueSelectionSchema.optional()
+  issue: IssueSelectionSchema.optional(),
+  skills: ChosenSkillsSchema
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 
 export const SteerTaskInputSchema = z.object({
-  instruction: z.string().trim().min(1).max(4000)
+  instruction: z.string().trim().min(1).max(4000),
+  skills: ChosenSkillsSchema
 });
 export type SteerTaskInput = z.infer<typeof SteerTaskInputSchema>;
 
@@ -544,7 +610,9 @@ export const EventTypeSchema = z.enum([
   "chat.autowake",
   "merge.queued",
   "merge.completed",
-  "merge.failed"
+  "merge.failed",
+  "skill.selected",
+  "skill.used"
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
 
@@ -775,7 +843,8 @@ export const UpdateChatSessionInputSchema = z.object({
 export type UpdateChatSessionInput = z.infer<typeof UpdateChatSessionInputSchema>;
 
 export const SendChatMessageInputSchema = z.object({
-  content: z.string().trim().min(1).max(8000)
+  content: z.string().trim().min(1).max(8000),
+  skills: ChosenSkillsSchema
 });
 export type SendChatMessageInput = z.infer<typeof SendChatMessageInputSchema>;
 
@@ -853,6 +922,8 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("chat.session.updated"), session: ChatSessionSchema }),
   z.object({ kind: z.literal("chat.message.created"), message: ChatMessageSchema }),
   z.object({ kind: z.literal("chat.chunk"), chatSessionId: z.string(), text: z.string() }),
-  z.object({ kind: z.literal("rebase.status"), taskId: z.string(), status: BranchRebaseStatusSchema.nullable() })
+  z.object({ kind: z.literal("rebase.status"), taskId: z.string(), status: BranchRebaseStatusSchema.nullable() }),
+  z.object({ kind: z.literal("skills.changed") }),
+  z.object({ kind: z.literal("skill.install"), request: SkillInstallRequestSchema })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;

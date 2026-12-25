@@ -16,7 +16,9 @@ const REDACTIONS = [
   [/(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\/\s?#"'<>]+@/gi, "$1[REDACTED_SECRET]@"],
   [/(?<![\w.!#$%&'*+/=?^`{|}~-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]"],
   [/Bearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "[REDACTED_SECRET]"],
-  [/sk-[A-Za-z0-9_-]{16,}/g, "[REDACTED_SECRET]"],
+  // Inside a word, only a run of lowercase letters is taken for a name ("task-management-guide");
+  // a key pasted after one ("\\nsk-...") has digits or capitals.
+  [/(?:(?<![a-z])sk-|sk-(?=[a-z_-]*[A-Z0-9]))[A-Za-z0-9_-]{16,}/g, "[REDACTED_SECRET]"],
   [/gh[pousr]_[A-Za-z0-9]{20,}/g, "[REDACTED_SECRET]"],
   [/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED_SECRET]"],
   [/AKIA[0-9A-Z]{16}/g, "[REDACTED_SECRET]"],

@@ -1,0 +1,98 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { CliSkill, ProviderMembershipConfig } from "@acp/shared";
+import { scrubSecretsAndPii } from "./context-compiler.js";
+import { readSkillDir } from "./skill-package.js";
+
+/** The skills the CLIs have in their own folders. Nothing here writes. */
+
+export interface CliSkillRoot {
+  root: string;
+  /** The CLIs that read this folder by themselves. */
+  adapters: string[];
+  /** Set on a codex folder: only accounts with this home read it. */
+  codexHome?: string;
+}
+
+export interface DiscoveredSkill extends CliSkill {
+  /** The CLI folders it shows up in. */
+  roots: string[];
+  /** Its paths in those folders; some may be links to `realPath`. */
+  entries: string[];
+}
+
+/** `~` is expanded here because no shell reads providers.yaml. */
+export function resolveCliHome(dir: string, home: string): string {
+  return path.resolve(dir.replace(/^~(?=$|[\\/])/, () => home));
+}
+
+export function cliSkillRoots(
+  memberships: ProviderMembershipConfig[],
+  home: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env
+): CliSkillRoot[] {
+  const codexHomes = new Set(
+    [undefined, ...memberships.filter((m) => m.adapter === "codex-cli").map((m) => m.codexHome)].map((own) =>
+      resolveCliHome(own ?? env.CODEX_HOME ?? path.join(home, ".codex"), home)
+    )
+  );
+  const claude = env.CLAUDE_CONFIG_DIR ? resolveCliHome(env.CLAUDE_CONFIG_DIR, home) : path.join(home, ".claude");
+  return [
+    { root: path.join(claude, "skills"), adapters: ["claude-code"] },
+    ...[...codexHomes].map((codexHome) => ({ root: path.join(codexHome, "skills"), adapters: ["codex-cli"], codexHome })),
+    { root: path.join(home, ".agents", "skills"), adapters: ["codex-cli", "antigravity-cli"] },
+    ...["skills", path.join("config", "skills"), path.join("antigravity-cli", "skills")].map((rest) => ({
+      root: path.join(home, ".gemini", rest),
+      adapters: ["antigravity-cli"]
+    }))
+  ];
+}
+
+type Entry = { root: CliSkillRoot; entry: string; realPath: string };
+
+/** The folders and links under one root. Dot folders belong to the CLI, not to the user. */
+async function entriesOf(root: CliSkillRoot): Promise<Entry[]> {
+  const names = await fs.promises.readdir(root.root).catch(() => []);
+  const entries = await Promise.all(
+    names.sort().map(async (name): Promise<Entry | null> => {
+      if (name.startsWith(".")) return null;
+      const entry = path.join(root.root, name);
+      // A dangling link has neither a stat nor a real path; it is listed with its error.
+      const stat = await fs.promises.stat(entry).catch(() => null);
+      if (stat && !stat.isDirectory()) return null;
+      const realPath = await fs.promises.realpath(entry).catch(() => entry);
+      return { root, entry, realPath };
+    })
+  );
+  return entries.filter((entry) => entry !== null);
+}
+
+/** One skill per real folder, however many CLI folders link to it. */
+export async function discoverCliSkills(roots: CliSkillRoot[]): Promise<DiscoveredSkill[]> {
+  const folders = new Map<string, Entry[]>();
+  for (const entry of (await Promise.all(roots.map(entriesOf))).flat()) {
+    const key = process.platform === "win32" ? entry.realPath.toLowerCase() : entry.realPath;
+    folders.set(key, [...(folders.get(key) ?? []), entry]);
+  }
+  return Promise.all(
+    [...folders.values()].map(async (found): Promise<DiscoveredSkill> => {
+      const { entry, realPath } = found[0]!;
+      const base = {
+        path: entry,
+        realPath,
+        nativeAdapters: [...new Set(found.flatMap((item) => item.root.adapters))],
+        roots: [...new Set(found.map((item) => item.root.root))],
+        entries: [...new Set(found.map((item) => item.entry))],
+        choice: "pending" as const
+      };
+      try {
+        const { name, description } = await readSkillDir(realPath);
+        return { ...base, name, description: scrubSecretsAndPii(description).text, error: null };
+      } catch (err: unknown) {
+        const error = scrubSecretsAndPii(err instanceof Error ? err.message : String(err)).text;
+        return { ...base, name: path.basename(entry), description: "", error };
+      }
+    })
+  );
+}
