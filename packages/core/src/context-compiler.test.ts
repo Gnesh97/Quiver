@@ -33,6 +33,11 @@ describe("scrubSecretsAndPii", () => {
 });
 
 describe("scrubSecretsAndPii credentials", () => {
+  it("masks a key that follows a lowercase letter", () => {
+    expect(scrubSecretsAndPii(String.raw`"a\nsk-proj-Ab12Cd34Ef56Gh78"`).text).toBe(String.raw`"a\n[REDACTED_SECRET]"`);
+    expect(scrubSecretsAndPii("keysk-abcdefgh12345678").text).toBe("key[REDACTED_SECRET]");
+  });
+
   it("masks an sk- key but not the middle of a word", () => {
     const path = "references/task-management-guide.md";
     expect(scrubSecretsAndPii(path)).toEqual({ text: path, maskedCount: 0 });
