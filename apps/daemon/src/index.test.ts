@@ -7,6 +7,7 @@ import { readApiToken, startDaemon } from "./index.js";
 import { DaemonRepository } from "./db/repository.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
+import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -68,6 +69,39 @@ describe("startDaemon", () => {
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());
     vi.advanceTimersByTime(60_000);
     expect(tickAll.mock.calls.length).toBe(startup + 1);
+
+    signals.forEach((signal, i) => {
+      for (const listener of process.listeners(signal)) {
+        if (!before[i]!.includes(listener)) process.removeListener(signal, listener);
+      }
+    });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  }, 30_000);
+
+  it("shuts down when asked while the startup cleanup still runs, and then starts no work", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-daemon-"));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const tickAll = vi.spyOn(DagScheduler.prototype, "tickAll");
+    const healthChecks = vi.spyOn(ProviderPool.prototype, "runHealthChecks").mockReturnValue(new Promise(() => {}));
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    let finishCleanup!: () => void;
+    const cleanup = vi.spyOn(RunOrchestrator.prototype, "retryPendingRemovals")
+      .mockReturnValue(new Promise<void>((resolve) => { finishCleanup = resolve; }));
+
+    const token = "e".repeat(64);
+    const started = startDaemon({ dataDir, port: 0, token });
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalled(), { timeout: 20_000 });
+    const { port } = JSON.parse(fs.readFileSync(path.join(dataDir, "runtime.json"), "utf8")) as { port: number };
+    const response = await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(200);
+    finishCleanup();
+    await started;
+    await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+    vi.advanceTimersByTime(60_000);
+    expect(tickAll).not.toHaveBeenCalled();
+    expect(healthChecks).not.toHaveBeenCalled();
 
     signals.forEach((signal, i) => {
       for (const listener of process.listeners(signal)) {

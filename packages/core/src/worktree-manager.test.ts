@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DENY_PATHS } from "@acp/shared";
 import { matchDenyPath } from "./worktree-bootstrap.js";
-import { WorktreeManager } from "./worktree-manager.js";
+import { removeFolder, WorktreeManager } from "./worktree-manager.js";
 import { tmpDirs, initTempRepo, cleanup, manager, git, write, read, head, repoWithWorktree, commitMain, hook } from "./worktree-manager.test.setup.js";
 
 afterEach(cleanup);
@@ -282,4 +282,49 @@ describe("WorktreeManager merge operations", () => {
     fs.rmSync(path.join(repo, ".git", "hooks", "pre-commit"));
     expect(await manager.commitAll(wt, "task", () => false)).toBe(true);
   }, 40_000);
+});
+
+describe("removeFolder", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const refused = (code: string) => Object.assign(new Error(code), { code });
+
+  it("retries a removal that Windows refuses", async () => {
+    const dir = initTempRepo();
+    const rm = vi.spyOn(fs.promises, "rm").mockRejectedValueOnce(refused("EPERM")).mockRejectedValueOnce(refused("EPERM"));
+    await removeFolder(dir, { delayMs: 1 });
+    expect(rm).toHaveBeenCalledTimes(3);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("gives up after the last attempt, and at once on other errors", async () => {
+    const rm = vi.spyOn(fs.promises, "rm").mockRejectedValue(refused("EBUSY"));
+    await expect(removeFolder("x", { attempts: 3, delayMs: 1 })).rejects.toThrow("EBUSY");
+    expect(rm).toHaveBeenCalledTimes(3);
+    rm.mockClear().mockRejectedValue(refused("EIO"));
+    await expect(removeFolder("x", { delayMs: 1 })).rejects.toThrow("EIO");
+    expect(rm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a git removal that fails half way", () => {
+  // git is replaced by a shell script, which Windows would not run.
+  it.skipIf(process.platform === "win32")("is finished when git already forgot the worktree", async () => {
+    const { repo, wt, branch } = await repoWithWorktree();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "acp-git-"));
+    tmpDirs.push(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+if [ "$1 $2" = "worktree remove" ]; then rm -rf "${path.join(repo, ".git", "worktrees", "task_m")}"; echo "error: failed to delete" >&2; exit 255; fi
+exec ${real} "$@"
+`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    try {
+      await manager.removeWorktree(repo, wt, branch);
+    } finally {
+      process.env.PATH = PATH;
+    }
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(git(repo, "branch", "--list", branch)).toBe("");
+  });
 });

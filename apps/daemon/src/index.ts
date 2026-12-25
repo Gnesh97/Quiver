@@ -98,7 +98,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       providerPool,
       routingConfigLoader: routingLoader,
       verificationGate,
-      skillsFile: path.join(configDir, "skills.yaml")
+      skillsFile: path.join(configDir, "skills.yaml"),
+      closeTerminals: (taskId) => ptyManager.killByTask(taskId)
     });
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir });
@@ -145,15 +146,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       pid: process.pid,
       startedAt: new Date().toISOString()
     });
-    // Queued DAG tasks survive a restart; started only now that the MCP endpoint is known.
-    scheduler.tickAll();
-    // Finds out which CLIs are installed. Not awaited: probing them takes a while.
-    void providerPool.runHealthChecks().catch((err: unknown) => console.error("[acp-daemon] CLI health check failed:", err));
-    // A repo turning clean or a cooldown expiring emits no event.
-    const wake = setInterval(() => scheduler.tickAll(), 30_000);
-    wake.unref();
-
     let shuttingDown = false;
+    let wake: NodeJS.Timeout | undefined;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
@@ -175,6 +169,19 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
+
+    // Before any task starts: removing a worktree and adding one would race for .git/index.lock.
+    await orchestrator.retryPendingRemovals();
+    // A shutdown asked for during the cleanup: no work and no timer may start after it.
+    if (!shuttingDown) {
+      // Queued DAG tasks survive a restart; started only now that the MCP endpoint is known.
+      scheduler.tickAll();
+      // Finds out which CLIs are installed. Not awaited: probing them takes a while.
+      void providerPool.runHealthChecks().catch((err: unknown) => console.error("[acp-daemon] CLI health check failed:", err));
+      // A repo turning clean or a cooldown expiring emits no event.
+      wake = setInterval(() => scheduler.tickAll(), 30_000);
+      wake.unref();
+    }
 
     return { server, port: address.port, token, dataDir, db };
   } catch (err) {
