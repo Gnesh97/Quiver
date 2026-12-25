@@ -47,7 +47,8 @@ Var pid
   ${ifNot} ${Errors}
     ; Not RMDir /r: task folders there hold junctions into the user's repositories (bootstrap.link), and it may
     ; follow them. rmdir of cmd removes a junction without entering it.
-    nsExec::Exec '"$SYSDIR\cmd.exe" /c rmdir /s /q "$APPDATA\gnsh-orchestrator"'
+    ; cmd reads the path from %APPDATA% itself: a path written into the command would have its own %...% replaced.
+    nsExec::Exec '"$SYSDIR\cmd.exe" /c rmdir /s /q "%APPDATA%\gnsh-orchestrator"'
     Pop $R1
   ${endif}
   ClearErrors
