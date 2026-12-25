@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
 import { TASK_PROFILES } from "@acp/shared";
-import type { ChatMessage, CreateMemoryInput, TaskProfileId } from "@acp/shared";
+import type { ChatMessage, CreateMemoryInput, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -32,7 +32,7 @@ import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { taskStatusLabel } from "./lib/copy";
+import { conflictWarning, taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
@@ -57,7 +57,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   // A ref keeps one listener while the handlers change every render.
@@ -142,6 +142,10 @@ export function App() {
 
 
   const project = workspaces.find((entry) => entry.id === selectedWs);
+  const mainBranchOf = (task: Task | undefined) => workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
+  const warningFor = (task: Task) => conflictWarning(rebaseStatus[task.id], mainBranchOf(task));
+  // Only while it still waits: the status of a task that moved on is dropped a little later.
+  const activeRebase = activeTask?.status === "ready_to_merge" && !activeTask.mergeQueuedAt ? rebaseStatus[activeTask.id] : undefined;
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
   const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
   const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
@@ -216,6 +220,7 @@ export function App() {
               openTask(task.id);
             }}
             onOpenSpecs={() => setView("specs")} onOpenSettings={() => setSettingsOpen(true)}
+            warningFor={warningFor}
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
         )}
@@ -235,6 +240,7 @@ export function App() {
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 loading={!messagesByChat[activeChat.id]}
                 tasks={tasks}
+                warningFor={warningFor}
                 streamingText={streamingByChat[activeChat.id] ?? ""}
                 selectedTaskId={selectedTaskId}
                 running={activeChat.status === "running"}
@@ -341,7 +347,7 @@ export function App() {
         </main>
         <Inspector
           open={inspectorOpen} overlay={ui.overlay} width={ui.panelWidth} onResize={ui.resizePanel}
-          tab={ui.tab} onTabChange={ui.setTab} hasNotices={notices.length > 0}
+          tab={ui.tab} onTabChange={ui.setTab} hasNotices={notices.length > 0 || activeRebase?.status === "conflict"}
           panels={{
             diff: (
               <DiffViewer
@@ -365,9 +371,21 @@ export function App() {
                 onVerify={handleVerifyTask}
                 canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
                 mergeBlocker={activeDetail?.mergeBlocker ?? null}
-                enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge} />
+                enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge}
+                rebase={activeRebase} mainBranch={mainBranchOf(activeTask)}
+                updating={updatingTaskId === selectedTaskId} onUpdateFromMain={handleUpdateFromMain} />
             ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>,
-            history: <HistoryTab runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []} />,
+            history: <HistoryTab key={selectedTaskId} runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []}
+              restore={{
+                checkpoints: activeDetail?.checkpoints ?? [],
+                defaultPrompt: activeTask?.prompt ?? "",
+                canRewind: Boolean(activeTask && !["queued", "running", "verifying"].includes(activeTask.status)),
+                onRewind: async (checkpointId, instructions) => {
+                  const started = await handleRewind(checkpointId, instructions);
+                  if (started) setView("task");
+                  return started;
+                }
+              }} />,
             notes: notesPanel
           }}
           drawer={terminalOpen && conn && selectedTaskId && canOpenWorktree && (

@@ -1,4 +1,4 @@
-import type { ProviderState, TaskStatus } from "@acp/shared";
+import type { BranchRebaseStatus, ProviderState, TaskStatus } from "@acp/shared";
 
 /** Every label for a state the daemon reports. Screens do not spell these out themselves. */
 export type Tone = "working" | "attention" | "ready" | "failed" | "idle";
@@ -15,6 +15,12 @@ const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
 
 export function taskStatusLabel(status: TaskStatus): { label: string; tone: Tone } {
   return TASK_STATUS[status];
+}
+
+export function conflictWarning(status: BranchRebaseStatus | undefined, mainBranch: string): string | null {
+  if (status?.status !== "conflict") return null;
+  const count = status.conflictingFiles.length;
+  return `Conflicts with ${mainBranch} in ${count} ${count === 1 ? "file" : "files"}`;
 }
 
 function timeLeft(until: string, now: number): string {

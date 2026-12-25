@@ -1,8 +1,9 @@
 import { EvidenceBundlePayloadSchema } from "@acp/shared";
-import type { Artifact, EvidenceBundlePayload } from "@acp/shared";
+import type { Artifact, BranchRebaseStatus, EvidenceBundlePayload } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { CircleCheck, CircleX } from "lucide-react";
 import { checksSummary } from "@/lib/checks";
+import { conflictWarning } from "@/lib/copy";
 
 interface ChecksTabProps {
   artifacts: Artifact[];
@@ -16,7 +17,14 @@ interface ChecksTabProps {
   onEnqueueMerge: () => Promise<void>;
   /** What happened to this task that needs saying, newest last. */
   notices: { id: number; text: string }[];
+  /** Set for a task that waits to be merged. */
+  rebase: BranchRebaseStatus | undefined;
+  mainBranch: string;
+  updating: boolean;
+  onUpdateFromMain: () => Promise<void>;
 }
+
+const MAX_LISTED_FILES = 20;
 
 const severityClasses = {
   high: "border-failed/40 bg-failed/10 text-failed",
@@ -91,7 +99,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices }: ChecksTabProps) {
+export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain }: ChecksTabProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
@@ -118,6 +126,22 @@ export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueu
           <ul aria-label="Task notices" className="mb-3 flex flex-col gap-1 rounded-md border border-attention/40 p-2 text-xs text-attention">
             {notices.map(({ id, text }) => <li key={id} className="whitespace-pre-wrap break-words">{text}</li>)}
           </ul>
+        )}
+        {rebase && rebase.status !== "up_to_date" && (
+          <div className="mb-3 flex flex-col items-start gap-2 rounded-md border border-attention/40 p-2 text-xs">
+            <p role="status" className="text-attention">{conflictWarning(rebase, mainBranch) ?? `${mainBranch} has new changes`}</p>
+            {rebase.conflictingFiles.length > 0 && (
+              <ul className="break-all font-mono text-muted-foreground">
+                {rebase.conflictingFiles.slice(0, MAX_LISTED_FILES).map((file) => <li key={file}>{file}</li>)}
+              </ul>
+            )}
+            {rebase.conflictingFiles.length > MAX_LISTED_FILES && (
+              <p className="text-muted-foreground">and {rebase.conflictingFiles.length - MAX_LISTED_FILES} more</p>
+            )}
+            <Button size="xs" type="button" variant="outline" disabled={updating} onClick={() => void onUpdateFromMain()}>
+              {updating ? "Updating..." : "Update to latest"}
+            </Button>
+          </div>
         )}
         {latest && parsed?.success ? (
           <EvidenceContent key={latest.id} bundle={parsed.data} />

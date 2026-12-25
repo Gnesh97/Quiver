@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, BranchRebaseStatus, CreateDiffCommentInput, CreateMemoryInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, MemoryItem, ProviderState, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -82,6 +82,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [specs, setSpecs] = useState<Artifact[]>([]);
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
+  const [rebaseStatus, setRebaseStatus] = useState<Record<string, BranchRebaseStatus>>({});
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
   selectedWsRef.current = selectedWs;
@@ -195,6 +197,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         ws = new WebSocket(c.wsUrl);
         // A health check that finished before the socket opened was not broadcast to it.
         ws.onopen = () => {
+          daemonApi.getRebaseStatus(c)
+            .then(({ items }) => { if (!cancelled) setRebaseStatus(items); })
+            .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
           daemonApi.listProviders(c)
             .then(({ providers: list }) => { if (!cancelled) setProviders(list); })
             .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
@@ -237,6 +242,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
               setProviders(msg.providers);
             } else if (msg.kind === "diff.comment.updated" && msg.comment.taskId === selectedTaskIdRef.current) {
               setDetail((prev) => upsertComment(prev, msg.comment));
+            } else if (msg.kind === "rebase.status") {
+              setRebaseStatus(({ [msg.taskId]: _old, ...rest }) => msg.status ? { ...rest, [msg.taskId]: msg.status } : rest);
             } else if (msg.kind === "inbox.updated") {
               updateInbox(msg.item);
             } else if (msg.kind === "artifact.created" || msg.kind === "artifact.updated") {
@@ -541,6 +548,29 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
+  async function handleRewind(checkpointId: string, instructions: string): Promise<boolean> {
+    if (!conn) return false;
+    const startedIn = selectedWsRef.current;
+    return runAction(async () => {
+      const { task, run } = await daemonApi.rewind(conn, checkpointId, { prompt: instructions });
+      taskStatusesRef.current[task.id] ??= task.status;
+      setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
+      if (selectedWsRef.current === startedIn) selectTask(task.id);
+      rememberRun(task.id, run.id);
+    });
+  }
+
+  async function handleUpdateFromMain() {
+    if (!conn || !selectedTaskId || updatingTaskId) return;
+    setUpdatingTaskId(selectedTaskId);
+    await runAction(async () => {
+      const { task, result } = await daemonApi.updateFromMain(conn, selectedTaskId);
+      setTasks((prev) => prev.some((entry) => entry.id === task.id && entry.updatedAt >= task.updatedAt) ? prev : upsertById(prev, task));
+      if (result === "updated") saved("Updated with the latest changes");
+    });
+    setUpdatingTaskId(null);
+  }
+
   async function handleWizardPreview(taskInput: CreateTaskInput): Promise<DryRunPreview | null> {
     if (!conn) return null;
     let result: DryRunPreview | null = null;
@@ -699,6 +729,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
-    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun
+    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, handleOpenVsCode, notices, latestRun,
+    rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }
