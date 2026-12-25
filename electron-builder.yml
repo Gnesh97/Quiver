@@ -21,6 +21,11 @@ extraResources:
       - "!**/*.pdb"
   - from: config
     to: sidecar/config
+  # Electron's own and Chromium's license files are kept by electron-builder itself.
+  - from: LICENSE
+    to: licenses/LICENSE.txt
+  - from: build/licenses
+    to: licenses
 win:
   target: nsis
   icon: installer/icon.ico
