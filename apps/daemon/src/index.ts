@@ -87,6 +87,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const verificationGate = new VerificationGate({ providerPool });
     let mcpBaseUrl: string | null = null;
     const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: path.join(defaultsDir, "skills"), home: os.homedir() });
+    await skills.restoreReplaced();
     const leadChat = new LeadChatOrchestrator({
       skills,
       repo,

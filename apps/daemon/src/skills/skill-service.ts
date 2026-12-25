@@ -191,6 +191,9 @@ async function takeOut(dir: string): Promise<string> {
   return out;
 }
 
+/** A skill that a new one takes the place of, moved aside: names the new skill and the folder it was in. */
+const REPLACED = /^\.replaced-[0-9a-f]{8}\.([a-z0-9-]+)\.(.+)$/;
+
 /** The skill to change. Two folders can hold the same name; then the one that is called so is meant. */
 function pickOwn(listed: SkillSummary[], ref: SkillRef): SkillSummary | undefined {
   const same = listed.filter((s) => s.scope === ref.scope && s.name === ref.name);
@@ -220,7 +223,9 @@ async function copyPackage(source: string, pkg: SkillPackage, root: string, old?
     if ((await readSkillDir(staging)).hash !== pkg.hash) {
       throw codedError("CONFLICT", "The skill changed while it was copied. Try again.");
     }
-    const out = old ? await takeOut(old) : null;
+    // Not `takeOut`: the name leads `restoreReplaced` back when the daemon stops before the new skill is in place.
+    const out = old ? path.join(root, `.replaced-${suffix()}.${pkg.name}.${path.basename(old)}`) : null;
+    if (out) await renameRetry(old!, out);
     try {
       await renameRetry(staging, target);
     } catch (err: unknown) {
@@ -228,7 +233,7 @@ async function copyPackage(source: string, pkg: SkillPackage, root: string, old?
       throw err;
     }
     // `rm` removes a link itself and never what it points to.
-    if (out) await removeLeftover(out);
+    if (out) await takeOut(out).then(removeLeftover, () => {}); // What cannot be moved now is set aside at the next start.
     return target;
   } finally {
     await fs.promises.rm(staging, { recursive: true, force: true });
@@ -417,6 +422,34 @@ export class SkillService {
     }
     if (workspace) this.repo.skills.trust(workspace.id, pkg.name, hash);
     return ref;
+  }
+
+  /** For the start of the daemon: puts back what a replacement that was cut off had moved aside. Never throws. */
+  restoreReplaced(): Promise<void> {
+    return this.exclusive(async () => {
+      const projects = this.repo.listWorkspaces().map((workspace) => () => this.projectRoot(workspace));
+      for (const rootOf of [() => this.globalRoot(), ...projects]) {
+        let root: string;
+        try {
+          root = rootOf();
+        } catch {
+          continue; // It is a link, or cannot be read.
+        }
+        for (const name of await fs.promises.readdir(root).catch(() => [])) {
+          const [, placed, folder] = REPLACED.exec(name) ?? [];
+          if (!placed || !folder) continue;
+          const [out, old] = [path.join(root, name), path.join(root, folder)];
+          try {
+            if (!lstat(path.join(root, placed)) && !lstat(old)) await renameRetry(out, old);
+            // The new skill, or something the user made since, is there: the old one is kept, but out of the way.
+            else if (isLink(out)) await fs.promises.unlink(out);
+            else if (!(await placeDir(out, path.join(this.backupRoot(), `${folder}-${suffix()}`)))) await removeLeftover(out);
+          } catch (err: unknown) {
+            console.error(`[acp-daemon] the replaced skill in ${out} could not be put back:`, err);
+          }
+        }
+      }
+    });
   }
 
   /** Approves what the user was shown, where it is still the same; a later change asks again. */

@@ -205,6 +205,51 @@ describe("SkillInstaller", () => {
     expect(f.repo.skills.getInstall(request.id)!.status).toBe("pending");
   });
 
+  describe("a replacement that was cut off", () => {
+    /** Every rename from the `nth` on fails, which leaves the disk as a daemon that was killed there does. */
+    async function cutOff(nth: number, folder = "demo") {
+      const f = await setup({ "SKILL.md": md("demo", "New") });
+      fs.mkdirSync(path.join(f.project, folder), { recursive: true });
+      fs.writeFileSync(path.join(f.project, folder, "SKILL.md"), md("demo", "Old"));
+      fs.writeFileSync(path.join(f.project, folder, "old.md"), "old");
+      const request = await f.installer.propose(LINK, { workspaceId: f.workspace.id });
+      const rename = fs.promises.rename;
+      let calls = 0;
+      const spy = vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+        if (++calls >= nth) throw new Error("killed");
+        await rename(from, to);
+      });
+      await f.installer.approve(request.id, "project", { replace: true }).catch(() => {});
+      spy.mockRestore();
+      return { ...f, request, backups: path.join(f.dataDir, "skills-backup") };
+    }
+
+    it.each(["demo", "Other.folder"])("puts the old skill back into %s", async (folder) => {
+      const f = await cutOff(2, folder);
+      expect(fs.existsSync(path.join(f.project, folder))).toBe(false);
+
+      await f.service.restoreReplaced();
+
+      expect(fs.readdirSync(f.project)).toEqual([folder]);
+      expect(read(path.join(f.project, folder))).toBe(md("demo", "Old"));
+      expect(read(path.join(f.project, folder), "old.md")).toBe("old");
+      await f.installer.approve(f.request.id, "project", { replace: true });
+      expect(fs.readdirSync(f.project)).toEqual(["demo"]);
+      expect(read(path.join(f.project, "demo"))).toBe(md("demo", "New"));
+    });
+
+    it("keeps the old skill as a backup when the new one is in place", async () => {
+      const f = await cutOff(3, "Other.folder");
+
+      await f.service.restoreReplaced();
+
+      expect(fs.readdirSync(f.project)).toEqual(["demo"]);
+      expect(read(path.join(f.project, "demo"))).toBe(md("demo", "New"));
+      const [backup] = fs.readdirSync(f.backups);
+      expect(read(path.join(f.backups, backup!))).toBe(md("demo", "Old"));
+    });
+  });
+
   it("replaces a linked skill without touching what the link leads to", async () => {
     const f = await setup({ "SKILL.md": md("demo", "New") });
     const outside = path.join(f.base, "outside", "demo");
