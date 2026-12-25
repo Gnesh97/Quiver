@@ -1,10 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#171717"/>
-  <!-- A quiver: three arrows from one point, also a small directed graph. -->
-  <g fill="none" stroke="#FAFAFA" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="256" cy="394" r="36"/>
-    <path d="M256 358 V106 M208 154 L256 106 L304 154"/>
-    <path d="M231 368 L122 178 M104 244 L122 178 L188 196"/>
-    <path d="M281 368 L390 178 M324 196 L390 178 L408 244"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Quiver">
+  <rect width="1024" height="1024" rx="224" fill="#0B0D10" />
+  <path fill="#F5F7FA" fill-rule="evenodd" d="M 376 172 H 648 A 204 204 0 0 1 852 376 V 648 A 204 204 0 0 1 832 736 L 776 680 V 376 A 128 128 0 0 0 648 248 H 376 A 128 128 0 0 0 248 376 V 648 A 128 128 0 0 0 376 776 H 668 L 600 708 H 376 A 60 60 0 0 1 316 648 V 376 A 60 60 0 0 1 376 316 H 648 A 60 60 0 0 1 708 376 V 708 L 852 852 H 376 A 204 204 0 0 1 172 648 V 376 A 204 204 0 0 1 376 172 Z M 408 392 A 16 16 0 0 0 392 408 V 616 A 16 16 0 0 0 408 632 H 616 A 16 16 0 0 0 632 616 V 408 A 16 16 0 0 0 616 392 Z" />
 </svg>
