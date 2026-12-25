@@ -347,7 +347,9 @@ describe("DagScheduler", () => {
     expect([first.run, second.run, third.run].map(Boolean)).toEqual([true, false, false]);
     expect(f.repo.getTask(second.task.id)?.status).toBe("queued");
     // A preview must not block Run, or a previewed task would never reach the queue.
-    expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" })).toMatchObject({ selectedMembershipId: "m1", waits: true });
+    expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" }, true)).toMatchObject({ selectedMembershipId: "m1", waits: true });
+    // The lead chat starts at once or not at all, so it is not told that the task will wait.
+    expect(await f.orchestrator.previewDryRun(f.workspace, { prompt: "four" })).toMatchObject({ selectedMembershipId: null, waits: false });
 
     // A stopped one never starts.
     expect(await f.orchestrator.stopTask(third.task.id)).toBe(true);

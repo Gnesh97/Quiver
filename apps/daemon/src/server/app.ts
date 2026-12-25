@@ -306,7 +306,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         provider,
         override: parsed.data.override,
         skipVerification: parsed.data.skipVerification
-      }));
+      }, true));
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
     }

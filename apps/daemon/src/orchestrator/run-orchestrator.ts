@@ -409,13 +409,14 @@ export class RunOrchestrator {
     return { ...routing, effort, rationale: [...routing.rationale, reason] };
   }
 
-  async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}): Promise<DryRunPreview> {
+  /** `queues`: the caller starts with startOrQueue, so a busy account does not block the start. */
+  async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}, queues = false): Promise<DryRunPreview> {
     const pool = this.deps.providerPool;
     const scored = await this.scoreTask(workspace, input.prompt ?? "", input.profile ?? "quick_fix", input.override);
     const selected = pool?.select({ preferredId: input.membershipId, adapterFilter: input.provider, ...this.accountOptions(scored?.tier) });
     const free = selected?.membership ?? null;
     // As startOrQueue: a task whose account is only busy can still be started, and waits.
-    const busy = pool && (!free || (input.membershipId && free.id !== input.membershipId))
+    const busy = queues && pool && (!free || (input.membershipId && free.id !== input.membershipId))
       ? pool.selectMembership({ preferredId: input.membershipId, adapterFilter: input.provider, ignoreConcurrency: true })
       : null;
     const waits = busy !== null && (!input.membershipId || busy.id === input.membershipId);
