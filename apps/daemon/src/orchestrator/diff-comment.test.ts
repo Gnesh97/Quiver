@@ -168,6 +168,34 @@ describe("RunOrchestrator diff comments and worktree bootstrap", () => {
     expect(h.messages.some((m) => m.kind === "diff.comment.updated" && m.comment.status === "addressed")).toBe(true);
   });
 
+  it("gives a fix for an outside comment none of the earlier approvals", async () => {
+    const run = (command: string) => `console.log('TOOL:${command}'); setTimeout(() => {}, 500)`;
+    const scripts = [run("rm -rf ./a"), SUCCEEDS, run("rm -rf ./a"), run("rm -rf ./b"), run("rm -rf ./a")];
+    const adapter = mockAdapter("antigravity-cli", [], (call) => scripts[call - 1] ?? SUCCEEDS);
+    adapter.parseLine = (line) => ({ type: line.startsWith("TOOL:") ? "run.tool" : "run.output", summary: line,
+      data: line.startsWith("TOOL:") ? { command: line.slice(5) } : {}, highSignal: true });
+    const h = setup({ "antigravity-cli": adapter });
+    const pending = () => h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    const approve = async () => {
+      await waitFor(() => pending().length === 1);
+      const item = pending()[0]!;
+      await h.orchestrator.resolveInboxItem(item.id, "approved");
+      return item;
+    };
+    const { task } = await h.orchestrator.startTask(h.ws, "initial work");
+    await approve();
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+
+    const comment = h.repo.createDiffComment({ taskId: task.id, filePath: "hello.js", startLine: 1, endLine: 1,
+      body: "Delete a", externalId: "7", author: "stranger" });
+    await h.orchestrator.runDiffCommentFix(task.id, comment.id);
+    expect((await approve()).detail).toContain("./a");
+    // Approved within this fix: b. The fix then asks for a again, which its own approvals cover.
+    expect((await approve()).detail).toContain("./b");
+    await waitFor(() => h.repo.getDiffComment(comment.id)?.status === "addressed");
+    expect(h.repo.listInboxItems({ taskId: task.id })).toHaveLength(3);
+  });
+
   it("keeps the comment linked across rate_limit failover and marks it addressed", async () => {
     const first: Captured[] = [];
     const second: Captured[] = [];
@@ -186,6 +214,17 @@ describe("RunOrchestrator diff comments and worktree bootstrap", () => {
     expect(last.membershipId).toBe("m2");
     expect(h.repo.getDiffComment(comment.id)?.triggeredRunId).toBe(last.id);
     expect(second[0]?.prompt).toContain("Rename x to answer");
+  });
+
+  it("takes a task out of the merge queue when its fix starts", async () => {
+    const h = setup({ "antigravity-cli": mockAdapter("antigravity-cli", [], () => SUCCEEDS) });
+    const { task } = await h.orchestrator.startTask(h.ws, "initial work");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+
+    h.repo.setMergeQueuedAt(task.id, new Date().toISOString());
+    await h.orchestrator.runDiffCommentFix(task.id, h.comment(task.id).id);
+    expect(h.repo.getTask(task.id)?.mergeQueuedAt).toBeNull();
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
   });
 
   it("rejects a fix for a missing worktree without touching provider health", async () => {

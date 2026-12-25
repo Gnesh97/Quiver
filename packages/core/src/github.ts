@@ -1,4 +1,5 @@
-import { GithubIssueSchema, type GithubIssue } from "@acp/shared";
+import { DiffCommentSchema, GithubIssueSchema, GithubReviewCommentSchema, type GithubIssue } from "@acp/shared";
+import { cleanOutsideText, clip } from "./issue-context.js";
 import { childEnv, ProcessError, runProcess } from "./process-tree.js";
 
 export type GithubStateName = "ready" | "gh_missing" | "signed_out" | "no_remote";
@@ -107,4 +108,65 @@ export async function createDraftPullRequest(repoPath: string, repo: string,
   const created = pullRequestAt(output);
   if (!created) throw new Error("GitHub did not say where the pull request is.");
   return created;
+}
+
+export interface ReviewComment {
+  id: string;
+  path: string;
+  line: number;
+  startLine: number;
+  body: string;
+  author: string;
+  authorAssociation: string;
+  codeSnippet: string;
+}
+
+const MAX_COMMENT_CHARS = 4000;
+const CUT = "\n[Cut here]";
+
+/** Secrets masked and hidden characters removed, before it is stored or shown. */
+function commentText(text: string): string {
+  const cleaned = cleanOutsideText(text);
+  return cleaned.length > MAX_COMMENT_CHARS ? clip(cleaned, MAX_COMMENT_CHARS - CUT.length) + CUT : cleaned;
+}
+
+/**
+ * The line comments of a pull request that still point at a line, without the answers to them. `outdated` counts
+ * those that no longer do, or point at a removed one. A path that is not inside the repository is refused.
+ */
+export async function fetchReviewComments(repoPath: string, repo: string, pr: number): Promise<{ comments: ReviewComment[]; outdated: number }> {
+  let output: string;
+  try {
+    // --slurp keeps the pages apart, whatever the version of gh does with them otherwise.
+    output = await runGh(["api", "--hostname", "github.com", "--paginate", "--slurp", `repos/${repo}/pulls/${pr}/comments`], repoPath);
+  } catch (err: unknown) {
+    if (err instanceof ProcessError && err.stderr.includes("unknown flag: --slurp")) {
+      throw new Error("Update the GitHub CLI to get review comments.");
+    }
+    throw err;
+  }
+  const comments: ReviewComment[] = [];
+  let outdated = 0;
+  for (const raw of GithubReviewCommentSchema.array().parse((JSON.parse(output) as unknown[]).flat())) {
+    if (raw.in_reply_to_id) continue;
+    // A comment on a removed line carries that line's number in the old file, which is another line now.
+    if (raw.line === null || raw.side === "LEFT") {
+      outdated++;
+      continue;
+    }
+    // The path is put in front of the agent outside the untrusted block, so it must be nothing but a path.
+    if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw.path) || !DiffCommentSchema.shape.filePath.safeParse(raw.path).success) continue;
+    const startLine = Math.min((raw.start_side === "LEFT" ? null : raw.start_line) ?? raw.line, raw.line);
+    // The hunk ends at the commented line. Removed rows are no lines of the new file, which the range counts.
+    const hunk = raw.diff_hunk.split("\n").filter((text) => !/^(@@|-|\\)/.test(text));
+    const body = commentText(raw.body);
+    if (!body.trim()) continue;
+    comments.push({
+      id: String(raw.id), path: raw.path, line: raw.line, startLine, body,
+      author: cleanOutsideText(raw.user?.login ?? "unknown").replace(/\s+/g, " "),
+      authorAssociation: raw.author_association,
+      codeSnippet: commentText(hunk.slice(-Math.min(raw.line - startLine + 1, 100)).join("\n"))
+    });
+  }
+  return { comments, outdated };
 }

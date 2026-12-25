@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { AcpProjectConfigSchema, type AdapterContract, type AdapterRunInput, type ProviderMembershipConfig, type Task, type Workspace } from "@acp/shared";
+import { AcpProjectConfigSchema, type AdapterContract, type AdapterRunInput, type DiffComment, type ProviderMembershipConfig, type Task, type Workspace } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
+import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
+import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { clampCliPrompt, VerificationGate } from "./verification-gate.js";
 import type { ProviderPool } from "./provider-pool.js";
 
@@ -26,6 +28,26 @@ describe("VerificationGate", () => {
       expect(result.endsWith(`\n...[prompt truncated]\n${close}`)).toBe(true);
     }
     expect(clampCliPrompt(`${prompt}\n${"b".repeat(10_000)}`, 11_000)).toMatch(/b\n\.\.\.\[prompt truncated\]$/);
+  });
+
+  it("keeps a review comment when the original task alone fills the budget", () => {
+    const comment = { externalId: null, filePath: "a.txt", startLine: 1, endLine: 1, codeSnippet: "",
+      body: "Rename it." } as DiffComment;
+    expect(clampCliPrompt(buildDiffCommentPrompt(comment, "a".repeat(30_000)))).toContain("Rename it.");
+  });
+
+  it("closes the comment block it cuts through, also in a context handoff", () => {
+    const comment = { externalId: "1", author: "ayse", filePath: "a.txt", startLine: 1, endLine: 1, codeSnippet: "+new",
+      body: "b".repeat(4_000) } as DiffComment;
+    const prompt = buildDiffCommentPrompt(comment, "a".repeat(6_000));
+    const close = /COMMENT-[0-9a-f]{16}>>>/.exec(prompt)![0];
+    const handoff = buildCleanHandoffPrompt({ originalPrompt: prompt, diff: "+x", recentLines: [], reason: "Circuit breaker approved: ENOENT" });
+    for (const whole of [prompt, handoff]) {
+      const result = clampCliPrompt(whole, 2_000);
+      expect(result.length).toBeLessThanOrEqual(2_000);
+      expect(result).toContain("<<<COMMENT-");
+      expect(result.endsWith(`\n...[prompt truncated]\n${close}`)).toBe(true);
+    }
   });
 
   it("skips the audit when the diff is empty", async () => {

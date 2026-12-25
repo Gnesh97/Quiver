@@ -59,6 +59,9 @@ interface DiffCommentRow {
   triggered_run_id: string | null;
   created_at: string;
   resolved_at: string | null;
+  external_id: string | null;
+  author: string | null;
+  author_association: string | null;
 }
 
 interface TaskRow {
@@ -265,7 +268,10 @@ const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
   status: r.status,
   triggeredRunId: r.triggered_run_id,
   createdAt: r.created_at,
-  resolvedAt: r.resolved_at
+  resolvedAt: r.resolved_at,
+  externalId: r.external_id,
+  author: r.author,
+  authorAssociation: r.author_association
 });
 
 const mapTask = (r: TaskRow): Task => ({
@@ -484,16 +490,19 @@ export class DaemonRepository {
     endLine: number;
     codeSnippet?: string;
     body: string;
+    externalId?: string;
+    author?: string;
+    authorAssociation?: string;
   }): DiffComment {
     const id = `cmt_${crypto.randomUUID().slice(0, 8)}`;
     const createdAt = new Date().toISOString();
     const codeSnippet = input.codeSnippet ?? "";
     this.db
       .prepare(
-        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL)`
+        `INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, code_snippet, body, status, triggered_run_id, created_at, resolved_at, external_id, author, author_association)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, NULL, ?, ?, ?)`
       )
-      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt);
+      .run(id, input.taskId, input.filePath, input.startLine, input.endLine, codeSnippet, input.body, createdAt, input.externalId ?? null, input.author ?? null, input.authorAssociation ?? null);
     return {
       id,
       taskId: input.taskId,
@@ -505,8 +514,30 @@ export class DaemonRepository {
       status: "open",
       triggeredRunId: null,
       createdAt,
-      resolvedAt: null
+      resolvedAt: null,
+      externalId: input.externalId ?? null,
+      author: input.author ?? null,
+      authorAssociation: input.authorAssociation ?? null
     };
+  }
+
+  findExternalComment(taskId: string, externalId: string): DiffComment | null {
+    const row = this.db.prepare("SELECT * FROM diff_comments WHERE task_id = ? AND external_id = ?")
+      .get(taskId, externalId) as DiffCommentRow | undefined;
+    return row ? mapDiffComment(row) : null;
+  }
+
+  /** Takes over what changed on GitHub. A new text has not been dealt with, so it opens the comment again. */
+  updateExternalComment(commentId: string, next: Pick<DiffComment, "filePath" | "startLine" | "endLine" | "codeSnippet" | "body">): DiffComment {
+    this.db
+      .prepare(
+        `UPDATE diff_comments SET status = CASE WHEN body = @body THEN status ELSE 'open' END,
+           resolved_at = CASE WHEN body = @body THEN resolved_at END,
+           file_path = @filePath, start_line = @startLine, end_line = @endLine, code_snippet = @codeSnippet, body = @body
+         WHERE id = @commentId`
+      )
+      .run({ ...next, commentId });
+    return this.getDiffComment(commentId)!;
   }
 
   getDiffComment(id: string): DiffComment | null {

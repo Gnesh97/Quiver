@@ -11,6 +11,7 @@ import {
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
   IssuePreviewInputSchema,
+  ReviewCommentsInputSchema,
   MemoryKindSchema,
   ResolveInboxInputSchema,
   SendChatMessageInputSchema,
@@ -348,6 +349,18 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
     });
 
+    app.post("/api/tasks/:id/pull-request/comments", async (c) => {
+      const parsed = ReviewCommentsInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        const { added, updated, ...counts } = await githubFlow.reviewComments(c.req.param("id"), parsed.data.includeOutsiders);
+        for (const comment of [...added, ...updated]) broadcast({ kind: "diff.comment.updated", comment });
+        return c.json({ added: added.length, updated: updated.length, ...counts });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
     app.post("/api/tasks/:id/pull-request", async (c) => {
       try {
         return c.json(await githubFlow.publish(c.req.param("id")));
@@ -478,6 +491,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json(await deps.orchestrator.runDiffCommentFix(task.id, comment.id), 201);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to start fix run", comment }, 409);
+    }
+  });
+
+  app.post("/api/tasks/:id/comments/:commentId/fix", async (c) => {
+    const existing = deps.repo.getDiffComment(c.req.param("commentId"));
+    if (!existing || existing.taskId !== c.req.param("id")) return c.json({ error: "Comment not found" }, 404);
+    try {
+      return c.json(await deps.orchestrator.runDiffCommentFix(existing.taskId, existing.id), 201);
+    } catch (err: unknown) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to start fix run" }, 409);
     }
   });
 

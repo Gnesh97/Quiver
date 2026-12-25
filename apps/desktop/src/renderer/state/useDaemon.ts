@@ -86,6 +86,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
   const [rebaseStatus, setRebaseStatus] = useState<Record<string, BranchRebaseStatus>>({});
   const [publishingTaskId, setPublishingTaskId] = useState<string | null>(null);
+  const [fetchingComments, setFetchingComments] = useState(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
@@ -666,6 +667,44 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
+  async function handleFixComment(commentId: string) {
+    if (!conn || !selectedTaskId || submittingComment) return;
+    setSubmittingComment(true);
+    await runAction(async () => {
+      const { run } = await daemonApi.fixComment(conn, selectedTaskId, commentId);
+      saved("Sent to the agent");
+      rememberRun(selectedTaskId, run.id);
+    });
+    setSubmittingComment(false);
+  }
+
+  /** True when there are new or changed comments to read. */
+  async function handleGetReviewComments(includeOutsiders: boolean): Promise<boolean> {
+    if (!conn || !selectedTaskId || fetchingComments) return false;
+    setFetchingComments(true);
+    let toRead = 0;
+    await runAction(async () => {
+      const result = await daemonApi.getReviewComments(conn, selectedTaskId, includeOutsiders);
+      const { added, updated } = result;
+      toRead = added + updated;
+      // The live update may not have arrived, or may be off.
+      const { comments } = await daemonApi.getTaskDetail(conn, selectedTaskId);
+      if (selectedTaskIdRef.current === selectedTaskId) setDetail((prev) => comments.reduce(upsertComment, prev));
+      const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+      saved([
+        toRead === 0 && "No new review comments",
+        // Nothing at all came back: the likely reasons are not visible in the app.
+        toRead === 0 && !result.skippedOutsiders && !result.outdated && "Only line comments are read, and a pending review must be submitted first",
+        added > 0 && count(added, "new review comment", "new review comments"),
+        updated > 0 && count(updated, "review comment changed on GitHub", "review comments changed on GitHub"),
+        result.skippedOutsiders > 0 && `${result.skippedOutsiders} left out from people who are not an owner, member or collaborator`,
+        result.outdated > 0 && `${result.outdated} left out on removed or changed lines`
+      ].filter(Boolean).join(". "));
+    });
+    setFetchingComments(false);
+    return toRead > 0;
+  }
+
   async function handleResolveComment(commentId: string) {
     if (!conn || !selectedTaskId || submittingComment) return;
     setError(null);
@@ -777,7 +816,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
-    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, handleOpenVsCode, notices, latestRun,
+    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
     rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }

@@ -158,6 +158,12 @@ export const daemonApi = {
     req<{ spec: Artifact }>(c, `/api/specs/${encodeURIComponent(specId)}/approve`, { method: "POST", body: JSON.stringify({ resolutions }) }),
   publishTask: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; url: string; created: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request`, { method: "POST" }),
+  getReviewComments: (c: DaemonConnection, taskId: string, includeOutsiders: boolean) =>
+    req<{ added: number; updated: number; skippedOutsiders: number; outdated: number }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request/comments`, {
+      method: "POST", body: JSON.stringify({ includeOutsiders })
+    }),
+  fixComment: (c: DaemonConnection, taskId: string, commentId: string) =>
+    req<{ comment: DiffComment; run: TaskRun }>(c, `/api/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/fix`, { method: "POST" }),
   enqueueMerge: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/enqueue-merge`, { method: "POST" }),
   listChats: (c: DaemonConnection, workspaceId: string) =>

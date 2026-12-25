@@ -25,6 +25,10 @@ else if (args[0] === "auth") {
   const issue = scenario.issues?.[args[2]];
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
+} else if (args[0] === "api") {
+  if (scenario.oldGh) fail("unknown flag: --slurp");
+  // As gh does with --slurp: one array for each page.
+  process.stdout.write(JSON.stringify(scenario.reviewComments ?? [[]]));
 } else if (args[0] === "pr" && args[1] === "list") {
   const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head") &&
     (!args.includes("--base") || (pr.base ?? option("--base")) === option("--base")));

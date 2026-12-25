@@ -35,9 +35,9 @@ export function clampCliPrompt(prompt: string, maxChars = MAX_PROMPT_CHARS): str
   if (end === prompt.length) return prompt;
   const marker = "\n...[prompt truncated]";
   if (limit <= marker.length) return prompt.slice(0, end);
-  // Text from an issue must not run into what follows: a block that is cut into gets its closing marker back.
-  const blocks = [...prompt.matchAll(/<<<ISSUE-([0-9a-f]{16})\n/g)]
-    .map((m) => ({ start: m.index + m[0].length, close: `ISSUE-${m[1]}>>>` }))
+  // Text from an issue or a pull request comment must not run into what follows: a block that is cut into gets its closing marker back.
+  const blocks = [...prompt.matchAll(/<<<(ISSUE|COMMENT)-([0-9a-f]{16})\n/g)]
+    .map((m) => ({ start: m.index + m[0].length, close: `${m[1]}-${m[2]}>>>` }))
     .filter((block) => prompt.includes(block.close));
   const tail = (kept: string) => marker + blocks
     .filter((block) => kept.length >= block.start && !kept.includes(block.close))
