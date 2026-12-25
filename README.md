@@ -37,7 +37,7 @@ pnpm build
 pnpm test:e2e
 ```
 
-`pnpm test:e2e` drives the built app in a real window with a stand-in for the AI tool, so it needs `pnpm build` first (on Linux without a display, run it with `xvfb-run`). With `E2E_SCREENSHOTS=1` it also renews the pictures above.
+`pnpm test:e2e` drives the built app in a real window with a stand-in for the AI tool, so it needs `pnpm build` first (on Linux without a display, run it with `xvfb-run`). With `E2E_SCREENSHOTS=1` it also renews the pictures above. CI runs on Windows only; the macOS and Linux builds run when the `ci-other-os` workflow is started by hand.
 
 `pnpm test:adapters` checks the installed CLIs with your own subscription, and with your own CLI settings, MCP servers and hooks. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
