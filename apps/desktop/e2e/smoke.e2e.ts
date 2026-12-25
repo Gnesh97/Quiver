@@ -15,7 +15,7 @@ const electron = createRequire(path.join(desktop, "package.json"))("electron") a
 const shoot = process.env.E2E_SCREENSHOTS === "1";
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-e2e-"));
-const dirs = { data: path.join(temp, "data"), config: path.join(temp, "config"), repo: path.join(temp, "demo-project"), home: path.join(temp, "home") };
+const dirs = { data: path.join(temp, "data"), config: path.join(temp, "config"), repo: path.join(temp, "demo-project"), home: path.join(temp, "home"), codex: path.join(temp, "codex") };
 let app: ElectronApplication;
 let page: Page;
 const errors: string[] = [];
@@ -53,7 +53,8 @@ beforeAll(async () => {
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
   for (const name of ["routing.yaml", "skills.yaml"]) fs.copyFileSync(path.join(root, "config", name), path.join(dirs.config, name));
   const providers = fs.readFileSync(path.join(root, "config/providers.yaml"), "utf8")
-    .replace("binary: codex", `binary: ${JSON.stringify(fakeBinary())}`)
+    // Its own home, so that nothing is read from or written to the real ~/.codex.
+    .replace("binary: codex", `binary: ${JSON.stringify(fakeBinary())}\n    codexHome: ${JSON.stringify(dirs.codex)}`)
     // Only the fake account takes part, so no real CLI on this machine is ever started.
     .replace(/(id: (?:claude|antigravity)-primary[\s\S]*?enabled:) true/g, "$1 false");
   fs.writeFileSync(path.join(dirs.config, "providers.yaml"), providers);
@@ -140,6 +141,14 @@ describe("first run to approved change", () => {
     expect(mark("first step shown")).toBeLessThan(45_000);
     if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
     await page.getByText("+Phase note.").waitFor();
+  });
+
+  it("shows the account limit in Settings", async () => {
+    await button("Settings").click();
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await dialog.getByText(/^5-hour limit 90% used, resets in \d+m$/).waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
   });
 
   it("saves a comment on a changed line", async () => {

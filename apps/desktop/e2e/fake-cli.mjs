@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Stands in for the Codex CLI: same output shapes, no model and no network.
 import fs from "node:fs";
+import path from "node:path";
 
 if (process.argv.includes("--version")) {
   console.log("codex 1.0.0");
@@ -10,7 +11,19 @@ if (process.argv.includes("--version")) {
 const out = (value) => console.log(JSON.stringify(value));
 const item = (value) => out({ type: "item.completed", item: value });
 const say = (text) => item({ type: "agent_message", text });
-out({ type: "thread.started", thread_id: "e2e" });
+const thread = "00000000-0000-4000-8000-0000000000e2";
+out({ type: "thread.started", thread_id: thread });
+
+// Like Codex, it writes its account limits to a session file only.
+if (process.env.CODEX_HOME) {
+  const now = new Date();
+  const two = (value) => String(value).padStart(2, "0");
+  const day = path.join(process.env.CODEX_HOME, "sessions", String(now.getFullYear()), two(now.getMonth() + 1), two(now.getDate()));
+  fs.mkdirSync(day, { recursive: true });
+  const rate_limits = { primary: { used_percent: 90, window_minutes: 300, resets_in_seconds: 2400 } };
+  fs.writeFileSync(path.join(day, `rollout-e2e-${thread}.jsonl`),
+    `${JSON.stringify({ timestamp: now.toISOString(), type: "event_msg", payload: { type: "token_count", rate_limits } })}\n`);
+}
 
 const lead = process.env.ACP_MCP_URL?.includes("/mcp/lead");
 if (lead) {
