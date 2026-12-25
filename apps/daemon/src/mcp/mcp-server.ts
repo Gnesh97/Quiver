@@ -7,6 +7,7 @@ import {
   InboxItemSchema,
   InboxItemStatusSchema,
   MemoryKindSchema,
+  ProposeSkillInputSchema,
   RoutingOverrideSchema,
   RuntimeInfoSchema,
   SendChatMessageInputSchema,
@@ -21,6 +22,7 @@ import {
 import type { DaemonRepository } from "../db/repository.js";
 import type { RunOrchestrator, StartTaskOptions } from "../orchestrator/run-orchestrator.js";
 import type { SkillPin } from "../db/skill-db.js";
+import type { SkillInstaller } from "../skills/skill-install.js";
 import type { SkillService } from "../skills/skill-service.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { registerSkillTools } from "./skill-tools.js";
@@ -40,6 +42,7 @@ export interface McpServerDeps {
   /** The skills of the chat message that is being answered. */
   turnSkills?: (chatSessionId: string) => SkillPin[];
   skills?: Pick<SkillService, "named">;
+  installer?: Pick<SkillInstaller, "propose">;
   specEngine?: SpecEngine;
 }
 
@@ -249,6 +252,24 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
     async ({ request }) => {
       const spec = specEngine.start(requireWorkspace(deps, workspaceId), { request, chatSessionId });
       return jsonResult({ specId: spec.id, status: spec.payload.status });
+    }
+  );
+
+  // There is no tool that approves: only the user can, in the app.
+  const { installer } = deps;
+  if (!report && installer) server.registerTool(
+    "acp_propose_skill",
+    {
+      title: "Propose a Skill From GitHub",
+      description:
+        "Download a skill from the GitHub link the user gave and show it to them. It is installed only if the user approves it in the app. " +
+        "Without a link, ask the user for one; do not guess it.",
+      inputSchema: { url: ProposeSkillInputSchema.shape.url.describe("Link to a skill folder or its SKILL.md on https://github.com/") },
+      annotations: { ...WRITE, openWorldHint: true }
+    },
+    async ({ url }) => {
+      const { id: requestId, name, hasScripts } = await installer.propose(url, { workspaceId, chatSessionId });
+      return jsonResult({ requestId, name, hasScripts, note: "Waiting for the user to approve. Nothing is installed yet." });
     }
   );
 

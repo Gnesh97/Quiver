@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -6,11 +7,16 @@ import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WsServerMessageSchema, type ProviderMembershipConfig, type SkillInstallRequest, type WsServerMessage } from "@acp/shared";
+import { getAdapter } from "@acp/adapters";
+import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
+import { WsServerMessageSchema, type AdapterContract, type AdapterRunInput, type ProviderMembershipConfig, type SkillInstallRequest, type WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
-import type { ProviderPool } from "../orchestrator/provider-pool.js";
+import { ProviderPool } from "../orchestrator/provider-pool.js";
+import { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
+import { createDaemonApp } from "../server/app.js";
+import { scopeMcpToken } from "../server/auth-middleware.js";
 import { registerSkillRoutes } from "../server/skill-routes.js";
 import { SkillInstaller } from "./skill-install.js";
 import { SkillService } from "./skill-service.js";
@@ -333,5 +339,73 @@ describe("skill install routes", () => {
     expect((await f.post("/nope/approve", { scope: "global" })).status).toBe(404);
     expect((await f.post("/nope/dismiss")).status).toBe(404);
     expect((await f.app.request("/api/skills/installs?status=other")).status).toBe(400);
+  });
+});
+
+describe("from a link in the chat to a task", () => {
+  it("propose, approve, then a task lists the skill", async () => {
+    // The machine's own CLI folders must not take part.
+    for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]) vi.stubEnv(name, undefined);
+    const f = await setup({ "SKILL.md": md("demo"), "scripts/run.sh": "echo hi" });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: f.root });
+    git("init", "-b", "main");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "T");
+    git("commit", "--allow-empty", "-m", "init");
+    const config = path.join(f.base, "providers.yaml");
+    fs.writeFileSync(config, `version: 1
+memberships:
+  - { id: m1, adapter: claude-code, label: M1, binary: x, priority: 1, maxConcurrent: 1 }
+errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }
+`);
+    const loader = new ProvidersConfigLoader(config);
+    const providerPool = new ProviderPool(f.repo, loader);
+    const prompts: string[] = [];
+    // The prompt is recorded and a harmless script runs in place of the CLI.
+    const resolveAdapter = (id: string) => Object.assign(Object.create(getAdapter(id)) as AdapterContract, {
+      buildCommand: (input: AdapterRunInput) => {
+        prompts.push(input.prompt);
+        return { command: process.execPath, args: ["-e", ""], cwd: input.cwd };
+      }
+    });
+    const orchestrator = new RunOrchestrator({
+      repo: f.repo, providerPool, dataDir: f.dataDir, resolveAdapter, worktreeManager: new WorktreeManager(), skills: f.service
+    });
+    cleanups.push(async () => {
+      await orchestrator.stopAll();
+      loader.close();
+    });
+    const token = "t".repeat(64);
+    const mcpTokens = { worker: "w".repeat(64), lead: "l".repeat(64) };
+    const { app } = createDaemonApp({
+      repo: f.repo, orchestrator, worktreeManager: new WorktreeManager(), token, mcpTokens, dataDir: f.dataDir, skills: f.service
+    });
+    const send = async (route: string, bearer: string, body: unknown) => {
+      const res = await app.request(`http://127.0.0.1${route}`, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { host: "127.0.0.1", authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream" }
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const query = new URLSearchParams({ workspaceId: f.workspace.id, chatSessionId: chat.id });
+    const leadToken = scopeMcpToken(mcpTokens.lead, query);
+
+    const proposed = await send(`/mcp/lead?${query}`, leadToken, {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "acp_propose_skill", arguments: { url: LINK } }
+    });
+    const { requestId } = JSON.parse(proposed.body.result.content[0].text) as { requestId: string };
+    expect(f.installer.list("pending")).toMatchObject([{ id: requestId, chatSessionId: chat.id, hasScripts: true }]);
+    expect(fs.existsSync(f.global)).toBe(false);
+
+    const approve = `/api/skills/installs/${requestId}/approve`;
+    expect((await send(approve, leadToken, { scope: "global" })).status).toBe(401);
+    expect(fs.existsSync(f.global)).toBe(false);
+    expect((await send(approve, token, { scope: "global" })).status).toBe(200);
+
+    const started = await send("/api/tasks", token, { workspaceId: f.workspace.id, prompt: "do it" });
+    expect(started.status).toBe(201);
+    expect(prompts[0]).toContain("- demo: About demo");
+    await vi.waitFor(() => expect(["queued", "running", "verifying"]).not.toContain(f.repo.listTasks()[0]!.status), { timeout: 20_000 });
   });
 });

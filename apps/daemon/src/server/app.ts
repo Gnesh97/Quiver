@@ -738,12 +738,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     });
   }
 
+  const installer = deps.skills && new SkillInstaller({ repo: deps.repo, skills: deps.skills, onBroadcast: broadcast });
   const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
-    turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills };
-  if (deps.skills) {
-    registerSkillRoutes(app, deps.skills, new SkillInstaller({ repo: deps.repo, skills: deps.skills, onBroadcast: broadcast }), broadcast);
-  }
+    turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills, installer };
+  if (deps.skills && installer) registerSkillRoutes(app, deps.skills, installer, broadcast);
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));
 
