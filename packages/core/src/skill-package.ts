@@ -21,11 +21,8 @@ export type SkillPackage = {
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RESERVED = /^(con|nul|aux|prn|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 const MAX_DESCRIPTION = 1024;
-const MAX_SKILL_MD = 64 * 1024;
-const MAX_FILE = 256 * 1024;
-const MAX_FILES = 50;
-const MAX_TOTAL = 1024 * 1024;
-const MAX_DEPTH = 4;
+/** Sizes in bytes; `depth` counts path segments. */
+export const SKILL_LIMITS = { skillMd: 64 * 1024, file: 256 * 1024, files: 50, total: 1024 * 1024, depth: 4 } as const;
 const MAX_ENTRIES = 200;
 const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|exe|com|dll|msi|msc|scr|lnk|reg|vbs|vbe|jse|wsf|wsh|hta|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|jar)$/i;
 
@@ -123,7 +120,7 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
       const rel = at.join("/");
       const shown = JSON.stringify(rel);
       if (!isSafeSegment(entry)) throw new Error(`Unsafe file name in the skill: ${shown}`);
-      if (at.length > MAX_DEPTH) throw new Error(`The skill is nested too deep: ${shown}`);
+      if (at.length > SKILL_LIMITS.depth) throw new Error(`The skill is nested too deep: ${shown}`);
       const full = path.join(root, ...at);
       // lstat reports Windows junctions as links too.
       const stat = await fs.promises.lstat(full, { bigint: true });
@@ -135,12 +132,12 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
         continue;
       }
       if (!stat.isFile()) throw new Error(`A skill can only contain files and folders: ${shown}`);
-      if (files.length >= MAX_FILES) throw new Error(`A skill can have at most ${MAX_FILES} files`);
-      const limit = rel === "SKILL.md" ? MAX_SKILL_MD : MAX_FILE;
+      if (files.length >= SKILL_LIMITS.files) throw new Error(`A skill can have at most ${SKILL_LIMITS.files} files`);
+      const limit = rel === "SKILL.md" ? SKILL_LIMITS.skillMd : SKILL_LIMITS.file;
       const content = await readChecked(full, path.join(realRoot, ...at), rel, stat, limit);
       if (content.length > limit) throw new Error(`${shown} is larger than ${limit / 1024} KB`);
       total += content.length;
-      if (total > MAX_TOTAL) throw new Error("A skill can be at most 1 MB");
+      if (total > SKILL_LIMITS.total) throw new Error("A skill can be at most 1 MB");
       files.push({ path: rel, content });
     }
   }
