@@ -731,6 +731,11 @@ export class RunOrchestrator {
     return transition;
   }
 
+  /** Whether something is being done with the task right now. */
+  isBusy(taskId: string): boolean {
+    return this.transitions.has(taskId) || this.activeByTask.has(taskId);
+  }
+
   /** Waits for the task's current transition, then runs fn as one: other actions on the task are refused or wait. */
   async runExclusive<T>(taskId: string, fn: (stopRequested: () => boolean) => Promise<T>): Promise<T> {
     while (this.transitions.has(taskId)) await this.transitions.get(taskId)!.catch(() => {});
