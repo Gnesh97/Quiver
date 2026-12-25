@@ -232,11 +232,32 @@ export class WorktreeManager {
     return { worktreePath, branchName };
   }
 
-  /** A throwaway checkout of one commit, on no branch, next to the worktree it is made from. Replaces a leftover. */
+  /**
+   * A throwaway checkout of one commit, on no branch, with the submodules the worktree it is made from has.
+   * git refuses a dir that is not empty, so nothing is ever replaced.
+   */
   async addCheckout(worktreePath: string, dir: string, commit: string): Promise<void> {
-    await this.removeCheckout(dir);
-    await this.pruneWorktrees(worktreePath);
     await this.runInWorktree(["worktree", "add", "--quiet", "--detach", "--", dir, commit], worktreePath);
+    await this.addSubmodules(worktreePath, dir, dir, commit);
+  }
+
+  /** Clones from the copies on disk, which are only read: no network, and no write to any settings of theirs. */
+  private async addSubmodules(source: string, target: string, checkout: string, commit: string): Promise<void> {
+    for (const entry of splitNul(await runGit(["ls-tree", "-r", "-z", "--full-tree", commit], target))) {
+      const [info = "", rel = ""] = entry.split("\t");
+      const [mode, , sha = ""] = info.split(" ");
+      const from = path.join(source, rel);
+      if (mode !== GITLINK_MODE || !fs.existsSync(path.join(from, ".git"))) continue;
+      const to = path.join(target, rel);
+      try {
+        await this.runInWorktree(["clone", "--quiet", "--shared", "--no-checkout", "--", from, to], checkout);
+        await this.runInWorktree(["-C", to, "checkout", "--quiet", "--detach", sha], checkout);
+      } catch (err: unknown) {
+        throw new Error(`The submodule ${rel} could not be set up from ${from}. Run "git submodule update --init" there.\n` +
+          (err as Error).message);
+      }
+      await this.addSubmodules(from, to, checkout, sha);
+    }
   }
 
   /** Deletes such a checkout with all that is in it. Links go first, so that nothing they lead to is deleted. */
