@@ -23,7 +23,8 @@ const REDACTIONS = [
   [/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED_SECRET]"],
   [/AKIA[0-9A-Z]{16}/g, "[REDACTED_SECRET]"],
   [/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_SECRET]"],
-  [/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED_SECRET]"],
+  // The three parts are looked for once per word: trying again at every "eyJ" in it could take minutes.
+  [/(?<![\w-])(?=[\w-]+\.[\w-]+\.[\w-])([\w-]*?)eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "$1[REDACTED_SECRET]"],
   // Last, so that a value masked above is not counted again. "token === x" and "token => x" are code.
   [/((?:password|passwd|token)=)(?![=>]|\[REDACTED)(?:"[^"\n]*"|'[^'\n]*'|[^\s&;,"'`]+)/gi, "$1[REDACTED_SECRET]"]
 ] as const;
