@@ -162,6 +162,27 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("deletes a task after confirming", async () => {
+    const folders = () => fs.readdirSync(path.join(dirs.data, "worktrees"), { recursive: true, encoding: "utf8" })
+      .filter((entry) => /^[^\\/]+[\\/]task_[^\\/.]+$/.test(entry)).length;
+    const before = folders();
+    await button("Delete task changes").click();
+    const dialog = page.getByRole("dialog", { name: "Delete task changes" });
+    await dialog.getByText("The files this task changed will be deleted. This cannot be undone.").waitFor();
+    await dialog.getByText("Anything you added or edited in its work folder is deleted too.").waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(folders()).toBe(before);
+    await button("Delete task changes").click();
+    await dialog.getByRole("button", { name: "Delete task changes", exact: true }).click();
+    await button("Delete task changes").waitFor({ state: "detached" });
+    // The terminal that was open in the folder goes with it.
+    await page.locator(".xterm").waitFor({ state: "detached" });
+    await page.getByText("+Phase note.").waitFor({ state: "detached" });
+    expect(folders()).toBe(before - 1);
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
