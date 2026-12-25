@@ -237,6 +237,17 @@ describe("starting again from a restore point", () => {
     expect(h.store.listByTask(task.id)[0]!.parentId).toBe(first!.id);
   });
 
+  it("keeps the new task in the chat of the source task", async () => {
+    const h = await setup({ agent: appends });
+    const chat = h.repo.createChatSession({ workspaceId: h.workspace.id });
+    const { task: source } = await h.orchestrator.startTask(h.workspace, "do it", { chatSessionId: chat.id });
+    await h.waitForStatus(source, "ready_to_merge");
+
+    const task = await rewound(h, h.store.listByTask(source.id)[0]!.id);
+
+    expect(task.chatSessionId).toBe(chat.id);
+  });
+
   it("leaves the source task as it was", async () => {
     const h = await setup({ agent: appends });
     const source = await run(h);
