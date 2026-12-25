@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { childEnv, killProcessTree, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
+import { WorktreeBootstrapManager } from "./worktree-bootstrap.js";
 
 const execFileAsync = promisify(execFile);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -18,17 +18,6 @@ const CONFLICT_MARKER_RE = /^(?:<{7}|>{7}) .*$/gm;
 const PACKAGE_DIRS = new Set(["node_modules", ".venv"]);
 // User settings that would stash edits or replay recorded resolutions behind our back.
 const MERGE = ["-c", "merge.autoStash=false", "-c", "rerere.enabled=false", "merge", "--no-edit"];
-
-/** Tells two states of a path apart, also "deleted". Null for what cannot be compared, such as a directory. */
-function contentHash(file: string): string | null {
-  try {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat) return "deleted";
-    return createHash("sha256").update(stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file)).digest("hex");
-  } catch {
-    return null;
-  }
-}
 
 async function runGit(args: string[], cwd: string, maxBuffer = 10 * 1024 * 1024): Promise<string> {
   const git = resolveExecutable("git", args, { cwd });
@@ -243,6 +232,19 @@ export class WorktreeManager {
     return { worktreePath, branchName };
   }
 
+  /** A throwaway checkout of one commit, on no branch, next to the worktree it is made from. Replaces a leftover. */
+  async addCheckout(worktreePath: string, dir: string, commit: string): Promise<void> {
+    await this.removeCheckout(dir);
+    await this.pruneWorktrees(worktreePath);
+    await this.runInWorktree(["worktree", "add", "--quiet", "--detach", "--", dir, commit], worktreePath);
+  }
+
+  /** Deletes such a checkout with all that is in it. Links go first, so that nothing they lead to is deleted. */
+  async removeCheckout(dir: string): Promise<void> {
+    await new WorktreeBootstrapManager().cleanup({ worktreePath: dir, config: null, allLinks: true });
+    await removeFolder(dir);
+  }
+
   /** For a branch made from a snapshot commit: steps back to its parent and keeps the files as uncommitted changes. */
   async unstageSnapshot(worktreePath: string): Promise<void> {
     await this.runInWorktree(["reset", "--mixed", "--quiet", "HEAD^"], worktreePath);
@@ -379,35 +381,9 @@ export class WorktreeManager {
     return entries.length > 0 && entries.every((entry) => /^(?:clone|checkout):/.test(entry));
   }
 
-  /** Kept in the worktree's own git folder. */
-  private async checkOutputFile(worktreePath: string): Promise<string> {
-    return path.resolve(worktreePath, (await runGit(["rev-parse", "--git-path", "acp-check-output"], worktreePath)).trim());
-  }
-
-  /**
-   * To be called after checks ran in a worktree that was committed before them: what is uncommitted now is theirs.
-   * commitAll leaves such a path out while it stays as it is now; after a later edit it is committed again.
-   */
-  async recordCheckOutput(worktreePath: string): Promise<void> {
-    const entries = (await this.listUncommitted(worktreePath)).map((rel) => [rel, contentHash(path.join(worktreePath, rel))]);
-    fs.writeFileSync(await this.checkOutputFile(worktreePath), JSON.stringify(Object.fromEntries(entries.filter(([, hash]) => hash))));
-  }
-
-  private async unchangedCheckOutput(worktreePath: string): Promise<(rel: string) => boolean> {
-    let recorded = new Map<string, unknown>();
-    try {
-      recorded = new Map(Object.entries(JSON.parse(fs.readFileSync(await this.checkOutputFile(worktreePath), "utf8")) as object));
-    } catch {
-      // No checks ran here, or the record was cut short: everything counts as the task's work.
-    }
-    return (rel) => recorded.has(rel) && recorded.get(rel) === contentHash(path.join(worktreePath, rel));
-  }
-
   /** Commits the worktree and concludes a merge in progress. Returns false when there was nothing to commit. */
-  async commitAll(worktreePath: string, message: string, excluded: (rel: string) => boolean): Promise<boolean> {
+  async commitAll(worktreePath: string, message: string, exclude: (rel: string) => boolean): Promise<boolean> {
     const merging = await this.dropInterruptedMerge(worktreePath);
-    const checkOutput = await this.unchangedCheckOutput(worktreePath);
-    const exclude = (rel: string) => excluded(rel) || checkOutput(rel);
     const untracked = (await this.listUntracked(worktreePath)).filter((rel) => !exclude(rel));
     // git lists a nested repository as one directory and would commit only a link to it, losing its contents.
     const nested = untracked.filter((rel) => rel.endsWith("/"));

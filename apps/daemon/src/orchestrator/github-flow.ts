@@ -1,8 +1,8 @@
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, WRITERS, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type Workspace } from "@acp/shared";
 import {
   buildIssuePrompt, buildPrBody, buildTaskEnv, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
-  ProcessError, prTitle, scrubSecretsAndPii, type GithubState, type WorktreeManager
+  ProcessError, prTitle, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { Playbooks } from "./playbooks.js";
@@ -172,10 +172,7 @@ export class GithubFlow {
     await this.refusePrivate(worktreePath, remoteBase, tested, base, roots);
 
     const env = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
-    const checks = await runVerifyCommands(config, worktreePath, env);
-    // Also of failed checks: the next update must not send what they wrote.
-    await worktreeManager.recordCheckOutput(worktreePath);
-    playbooks?.record(task, checks);
+    const checks = await this.checkCommit(task, rootPath, tested, config, env);
     const failed = checks.find((check) => !check.ok);
     if (failed) {
       throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
@@ -222,6 +219,30 @@ export class GithubFlow {
     // Same status: only broadcasts the pull request.
     orchestrator.setTaskStatus(task.id, "ready_to_merge");
     return { task: repo.getTask(task.id)!, url: pr.url, created };
+  }
+
+  /**
+   * Runs the checks on a fresh checkout of the commit, set up as the task's folder was. What the user saves meanwhile
+   * is not theirs, and nothing they write can pass a later check or get in the way of a merge.
+   */
+  private async checkCommit(task: Task & { worktreePath: string }, rootPath: string, commit: string, config: AcpProjectConfig,
+    env: Record<string, string>) {
+    const { orchestrator, worktreeManager, playbooks } = this.deps;
+    const dir = `${task.worktreePath}.check`;
+    try {
+      await worktreeManager.addCheckout(task.worktreePath, dir, commit);
+      // No cleanup commands afterwards: with the same environment they would take down what the task's folder uses.
+      await onGithub("The project could not be set up for the checks", new WorktreeBootstrapManager().apply({
+        repoPath: rootPath, worktreePath: dir, config, allowCommands: true, taskEnv: env
+      }));
+      const checks = await runVerifyCommands(config, dir, env);
+      playbooks?.record({ ...task, worktreePath: dir }, checks);
+      return checks;
+    } finally {
+      await worktreeManager.removeCheckout(dir).then(() => worktreeManager.pruneWorktrees(rootPath))
+        .catch((err: unknown) => orchestrator.emitEvent(task.id, null, "task.warning",
+          { summary: scrubSecretsAndPii(`The folder of the checks could not be removed: ${dir}\n${describeError(err)}`).text }));
+    }
   }
 
   /** Every commit is sent with its message and whatever it added, also what a later commit takes back. */

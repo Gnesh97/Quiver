@@ -67,21 +67,24 @@ afterEach(async () => {
 });
 
 /** A project on `mainBranch`, on GitHub, with one finished task that changed `files`. */
-async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } as Record<string, string>, denyPaths = [] as string[] } = {}) {
+async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } as Record<string, string>, denyPaths = [] as string[], bootstrap = {} } = {}) {
   root = path.join(dir, "repo");
   fs.mkdirSync(root);
   git(root, "init", "-q", "-b", mainBranch);
   for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["commit.gpgsign", "false"], ["core.autocrlf", "false"]]) {
     git(root, "config", key!, value!);
   }
-  // Fails while the worktree has a file named "broken", commits while it has one named "moves", and writes and deletes
-  // files while it has one named "generates".
-  const script = "const fs = require('fs'); if (fs.existsSync('generates')) { fs.writeFileSync('snapshot.txt', 'snap\\n'); " +
-    "fs.writeFileSync('feature.txt', 'formatted\\n'); fs.rmSync('gone.txt', { force: true }); } " +
-    "if (fs.existsSync('moves')) require('child_process').execFileSync('git', ['commit', '--allow-empty', '-qm', 'moved']); " +
-    "process.exit(fs.existsSync('broken') ? 1 : 0)";
+  // Each flag is a file of the commit under test: "broken" fails, "moves" commits on the task's branch, "edits" saves a
+  // file in the task's folder, "generates" writes a file, "needs" fails without it, "setup" wants what the bootstrap provides.
+  const script = "const fs = require('fs'), path = require('path'), has = fs.existsSync; " +
+    "const task = path.join('..', path.basename(process.cwd()).replace('.check', '')); " +
+    "if (has('setup')) { fs.writeFileSync('../seen', process.cwd()); if (!has('shared/keep.txt') || !has('prepared')) process.exit(1); } " +
+    "if (has('generates')) fs.writeFileSync('snapshot.txt', 'snap\\n'); " +
+    "if (has('edits')) fs.writeFileSync(path.join(task, 'late.txt'), 'late\\n'); " +
+    "if (has('moves')) require('child_process').execFileSync('git', ['-C', task, 'commit', '--allow-empty', '-qm', 'moved']); " +
+    "process.exit(has('broken') || (has('needs') && !has('snapshot.txt')) ? 1 : 0)";
   const test = [{ command: process.execPath, args: ["-e", script] }];
-  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, env: { denyPaths }, verify: { test } }));
+  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, env: { denyPaths }, bootstrap, verify: { test } }));
   git(root, "add", ".");
   git(root, "commit", "-qm", "init");
   git(dir, "init", "-q", "--bare", bare);
@@ -247,39 +250,61 @@ describe("publishing a task as a draft pull request", () => {
     expect(git(bare, "show", `${branch}:feature.txt`)).toBe("newer");
   });
 
-  it("leaves what the checks produced out of the next update, until somebody edits it", async () => {
-    const { branch, publish, worktreePath } = await setup({ files: { "feature.txt": "new\n", "gone.txt": "kept\n", generates: "" } });
-    const write = (rel: string, text: string) => fs.writeFileSync(path.join(worktreePath, rel), text);
-    const sent = (rel: string) => git(bare, "show", `${branch}:${rel}`);
-    const sentFiles = () => git(bare, "ls-tree", "--name-only", branch).split("\n");
+  it("sends on the next update what the user saved while the checks ran", async () => {
+    const { branch, publish, worktreePath } = await setup({ files: { "feature.txt": "new\n", edits: "" } });
     expect((await publish()).status).toBe(200);
-
-    write("other.txt", "work\n");
+    expect(git(bare, "ls-tree", "--name-only", branch)).not.toContain("late.txt");
+    fs.rmSync(path.join(worktreePath, "edits"));
     expect((await publish()).status).toBe(200);
-    expect(sent("other.txt")).toBe("work");
-    expect(sent("feature.txt")).toBe("new");
-    expect(sent("gone.txt")).toBe("kept");
-    expect(sentFiles()).not.toContain("snapshot.txt");
-    // Left where they are.
-    expect(fs.readFileSync(path.join(worktreePath, "snapshot.txt"), "utf8")).toBe("snap\n");
-
-    fs.rmSync(path.join(worktreePath, "generates"));
-    write("snapshot.txt", "edited\n");
-    write("feature.txt", "newer\n");
-    expect((await publish()).status).toBe(200);
-    expect(sent("snapshot.txt")).toBe("edited");
-    expect(sent("feature.txt")).toBe("newer");
-    // The deletion is still only the checks' doing.
-    expect(sent("gone.txt")).toBe("kept");
+    expect(git(bare, "show", `${branch}:late.txt`)).toBe("late");
   });
 
-  it("leaves out what a failed check produced", async () => {
-    const { branch, publish, worktreePath } = await setup({ files: { "feature.txt": "new\n", generates: "", broken: "" } });
-    expect((await publish()).status).toBe(409);
+  it("tests an update without what earlier checks wrote", async () => {
+    const { branch, publish, worktreePath } = await setup({ files: { generates: "", needs: "" } });
+    expect((await publish()).status).toBe(200);
+    const published = remoteHead(branch);
+    expect(fs.existsSync(path.join(worktreePath, "snapshot.txt"))).toBe(false);
+    fs.rmSync(path.join(worktreePath, "generates"));
+    expect((await publish()).body.error).toContain("test failed");
+    expect(remoteHead(branch)).toBe(published);
+  });
+
+  it("leaves nothing of the checks in the way of a later merge of main", async () => {
+    const { publish, worktreePath } = await setup({ files: { generates: "" } });
+    expect((await publish()).status).toBe(200);
+    fs.writeFileSync(path.join(root, "snapshot.txt"), "snap\n");
+    git(root, "add", "snapshot.txt");
+    git(root, "commit", "-qm", "snapshot");
+    expect(await worktreeManager.mergeBase(worktreePath, "main")).toEqual({ ok: true });
+  });
+
+  it("sets up a throwaway checkout for the checks and removes it without following its links", async () => {
+    const prepare = [{ command: process.execPath, args: ["-e", "require('fs').writeFileSync('prepared', '')"] }];
+    const { publish, worktreePath } = await setup({ files: { setup: "", broken: "" }, bootstrap: { link: ["shared"], prepareCommands: prepare } });
+    fs.mkdirSync(path.join(root, "shared"));
+    fs.writeFileSync(path.join(root, "shared", "keep.txt"), "keep\n");
+    fs.appendFileSync(path.join(root, ".git", "info", "exclude"), "shared\nprepared\n");
+    const gone = () => {
+      const checkout = fs.readFileSync(path.join(path.dirname(worktreePath), "seen"), "utf8");
+      expect(path.resolve(checkout)).not.toBe(path.resolve(worktreePath));
+      expect(fs.existsSync(checkout)).toBe(false);
+      expect(git(root, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+      expect(fs.readFileSync(path.join(root, "shared", "keep.txt"), "utf8")).toBe("keep\n");
+    };
+    expect((await publish()).body.error).toContain("test failed");
+    gone();
     fs.rmSync(path.join(worktreePath, "broken"));
     expect((await publish()).status).toBe(200);
-    expect(git(bare, "show", `${branch}:feature.txt`)).toBe("new");
-    expect(git(bare, "ls-tree", "--name-only", branch)).not.toContain("snapshot.txt");
+    gone();
+  });
+
+  it("removes a checkout of checks that a stopped service left behind", async () => {
+    const { worktreePath } = await setup();
+    const left = `${worktreePath}.check`;
+    await worktreeManager.addCheckout(worktreePath, left, "HEAD");
+    await orchestrator.retryPendingRemovals();
+    expect(fs.existsSync(left)).toBe(false);
+    expect(fs.existsSync(worktreePath)).toBe(true);
   });
 
   it("uses the workspace's main branch when it is not called main", async () => {

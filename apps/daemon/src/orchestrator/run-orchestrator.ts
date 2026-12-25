@@ -119,6 +119,8 @@ const START_CONFIG_SUFFIX = ".acp.json";
 /** The folders the sweep may delete: <workspace id>/<task id>, as the repository creates them. */
 const WORKSPACE_DIR_RE = /^ws_[0-9a-f]{8}$/;
 const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
+/** Where a publish runs the checks. */
+const CHECK_DIR_RE = /^task_[0-9a-f]{8}\.check$/;
 /** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
 const REMOVE_SUFFIX = ".remove";
 // Starts the mark of a removal the user asked for, which a restart must finish with the same policy.
@@ -1046,6 +1048,12 @@ export class RunOrchestrator {
           task.worktreePath && path.basename(task.worktreePath).toLowerCase() === name);
         if (owned || fs.existsSync(path.join(dir, ".git"))) continue;
         await removeFolder(dir).catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
+      }
+      // Left by a service that stopped during the checks of a publish.
+      for (const dir of named(root, WORKSPACE_DIR_RE).flatMap((child) => named(child, CHECK_DIR_RE))) {
+        if (isWithin(dir, checkouts)) continue;
+        await this.deps.worktreeManager.removeCheckout(dir)
+          .catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
       }
     } catch (err: unknown) {
       console.error("[acp-daemon] work folder sweep failed:", err);
