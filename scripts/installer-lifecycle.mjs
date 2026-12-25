@@ -173,7 +173,13 @@ try {
 
   // Asked for, the data goes too, although its folder is not named after the product.
   assert.equal(await run("install again", setup, ["/S", `/D=${installDir}`]), 0);
+  // Task folders link to directories of the user's repository. Removing the data must not reach through such a link.
+  const linked = path.join(temp, "linked");
+  fs.mkdirSync(linked);
+  fs.writeFileSync(path.join(linked, "keep.txt"), "keep");
+  fs.symlinkSync(linked, path.join(dataDir, "linked"), "junction");
   assert.equal(await uninstall("uninstall with the data", ["--delete-app-data"]), 0);
+  assert.ok(fs.existsSync(path.join(linked, "keep.txt")), "removing the data deleted files outside it");
   assert.ok(!fs.existsSync(userData), "the user's data is still there");
   console.log("installer lifecycle: ok");
 } finally {
