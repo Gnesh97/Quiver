@@ -94,24 +94,25 @@ async function gitStep<T>(worktreePath: string, step: Promise<T>): Promise<T> {
   }
 }
 
-/** The config to test a merge with. Throws what the user has to fix first; the buttons it names are in the desktop top bar. */
+/** The config to test a merge with. Throws what the user has to fix first; the controls it names are in the desktop app under Settings > Project. */
 function approvedConfig(workspace: Workspace): AcpProjectConfig {
   const { name, rootPath } = workspace;
   let config: AcpProjectConfig | null;
   try {
     config = loadAcpConfig(rootPath);
   } catch (err: unknown) {
-    throw retryError(`The .acp.yaml in ${rootPath} cannot be read. Fix it, then click "Sync .acp.yaml" for workspace ${name}:\n${describeError(err)}`);
+    throw retryError(`The .acp.yaml in ${rootPath} cannot be read. Fix it, then click "Reload project settings" in Settings > Project for ${name}:\n${describeError(err)}`);
   }
   if (!config || !Object.values(config.verify).some((commands) => commands.length > 0)) {
     throw retryError(`Workspace ${name} has no verify commands, so a merge cannot be tested. Add one under verify.test, verify.build or ` +
-      `verify.lint in ${path.join(rootPath, ".acp.yaml")}, then click "Sync .acp.yaml" and set "Cmds" to On.`);
+      `verify.lint in ${path.join(rootPath, ".acp.yaml")} and commit it. Then, in Settings > Project, click "Reload project settings" ` +
+      `and turn on "Allow project setup commands".`);
   }
   if (!workspace.allowBootstrapCommands) {
-    throw retryError(`The .acp.yaml commands of workspace ${name} are not approved, so a merge cannot be tested. Review them, then set "Cmds" to On.`);
+    throw retryError(`The .acp.yaml commands of workspace ${name} are not approved, so a merge cannot be tested. Review them, then turn on "Allow project setup commands" in Settings > Project.`);
   }
   if (!verificationCommandsApproved(workspace, config)) {
-    throw retryError(`The .acp.yaml commands of workspace ${name} have changed since they were approved. Review them, then click "Sync .acp.yaml".`);
+    throw retryError(`The .acp.yaml commands of workspace ${name} have changed since they were approved. Review them, then click "Reload project settings" in Settings > Project.`);
   }
   return config;
 }

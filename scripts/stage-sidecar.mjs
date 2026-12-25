@@ -7,9 +7,12 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chmodSpawnHelper } from "./chmod-spawn-helper.mjs";
+import { installedPackages, notices, packageDirs } from "./notices.mjs";
 import pinToLockfile from "./pin-to-lockfile.cjs";
 
 const NODE_VERSION = "v24.19.0";
+// Of the LICENSE file at that tag: the Windows download is node.exe alone, without it.
+const NODE_LICENSE_SHA256 = "148eacf7863ef4329224a29398623077200a27194aa075569faf4a0a85566ca5";
 // A commit of nodejs/release-keys, so that a change there cannot add a signer here. It needs the key that signed NODE_VERSION.
 const NODE_KEYRING_URL =
   "https://raw.githubusercontent.com/nodejs/release-keys/aa9c60e03ede6da1e133786ee621a6083b3a5e71/gpg-only-active-keys/pubring.kbx";
@@ -89,7 +92,29 @@ async function stageNode() {
   }
 }
 
+/** The license texts that go next to the app: Node's, and those of every third-party package in it. */
+async function stageLicenses() {
+  const dir = path.join(root, "build/licenses");
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const nodeLicense = await download("the Node.js license", `https://raw.githubusercontent.com/nodejs/node/${NODE_VERSION}/LICENSE`);
+  if (crypto.createHash("sha256").update(nodeLicense).digest("hex") !== NODE_LICENSE_SHA256) {
+    throw new Error("The Node.js LICENSE does not match NODE_LICENSE_SHA256");
+  }
+  fs.writeFileSync(path.join(dir, "LICENSE.node.txt"), nodeLicense);
+
+  const renderer = path.join(root, "apps/desktop/src/renderer");
+  // Stylesheets that CSS imports are compiled by Tailwind, so Vite does not list them.
+  const styles = [...fs.readFileSync(path.join(renderer, "index.css"), "utf8").matchAll(/^@import "([^."][^"]*)";/gm)]
+    .map(([, name]) => path.join(root, "apps/desktop/node_modules", name));
+  const ids = JSON.parse(fs.readFileSync(path.join(root, "build/bundled-modules.json"), "utf8"));
+  const bundled = packageDirs(ids, path.join(root, "apps/desktop/node_modules/vite"));
+  const installed = ["build/desktop", "build/sidecar/daemon"].flatMap((target) => installedPackages(path.join(root, target)));
+  fs.writeFileSync(path.join(dir, "THIRD_PARTY_LICENSES.txt"), notices([...bundled, ...styles, ...installed]));
+}
+
 deploy("desktop", "build/desktop");
 deploy("daemon", "build/sidecar/daemon");
 chmodSpawnHelper(path.join(sidecar, "daemon"));
 await stageNode();
+await stageLicenses();

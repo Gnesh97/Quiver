@@ -48,6 +48,9 @@ export function errorText(raw: string): { title: string; action: string; details
   if (/failed to fetch|websocket/i.test(raw)) {
     return { title: "The background service did not answer", action: "Restart the app. Running tasks are not affected.", details: raw };
   }
+  // The background service words its own refusals for the person: what to fix is the message itself.
+  const refusal = /^([\s\S]+) \(409\)$/.exec(raw)?.[1];
+  if (refusal) return { title: "That can't be done yet", action: refusal, details: "" };
   return { title: "Something went wrong", action: "Try again. If it keeps happening, see the details.", details: raw };
 }
 
