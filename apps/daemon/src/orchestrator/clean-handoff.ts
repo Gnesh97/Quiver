@@ -10,6 +10,9 @@ export interface CleanHandoffInput {
   reason: string;
   steeringInstruction?: string;
   constraints?: string;
+  /** The full text of the skills the user chose, and the list of the others; each brings its own heading. */
+  chosenSkills?: string;
+  catalog?: string;
   skills?: string;
 }
 
@@ -38,6 +41,8 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
   if (input.steeringInstruction) {
     parts.push("", "## Updated User Steering Instruction", input.steeringInstruction);
   }
+  if (input.chosenSkills) parts.push("", input.chosenSkills);
+  if (input.catalog) parts.push("", input.catalog);
   if (input.skills) {
     parts.push("", "## Skills", input.skills);
   }

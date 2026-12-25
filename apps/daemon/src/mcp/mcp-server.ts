@@ -10,6 +10,7 @@ import {
   RoutingOverrideSchema,
   RuntimeInfoSchema,
   SendChatMessageInputSchema,
+  SkillNameSchema,
   TaskProfileIdSchema,
   UpdateChatSessionInputSchema,
   type Task,
@@ -19,6 +20,8 @@ import {
 } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
 import type { RunOrchestrator, StartTaskOptions } from "../orchestrator/run-orchestrator.js";
+import type { SkillPin } from "../db/skill-db.js";
+import type { SkillService } from "../skills/skill-service.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { registerSkillTools } from "./skill-tools.js";
 
@@ -34,6 +37,9 @@ export interface McpServerDeps {
   };
   onBroadcast: (msg: WsServerMessage) => void;
   isReportTurn?: (chatSessionId: string) => boolean;
+  /** The skills of the chat message that is being answered. */
+  turnSkills?: (chatSessionId: string) => SkillPin[];
+  skills?: Pick<SkillService, "named">;
   specEngine?: SpecEngine;
 }
 
@@ -191,16 +197,25 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
     {
       title: "Dispatch Async Worker Task",
       description: "Start an isolated git worktree worker task linked to this Lead Chat. Returns without waiting for it to finish.",
-      inputSchema: { ...routingFields, skipVerification: optionalFlag },
+      inputSchema: {
+        ...routingFields,
+        skipVerification: optionalFlag,
+        skills: SkillNameSchema.array().max(10).optional()
+          .describe("Names of available skills the worker must follow. The skills the user chose for this message are added by themselves.")
+      },
       annotations: WRITE
     },
-    async ({ prompt: taskPrompt, ...options }) => {
+    async ({ prompt: taskPrompt, skills: names = [], ...options }) => {
       const workspace = requireWorkspace(deps, workspaceId);
+      const pinnedSkills = deps.turnSkills?.(chatSessionId) ?? [];
+      const others = [...new Set(names)].filter((name) => !pinnedSkills.some((skill) => skill.name === name));
+      if (others.length && !deps.skills) throw new Error("Skills are not available");
+      const skills = others.length ? await deps.skills!.named(others, workspace) : [];
       // Worktree bootstrap can outlast the MCP call timeout, so reply once the task exists.
       // Later launch failures are recorded on the task by the orchestrator.
       const task = await new Promise<Task>((resolve, reject) => {
         deps.orchestrator
-          .startTask(workspace, taskPrompt, { ...options, chatSessionId, onCreated: resolve })
+          .startTask(workspace, taskPrompt, { ...options, skills, pinnedSkills, chatSessionId, onCreated: resolve })
           .then((started) => resolve(started.task), reject);
       });
       return jsonResult({ taskId: task.id, status: task.status });

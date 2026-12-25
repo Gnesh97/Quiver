@@ -186,6 +186,25 @@ describe("MCP HTTP server", () => {
     );
   });
 
+  it("a task the lead starts inherits the message's skills", async () => {
+    orchestrator.startTask.mockResolvedValue({ task: { id: "task_1", status: "queued" } });
+    const pin = { scope: "global" as const, name: "mine", hash: "h1" };
+    const named = vi.fn().mockResolvedValue([{ scope: "project", name: "extra" }]);
+    deps.turnSkills = (id) => (id === chatA ? [pin] : []);
+    deps.skills = { named } as unknown as McpServerDeps["skills"];
+
+    await call("lead", "acp_dispatch_task", { prompt: "build it" });
+    expect(orchestrator.startTask.mock.calls[0]![2]).toMatchObject({ pinnedSkills: [pin], skills: [] });
+    // The user's choice also decides which skill of that name it is.
+    await call("lead", "acp_dispatch_task", { prompt: "build it", skills: ["mine", "extra"] });
+    expect(named).toHaveBeenLastCalledWith(["extra"], expect.objectContaining({ id: wsA }));
+    expect(orchestrator.startTask.mock.calls[1]![2]).toMatchObject({ pinnedSkills: [pin], skills: [{ scope: "project", name: "extra" }] });
+
+    named.mockRejectedValue(new Error("The skill gone is not available."));
+    expect(await call("lead", "acp_dispatch_task", { prompt: "p", skills: ["gone"] })).toMatchObject({ isError: true, text: "The skill gone is not available." });
+    expect(orchestrator.startTask).toHaveBeenCalledTimes(2);
+  });
+
   it("offers no dispatch or steer tool during a worker report turn", async () => {
     deps.isReportTurn = () => true;
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });

@@ -18,8 +18,18 @@ function leadPreamble(mcpAvailable: boolean): string {
   ].join("\n");
 }
 
-export function buildLeadInitialPrompt(userMessage: string, mcpAvailable = true): string {
-  return `${leadPreamble(mcpAvailable)}\n\n# User\n${scrub(userMessage)}`;
+/** `chosen` is the full text of the message's skills, `catalog` the list of the others; each brings its own heading. */
+export interface LeadSkillText {
+  chosen?: string;
+  catalog?: string;
+}
+
+export function buildLeadInitialPrompt(userMessage: string, mcpAvailable = true, { chosen, catalog }: LeadSkillText = {}): string {
+  const build = (list?: string) =>
+    [leadPreamble(mcpAvailable), chosen, list, `# User\n${scrub(userMessage)}`].filter(Boolean).join("\n\n");
+  // The prompt is cut at the end, where the user's message is.
+  const prompt = build(catalog);
+  return clampCliPrompt(prompt) === prompt ? prompt : build();
 }
 
 export function buildLeadHandoffPrompt(input: {
@@ -28,9 +38,12 @@ export function buildLeadHandoffPrompt(input: {
   userMessage: string;
   reason: string;
   mcpAvailable?: boolean;
+  skills?: LeadSkillText;
 }): string {
+  const { chosen } = input.skills ?? {};
+  let catalog = input.skills?.catalog;
   const history = input.messages.slice(-12).map((m) => `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, 800)}`);
-  const taskLines = input.tasks
+  let taskLines = input.tasks
     .slice(-10)
     .map((t) => `- ${t.id} [${t.status}] ${scrub(t.prompt).slice(0, 120)}`)
     .join("\n");
@@ -39,6 +52,8 @@ export function buildLeadHandoffPrompt(input: {
       leadPreamble(input.mcpAvailable ?? true),
       `\n# Lead Failover Handoff\nReason: ${scrub(input.reason)}`,
       taskLines ? `\n# Linked Tasks\n${taskLines}` : "",
+      chosen ? `\n${chosen}` : "",
+      catalog ? `\n${catalog}` : "",
       history.length ? `\n# Recent Conversation\n${history.join("\n")}` : "",
       `\n# Current User Request\n${scrub(input.userMessage)}`
     ]
@@ -47,8 +62,10 @@ export function buildLeadHandoffPrompt(input: {
 
   // The CLI prompt is clamped from the end, so old history is dropped before the current request can be cut.
   let prompt = build();
-  while (history.length && clampCliPrompt(prompt) !== prompt) {
-    history.shift();
+  while ((history.length || catalog || (chosen && taskLines)) && clampCliPrompt(prompt) !== prompt) {
+    if (history.length) history.shift();
+    else if (catalog) catalog = undefined;
+    else taskLines = "";
     prompt = build();
   }
   return prompt;

@@ -22,12 +22,14 @@ import {
   resolveCatalog,
   resolveCliHome,
   scrubSecretsAndPii,
+  skillCost,
   snapshotSkill,
   type CliSkillRoot,
   type DiscoveredSkill,
   type SkillPackage
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+import type { SkillPin } from "../db/skill-db.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 
 /** A skill as a launch uses it: `dir` is the frozen copy named by `hash`. */
@@ -460,15 +462,11 @@ export class SkillService {
     chosen: { name: string }[] = []
   ): Promise<SkillCatalog> {
     const roots = this.roots();
-    const found = (await this.discover(roots)).filter((s) => this.repo.skills.choice(s.realPath)?.choice === "keep");
     const codexHome = resolveCliHome(membership.codexHome ?? process.env.CODEX_HOME ?? path.join(this.home, ".codex"), this.home);
-    const offered = resolveCatalog(await this.scan(workspace, found), {
-      disabled: this.repo.skills.disabledKeys(workspace.id),
-      trusted: (name, hash) => this.repo.skills.isTrusted(workspace.id, name, hash),
-      nativeRoots: roots
-        .filter((r) => r.adapters.includes(membership.adapter) && (!r.codexHome || r.codexHome === codexHome))
-        .map((r) => r.root)
-    }).filter((skill) => !chosen.some((c) => c.name === skill.name));
+    const nativeRoots = roots
+      .filter((r) => r.adapters.includes(membership.adapter) && (!r.codexHome || r.codexHome === codexHome))
+      .map((r) => r.root);
+    const offered = (await this.usable(workspace, roots, nativeRoots)).filter((skill) => !chosen.some((c) => c.name === skill.name));
     const skills: FrozenSkill[] = [];
     const entries: { name: string; description: string; hash: string }[] = [];
     const leftOut: string[] = [];
@@ -511,6 +509,46 @@ export class SkillService {
       }
     }
     return skills;
+  }
+
+  /**
+   * The skills a task or run holds, read from their frozen copies. A copy that is gone or was changed is made
+   * again when the original still has that content; otherwise the skill is `lost`. Never throws.
+   */
+  async pinned(pins: SkillPin[], workspace: Workspace): Promise<{ skills: FrozenSkill[]; lost: string[] }> {
+    const skills: FrozenSkill[] = [];
+    const lost: string[] = [];
+    for (const pin of pins) {
+      try {
+        const pkg = await this.frozenCopy(pin.hash);
+        const source = pkg ? null : (await this.scan(workspace, await this.discover()))
+          .find((s) => skillKey(s) === skillKey(pin) && s.hash === pin.hash);
+        if (pkg) skills.push(this.frozen(pin, pkg));
+        else if (source) skills.push(await this.freeze(source));
+        else lost.push(pin.name);
+      } catch {
+        lost.push(pin.name);
+      }
+    }
+    return { skills, lost };
+  }
+
+  /** Which skill each name means in this project, whatever CLI is to read it. */
+  async named(names: string[], workspace: Workspace): Promise<SkillRef[]> {
+    const usable = await this.usable(workspace, this.roots(), []);
+    return names.map((name) => {
+      const skill = usable.find((s) => s.name === name);
+      if (!skill) throw codedError("BAD_REQUEST", `The skill ${name} is not available.`);
+      return { scope: skill.scope, name };
+    });
+  }
+
+  private async usable(workspace: Workspace, roots: CliSkillRoot[], nativeRoots: string[]): Promise<SkillSummary[]> {
+    return resolveCatalog(await this.scan(workspace, await this.discover(roots)), {
+      disabled: this.repo.skills.disabledKeys(workspace.id),
+      trusted: (name, hash) => this.repo.skills.isTrusted(workspace.id, name, hash),
+      nativeRoots
+    });
   }
 
   private async move(skill: DiscoveredSkill): Promise<void> {
@@ -655,18 +693,26 @@ export class SkillService {
   }
 
   private async freeze(skill: SkillSummary): Promise<FrozenSkill> {
-    const snapshots = this.snapshotRoot();
-    const dir = path.join(snapshots, skill.hash);
-    let pkg = await readSkillDir(dir).catch(() => null);
-    if (pkg?.hash !== skill.hash) {
+    let pkg = await this.frozenCopy(skill.hash);
+    if (!pkg) {
       // This also replaces an altered snapshot, in one step: another run may be reading it.
-      const made = await snapshotSkill(skill.dir, snapshots);
+      const made = await snapshotSkill(skill.dir, this.snapshotRoot());
       // Approval was for this hash, so other content must not slip in.
       if (made.hash !== skill.hash) throw new Error(`The skill ${skill.name} changed. Try again.`);
       pkg = await readSkillDir(made.dir);
     }
-    const { scope, name, hash, cost } = skill;
-    return { scope, name, hash, dir, cost, body: pkg.body, files: pkg.files.map((file) => file.path) };
+    return this.frozen(skill, pkg);
+  }
+
+  /** The frozen copy with this hash, or null when it is missing or holds something else. */
+  private async frozenCopy(hash: string): Promise<SkillPackage | null> {
+    const pkg = await readSkillDir(path.join(this.snapshotRoot(), hash)).catch(() => null);
+    return pkg?.hash === hash ? pkg : null;
+  }
+
+  private frozen({ scope, name, hash }: SkillPin, { body, files: all }: SkillPackage): FrozenSkill {
+    const files = all.map((file) => file.path);
+    return { scope, name, hash, dir: path.join(this.snapshotRoot(), hash), cost: skillCost(name, body, files), body, files };
   }
 
   private async trustDir(workspaceId: string, dir: string): Promise<void> {

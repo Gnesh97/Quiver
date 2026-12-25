@@ -9,25 +9,29 @@ import type {
   ChatSession,
   CreateChatSessionInput,
   ProviderMembershipConfig,
+  SkillRef,
   Task,
   UpdateChatSessionInput,
   Workspace,
   WsServerMessage
 } from "@acp/shared";
+import { promptCost, SKILL_BUDGET_LIMIT } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
   childEnv,
   killProcessTree,
   loadAcpConfig,
   scrubSecretsAndPii,
+  selectedBlock,
   spawnProcess,
   WorktreeBootstrapManager,
   type RoutingConfigLoader
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
-import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
+import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
+import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 
 const MAX_ERROR_LINES = 10;
@@ -45,6 +49,8 @@ export interface LeadChatDeps {
   onBroadcast?: (msg: WsServerMessage) => void;
   routingConfigLoader?: RoutingConfigLoader;
   getMcpEndpoint?: () => McpEndpoint | null;
+  /** Without it, no turn is offered any skills. */
+  skills?: SkillService;
 }
 
 export interface LeadTurnResult {
@@ -57,6 +63,8 @@ interface ActiveTurn {
   stopRequested: boolean;
   /** A worker report turn, which must not start or steer tasks. */
   report: boolean;
+  /** Chosen for the message that is being answered; the tasks started in this turn get them too. */
+  skills: FrozenSkill[];
   closed: Promise<void>;
 }
 
@@ -122,10 +130,13 @@ export class LeadChatOrchestrator {
     });
   }
 
-  async sendMessage(sessionId: string, content: string): Promise<LeadTurnResult> {
+  async sendMessage(sessionId: string, content: string, refs: SkillRef[] = []): Promise<LeadTurnResult> {
+    const text = scrub(content);
+    // Before the message is stored, so that a refusal changes nothing.
+    const skills = refs.length ? await this.chooseSkills(sessionId, text, refs) : [];
     return this.runExclusive(sessionId, (active) => {
+      active.skills = skills;
       const prior = this.deps.repo.listChatMessages(sessionId);
-      const text = scrub(content);
       this.persistMessage(sessionId, "user", text);
       return this.runTurn(sessionId, text, prior, "Continuing an existing conversation", active);
     });
@@ -153,6 +164,33 @@ export class LeadChatOrchestrator {
 
   isReportTurn(sessionId: string): boolean {
     return this.activeBySession.get(sessionId)?.report ?? false;
+  }
+
+  /** The skills of the message that is being answered now. */
+  turnSkills(sessionId: string): FrozenSkill[] {
+    return this.activeBySession.get(sessionId)?.skills ?? [];
+  }
+
+  private async chooseSkills(sessionId: string, text: string, refs: SkillRef[]): Promise<FrozenSkill[]> {
+    const workspace = this.deps.repo.getWorkspace(this.requireSession(sessionId).workspaceId);
+    if (!this.deps.skills || !workspace) return [];
+    const skills = await this.deps.skills.resolve(refs, workspace);
+    // A handoff leaves out everything but these two, so they must fit by themselves.
+    const least = buildLeadHandoffPrompt({ messages: [], tasks: [], userMessage: text, reason: "", skills: { chosen: selectedBlock(skills) } });
+    if (promptCost(least) > SKILL_BUDGET_LIMIT) {
+      throw chatError("BAD_REQUEST", "The chosen skills do not fit. Remove one or shorten the message.");
+    }
+    return skills;
+  }
+
+  /** Never throws: a turn also runs without a catalog. */
+  private async catalogFor(workspace: Workspace, membership: ProviderMembershipConfig, chosen: FrozenSkill[]): Promise<SkillCatalog | null> {
+    try {
+      return (await this.deps.skills?.catalogFor(workspace, membership, chosen)) ?? null;
+    } catch (err: unknown) {
+      console.error("[acp-daemon] the skills could not be listed:", err);
+      return null;
+    }
   }
 
   async stopSession(sessionId: string): Promise<boolean> {
@@ -197,6 +235,7 @@ export class LeadChatOrchestrator {
       pid: null,
       stopRequested: false,
       report: false,
+      skills: [],
       closed: new Promise<void>((resolve) => {
         close = resolve;
       })
@@ -267,18 +306,24 @@ export class LeadChatOrchestrator {
       const model = (sameMembership ? session.model : null) ?? this.defaultModel(adapter.id);
       this.saveSession(sessionId, { membershipId: membership.id, adapter: adapter.id, model, externalSessionId: resumeId });
       pool.recordWindowUsage(membership.id);
+      // Again for another account: its CLI may load other skills by itself.
+      const catalog = await this.catalogFor(workspace, membership, active.skills);
+      const chosen = selectedBlock(active.skills);
+      const skills = { chosen, catalog: catalog?.block };
 
       const attempt = await this.spawnTurn({
         session, workspace, membership, adapter, model, resumeId, active,
+        skillDirs: skillDirs([...active.skills, ...(catalog?.skills ?? [])]),
         prompt: (mcpAvailable) => {
-          if (resumeId) return turnText;
-          if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable);
+          if (resumeId) return chosen ? `${turnText}\n\n${chosen}` : turnText;
+          if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable, skills);
           return buildLeadHandoffPrompt({
             messages: prior,
             tasks: repo.listTasksByChatSession(sessionId),
             userMessage: turnText,
             reason,
-            mcpAvailable
+            mcpAvailable,
+            skills
           });
         }
       });
@@ -340,6 +385,7 @@ export class LeadChatOrchestrator {
     model: string | null;
     resumeId: string | null;
     active: ActiveTurn;
+    skillDirs: string[];
     prompt: (mcpAvailable: boolean) => string;
   }): Promise<Attempt> {
     const { session, workspace, membership, adapter, active } = turn;
@@ -360,7 +406,7 @@ export class LeadChatOrchestrator {
         workspace.rootPath, workspace.rootPath, loadAcpConfig(workspace.rootPath)
       );
       const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...denied],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly: true });
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly: true }, await this.deps.skills?.readOnlyPaths());
       // agy's MCP config lives in its cwd, so it runs outside the user's repo (which must stay clean) and adds it.
       let cwd = workspace.rootPath;
       let prompt = turn.prompt(Boolean(mcpBridge));
@@ -371,7 +417,7 @@ export class LeadChatOrchestrator {
       }
       const input = {
         cwd,
-        addDirs: cwd === workspace.rootPath ? undefined : [workspace.rootPath],
+        addDirs: [...(cwd === workspace.rootPath ? [] : [workspace.rootPath]), ...turn.skillDirs],
         prompt: clampCliPrompt(prompt),
         readOnly: true,
         settingsFile: settings ? writeTemp("settings", settings) : undefined,

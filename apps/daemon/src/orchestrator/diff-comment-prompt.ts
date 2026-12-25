@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { cleanOutsideText } from "@acp/core";
 import type { DiffComment } from "@acp/shared";
 
-export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt: string): string {
+export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt: string, skills = ""): string {
   const parts = [
     "# Inline Diff Review Fix",
     `Target file: ${comment.filePath} (lines ${comment.startLine}-${comment.endLine})`
@@ -24,6 +24,7 @@ export function buildDiffCommentPrompt(comment: DiffComment, originalTaskPrompt:
   parts.push(
     "",
     "Apply the smallest targeted fix in the current worktree to address this review comment without reverting unrelated changes.",
+    ...(skills ? ["", skills] : []),
     // Last: a long task is what gets cut off, not the comment.
     "",
     `Original task, for background: ${originalTaskPrompt}`

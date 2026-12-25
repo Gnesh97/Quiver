@@ -326,10 +326,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const task = deps.repo.getTask(c.req.param("id"));
     if (!task) return c.json({ error: "Task not found" }, 404);
     try {
-      const { runId } = await deps.orchestrator.steerTask(task.id, parsed.data.instruction);
+      const { runId } = await deps.orchestrator.steerTask(task.id, parsed.data.instruction, parsed.data.skills);
       return c.json({ ok: true, runId });
     } catch (err: unknown) {
-      return c.json({ error: err instanceof Error ? err.message : "Failed to steer task" }, 409);
+      return c.json({ error: err instanceof Error ? err.message : "Failed to steer task" },
+        (err as { code?: string } | null)?.code === "BAD_REQUEST" ? 400 : 409);
     }
   });
 
@@ -661,7 +662,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const parsed = SendChatMessageInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       try {
-        return c.json(await leadChat.sendMessage(c.req.param("id"), parsed.data.content));
+        return c.json(await leadChat.sendMessage(c.req.param("id"), parsed.data.content, parsed.data.skills));
       } catch (err: unknown) {
         return codedError(c, err);
       }
@@ -737,7 +738,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   }
 
   const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
-    isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false };
+    isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
+    turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills };
   if (deps.skills) registerSkillRoutes(app, deps.skills, broadcast);
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));

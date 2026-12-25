@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { SKILL_BUDGET_LIMIT, TASK_PROFILES, skillBudget, type AdapterContract, type AdapterRunInput, type CreateSpecInput, type SkillScope } from "@acp/shared";
+import { CheckpointStore } from "../db/checkpoint-store.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { SkillService } from "../skills/skill-service.js";
 import { SpecEngine } from "../spec/spec-engine.js";
+import { Checkpoints } from "./checkpoints.js";
 import { ProviderPool } from "./provider-pool.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 import { VerificationGate } from "./verification-gate.js";
@@ -22,18 +24,23 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-interface Launch { input: AdapterRunInput; args: string[]; deny: string[] }
+interface Launch { input: AdapterRunInput; args: string[]; deny: string[]; resumed?: boolean }
+/** `scripts` are used up first, one per launch. */
+interface Agent { script: string; scripts: string[]; onLaunch?: (launch: Launch) => void }
 
 /** The real adapter's command line is recorded; a harmless script runs in its place. */
-function recorder(id: string, launches: Launch[], script: string): AdapterContract {
+function recorder(id: string, launches: Launch[], agent: Agent): AdapterContract {
   const real = getAdapter(id);
-  const record = (input: AdapterRunInput, args: string[]) => {
+  const record = (input: AdapterRunInput, args: string[], resumed = false) => {
     const deny = input.settingsFile ? JSON.parse(fs.readFileSync(input.settingsFile, "utf8")).permissions?.deny ?? [] : [];
-    launches.push({ input, args, deny });
-    return { command: process.execPath, args: ["-e", script], cwd: input.cwd };
+    const launch = { input, args, deny, resumed };
+    launches.push(launch);
+    agent.onLaunch?.(launch);
+    return { command: process.execPath, args: ["-e", agent.scripts.shift() ?? agent.script], cwd: input.cwd };
   };
   return Object.assign(Object.create(real) as AdapterContract, {
-    buildCommand: (input: AdapterRunInput) => record(input, real.buildCommand(input).args)
+    buildCommand: (input: AdapterRunInput) => record(input, real.buildCommand(input).args),
+    buildResumeCommand: (input: AdapterRunInput & { sessionId: string }) => record(input, real.buildResumeCommand(input).args, true)
   });
 }
 
@@ -45,7 +52,9 @@ function write(dir: string, body = "", extra: Record<string, string> = {}): stri
   return dir;
 }
 
-function setup(adapterId = "claude-code", { withSkills = true, script = "", gate = false } = {}) {
+interface Options { withSkills?: boolean; script?: string; scripts?: string[]; gate?: boolean; second?: string }
+
+function setup(adapterId = "claude-code", { withSkills = true, script = "", scripts = [], gate = false, second }: Options = {}) {
   // The machine's own CLI folders must not take part.
   for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]) vi.stubEnv(name, undefined);
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-run-skills-")));
@@ -60,23 +69,30 @@ function setup(adapterId = "claude-code", { withSkills = true, script = "", gate
   git("commit", "-m", "init");
 
   const config = path.join(base, "providers.yaml");
-  fs.writeFileSync(config, `version: 1\nmemberships:\n  - { id: m1, adapter: ${adapterId}, label: M1, binary: x, priority: 1, maxConcurrent: 1 }\nerrorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }\n`);
+  const accounts = [adapterId, ...(second ? [second] : [])]
+    .map((id, i) => `  - { id: m${i + 1}, adapter: ${id}, label: M${i + 1}, binary: x, priority: ${i + 1}, maxConcurrent: 1 }\n`).join("");
+  fs.writeFileSync(config, `version: 1\nmemberships:\n${accounts}errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }\n`);
   const db = openDatabase(path.join(dataDir, "acp.sqlite"));
   runMigrations(db);
   const repo = new DaemonRepository(db);
   const loader = new ProvidersConfigLoader(config);
   const providerPool = new ProviderPool(repo, loader);
   const launches: Launch[] = [];
-  const resolveAdapter = (id: string) => recorder(id, launches, script);
+  const agent: Agent = { script, scripts };
+  const resolveAdapter = (id: string) => recorder(id, launches, agent);
   const skillsFile = path.join(base, "skills.yaml");
   fs.writeFileSync(skillsFile, "version: 1\nskills:\n  - { id: house, profiles: [quick_fix], keywords: [], instructions: House rules }\nmcpTools: {}\n");
   const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: builtin, home });
-  const orchestrator = new RunOrchestrator({
+  const store = new CheckpointStore(db);
+  const newOrchestrator = () => new RunOrchestrator({
     repo, providerPool, dataDir, resolveAdapter, skillsFile,
+    checkpoints: new Checkpoints({ store }),
+    getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
     worktreeManager: new WorktreeManager(),
     verificationGate: gate ? new VerificationGate({ providerPool, resolveAdapter }) : undefined,
     skills: withSkills ? skills : undefined
   });
+  const orchestrator = newOrchestrator();
   const ws = repo.createWorkspace({ name: "demo", rootPath: root, mainBranch: "main" });
   cleanups.push(async () => {
     await orchestrator.stopAll();
@@ -86,7 +102,7 @@ function setup(adapterId = "claude-code", { withSkills = true, script = "", gate
   });
   const settled = (taskId: string) =>
     vi.waitFor(() => expect(["queued", "running", "verifying"]).not.toContain(repo.getTask(taskId)!.status), { timeout: 20_000 });
-  return { home, dataDir, builtin, repo, providerPool, skills, orchestrator, ws, launches, resolveAdapter, settled,
+  return { home, dataDir, builtin, repo, providerPool, skills, orchestrator, ws, launches, resolveAdapter, settled, agent, store, newOrchestrator,
     global: path.join(dataDir, "skills") };
 }
 
@@ -255,5 +271,200 @@ describe("skills of a run", () => {
       expect(input.prompt).not.toContain("Available skills");
       expect(input.addDirs).toBeUndefined();
     }
+  });
+});
+
+const RATE_LIMITED = "require('fs').writeFileSync('partial.txt', 'half'); console.error('429 rate limit'); process.exitCode = 1;";
+const says = (event: object) => `console.log(${JSON.stringify(JSON.stringify(event))});`;
+const SESSION = says({ type: "system", subtype: "init", session_id: "sess-1" });
+const HANGS = `${SESSION} setInterval(() => {}, 1000);`;
+const CHOSEN = "# Selected skills";
+const DIFF = "## Current Worktree Diff";
+
+describe("skills of a continued task", () => {
+  const edit = (dir: string) => write(dir, "EDITED BODY");
+  const drop = (dir: string) => fs.rmSync(dir, { recursive: true });
+  const warnings = (f: ReturnType<typeof setup>, taskId: string) =>
+    f.repo.listEventsByTask(taskId).filter((e) => e.type === "task.warning").map((e) => String(e.payload.summary));
+  const added = (f: ReturnType<typeof setup>, taskId: string) =>
+    f.repo.listEventsByTask(taskId).filter((e) => e.type === "skill.selected").map((e) => e.payload.name);
+  const hasSession = (f: ReturnType<typeof setup>, taskId: string) =>
+    vi.waitFor(() => expect(f.repo.listTaskRuns(taskId)[0]?.externalSessionId).toBe("sess-1"), { timeout: 20_000 });
+
+  it("passes chosen skills on to the new CLI of a failover", async () => {
+    const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
+    write(path.join(f.global, "mine"));
+    write(path.join(f.global, "other"));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+
+    const { prompt } = f.launches[1]!.input;
+    const order = ["do it", CHOSEN, "Body of mine", "# Available skills", "- other: About other", "House rules", DIFF].map((part) => prompt.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(prompt).not.toContain("- mine:");
+    const run = f.repo.listTaskRuns(task.id)[1]!;
+    expect(f.repo.skills.listRunSkills(run.id)).toMatchObject([{ name: "mine", selected: true }, { name: "other", selected: false }]);
+    expect(added(f, task.id)).toEqual(["mine"]);
+  });
+
+  it.each([["edited", edit], ["deleted", drop]])("uses the frozen text after the skill was %s", async (_how, change) => {
+    const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
+    const dir = write(path.join(f.global, "mine"));
+    f.agent.onLaunch = () => { if (f.launches.length === 1) change(dir); };
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    expect(f.launches[1]!.input.prompt).toContain("Body of mine");
+    expect(f.launches[1]!.input.prompt).not.toContain("EDITED BODY");
+    expect(warnings(f, task.id)).toEqual([]);
+  });
+
+  it.each([true, false])("never uses a frozen copy that was changed (original still there: %s)", async (original) => {
+    const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
+    const dir = write(path.join(f.global, "mine"));
+    f.agent.onLaunch = ({ input }) => {
+      if (f.launches.length > 1) return;
+      if (!original) drop(dir);
+      fs.appendFileSync(path.join(input.addDirs![0]!, "SKILL.md"), "INJECTED");
+    };
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const { prompt, addDirs } = f.launches[1]!.input;
+    expect(prompt).not.toContain("INJECTED");
+    expect(prompt.includes("Body of mine")).toBe(original);
+    expect(addDirs).toHaveLength(original ? 1 : 0);
+    for (const folder of addDirs!) expect(fs.readFileSync(path.join(folder, "SKILL.md"), "utf8")).not.toContain("INJECTED");
+    expect(warnings(f, task.id)).toEqual(original ? [] : [expect.stringContaining("mine")]);
+    expect(f.repo.getTask(task.id)!.status).toBe("done");
+  });
+
+  it("rewind and comment fixes keep the task's skills", async () => {
+    const f = setup();
+    const dir = write(path.join(f.global, "mine"));
+    write(path.join(f.global, "other"));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    edit(dir);
+
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "again" });
+    await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const fix = f.launches[1]!.input.prompt;
+    const order = ["again", "Body of mine", "- other: About other", "Original task, for background"].map((part) => fix.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+
+    const { task: next } = await f.orchestrator.rewind(f.store.listByTask(task.id)[0]!.id, { prompt: "other way" });
+    await f.settled(next.id);
+    expect(f.launches[2]!.input.prompt).toContain("Body of mine");
+    expect(f.repo.skills.listTaskSkills(next.id)).toEqual(f.repo.skills.listTaskSkills(task.id));
+    expect(added(f, next.id)).toEqual(["mine"]);
+  });
+
+  it("a queued task keeps its skills", async () => {
+    const f = setup();
+    const dir = write(path.join(f.global, "mine"));
+    f.providerPool.acquireSlot("m1");
+    const { task, run } = await f.orchestrator.startOrQueue(f.ws, "do it", { skills: [ref("mine")] });
+    expect(run).toBeNull();
+    const pins = f.repo.skills.listTaskSkills(task.id);
+    expect(pins).toMatchObject([ref("mine")]);
+    drop(dir);
+    f.providerPool.releaseSlot("m1");
+
+    const [waiting] = f.orchestrator.waitingTasks(f.ws.id);
+    await f.orchestrator.startTask(f.ws, task.prompt, { ...waiting!.options, taskId: task.id });
+    expect(f.launches[0]!.input.prompt).toContain("Body of mine");
+    expect(f.repo.skills.listTaskSkills(task.id)).toEqual(pins);
+    expect(added(f, task.id)).toEqual(["mine"]);
+  });
+
+  it("the next CLI gets its own catalog", async () => {
+    const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
+    const ofClaude = write(path.join(f.home, ".claude", "skills", "of-claude"));
+    const ofCodex = write(path.join(f.home, ".codex", "skills", "of-codex"));
+    for (const dir of [ofClaude, ofCodex]) await f.skills.choose(dir, "keep");
+    const { task } = await f.orchestrator.startTask(f.ws, "do it");
+    await f.settled(task.id);
+    const [first, second] = f.launches.map((l) => l.input.prompt) as [string, string];
+    expect(first).toContain("- of-codex:");
+    expect(first).not.toContain("- of-claude:");
+    expect(second).toContain("- of-claude:");
+    expect(second).not.toContain("- of-codex:");
+    expect(f.repo.skills.listRunSkills(f.repo.listTaskRuns(task.id)[1]!.id).map((s) => s.name)).toEqual(["of-claude"]);
+  });
+
+  it("a resumed session gets only the skills that the note adds, and keeps what it was offered", async () => {
+    const f = setup("claude-code", { scripts: [HANGS, HANGS] });
+    write(path.join(f.global, "mine"));
+    write(path.join(f.global, "late"));
+    const other = write(path.join(f.global, "other"));
+    const { task, run } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await hasSession(f, task.id);
+    const offered = f.repo.skills.listRunSkills(run.id).find((s) => s.name === "other")!;
+    edit(other);
+
+    const second = await f.orchestrator.steerTask(task.id, "faster", [ref("late")]);
+    const { input, resumed } = f.launches[1]!;
+    expect(resumed).toBe(true);
+    expect(input.prompt).toMatch(/^faster\n\n# Selected skills/);
+    expect(input.prompt).toContain("Body of late");
+    expect(input.prompt).not.toContain("Body of mine");
+    expect(input.prompt).not.toContain("# Available skills");
+    expect(f.repo.skills.listTaskSkills(task.id).map((s) => s.name)).toEqual(["mine", "late"]);
+    expect(f.repo.skills.listRunSkills(second.runId)).toMatchObject([
+      { name: "mine", selected: true }, { name: "late", selected: true }, { name: "other", hash: offered.hash, selected: false }]);
+    expect(added(f, task.id)).toEqual(["mine", "late"]);
+
+    await vi.waitFor(() => expect(f.repo.listTaskRuns(task.id)[1]?.externalSessionId).toBe("sess-1"), { timeout: 20_000 });
+    await f.orchestrator.steerTask(task.id, "slower");
+    expect(f.launches[2]!.input.prompt).toBe("slower");
+  });
+
+  it("refuses a note whose skills do not fit, and the run goes on", async () => {
+    const f = setup("claude-code", { scripts: [HANGS] });
+    write(path.join(f.global, "big"), "x".repeat(SKILL_BUDGET_LIMIT));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it");
+    await hasSession(f, task.id);
+    for (const name of ["big", "gone"]) {
+      await expect(f.orchestrator.steerTask(task.id, "go", [ref(name)])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(f.launches).toHaveLength(1);
+    expect(f.repo.getTask(task.id)!.status).toBe("running");
+    expect(f.repo.skills.listTaskSkills(task.id)).toEqual([]);
+  });
+
+  it("an approval after a restart keeps the skills, also beside a larger context", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"), `${"x".repeat(9_000)} END OF SKILL`);
+    write(path.join(f.global, "other"));
+    const { task, run } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", "Cannot find module './x'", {});
+    // Nothing of the first run is in memory here.
+    const restarted = f.newOrchestrator();
+    cleanups.push(() => restarted.stopAll());
+    await restarted.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const { prompt } = f.launches[1]!.input;
+    expect(prompt).toContain("END OF SKILL");
+    expect(prompt).toContain("- other: About other");
+    expect(prompt).toContain(DIFF);
+    expect(prompt).toContain("# Repository Context");
+  });
+
+  it("tells the MCP server which run asks, and records a skill read by path once", async () => {
+    const f = setup();
+    write(path.join(f.global, "one"));
+    f.agent.onLaunch = ({ input }) => {
+      const read = says({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: path.join(input.addDirs![0]!, "SKILL.md") } }] } });
+      f.agent.scripts = [read + read];
+    };
+    const { task, run } = await f.orchestrator.startTask(f.ws, "do it");
+    const url = new URL(f.launches[0]!.input.mcpBridge!.env.ACP_MCP_URL!);
+    expect(url.searchParams.get("runId")).toBe(run.id);
+    await f.settled(task.id);
+    const used = f.repo.listEventsByTask(task.id).filter((e) => e.type === "skill.used");
+    expect(used).toMatchObject([{ runId: run.id, payload: { name: "one" } }]);
   });
 });

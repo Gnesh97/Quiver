@@ -8,6 +8,7 @@ import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
+import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
 
 interface Call {
@@ -87,8 +88,16 @@ function createLead(memberships: Array<[string, string]>, resolveAdapter = fakeA
     dataDir: dir,
     resolveAdapter,
     onBroadcast: (msg) => broadcasts.push(msg),
-    getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) })
+    getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
+    skills: new SkillService({ repo, providerPool: pool, dataDir: dir, builtinDir: path.join(dir, "builtin"), home: path.join(dir, "home") })
   });
+}
+
+function writeSkill(name: string, body: string) {
+  const folder = path.join(dir, "skills", name);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "SKILL.md"), `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`);
+  return { scope: "global" as const, name };
 }
 
 const newSession = (autoWake = false) => lead.createSession(workspace, { title: "Chat", autoWake });
@@ -293,5 +302,50 @@ describe("LeadChatOrchestrator", () => {
     const result = await lead.summarizeTask(session.id, task.id);
     expect(result.message.role).toBe("assistant");
     expect(calls[0]!.input.prompt).toContain(task.id);
+  });
+
+  it("puts the message's skills into that turn only and stores what the user wrote", async () => {
+    const mine = writeSkill("mine", "Body of mine");
+    writeSkill("other", "Body of other");
+    const session = newSession();
+    onCall = () => expect(lead.turnSkills(session.id).map((s) => s.name)).toEqual(calls.length === 2 ? [] : ["mine"]);
+    await lead.sendMessage(session.id, "hello", [mine]);
+    await lead.sendMessage(session.id, "again");
+    await lead.sendMessage(session.id, "and now", [mine]);
+
+    const [first, second, third] = calls.map((call) => call.input) as [AdapterRunInput, AdapterRunInput, AdapterRunInput];
+    const order = ["Body of mine", "- other: About other", "# User\nhello"].map((part) => first.prompt.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(first.addDirs).toHaveLength(2);
+    expect(fs.readFileSync(path.join(first.addDirs![0]!, "SKILL.md"), "utf8")).toContain("Body of mine");
+    expect(second.prompt).toBe("again");
+    expect(third.prompt).toMatch(/^and now\n\n# Selected skills/);
+    expect(repo.listChatMessages(session.id).filter((m) => m.role === "user").map((m) => m.content)).toEqual(["hello", "again", "and now"]);
+    expect(lead.turnSkills(session.id)).toEqual([]);
+  });
+
+  it("a lead handoff drops old history before the chosen skill", async () => {
+    const mine = writeSkill("mine", `${"x".repeat(18_000)} END OF SKILL`);
+    const session = newSession();
+    for (let i = 0; i < 12; i++) repo.createChatMessage({ chatSessionId: session.id, role: "user", content: `old-${i} ${"h".repeat(790)}`, linkedTaskIds: [], membershipId: null });
+    scripts = [rateLimited];
+    await lead.sendMessage(session.id, `go ${"q".repeat(3_000)} END OF REQUEST`, [mine]);
+    expect(calls).toHaveLength(2);
+    for (const { input } of calls) {
+      expect(input.prompt).toContain("END OF SKILL");
+      expect(input.prompt).toContain("END OF REQUEST");
+      expect(input.prompt).not.toContain("old-0 ");
+      expect(input.prompt).not.toContain("prompt truncated");
+    }
+  });
+
+  it("refuses skills that do not fit or are gone, before the message is stored", async () => {
+    const big = writeSkill("big", "x".repeat(16_000));
+    const session = newSession();
+    await expect(lead.sendMessage(session.id, "m".repeat(8_000), [big])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(lead.sendMessage(session.id, "hi", [{ scope: "global", name: "gone" }])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(repo.listChatMessages(session.id)).toEqual([]);
+    expect(repo.getChatSession(session.id)?.status).toBe("idle");
   });
 });

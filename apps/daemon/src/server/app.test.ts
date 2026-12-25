@@ -448,6 +448,21 @@ describe("Daemon Phase 1A routes", () => {
     expect(start).toHaveBeenCalledWith(f.workspace, "p", expect.objectContaining({ skills }));
   });
 
+  it("hands the chosen skills to a note for a running task", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const skills = [{ scope: "global" as const, name: "mine" }];
+    const steer = vi.spyOn(orchestrator, "steerTask").mockRejectedValue(Object.assign(new Error("no room"), { code: "BAD_REQUEST" }));
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const send = () => app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/steer`,
+      { method: "POST", headers: f.headers, body: JSON.stringify({ instruction: "go", skills }) });
+    expect((await send()).status).toBe(400);
+    expect(steer).toHaveBeenCalledWith(task.id, "go", skills);
+    steer.mockRejectedValue(new Error("no active run"));
+    expect((await send()).status).toBe(409);
+  });
+
   it("serves providers and a deterministic dry-run preview, and validates steer/reset input", async () => {
     const f = createFixture();
     const configPath = path.join(f.dataDir, "providers.yaml");

@@ -561,4 +561,17 @@ describe("SkillService", () => {
     expect(rm.mock.calls.map(([target]) => target)).not.toContain(frozen!.dir);
     expect(fs.readFileSync(path.join(frozen!.dir, "SKILL.md"), "utf8")).toContain("Body of glob");
   });
+
+  it("finds what a skill name means, whichever CLI asks", async () => {
+    const f = setup();
+    const kept = skill(path.join(f.home, ".claude/skills/kept"));
+    await f.service.choose(kept, "keep");
+    for (const root of [path.join(f.dataDir, "skills"), f.builtinDir]) skill(path.join(root, "both"));
+    skill(path.join(f.project, "mine"));
+    expect(await f.service.named(["both", "kept"], f.workspace)).toEqual([ref("global", "both"), ref("cli", "kept")]);
+    // Not approved by the user yet.
+    await expect(f.service.named(["mine"], f.workspace)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    f.service.setEnabled(ref("global", "both"), null, false);
+    expect(await f.service.named(["both"], f.workspace)).toEqual([ref("builtin", "both")]);
+  });
 });
