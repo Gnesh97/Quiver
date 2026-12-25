@@ -94,13 +94,20 @@ export function App() {
   useEffect(() => {
     if (!error || wizardOpen || settingsOpen) return;
     const { id, title, description, details } = toastFor(error);
-    toast.error(title, {
+    // Sonner measures a toast only when its content is replaced: a <details> that opens by itself spills out of it.
+    const show = (open: boolean) => toast.error(title, {
       id, duration: Infinity, closeButton: true,
       description: (<>
-        <p>{description}</p>
-        <details><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{details}</p></details>
+        <p className="whitespace-pre-line [overflow-wrap:anywhere]">{description}</p>
+        {details && (<>
+          <button type="button" className="cursor-pointer underline" aria-expanded={open} onClick={() => show(!open)}>
+            {open ? "Hide details" : "Details"}
+          </button>
+          {open && <p className="max-h-40 overflow-y-auto font-mono [overflow-wrap:anywhere]">{details}</p>}
+        </>)}
       </>)
     });
+    show(false);
     setError(null);
   }, [error, wizardOpen, settingsOpen, setError]);
 

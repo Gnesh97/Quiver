@@ -33,8 +33,8 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
         {failure && (
           <div role="alert" className="rounded-md border border-destructive/40 p-2 text-xs">
             <p className="font-medium">{failure.title}</p>
-            <p>{failure.description}</p>
-            <details><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{failure.details}</p></details>
+            <p className="whitespace-pre-line [overflow-wrap:anywhere]">{failure.description}</p>
+            {failure.details && <details><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{failure.details}</p></details>}
           </div>
         )}
         <Tabs defaultValue="accounts" className="min-w-0 gap-3">

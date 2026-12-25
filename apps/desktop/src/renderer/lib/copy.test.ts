@@ -72,6 +72,10 @@ describe("copy", () => {
     expect(errorText("EBOOM at x (500)")).toEqual({ title: "Something went wrong", action: "Try again. If it keeps happening, see the details.", details: "EBOOM at x (500)" });
   });
 
+  it("shows a refusal of the background service as it is, without details", () => {
+    expect(errorText("Fix a.\nThen b. (409)")).toEqual({ title: "That can't be done yet", action: "Fix a.\nThen b.", details: "" });
+  });
+
   it("says what to do when the background service cannot be reached", () => {
     expect(errorText("Failed to fetch").title).toBe("The background service did not answer");
   });

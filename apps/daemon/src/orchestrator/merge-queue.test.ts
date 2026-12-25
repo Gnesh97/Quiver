@@ -73,8 +73,8 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ["the commands are not approved", { approved: false }, /not approved.*"Cmds"/],
-    ["there are no verify commands", { verify: null }, /no verify commands.*"Sync \.acp\.yaml"/i]
+    ["the commands are not approved", { approved: false }, /not approved.*"Allow project setup commands"/],
+    ["there are no verify commands", { verify: null }, /no verify commands.*"Reload project settings"/i]
   ] as const)("refuses to queue a task when %s, and says how to fix it", async (_name, options, reason) => {
     const { repo, queue, workspace, task, mainHead } = await setup(options);
     const before = mainHead();
@@ -97,9 +97,9 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, verify: { test: [{ command: "other" }] } }));
     await queue.whenIdle(workspace.id);
     const [item] = repo.listInboxItems({ taskId: a.id });
-    expect(item).toMatchObject({ kind: "merge_conflict", detail: expect.stringMatching(/changed.*"Sync \.acp\.yaml"/), payload: { retry: true } });
+    expect(item).toMatchObject({ kind: "merge_conflict", detail: expect.stringMatching(/changed.*"Reload project settings"/), payload: { retry: true } });
     await orchestrator.resolveInboxItem(item!.id, "approved");
-    expect(() => queue.enqueue(a.id)).toThrow(/"Sync \.acp\.yaml"/);
+    expect(() => queue.enqueue(a.id)).toThrow(/"Reload project settings"/);
     expect(repo.listInboxItems({ taskId: a.id })).toHaveLength(1);
     expect(mainHead()).toBe(before);
 
