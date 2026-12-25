@@ -55,6 +55,13 @@ describe("config paths", () => {
     expect(fs.readFileSync(path.join(cfg, "skills.yaml"), "utf8")).toBe("default skills.yaml");
   });
 
+  it("brings back the backup when a save died before the new file was in place", () => {
+    fs.mkdirSync(cfg, { recursive: true });
+    fs.writeFileSync(path.join(cfg, "routing.yaml.bak"), "edited");
+    seedConfig(cfg, defaults);
+    expect(fs.readFileSync(path.join(cfg, "routing.yaml"), "utf8")).toBe("edited");
+  });
+
   it("replaces what an interrupted copy left behind and never shows a partial file", () => {
     fs.mkdirSync(cfg, { recursive: true });
     fs.writeFileSync(path.join(cfg, "providers.yaml.tmp"), "def");
