@@ -34,6 +34,24 @@ function runGit(args: string[], cwd: string,
   );
 }
 
+const FILES_PER_TURN = 200;
+
+/**
+ * Keeps the daemon answering while thousands of files are looked at, which is synchronous work, and holds it to the
+ * same time limit as the git calls.
+ */
+async function filterInTurns<T>(items: T[], deadline: number, keep: (item: T) => boolean): Promise<T[]> {
+  const kept: T[] = [];
+  for (const [index, item] of items.entries()) {
+    if (index % FILES_PER_TURN === FILES_PER_TURN - 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (Date.now() > deadline) throw new Error("Reading the files of the work folder timed out");
+    }
+    if (keep(item)) kept.push(item);
+  }
+  return kept;
+}
+
 const splitNul = (out: string): string[] => out.split("\0").filter(Boolean);
 const joinNul = (paths: string[]): string => paths.map((p) => `${p}\0`).join("");
 
@@ -49,9 +67,15 @@ function lstat(file: string): fs.Stats | null {
 }
 
 /** Whether any part of the path is a symbolic link or junction. Git for Windows enumerates files below a junction. */
-function throughLink(root: string, rel: string): boolean {
+function throughLink(root: string, rel: string, seen: Map<string, boolean>): boolean {
   const parts = rel.replace(/\/$/, "").split("/");
-  return parts.some((_, i) => lstat(path.join(root, ...parts.slice(0, i + 1)))?.isSymbolicLink() ?? false);
+  return parts.some((_, i) => {
+    const at = parts.slice(0, i + 1).join("/");
+    // Every file of a folder asks about the same folders.
+    let link = seen.get(at);
+    if (link === undefined) seen.set(at, link = lstat(path.join(root, at))?.isSymbolicLink() ?? false);
+    return link;
+  });
 }
 
 function assertCheckpointRef(ref: string): void {
@@ -89,9 +113,10 @@ export async function captureWorktreeSnapshot(
     listed.add(rel);
   }
 
-  const included = [...listed].filter((rel) => {
+  const links = new Map<string, boolean>();
+  const included = await filterInTurns([...listed], deadline, (rel) => {
     // A trailing slash is how git lists a nested repository.
-    if (rel.endsWith("/") || skipWorktree.has(rel) || exclude(rel) || throughLink(worktreePath, rel)) return false;
+    if (rel.endsWith("/") || skipWorktree.has(rel) || exclude(rel) || throughLink(worktreePath, rel, links)) return false;
     const stat = lstat(path.join(worktreePath, rel));
     return stat?.isFile() ?? false;
   });
@@ -99,14 +124,15 @@ export async function captureWorktreeSnapshot(
   // The index starts as HEAD, so what is left alone below stays as committed, and git keeps the
   // executable bits, links and line endings that it cannot tell from the files on Windows.
   const adding = new Set(included);
-  const deleted = splitNul(await git(["ls-tree", "-r", "-z", "--full-tree", head])).flatMap((line) => {
+  const committed = splitNul(await git(["ls-tree", "-r", "-z", "--full-tree", head]));
+  const removed = await filterInTurns(committed, deadline, (line) => {
     const rel = line.slice(line.indexOf("\t") + 1);
-    if (adding.has(rel) || skipWorktree.has(rel) || exclude(rel) || throughLink(worktreePath, rel)) return [];
+    if (adding.has(rel) || skipWorktree.has(rel) || exclude(rel) || throughLink(worktreePath, rel, links)) return false;
     const stat = lstat(path.join(worktreePath, rel));
     // A submodule or nested repository that is still there.
-    const repo = stat?.isDirectory() && (line.startsWith(GITLINK_MODE) || lstat(path.join(worktreePath, rel, ".git")));
-    return repo ? [] : [rel];
+    return !(stat?.isDirectory() && (line.startsWith(GITLINK_MODE) || lstat(path.join(worktreePath, rel, ".git"))));
   });
+  const deleted = removed.map((line) => line.slice(line.indexOf("\t") + 1));
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-checkpoint-"));
   try {
@@ -117,7 +143,10 @@ export async function captureWorktreeSnapshot(
     await git(["-c", "core.safecrlf=false", "update-index", "--add", "--replace", "-z", "--stdin"],
       { env, stdin: joinNul(included) });
     const treeSha = (await git(["write-tree"], { env })).trim();
-    const commitSha = (await git(["commit-tree", treeSha, "-p", head, "-m", "checkpoint"], { env: IDENTITY })).trim();
+    // A merge that is resolved but not committed yet: without its other side, a conflict check would report it again.
+    const merging = await git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).then((out) => out.trim(), () => "");
+    const parents = [head, ...(merging ? [merging] : [])].flatMap((parent) => ["-p", parent]);
+    const commitSha = (await git(["commit-tree", treeSha, ...parents, "-m", "checkpoint"], { env: IDENTITY })).trim();
     await git(["update-ref", "--no-deref", refName, commitSha]);
     return { commitSha, treeSha };
   } finally {

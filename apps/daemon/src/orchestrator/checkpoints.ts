@@ -17,7 +17,8 @@ const digest = (file: string) => crypto.createHash("sha256").update(fs.readFileS
 /** The contents of the denied files, by size, so that only a file of a matching size is ever hashed. */
 function deniedContents(paths: string[]): Map<number, Set<string>> {
   const contents = new Map<number, Set<string>>();
-  const queue = [...paths];
+  // Each config lists the same files.
+  const queue = [...new Set(paths)];
   let count = 0;
   // Grows while it runs, so that the files of denied directories are included.
   for (const file of queue) {

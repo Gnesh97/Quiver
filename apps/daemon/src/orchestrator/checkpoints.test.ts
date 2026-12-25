@@ -75,8 +75,11 @@ describe("restore points", () => {
   });
 
   it("never stores files below a bootstrapped directory", async () => {
-    const h = await setup({ agent: writes({ "local/a/b.txt": "changed\n", "localx.txt": "x\n" }), bootstrap: { copy: ["local"] } });
-    privateFile(h, "local/a/b.txt", "private\n");
+    const h = await setup({ agent: writes({ "local/c.txt": "new\n", "localx.txt": "x\n" }), bootstrap: { copy: ["local"] } });
+    fs.mkdirSync(path.join(h.root, "local"));
+    fs.writeFileSync(path.join(h.root, "local", "b.txt"), "private\n");
+    // Only this file: what the agent adds beside it is kept out by the rule alone, not by git.
+    fs.appendFileSync(path.join(h.root, ".git", "info", "exclude"), "local/b.txt\n");
     const task = await run(h);
 
     const files = tree(h, h.store.listByTask(task.id)[0]!.commitSha);
@@ -314,5 +317,21 @@ describe("starting again from a restore point", () => {
 
     expect(((await res.json()) as { checkpoints: { label: string }[] }).checkpoints.map((c) => c.label))
       .toEqual(["After run 1", "After run 2"]);
+  });
+});
+
+describe("a continued run", () => {
+  it("still leaves out what was denied when the task started", async () => {
+    const h = await setup({ agent: writes({ "work.txt": "work\n", "private.txt": "private\n" }), denyPaths: ["private.txt"] });
+    const task = await run(h);
+    const config = JSON.parse(fs.readFileSync(path.join(h.root, ".acp.yaml"), "utf8"));
+    fs.writeFileSync(path.join(h.root, ".acp.yaml"), JSON.stringify({ ...config, env: { denyPaths: [] } }));
+    const comment = h.repo.createDiffComment({ taskId: task.id, filePath: "work.txt", startLine: 1, endLine: 1, body: "again" });
+
+    await h.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await vi.waitFor(() => expect(h.store.listByTask(task.id)).toHaveLength(2), { timeout: 20_000 });
+    await h.waitForStatus(task, "ready_to_merge");
+
+    expect(tree(h, h.store.listByTask(task.id)[1]!.commitSha)).not.toContain("private.txt");
   });
 });

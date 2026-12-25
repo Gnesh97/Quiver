@@ -127,6 +127,43 @@ describe("conflict watcher", () => {
     expect(h.watcher.statuses()).toEqual({});
   });
 
+  it("does not warn again about a conflict that the agent has resolved", async () => {
+    const h = await watch();
+    const task = await h.task({ "README.md": "a\n" });
+    git(task.worktreePath!, "commit", "-qam", "work");
+    h.moveMain("README.md", "b\n");
+    // As the approval flow leaves it: merge started, files resolved, not yet committed.
+    await h.worktreeManager.startConflictMerge(task.worktreePath!, "main");
+    fs.writeFileSync(path.join(task.worktreePath!, "README.md"), "a and b\n");
+
+    await h.watcher.tick();
+
+    expect(h.watcher.statuses()[task.id]).toMatchObject({ status: "up_to_date" });
+  });
+
+  it("does not get in the way of the user while it checks", async () => {
+    const h = await watch();
+    const task = await h.task({ "work.txt": "work\n" });
+    h.moveMain("other.txt", "x\n");
+    let release!: () => void;
+    const open = new Promise<void>((resolve) => { release = resolve; });
+    const real = h.checkpoints.probe.bind(h.checkpoints);
+    const probe = vi.spyOn(h.checkpoints, "probe").mockImplementation(async (...args) => { await open; return real(...args); });
+    const checking = h.watcher.tick();
+    await vi.waitFor(() => expect(probe).toHaveBeenCalled());
+
+    expect(h.orchestrator.isActive).toBe(false);
+    expect(h.orchestrator.isBusy(task.id)).toBe(false);
+    let ran = false;
+    const action = h.orchestrator.runExclusive(task.id, async () => { ran = true; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // It waits, so the folder is never removed or changed under a check.
+    expect(ran).toBe(false);
+    release();
+    await Promise.all([checking, action]);
+    expect(ran).toBe(true);
+  });
+
   it("serves the statuses and the update over HTTP", async () => {
     const h = await watch();
     const task = await h.task({ "work.txt": "work\n" });

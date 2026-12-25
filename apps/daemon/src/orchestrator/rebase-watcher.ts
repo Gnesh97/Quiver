@@ -108,7 +108,7 @@ export class RebaseWatcher {
     const current = await key();
     if (this.checked.get(taskId)?.key === current) return;
 
-    await orchestrator.runExclusive(taskId, async () => {
+    await orchestrator.runInBackground(taskId, async () => {
       const task = repo.getTask(taskId);
       if (!isWaiting(task)) return;
       const commit = await checkpoints.probe(task, workspace, this.configs(task, rootPath));

@@ -285,3 +285,21 @@ describe("deleteCheckpointRefs", () => {
     expect(await deleteCheckpointRefs(repo, "refs/acp/checkpoints/t10/")).toBe(1);
   });
 });
+
+describe("captureWorktreeSnapshot on a large folder", () => {
+  it("lets other work run while it looks at the files", async () => {
+    const { wt } = await repoWithWorktree();
+    for (let i = 0; i < 600; i++) write(wt, `f${i}.txt`, "x\n");
+    let ran = false;
+    let seen = false;
+    let calls = 0;
+
+    await captureWorktreeSnapshot(wt, REF, () => {
+      if (calls++ === 0) setImmediate(() => { ran = true; });
+      seen ||= ran;
+      return false;
+    });
+
+    expect(seen).toBe(true);
+  });
+});

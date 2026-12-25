@@ -256,6 +256,8 @@ interface ActiveRun {
   runId: string;
   pid: number;
   stopMode: "none" | "user" | "steer" | "pause_inbox";
+  /** The process has ended and been collected, so its PID may belong to someone else now. */
+  exited?: boolean;
   closedPromise: Promise<void>;
   pauseKill?: Promise<void>;
   externalSessionId: string | null;
@@ -324,6 +326,8 @@ export class RunOrchestrator {
   private readonly leftovers = new Map<string, Promise<void>>();
   private readonly transitioning = new Set<string>();
   private readonly transitions = new Map<string, Promise<unknown>>();
+  /** Work of the daemon's own that transitions wait for. It refuses nobody and does not count as activity. */
+  private readonly background = new Map<string, Promise<unknown>>();
   private readonly stopRequested = new Set<string>();
   /** Ends the prepare commands of a start in progress. */
   private readonly startAborts = new Map<string, AbortController>();
@@ -635,7 +639,7 @@ export class RunOrchestrator {
     return this.withTransition(taskId, async () => {
       active.stopMode = "steer";
       try {
-        await killProcessTree(active.pid, 600);
+        await this.killRun(active);
       } catch (err: unknown) {
         active.stopMode = "none";
         throw err;
@@ -715,14 +719,19 @@ export class RunOrchestrator {
     const active = this.activeByTask.get(taskId);
     if (!active) return false;
     if (active.stopMode !== "pause_inbox") active.stopMode = "user";
-    await killProcessTree(active.pid, 600);
+    await this.killRun(active);
     await active.closedPromise;
     return true;
   }
 
+  private async killRun(run: ActiveRun): Promise<void> {
+    if (!run.exited) await killProcessTree(run.pid, 600);
+  }
+
   private withTransition<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
     this.transitioning.add(taskId);
-    const transition = fn().finally(() => {
+    const pending = this.background.get(taskId);
+    const transition = (pending ? pending.then(fn) : fn()).finally(() => {
       this.transitioning.delete(taskId);
       this.transitions.delete(taskId);
       this.stopRequested.delete(taskId);
@@ -734,6 +743,14 @@ export class RunOrchestrator {
   /** Whether something is being done with the task right now. */
   isBusy(taskId: string): boolean {
     return this.transitions.has(taskId) || this.activeByTask.has(taskId);
+  }
+
+  /** Runs fn unless the task is busy. Whatever is done with the task meanwhile starts after it. */
+  async runInBackground(taskId: string, fn: () => Promise<void>): Promise<void> {
+    if (this.isBusy(taskId) || this.background.has(taskId)) return;
+    const work = fn();
+    this.background.set(taskId, work.catch(() => {}).finally(() => this.background.delete(taskId)));
+    await work;
   }
 
   /** Waits for the task's current transition, then runs fn as one: other actions on the task are refused or wait. */
@@ -1323,12 +1340,14 @@ export class RunOrchestrator {
       const finish = () => {
         this.activeByTask.delete(taskId);
         try {
+          // Not before the files are saved: a freed slot starts the next task before a cooldown can be set.
+          releaseSlot();
           this.handleClose(active, code);
         } finally {
           resolveClosed();
         }
       };
-      releaseSlot();
+      active.exited = true;
       removeSettingsFile();
       if (!this.deps.checkpoints || context.profile === "cross_review") return finish();
       // The task stays active until the files are saved, so stop, steer, discard and shutdown wait for it.
@@ -1348,7 +1367,7 @@ export class RunOrchestrator {
         task: this.deps.repo.getTask(taskId)!,
         workspace,
         // Also the current file, so that a path denied during the run is already left out.
-        configs: [context.acpConfig, loadAcpConfig(workspace.rootPath)],
+        configs: [context.acpConfig, this.startConfig(workspace.id, taskId), loadAcpConfig(workspace.rootPath)],
         runId,
         eventId: this.deps.repo.listEventsByTask(taskId).at(-1)?.id ?? null,
         logOffset: lastLogOffset,
@@ -1505,7 +1524,7 @@ export class RunOrchestrator {
     const paused = this.pausedByTask.get(taskId);
     if (paused && this.activeByTask.get(taskId) === paused) {
       await paused.pauseKill;
-      if (this.activeByTask.get(taskId) === paused) await killProcessTree(paused.pid, 600);
+      if (this.activeByTask.get(taskId) === paused) await this.killRun(paused);
       await paused.closedPromise;
     }
   }
