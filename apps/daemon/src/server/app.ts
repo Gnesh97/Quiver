@@ -490,6 +490,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const task = deps.repo.getTask(c.req.param("id"));
     if (!task) return c.json({ error: "Task not found" }, 404);
     const { triggerFix, ...input } = parsed.data;
+    if (triggerFix) {
+      try {
+        // Before it is saved: the draft stays open to be shortened, and sending it again must not add a second comment.
+        await deps.orchestrator.checkCommentFits(task, input);
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    }
     const comment = deps.repo.createDiffComment({ taskId: task.id, ...input });
     broadcast({ kind: "diff.comment.updated", comment });
     if (!triggerFix) return c.json({ comment, run: null }, 201);

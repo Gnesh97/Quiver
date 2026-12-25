@@ -10,6 +10,7 @@ import { CheckpointStore } from "../db/checkpoint-store.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
+import { createDaemonApp } from "../server/app.js";
 import { SkillService, type FrozenSkill } from "../skills/skill-service.js";
 import { SpecEngine } from "../spec/spec-engine.js";
 import { Checkpoints } from "./checkpoints.js";
@@ -554,6 +555,26 @@ describe("skills of a continued task", () => {
     const prompt = clampCliPrompt(f.launches[2]!.input.prompt);
     expect(prompt).toContain("END OF COMMENT");
     expect(prompt).toContain("# Repository Context");
+  });
+
+  it("saves no comment whose fix is refused for its length", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"), "x".repeat(18_000));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
+    await f.settled(task.id);
+    const token = "c".repeat(64);
+    const { app } = createDaemonApp({ repo: f.repo, orchestrator: f.orchestrator, worktreeManager: new WorktreeManager(), token, dataDir: f.dataDir });
+    const send = (triggerFix: boolean) => app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/comments`, {
+      method: "POST", headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ filePath: "README.md", startLine: 1, endLine: 1, body: '"'.repeat(4_000), triggerFix })
+    });
+    const refused = await send(true);
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain("comment does not fit");
+    expect(f.repo.listDiffComments(task.id)).toEqual([]);
+    // As a note it needs no room.
+    expect((await send(false)).status).toBe(201);
+    expect(f.launches).toHaveLength(1);
   });
 
   it("starts no worker once a stop came in while the skills were read", async () => {

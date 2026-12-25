@@ -69,7 +69,7 @@ import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt, CUT_MARK } from "./clean-handoff.js";
-import { buildDiffCommentPrompt, commentFits } from "./diff-comment-prompt.js";
+import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
 import type { Checkpoints } from "./checkpoints.js";
 import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
@@ -317,6 +317,12 @@ function pushBounded(buffer: string[], line: string, max: number): void {
 
 const skillsDoNotFit = (advice: string): Error =>
   Object.assign(new Error(`The chosen skills do not fit. ${advice}.`), { code: "BAD_REQUEST" });
+
+function requireCommentFits(comment: CommentText, chosen: string): void {
+  if (commentFits(comment, chosen)) return;
+  throw Object.assign(new Error("The comment does not fit beside the skills chosen for this task, so no fix was started. " +
+    "Shorten the comment, or fix it in a task with fewer skills."), { code: "BAD_REQUEST" });
+}
 
 /** get_skill goes by name, so a newly chosen skill replaces the one that has its name, also an older copy of itself. */
 const mergeByName = <T extends SkillRef>(known: T[], added: T[]): T[] =>
@@ -773,6 +779,12 @@ export class RunOrchestrator {
     });
   }
 
+  /** Throws BAD_REQUEST when the comment has no room beside the task's skills. */
+  async checkCommentFits(task: Task, comment: CommentText): Promise<void> {
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    if (workspace) requireCommentFits(comment, selectedBlock(await this.taskSkills({ taskId: task.id, workspace }) ?? []));
+  }
+
   async runDiffCommentFix(taskId: string, commentId: string): Promise<{ run: TaskRun; comment: DiffComment }> {
     if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) {
       throw new Error(`Task ${taskId} is busy`);
@@ -793,10 +805,7 @@ export class RunOrchestrator {
       const skills = await this.taskSkills({ taskId, workspace }) ?? [];
       const chosen = selectedBlock(skills);
       // Also for a resumed session, as a failover would need both. Before anything changes, so the task stays as it is.
-      if (!commentFits(comment, chosen)) {
-        throw Object.assign(new Error("The comment does not fit beside the skills chosen for this task, so no fix was started. " +
-          "Shorten the comment, or fix it in a task with fewer skills."), { code: "BAD_REQUEST" });
-      }
+      requireCommentFits(comment, chosen);
       const acpConfig = loadAcpConfig(workspace.rootPath);
       const deniedAbsPaths = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, worktreePath, acpConfig);
       const lastRun = this.deps.repo.listTaskRuns(taskId).at(-1);

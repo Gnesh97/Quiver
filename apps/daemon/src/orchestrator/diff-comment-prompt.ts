@@ -3,8 +3,11 @@ import { cleanOutsideText } from "@acp/core";
 import { promptCost, type DiffComment } from "@acp/shared";
 import { CUT_MARK, fit, roomBefore } from "./clean-handoff.js";
 
+/** What a prompt says of a comment beside its code, also before the comment is saved. */
+export type CommentText = Pick<DiffComment, "filePath" | "startLine" | "endLine" | "body"> & Partial<Pick<DiffComment, "externalId" | "author">>;
+
 /** The comment comes before its code: whatever cuts the prompt later takes the code first. */
-function describeComment(comment: DiffComment, code: string): string {
+function describeComment(comment: CommentText, code: string): string {
   const parts = [
     "# Inline Diff Review Fix",
     `Target file: ${comment.filePath} (lines ${comment.startLine}-${comment.endLine})`
@@ -27,11 +30,11 @@ function describeComment(comment: DiffComment, code: string): string {
 }
 
 /** What the code may take beside the comment and the chosen skills; the marks are those of a handoff that cuts this text. */
-const roomForCode = (comment: DiffComment, chosen: string): number =>
+const roomForCode = (comment: CommentText, chosen: string): number =>
   roomBefore(chosen) - promptCost(describeComment(comment, "")) - 2 * CUT_MARK;
 
 /** Whether the whole comment has a place before the chosen skills, here and in a later handoff. */
-export const commentFits = (comment: DiffComment, chosen: string): boolean => roomForCode(comment, chosen) >= 0;
+export const commentFits = (comment: CommentText, chosen: string): boolean => roomForCode(comment, chosen) >= 0;
 
 /** `chosen` is the full text of the task's skills, `catalog` the list of the others. */
 export function buildDiffCommentPrompt(
