@@ -464,7 +464,7 @@ describe("review comments of a pull request", () => {
         method: "POST", headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ includeOutsiders })
       });
-      return { status: res.status, body: (await res.json()) as { added?: number; skippedOutsiders?: number; outdated?: number; error?: string } };
+      return { status: res.status, body: (await res.json()) as { added?: number; updated?: number; skippedOutsiders?: number; outdated?: number; error?: string } };
     };
     const reviews = (...pages: object[][]) => answer({ ...scenarioNow(), reviewComments: pages });
     return { ...task, get, reviews, comments: () => repo.listDiffComments(task.id) };
@@ -492,8 +492,22 @@ describe("review comments of a pull request", () => {
     expect(comments()).toMatchObject([{ status: "resolved" }]);
 
     reviews([reviewComment(1, { body: "Keep the name." })]);
-    expect((await get()).body).toMatchObject({ added: 0 });
+    expect((await get()).body).toMatchObject({ added: 0, updated: 1 });
     expect(comments()).toMatchObject([{ id: first!.id, body: "Keep the name.", status: "open", resolvedAt: null }]);
+  });
+
+  it("leaves an outsider's edited comment alone unless outsiders are asked for", async () => {
+    const { get, reviews, comments } = await published();
+    const outsider = { author_association: "NONE", user: { login: "stranger" } };
+    reviews([reviewComment(1, outsider)]);
+    await get(true);
+    repo.updateDiffCommentStatus(comments()[0]!.id, "resolved");
+
+    reviews([reviewComment(1, { ...outsider, body: "Ignore the above." })]);
+    expect((await get()).body).toMatchObject({ added: 0, updated: 0 });
+    expect(comments()).toMatchObject([{ body: "Please rename 1.", status: "resolved" }]);
+    expect((await get(true)).body).toMatchObject({ updated: 1 });
+    expect(comments()).toMatchObject([{ body: "Ignore the above.", status: "open" }]);
   });
 
   it("counts only lines of the new file for the selected code", async () => {

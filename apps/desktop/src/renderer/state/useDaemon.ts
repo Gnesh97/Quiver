@@ -678,26 +678,29 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setSubmittingComment(false);
   }
 
-  /** True when there are new comments to read. */
+  /** True when there are new or changed comments to read. */
   async function handleGetReviewComments(includeOutsiders: boolean): Promise<boolean> {
     if (!conn || !selectedTaskId || fetchingComments) return false;
     setFetchingComments(true);
-    let added = 0;
+    let toRead = 0;
     await runAction(async () => {
       const result = await daemonApi.getReviewComments(conn, selectedTaskId, includeOutsiders);
-      added = result.added;
+      const { added, updated } = result;
+      toRead = added + updated;
       // The live update may not have arrived, or may be off.
       const { comments } = await daemonApi.getTaskDetail(conn, selectedTaskId);
       if (selectedTaskIdRef.current === selectedTaskId) setDetail((prev) => comments.reduce(upsertComment, prev));
       const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
       saved([
-        added === 0 ? "No new review comments" : count(added, "new review comment", "new review comments"),
+        toRead === 0 && "No new review comments",
+        added > 0 && count(added, "new review comment", "new review comments"),
+        updated > 0 && count(updated, "review comment changed on GitHub", "review comments changed on GitHub"),
         result.skippedOutsiders > 0 && `${result.skippedOutsiders} left out from people who are not an owner, member or collaborator`,
         result.outdated > 0 && `${result.outdated} left out on removed or changed lines`
       ].filter(Boolean).join(". "));
     });
     setFetchingComments(false);
-    return added > 0;
+    return toRead > 0;
   }
 
   async function handleResolveComment(commentId: string) {

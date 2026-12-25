@@ -355,7 +355,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       try {
         const { added, updated, ...counts } = await githubFlow.reviewComments(c.req.param("id"), parsed.data.includeOutsiders);
         for (const comment of [...added, ...updated]) broadcast({ kind: "diff.comment.updated", comment });
-        return c.json({ added: added.length, ...counts });
+        return c.json({ added: added.length, updated: updated.length, ...counts });
       } catch (err: unknown) {
         return codedError(c, err);
       }

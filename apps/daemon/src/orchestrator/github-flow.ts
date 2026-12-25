@@ -99,7 +99,8 @@ export class GithubFlow {
       const saved = repo.findExternalComment(taskId, id);
       if (saved) {
         const next = { filePath: path, startLine, endLine: line, codeSnippet, body };
-        if (!busy && Object.entries(next).some(([key, value]) => saved[key as keyof typeof next] !== value)) {
+        // An excluded author's new text does not come in either: the saved one stays.
+        if (!busy && (includeOutsiders || WRITERS.has(authorAssociation)) && Object.entries(next).some(([key, value]) => saved[key as keyof typeof next] !== value)) {
           updated.push(repo.updateExternalComment(saved.id, next));
         }
         continue;

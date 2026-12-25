@@ -159,7 +159,7 @@ export const daemonApi = {
   publishTask: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; url: string; created: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request`, { method: "POST" }),
   getReviewComments: (c: DaemonConnection, taskId: string, includeOutsiders: boolean) =>
-    req<{ added: number; skippedOutsiders: number; outdated: number }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request/comments`, {
+    req<{ added: number; updated: number; skippedOutsiders: number; outdated: number }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request/comments`, {
       method: "POST", body: JSON.stringify({ includeOutsiders })
     }),
   fixComment: (c: DaemonConnection, taskId: string, commentId: string) =>
