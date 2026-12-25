@@ -61,6 +61,9 @@ const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: str
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** How many hidden values a text shows. */
+const masks = (text: string): number => text.split("[REDACTED_").length - 1;
+
 const lstat = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false });
 const isLink = (target: string): boolean => lstat(target)?.isSymbolicLink() ?? false;
 
@@ -251,6 +254,22 @@ export class SkillService {
     return { skills, cli: [...cli, ...(await this.movedSkills(shown))], warning: manyWarning(on.size) };
   }
 
+  /** The `SKILL.md` text of a listed skill, with secrets masked. */
+  async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<string> {
+    const workspace = workspaceId ? this.workspace(workspaceId) : null;
+    const listed = await this.scan(workspace, ref.scope === "cli" ? await this.discover() : []);
+    const found = listed.find((s) => s.scope === ref.scope && s.name === ref.name);
+    const file = found ? path.join(found.dir, "SKILL.md") : null;
+    const stat = file ? lstat(file) : undefined;
+    if (!found || !file || !stat) throw codedError("NOT_FOUND", "Skill not found.");
+    // A repository can commit a link, which must not show what is outside of it.
+    if (isLink(found.dir) || !stat.isFile()) {
+      throw codedError("BAD_REQUEST", "This skill is a link to another place. Open it there.");
+    }
+    if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
+    return scrubSecretsAndPii(await fs.promises.readFile(file, "utf8")).text;
+  }
+
   setEnabled(ref: SkillRef, workspaceId: string | null, enabled: boolean): void {
     if (ref.scope === "project") this.workspace(workspaceId);
     this.repo.skills.setEnabled(ref, workspaceId, enabled);
@@ -274,6 +293,12 @@ export class SkillService {
       if (!existing && lstat(dir)) throw codedError("CONFLICT", `The folder ${ref.name} already holds another skill.`);
       const file = path.join(dir, "SKILL.md");
       if (isLink(dir) || isLink(file)) throw codedError("BAD_REQUEST", "This skill is a link to another place. Edit it there.");
+
+      // The text shown in the app has secrets masked; saving it must not replace the real ones.
+      const before = existing && lstat(file) ? await fs.promises.readFile(file, "utf8") : "";
+      if (scrubSecretsAndPii(before).maskedCount && masks(skillMd) > masks(before)) {
+        throw codedError("BAD_REQUEST", "This SKILL.md holds hidden values. Edit the file itself to keep them.");
+      }
 
       // An edit must not approve the other files of a skill that the user has not allowed.
       const trusted = !existing || (workspace !== null && this.repo.skills.isTrusted(workspace.id, existing.name, existing.hash));

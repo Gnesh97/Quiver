@@ -41,6 +41,8 @@ import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
+import { registerSkillRoutes } from "./skill-routes.js";
+import type { SkillService } from "../skills/skill-service.js";
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const RESYNC_INTERVAL_MS = 1000;
@@ -118,6 +120,7 @@ export interface DaemonAppDeps {
   rebaseWatcher?: RebaseWatcher;
   playbooks?: Playbooks;
   githubFlow?: GithubFlow;
+  skills?: SkillService;
   /** Must stop everything that starts work by itself before it returns. */
   onShutdown?: () => void;
 }
@@ -733,6 +736,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false };
+  if (deps.skills) registerSkillRoutes(app, deps.skills, broadcast);
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));
 

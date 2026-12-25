@@ -438,6 +438,23 @@ export const CliSkillSchema = z.object({
 });
 export type CliSkill = z.infer<typeof CliSkillSchema>;
 
+const SkillWorkspaceIdSchema = z.string().min(1).nullable().default(null);
+export const SkillTargetInputSchema = SkillRefSchema.extend({ workspaceId: SkillWorkspaceIdSchema });
+export const SetSkillEnabledInputSchema = SkillTargetInputSchema.extend({ enabled: z.boolean() });
+export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string() });
+export const ImportSkillInputSchema = z.object({
+  path: z.string().min(1),
+  scope: z.enum(["project", "global"]),
+  workspaceId: SkillWorkspaceIdSchema
+});
+/** The project skills the user was shown; nothing else is approved. */
+export const TrustSkillsInputSchema = z.object({
+  workspaceId: z.string().min(1),
+  skills: z.array(z.object({ name: z.string(), hash: z.string().min(1) }))
+});
+export const SkillChoiceInputSchema = z.object({ realPath: z.string().min(1), choice: z.enum(["move", "keep", "ignore"]) });
+export const UndoSkillMoveInputSchema = z.object({ realPath: z.string().min(1) });
+
 export const SkillInstallRequestSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().nullable(),
