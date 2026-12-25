@@ -119,6 +119,8 @@ const START_CONFIG_SUFFIX = ".acp.json";
 /** The folders the sweep may delete: <workspace id>/<task id>, as the repository creates them. */
 const WORKSPACE_DIR_RE = /^ws_[0-9a-f]{8}$/;
 const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
+/** <task id>-check-<random>, as publishes name their checks. */
+const CHECK_NAME_RE = /^task_[0-9a-f]{8}-check-[0-9a-f]{8}$/;
 /** Marks a task whose work folder is to be removed, so that the next start finishes what failed. */
 const REMOVE_SUFFIX = ".remove";
 // Starts the mark of a removal the user asked for, which a restart must finish with the same policy.
@@ -947,7 +949,6 @@ export class RunOrchestrator {
     for (const dir of dirs) {
       if (isWithin(dir, checkouts)) continue;
       await this.deps.worktreeManager.removeCheckout(dir)
-        .then(() => removeFolder(path.join(this.deps.dataDir, "tmp", path.basename(dir))))
         .catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
     }
     for (const root of checkouts) {
@@ -1042,7 +1043,15 @@ export class RunOrchestrator {
       : [];
     // Listed before anything is awaited: a publish that starts meanwhile must keep its checkout.
     const checkRoot = this.checkDir("");
-    const leftChecks = fs.lstatSync(checkRoot, { throwIfNoEntry: false })?.isDirectory() ? folders(checkRoot) : [];
+    let leftChecks: string[] = [];
+    let leftCheckData: string[] = [];
+    try {
+      if (fs.lstatSync(checkRoot, { throwIfNoEntry: false })?.isDirectory()) leftChecks = folders(checkRoot);
+      // By name, as the test database of a check may outlive its checkout.
+      leftCheckData = folders(path.join(this.deps.dataDir, "tmp")).filter((dir) => CHECK_NAME_RE.test(path.basename(dir)));
+    } catch (err: unknown) {
+      console.error("[acp-daemon] could not list what is left of publish checks:", err);
+    }
 
     for (const task of this.deps.repo.listTasks()) {
       const mark = this.removeMarkFile(task.workspaceId, task.id);
@@ -1091,6 +1100,9 @@ export class RunOrchestrator {
       }
       // Left by a service that stopped during the checks of a publish.
       if (leftChecks.length > 0) await this.removeLeftChecks(leftChecks);
+      for (const dir of leftCheckData) {
+        await removeFolder(dir).catch((err: unknown) => console.error(`[acp-daemon] could not remove ${dir}:`, err));
+      }
     } catch (err: unknown) {
       console.error("[acp-daemon] work folder sweep failed:", err);
     }
