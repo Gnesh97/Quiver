@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import { toast } from "sonner";
 import type { SkillSummary, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { changedSkills, COMMIT_NOTE, groupSkills, markRead, markShown, shownVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
+import { importFailure, openInstalls, type InstallScope } from "@/lib/skill-install";
+import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { useSkills } from "@/state/useSkills";
 import { CliSkillRow } from "./CliSkillRow";
+import { InstallCard } from "./InstallCard";
+import { InstallDialog, type InstallSource } from "./InstallDialog";
 import { SkillEditor } from "./SkillEditor";
 import { SkillRow } from "./SkillRow";
 
@@ -80,9 +87,9 @@ function TrustNotice({ skills, changed, onRead, onTrust }: {
       <Button type="button" size="sm" className="self-start" disabled={busy || changed.length === skills.length}
         onClick={() => {
           setBusy(true);
-          // Still here afterwards: a file is not what was shown, so nothing was allowed for it.
+          // A skill that is still here afterwards is not what was shown, and says so itself.
           void onTrust().then((problem) => {
-            setFailure(problem ?? "Some skills changed since you last saw them. Read them again.");
+            setFailure(problem);
             setBusy(false);
           });
         }}>
@@ -106,10 +113,12 @@ function LoadingRows() {
 }
 
 /** Every skill Quiver knows, by where it lives, and what the agents may use. */
-export function SkillsView({ conn, project, revision, seen, onSeen }: {
+export function SkillsView({ conn, project, workspaces, revision, installs, seen, onSeen }: {
   conn: DaemonConnection | null;
   project: Workspace | undefined;
+  workspaces: Workspace[];
   revision: number;
+  installs: SkillInstalls;
   /** Kept while the app is open: a skill that changes while another view is open was not read either. */
   seen: SeenSkills;
   onSeen: (update: (seen: SeenSkills) => SeenSkills) => void;
@@ -123,6 +132,21 @@ export function SkillsView({ conn, project, revision, seen, onSeen }: {
   // Counts the changes that took away the button that was pressed; the focus then goes to the top.
   const [refocus, setRefocus] = useState(0);
   useEffect(() => { if (refocus) headingRef.current?.focus(); }, [refocus]);
+
+  const [adding, setAdding] = useState<InstallSource | null>(null);
+  const addingRef = useRef<InstallSource | null>(null);
+  addingRef.current = adding;
+  // Leaving the page closes the dialog too.
+  useEffect(() => () => { addingRef.current = null; }, []);
+  const addRef = useRef<HTMLButtonElement>(null);
+  /** The request whose card gets the focus once it is there. */
+  const [arrived, setArrived] = useState<string | null>(null);
+  const waitingInstalls = openInstalls(installs.requests, installs.results);
+  useEffect(() => {
+    if (!arrived || adding) return;
+    document.getElementById(`install-${arrived}`)?.focus();
+    setArrived(null);
+  }, [arrived, adding]);
 
   const [own, shared, builtin, found] = groupSkills(list?.skills ?? [], list?.cli ?? []);
   const untrusted = untrustedSkills(list?.skills ?? []);
@@ -147,6 +171,31 @@ export function SkillsView({ conn, project, revision, seen, onSeen }: {
     return problem;
   }
 
+  async function pickLocal(pick: () => Promise<string | null>) {
+    const path = await pick();
+    if (path) setAdding({ kind: "local", path });
+  }
+
+  async function download(url: string): Promise<string | null> {
+    const from = addingRef.current;
+    const answer = await installs.propose(url, workspaceId);
+    const closed = addingRef.current !== from;
+    if ("failure" in answer) {
+      // Nobody would see it in a dialog that was closed.
+      if (closed) toast.error("The skill could not be downloaded", { description: answer.failure, duration: Infinity, closeButton: true });
+      return answer.failure;
+    }
+    if (!closed) setArrived(answer.id);
+    return null;
+  }
+
+  async function importLocal(path: string, scope: InstallScope): Promise<string | null> {
+    const problem = await change(() => daemonApi.importSkill(conn!, path, scope, workspaceId));
+    if (problem) return importFailure(problem);
+    setNote(scope === "project" ? COMMIT_NOTE : null);
+    return null;
+  }
+
   const rows = (entries: SkillEntry[]) => entries.map((entry) => (
     <SkillRow key={entry.skill.dir} entry={entry} onOpen={() => setOpen({ skill: entry.skill, editable: entry.editable })}
       onToggle={(enabled) => toggle(entry.skill, enabled)} onDelete={() => remove(entry.skill)} />
@@ -159,11 +208,30 @@ export function SkillsView({ conn, project, revision, seen, onSeen }: {
           <h1 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">Skills</h1>
           <p className="text-xs leading-5 text-pretty text-muted-foreground">Instructions that agents open when a task calls for them.</p>
         </div>
-        {/* What acts on the whole list goes here. */}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="ghost" disabled={!conn || loading} onClick={() => void reload()}>{loading && list ? "Refreshing..." : "Refresh"}</Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button ref={addRef} type="button" size="sm" disabled={!conn}>Add skill<ChevronDown aria-hidden="true" data-icon="inline-end" /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onSelect={() => setAdding({ kind: "github" })}>Add from GitHub</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void pickLocal(() => window.acpBridge.selectFolder())}>Add from folder</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void pickLocal(() => window.acpBridge.selectSkillFile())}>Add from file</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
+
+      {installs.downloading && !adding && <p role="status" className="px-1 text-xs leading-5 text-muted-foreground">Downloading a skill from GitHub...</p>}
+      {conn && waitingInstalls.length > 0 && (
+        <section aria-label="Skills to install" className="flex flex-col gap-3">
+          {waitingInstalls.map((request) => (
+            <InstallCard key={request.id} conn={conn} request={request} installs={installs} workspaces={workspaces} openWorkspaceId={workspaceId ?? ""}
+              onGone={() => setRefocus((count) => count + 1)} />
+          ))}
+        </section>
+      )}
 
       {failure && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 p-3 text-xs leading-5">
@@ -189,7 +257,7 @@ export function SkillsView({ conn, project, revision, seen, onSeen }: {
         )}
         {note && <p role="status" className="-mt-3 px-1 text-xs leading-5 text-attention">{note}</p>}
         <Group title={shared.title} note="For tasks in every project on this computer."
-          empty={shared.rows.length ? null : "No skills yet. Skills you move to Quiver appear here."}>
+          empty={shared.rows.length ? null : "No skills yet. Add one, or move one from your AI tools."}>
           {rows(shared.rows)}
         </Group>
         {builtin.rows.length > 0 && (
@@ -208,6 +276,10 @@ export function SkillsView({ conn, project, revision, seen, onSeen }: {
         )}
       </>)}
 
+      {adding && conn && (
+        <InstallDialog source={adding} project={project} onDownload={download} onImport={importLocal}
+          onClose={() => { setAdding(null); addRef.current?.focus(); }} />
+      )}
       {open && conn && (
         <SkillEditor key={open.skill.dir} conn={conn} workspaceId={workspaceId} skill={open.skill}
           onRead={(hash) => {

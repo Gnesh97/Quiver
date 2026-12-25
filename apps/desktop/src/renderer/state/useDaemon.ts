@@ -12,6 +12,7 @@ import { moveSkills, removeSkills } from "../lib/skill-input";
 import { upsertSpec } from "../lib/spec";
 import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
+import { useSkillInstalls } from "./useSkillInstalls";
 import { mergeMessages, upsertById, upsertComment, upsertInboxItem, upsertNewest, upsertProvider, type TaskDetail } from "./upsert";
 
 function errorMessage(error: unknown): string {
@@ -84,6 +85,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [problemsRevision, setProblemsRevision] = useState(0);
   const [skillList, setSkillList] = useState<{ workspaceId: string; items: SkillSummary[] } | null>(null);
   const [skillsRevision, setSkillsRevision] = useState(0);
+  const skillInstalls = useSkillInstalls(conn, skillsRevision, setError);
+  const { upsert: updateInstall } = skillInstalls;
   const [specs, setSpecs] = useState<Artifact[]>([]);
   const [resolutionsBySpec, setResolutionsBySpec] = useState<Record<string, Record<string, string>>>({});
   const [enqueuingTaskId, setEnqueuingTaskId] = useState<string | null>(null);
@@ -250,6 +253,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
               setProblemsRevision((revision) => revision + 1);
             } else if (msg.kind === "skills.changed") {
               setSkillsRevision((revision) => revision + 1);
+            } else if (msg.kind === "skill.install") {
+              updateInstall(msg.request);
             } else if (msg.kind === "provider.updated") {
               setProviders((prev) => upsertProvider(prev, msg.provider));
             } else if (msg.kind === "providers.synced") {
@@ -291,7 +296,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       cancelled = true;
       ws?.close();
     };
-  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage]);
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage, updateInstall]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
@@ -837,6 +842,6 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
-    skillsRevision, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    skillsRevision, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }

@@ -23,6 +23,7 @@ import { SpecPanel } from "./components/SpecPanel";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { HistoryTab } from "./components/inspector/HistoryTab";
 import { Inspector } from "./components/inspector/Inspector";
+import { InstallCard } from "./components/skills/InstallCard";
 import { SkillsView } from "./components/skills/SkillsView";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
@@ -38,6 +39,7 @@ import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer
 import { conflictWarning, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
+import { openInstalls } from "./lib/skill-install";
 import type { SeenSkills } from "./lib/skills";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
@@ -62,7 +64,7 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   const [issueOpen, setIssueOpen] = useState(false);
@@ -225,6 +227,7 @@ export function App() {
     setSkillChips((prev) => (sentSkills ?? []).reduce((next, skill) => addSkill(next, key, skill), prev));
   }
 
+  const chatInstalls = openInstalls(skillInstalls.requests, skillInstalls.results).filter((request) => request.chatSessionId === activeChat?.id);
   const activityRuns = runIds.map((id) => ({ id }));
   const detailLoading = Boolean(selectedTaskId) && !activeDetail && detailFailed !== selectedTaskId;
 
@@ -268,6 +271,7 @@ export function App() {
               openTask(task.id);
             }}
             onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={() => setSettingsOpen(true)}
+            skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
             warningFor={warningFor}
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
@@ -280,7 +284,7 @@ export function App() {
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
-          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} revision={skillsRevision} seen={seenSkills} onSeen={setSeenSkills} />}
+          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} workspaces={workspaces} revision={skillsRevision} installs={skillInstalls} seen={seenSkills} onSeen={setSeenSkills} />}
           {view === "chat" && (activeChat && conn ? (
             <>
               <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
@@ -302,6 +306,10 @@ export function App() {
                 onSuggest={composerText ? undefined : writeComposer}
                 onDiscardTask={(taskId) => void handleDiscardTask(taskId)}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
+                requests={chatInstalls.map((request) => (
+                  <InstallCard key={request.id} conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
+                    onGone={() => document.querySelector<HTMLElement>("[role=log]")?.focus()} />
+                ))}
               />
             </>
           ) : (

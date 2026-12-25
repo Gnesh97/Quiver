@@ -29,6 +29,8 @@ interface SidebarProps {
   onOpenSpecs: () => void;
   onOpenSkills: () => void;
   onOpenSettings: () => void;
+  /** Skills that wait to be approved. */
+  skillsWaiting: number;
   accounts: ReactNode;
   /** A line under a task that needs a look before it is merged. */
   warningFor: (task: Task) => string | null;
@@ -118,6 +120,7 @@ export function Sidebar(props: SidebarProps) {
       </button>
       <button type="button" aria-pressed={props.view === "skills"} onClick={props.onOpenSkills} className={cn(row, props.view === "skills" && selected)}>
         <BookOpen aria-hidden="true" className="size-3.5" />Skills
+        {props.skillsWaiting > 0 && <span className="ml-auto text-xs text-attention">{props.skillsWaiting} to approve</span>}
       </button>
       <div className="border-t pt-2">{props.accounts}</div>
       <Button variant="ghost" className="justify-start" onClick={props.onOpenSettings}><Settings aria-hidden="true" />Settings</Button>

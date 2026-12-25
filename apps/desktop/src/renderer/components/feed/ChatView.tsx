@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { ChatMessage, Task } from "@acp/shared";
 import { cn } from "@/lib/utils";
 import { SkeletonLines } from "@/components/ui/skeleton";
@@ -20,6 +20,8 @@ interface ChatViewProps {
   onDiscardTask: (taskId: string) => void;
   onSuggest?: (text: string) => void;
   warningFor: (task: Task) => string | null;
+  /** What the lead asked for in this conversation and still needs an answer. */
+  requests: ReactNode[];
 }
 
 /** Only your own words get a surface; replies read as the page's text. */
@@ -33,7 +35,7 @@ const prose = "whitespace-pre-wrap break-words text-sm leading-6";
 
 /** The conversation. Typing happens in the composer below it. */
 export function ChatView(props: ChatViewProps) {
-  const { messages, streamingText, running } = props;
+  const { messages, streamingText, running, requests } = props;
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
 
@@ -41,13 +43,26 @@ export function ChatView(props: ChatViewProps) {
     const el = feedRef.current;
     // A message just sent always comes into view.
     if (el && (stickToBottomRef.current || messages.at(-1)?.role === "user")) el.scrollTop = el.scrollHeight;
-  }, [messages, streamingText, props.tasks, props.loading]);
+  }, [messages, streamingText, props.tasks, props.loading, requests.length]);
+
+  // A request grows while its files are read and when it has a question.
+  const requestsRef = useRef<HTMLDivElement | null>(null);
+  const hasRequests = requests.length > 0;
+  useEffect(() => {
+    if (!requestsRef.current) return;
+    const observer = new ResizeObserver(() => {
+      const el = feedRef.current;
+      if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(requestsRef.current);
+    return () => observer.disconnect();
+  }, [hasRequests]);
 
   if (props.loading && messages.length === 0 && !streamingText) {
     return <SkeletonLines label="Loading the conversation" className="min-h-0 flex-1 px-1 py-2" />;
   }
 
-  if (messages.length === 0 && !streamingText && !running) {
+  if (messages.length === 0 && !streamingText && !running && !hasRequests) {
     return (
       <EmptyState title="Start the conversation" onSuggest={props.onSuggest}>
         The lead reads your repository, plans the work and starts tasks in separate copies of it.
@@ -58,13 +73,14 @@ export function ChatView(props: ChatViewProps) {
   return (
     <div
       ref={feedRef}
+      tabIndex={-1}
       role="log"
       aria-label="Chat messages"
       onScroll={(e) => {
         const el = e.currentTarget;
         stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
-      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 py-2"
+      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 py-2 outline-none"
     >
       {messages.map((message) => (
         <div key={message.id} className="flex flex-col gap-2">
@@ -83,6 +99,8 @@ export function ChatView(props: ChatViewProps) {
       ))}
       {streamingText && <div aria-busy="true"><Markdown text={streamingText} /></div>}
       {running && !streamingText && <p className="self-start text-xs text-muted-foreground motion-safe:animate-pulse">Thinking...</p>}
+      {/* Too long to be read out whole when it arrives. */}
+      {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
     </div>
   );
 }

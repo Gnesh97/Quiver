@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -16,6 +16,8 @@ declare global {
       stopServiceAndQuit(): Promise<void>;
       getDaemonConnection(): Promise<DaemonConnection>;
       selectFolder(): Promise<string | null>;
+      /** A Markdown file. */
+      selectSkillFile(): Promise<string | null>;
       openInVsCode(targetPath: string): Promise<void>;
       openOnGithub(url: string): Promise<void>;
       notify(input: { title: string; body: string }): Promise<void>;
@@ -47,6 +49,25 @@ export interface SkillList {
 /** A skill, and the project it is looked up in. */
 type SkillTarget = SkillRef & { workspaceId: string | null };
 
+/** An answer of the service that is not a success. The message ends with the status. */
+export class RequestError extends Error {
+  /** The service asks whether something that is there may be replaced. */
+  readonly exists: boolean;
+
+  constructor(readonly status: number, body: string) {
+    super(errorText(status, body));
+    this.exists = (jsonOf(body) as { exists?: unknown } | null)?.exists === true;
+  }
+}
+
+function jsonOf(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
 async function req<T>(conn: DaemonConnection, path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${conn.baseUrl}${path}`, {
     ...init,
@@ -56,17 +77,14 @@ async function req<T>(conn: DaemonConnection, path: string, init?: RequestInit):
       ...(init?.headers ?? {})
     }
   });
-  if (!res.ok) throw new Error(errorText(res.status, await res.text()));
+  if (!res.ok) throw new RequestError(res.status, await res.text());
   return (await res.json()) as T;
 }
 
 function errorText(status: number, body: string): string {
-  try {
-    const { error } = JSON.parse(body) as { error?: unknown };
-    if (typeof error === "string") return `${error} (${status})`;
-  } catch {
-    // Not JSON: show the raw body.
-  }
+  const error = (jsonOf(body) as { error?: unknown } | null)?.error;
+  if (typeof error === "string") return `${error} (${status})`;
+  // Anything else is shown as it is.
   return body || `Request failed (${status})`;
 }
 
@@ -201,6 +219,19 @@ export const daemonApi = {
     req<{ ok: true }>(c, "/api/skills/delete", { method: "POST", body: JSON.stringify(body) }),
   trustSkills: (c: DaemonConnection, workspaceId: string, skills: { name: string; hash: string }[]) =>
     req<{ ok: true }>(c, "/api/skills/trust", { method: "POST", body: JSON.stringify({ workspaceId, skills }) }),
+  importSkill: (c: DaemonConnection, path: string, scope: "project" | "global", workspaceId: string | null) =>
+    req<{ skill: SkillRef }>(c, "/api/skills/import", { method: "POST", body: JSON.stringify({ path, scope, workspaceId }) }),
+  listSkillInstalls: (c: DaemonConnection) =>
+    req<{ requests: SkillInstallRequest[] }>(c, "/api/skills/installs?status=pending"),
+  proposeSkill: (c: DaemonConnection, url: string, workspaceId: string | null) =>
+    req<{ request: SkillInstallRequest }>(c, "/api/skills/installs", { method: "POST", body: JSON.stringify({ url, workspaceId }) }),
+  readInstallFile: (c: DaemonConnection, id: string, path: string) =>
+    req<{ path: string; text: string }>(c, `/api/skills/installs/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
+  approveSkill: (c: DaemonConnection, id: string, scope: "project" | "global", replace: boolean) =>
+    req<{ request: SkillInstallRequest; skill: SkillRef; needsCommit: boolean }>(c, `/api/skills/installs/${encodeURIComponent(id)}/approve`,
+      { method: "POST", body: JSON.stringify({ scope, replace }) }),
+  dismissSkill: (c: DaemonConnection, id: string) =>
+    req<{ request: SkillInstallRequest }>(c, `/api/skills/installs/${encodeURIComponent(id)}/dismiss`, { method: "POST" }),
   chooseCliSkill: (c: DaemonConnection, realPath: string, choice: "move" | "keep" | "ignore") =>
     req<{ ok: true }>(c, "/api/skills/cli-choice", { method: "POST", body: JSON.stringify({ realPath, choice }) }),
   undoCliSkillMove: (c: DaemonConnection, realPath: string) =>
