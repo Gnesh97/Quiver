@@ -45,7 +45,7 @@ async function removeTemp(dir: string): Promise<void> {
       return;
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (attempt >= 20 || (code !== "EPERM" && code !== "EBUSY")) {
+      if (attempt >= 20 || (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY")) {
         console.error("[acp-core] could not remove a snapshot's temporary folder:", err);
         return;
       }

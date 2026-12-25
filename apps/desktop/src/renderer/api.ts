@@ -32,6 +32,8 @@ export interface IssuePreview {
   includedComments: number;
   excludedComments: number;
   truncated: boolean;
+  /** A spec gets less of the issue than a task does. */
+  specTruncated: boolean;
   hash: string;
 }
 

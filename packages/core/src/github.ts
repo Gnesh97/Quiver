@@ -17,6 +17,17 @@ export async function runGh(args: string[], cwd: string, opts: { timeoutMs?: num
 
 const REMOTE_RE = /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
+/** Only the active account: an expired second one must not count. Older gh has no flag for that. */
+async function authStatus(repoPath: string): Promise<void> {
+  const args = ["auth", "status", "--hostname", "github.com"];
+  try {
+    await runGh([...args, "--active"], repoPath, { timeoutMs: 15_000 });
+  } catch (err: unknown) {
+    if (!(err instanceof ProcessError && err.stderr.includes("unknown flag: --active"))) throw err;
+    await runGh(args, repoPath, { timeoutMs: 15_000 });
+  }
+}
+
 export async function githubState(repoPath: string): Promise<GithubState> {
   const url = await runProcess("git", ["remote", "get-url", "origin"], { cwd: repoPath, timeoutMs: 15_000 })
     .then(({ stdout }) => stdout.trim(), () => "");
@@ -24,7 +35,7 @@ export async function githubState(repoPath: string): Promise<GithubState> {
   if (!match || [match[1], match[2]].some((part) => part === "." || part === "..")) return { state: "no_remote", repo: null };
   const repo = `${match[1]}/${match[2]}`;
   try {
-    await runGh(["auth", "status", "--hostname", "github.com"], repoPath, { timeoutMs: 15_000 });
+    await authStatus(repoPath);
   } catch (err: unknown) {
     return { state: err instanceof ProcessError && err.reason === "ENOENT" ? "gh_missing" : "signed_out", repo };
   }
@@ -36,7 +47,7 @@ export function parseIssueRef(input: string, repo: string): number {
   const text = input.trim();
   const prefix = `https://github.com/${repo}/issues/`;
   const digits = text.toLowerCase().startsWith(prefix.toLowerCase())
-    ? text.slice(prefix.length).replace(/\/$/, "")
+    ? text.slice(prefix.length).split(/[?#]/, 1)[0]!.replace(/\/$/, "")
     : text.replace(/^#/, "");
   const number = /^\d+$/.test(digits) ? Number(digits) : 0;
   if (!Number.isSafeInteger(number) || number < 1) throw new Error(`Enter an issue number or an issue link from ${repo}.`);

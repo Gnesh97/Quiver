@@ -131,7 +131,13 @@ describe("starting from a GitHub issue", () => {
 
   it("keeps the spec request from a long issue small enough to be reviewed", async () => {
     answer({ issues: { 12: { ...issue, body: 'say "no" '.repeat(3000) } } });
-    const { hash } = await preview();
+    const seen = await preview();
+    // A quick task gets all of it, a spec does not: the user is told before choosing.
+    expect(seen).toMatchObject({ truncated: true, specTruncated: true });
+    answer({ issues: { 12: { ...issue, body: "x".repeat(8000) } } });
+    expect(await preview()).toMatchObject({ truncated: false, specTruncated: true });
+    answer({ issues: { 12: { ...issue, body: 'say "no" '.repeat(3000) } } });
+    const { hash } = seen;
     const res = await send(`/api/workspaces/${workspaceId}/specs`, { request: "Resolve this issue.", issue: { number: 12, includeOutsiders: false, hash } });
     expect(res.status).toBe(202);
     const input = startSpec.mock.calls[0]![1] as { request: string; issue: { number: number } };
