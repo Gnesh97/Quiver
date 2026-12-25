@@ -7,10 +7,12 @@ import type {
   AdapterRunInput,
   ClassifiedError,
   ErrorRules,
-  ParsedAdapterEvent
+  ParsedAdapterEvent,
+  TokenUsage
 } from "@acp/shared";
 import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
+import { asRecord, tokenUsage } from "./usage.js";
 
 export class AntigravityCliAdapter implements AdapterContract {
   readonly id = "antigravity-cli";
@@ -107,6 +109,13 @@ export class AntigravityCliAdapter implements AdapterContract {
       data: { stream, raw: line },
       highSignal: stream === "stderr"
     };
+  }
+
+  readUsage(data: Record<string, unknown>): TokenUsage | null {
+    const usage = data.event === "result" ? asRecord(asRecord(data.result)?.usage) : null;
+    if (!usage) return null;
+    const output = Number(usage.output_tokens ?? 0) + Number(usage.thinking_tokens ?? 0);
+    return tokenUsage(usage.input_tokens, usage.cache_read_tokens, output);
   }
 
   healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {

@@ -7,10 +7,17 @@ import type {
   AdapterRunInput,
   ClassifiedError,
   ErrorRules,
-  ParsedAdapterEvent
+  ParsedAdapterEvent,
+  QuotaWindow,
+  TokenUsage
 } from "@acp/shared";
 import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
+import { asRecord, isoFromSeconds, tokenUsage } from "./usage.js";
+
+const LIMIT_STATUS = new Map<unknown, QuotaWindow["status"]>([
+  ["allowed", "ok"], ["allowed_warning", "warning"], ["rejected", "exhausted"]
+]);
 
 // Plan mode blocks non-read-only MCP tools even when allowed, so read-only MCP turns use dontAsk.
 function claudePermissionMode(input: AdapterRunInput): string {
@@ -161,6 +168,32 @@ export class ClaudeCodeAdapter implements AdapterContract {
       data: { stream, raw: line },
       highSignal: stream === "stderr"
     };
+  }
+
+  readUsage(data: Record<string, unknown>): TokenUsage | null {
+    // Only the final result: assistant messages carry usage too and would be counted twice.
+    const usage = data.type === "result" ? asRecord(data.usage) : null;
+    if (!usage) return null;
+    const input = Number(usage.input_tokens ?? 0) + Number(usage.cache_creation_input_tokens ?? 0);
+    return tokenUsage(input, usage.cache_read_input_tokens, usage.output_tokens);
+  }
+
+  readQuota(data: Record<string, unknown>, now: Date): QuotaWindow[] {
+    const info = data.type === "rate_limit_event" ? asRecord(data.rate_limit_info) : null;
+    const status = LIMIT_STATUS.get(info?.status);
+    const type = String(info?.rateLimitType);
+    const window = type === "five_hour" ? "five_hour" : type.startsWith("seven_day") ? "weekly" : null;
+    if (!info || !status || !window) return [];
+    const { utilization, resetsAt } = info;
+    return [{
+      window,
+      // Usually absent. A value outside 0..1 is in an unknown unit.
+      usedRatio: typeof utilization === "number" && utilization >= 0 && utilization <= 1 ? utilization : null,
+      // Seen both in seconds and in milliseconds.
+      resetsAt: typeof resetsAt === "number" ? isoFromSeconds(resetsAt < 1e12 ? resetsAt : resetsAt / 1000) : null,
+      status,
+      observedAt: now.toISOString()
+    }];
   }
 
   healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {

@@ -19,6 +19,13 @@ function parseRetryAfterSec(text: string): number | null {
     return Math.max(1, Math.ceil(val));
   }
 
+  // agy: "Resets in 5h41m34s."
+  const resetsIn = /resets? in\s+(?=\d)(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:(\d+)s)?/i.exec(text);
+  if (resetsIn) {
+    const diffSec = Number(resetsIn[1] ?? 0) * 3600 + Number(resetsIn[2] ?? 0) * 60 + Number(resetsIn[3] ?? 0);
+    if (diffSec > 0) return diffSec;
+  }
+
   const resetIso = /resets?\s+at\s+(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i.exec(text);
   if (resetIso?.[1]) {
     const diffSec = Math.ceil((Date.parse(resetIso[1]) - Date.now()) / 1000);
@@ -34,7 +41,7 @@ function parseRetryAfterSec(text: string): number | null {
 }
 
 /** Wording of CLIs that a user's own provider file may predate; that file is never overwritten on upgrade. */
-const BUILT_IN_RATE_LIMIT = ["hit your ([\\w-]+ )?limit"];
+const BUILT_IN_RATE_LIMIT = ["hit your ([\\w-]+ )?limit", "quota reached"];
 
 export function classifyError(text: string, rules: ErrorRules): ClassifiedError {
   const summary = text.trim().slice(0, 300);
