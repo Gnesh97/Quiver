@@ -31,6 +31,26 @@ describe("scrubSecretsAndPii", () => {
   });
 });
 
+describe("scrubSecretsAndPii credentials", () => {
+  const masked = (text: string) => scrubSecretsAndPii(text).text;
+
+  it("masks a JSON web token", () => {
+    expect(masked("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl end")).toBe("jwt [REDACTED_SECRET] end");
+  });
+
+  it("masks the credentials of a URL and keeps the host", () => {
+    expect(masked("postgres://admin:hunter2@db.example.com:5432/app")).toBe("postgres://[REDACTED_SECRET]@db.example.com:5432/app");
+    expect(masked("see http://localhost:3000/a@b")).toBe("see http://localhost:3000/a@b");
+  });
+
+  it("masks password and token values", () => {
+    expect(masked(`PASSWORD=hunter2 db_password="a b" ?access_token=abc123&x=1`))
+      .toBe("PASSWORD=[REDACTED_SECRET] db_password=[REDACTED_SECRET] ?access_token=[REDACTED_SECRET]&x=1");
+    expect(masked("if (token === other) token = next(); const f = token=>1;"))
+      .toBe("if (token === other) token = next(); const f = token=>1;");
+  });
+});
+
 describe("ContextCompiler", () => {
   let repoPath: string;
 

@@ -316,7 +316,11 @@ describe("first run to approved change", () => {
     await dialog.getByRole("tab", { name: "Notes" }).click();
     const card = dialog.getByRole("article", { name: "Repeated problem" });
     await card.getByText("Repeated problem: seen in 3 tasks").waitFor();
-    await card.getByRole("textbox", { name: "Note for the next tasks" }).fill("Start the database first.");
+    // The output is only shown: the note becomes instructions for agents, so the user writes it.
+    await card.getByLabel("Output of the failed check").getByText("Error: no database").waitFor();
+    const note = card.getByRole("textbox", { name: "Note for the next tasks" });
+    expect(await note.inputValue()).toBe("");
+    await note.fill("Start the database first.");
     await card.getByRole("button", { name: "Add to Notes" }).click();
     await card.waitFor({ state: "detached" });
     await dialog.getByText("Start the database first.").waitFor();

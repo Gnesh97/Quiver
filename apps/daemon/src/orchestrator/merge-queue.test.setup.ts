@@ -12,6 +12,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { Checkpoints } from "./checkpoints.js";
 import { MergeQueue } from "./merge-queue.js";
+import type { Playbooks } from "./playbooks.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 import type { VerificationGate } from "./verification-gate.js";
 
@@ -35,9 +36,10 @@ interface SetupOptions {
   /** Node source of the fake agent, instead of the one that resolves the README conflict. */
   agent?: (dir: string) => string;
   snapshotTimeoutMs?: number;
+  playbooks?: Playbooks;
 }
 
-export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs }: SetupOptions = {}) {
+export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs, playbooks }: SetupOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-merge-"));
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(dir, "repo");
@@ -87,7 +89,7 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
     onTaskSettled: (task) => settled.push(`${task.id}:${task.status}`),
     verificationGate: { run: async () => ({ checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }) } as unknown as VerificationGate
   });
-  const queue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, maxLeftoverBytes });
+  const queue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, maxLeftoverBytes, playbooks });
   cleanups.push(async () => { await Promise.all([queue.stop(), orchestrator.stopAll()]); });
 
   let port = 50_000;

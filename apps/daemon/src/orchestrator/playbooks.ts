@@ -17,6 +17,11 @@ export interface PlaybooksDeps {
   onBroadcast?: (msg: WsServerMessage) => void;
 }
 
+// Backticks after a ``` mark make it inline code, not a fence.
+const FENCE = /^ {0,3}(`{3,}(?![^`]*`)|~{3,})/;
+/** An opened HTML comment would hide the rest of the file. */
+const escapeComments = (text: string) => text.replaceAll("<!--", "\\<!--");
+
 const coded = (code: "NOT_FOUND" | "CONFLICT", message: string) => Object.assign(new Error(message), { code });
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
 
@@ -81,21 +86,22 @@ export class Playbooks {
 }
 
 /**
- * The note as it goes into the file. Its own "#" and "##" lines are escaped and an open code block is closed,
+ * The note as it goes into the file. Its own headings and comments are escaped and an open code block is closed,
  * so that it can neither end the section nor swallow what follows.
  */
 function noteLines(title: string, content: string): string[] {
   let fence: string | null = null;
   const lines = content.split(/\r\n|\r|\n/).map((line) => {
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    const mark = FENCE.exec(line)?.[1];
     if (fence) {
       if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
       return line;
     }
     if (mark) fence = mark;
-    return line.replace(/^( {0,3})(#{1,2}(?:\s|$))/, "$1\\$2");
+    // "#" and "##" headings, and the underlines that make a heading of the line above.
+    return escapeComments(line).replace(/^( {0,3})(#{1,2}(?:\s|$)|(?:=+|-+)\s*$)/, "$1\\$2");
   });
-  return [`### ${title}`, "", ...lines, ...(fence ? [fence] : [])];
+  return [`### ${escapeComments(title)}`, "", ...lines, ...(fence ? [fence] : [])];
 }
 
 /** Where the section of repeated problems ends; null when the file has no such heading. */
@@ -103,18 +109,31 @@ function sectionEnd(text: string): number | null {
   let fence: string | null = null;
   let inside = false;
   let offset = 0;
+  // Where the current paragraph starts, for headings that are underlined; "block" inside a list, quote or table.
+  let paragraph: number | "block" | null = null;
   // Each line with its ending, so that the offsets are those of the file.
   for (const raw of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const line = raw.replace(/^\uFEFF/, "").trimEnd();
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    const mark = FENCE.exec(line)?.[1];
     if (fence) {
       if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
+      paragraph = null;
     } else if (mark) {
       fence = mark;
+      paragraph = null;
     } else if (inside && /^#{1,2}(\s|$)/.test(line)) {
       return offset;
+    } else if (inside && typeof paragraph === "number" && /^ {0,3}(=+|-+)$/.test(line)) {
+      return paragraph;
     } else if (line === SECTION) {
       inside = true;
+      paragraph = null;
+    } else if (!line || /^ {0,3}(#{1,6}(\s|$)|=+$|-{3,}$)/.test(line)) {
+      paragraph = null;
+    } else if (/^ {0,3}([-*+>|]|\d+[.)])/.test(line)) {
+      paragraph = "block";
+    } else if (paragraph === null && !/^( {4}|\t)/.test(line)) {
+      paragraph = offset;
     }
     offset += raw.length;
   }

@@ -278,13 +278,13 @@ export class MergeQueue {
       // Exactly the tested commit lands, whatever happens to the branch meanwhile.
       const tested = await worktreeManager.headCommit(worktreePath);
       const checks = await runVerifyCommands(config, worktreePath, taskEnv);
-      this.deps.playbooks?.record(task, checks);
       const failed = checks.find((check) => !check.ok);
       if (stopRequested()) {
         const summary = (await this.lateFilesNote(worktreePath, rules)).trim();
         if (summary) orchestrator.emitEvent(task.id, null, "task.warning", { summary });
         return null;
       }
+      this.deps.playbooks?.record(task, checks);
       if (failed) {
         // The note shares the space of the output, whose end must survive.
         const note = (await this.lateFilesNote(worktreePath, rules)).slice(0, MAX_NOTE);

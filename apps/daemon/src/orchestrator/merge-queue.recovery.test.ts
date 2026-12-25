@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "@acp/shared";
 import { createDaemonApp } from "../server/app.js";
 import { MergeQueue } from "./merge-queue.js";
+import type { Playbooks } from "./playbooks.js";
 import { reconcileOnStartup } from "./reconcile.js";
 import { cleanup, git, setup, setupConflict } from "./merge-queue.test.setup.js";
 
@@ -223,6 +224,24 @@ describe("MergeQueue: leftovers, failures and restarts", { timeout: 60_000 }, ()
     const item = repo.listInboxItems({ taskId: a.id })[0]!;
     expect(item.payload).toEqual({ retry: true });
     for (const part of ["HOOK-9", a.worktreePath!]) expect(item.detail).toContain(part);
+  });
+
+  it("does not remember the failed check of a task that was stopped while it ran", async () => {
+    const record = vi.fn();
+    const { repo, queue, workspace, orchestrator, worktreeManager, dir, dataDir, task } = await setup({
+      verify: (d) => `require("fs").writeFileSync(${JSON.stringify(path.join(d, "started"))}, ""); setTimeout(() => process.exit(1), 1500);`,
+      playbooks: { record } as unknown as Playbooks
+    });
+    const { app } = createDaemonApp({ repo, orchestrator, worktreeManager, token: "t", dataDir, mergeQueue: queue });
+    const a = await task({ "a.txt": "a\n" });
+    queue.enqueue(a.id);
+    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, "started"))).toBe(true), { timeout: 40_000, interval: 20 });
+    const stopped = await app.request(`http://127.0.0.1:4000/api/tasks/${a.id}/stop`, {
+      method: "POST", headers: { host: "127.0.0.1:4000", authorization: "Bearer t" }
+    });
+    expect(stopped.status).toBe(200);
+    await queue.whenIdle(workspace.id);
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("takes a waiting task out of the queue when it is stopped", async () => {

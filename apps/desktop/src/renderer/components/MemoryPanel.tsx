@@ -68,7 +68,7 @@ function RepeatedProblem({ problem, onSave, onIgnore }: {
   onSave: MemoryPanelProps["onSaveProblem"];
   onIgnore: MemoryPanelProps["onIgnoreProblem"];
 }) {
-  const [content, setContent] = useState(problem.sample);
+  const [content, setContent] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function act(action: () => Promise<boolean>) {
@@ -83,7 +83,9 @@ function RepeatedProblem({ problem, onSave, onIgnore }: {
     <article aria-label="Repeated problem" className="space-y-1 rounded-md border border-attention/40 bg-card p-2">
       <p className="text-attention">Repeated problem: seen in {problem.taskCount} tasks</p>
       <h3 className="break-words font-medium text-foreground">{problem.title}</h3>
-      <textarea aria-label="Note for the next tasks" maxLength={4000} value={content} onChange={(e) => setContent(e.target.value)} className={`min-h-20 resize-y ${field}`} />
+      <pre aria-label="Output of the failed check" className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-secondary p-1.5 text-muted-foreground">{problem.sample}</pre>
+      {/* Starts empty: the note becomes instructions for agents, and test output must not. */}
+      <textarea aria-label="Note for the next tasks" placeholder="What should the next task do about this?" maxLength={4000} value={content} onChange={(e) => setContent(e.target.value)} className={`min-h-20 resize-y ${field}`} />
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => void act(() => onIgnore(problem.signature))}>Ignore</Button>
         <Button size="sm" variant="outline" type="button" disabled={busy || !content.trim()} onClick={() => save("agents")}>Add to AGENTS.md</Button>

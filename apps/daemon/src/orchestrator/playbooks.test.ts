@@ -138,6 +138,35 @@ describe("repeated problems", () => {
     expect(fs.readFileSync(agents, "utf8")).not.toContain(token);
   });
 
+  it("escapes a comment opening in a note", () => {
+    const { agents, save } = setup();
+    save("see <!-- this");
+    expect(fs.readFileSync(agents, "utf8")).toContain("see \\<!-- this\n");
+  });
+
+  it("does not take a line with a backtick after the marks for a fence", () => {
+    const { agents, save } = setup();
+    const head = "## Repeated problems\n\n``` not `a fence\n\n";
+    fs.writeFileSync(agents, `${head}## Later\n`, "utf8");
+    save("```a`\n# x");
+    expect(fs.readFileSync(agents, "utf8")).toBe(`${head}### No database\n\n\`\`\`a\`\n\\# x\n\n## Later\n`);
+  });
+
+  it.each(["===", "---"])("ends the section at a heading underlined with %s", (line) => {
+    const { agents, save } = setup();
+    const head = "## Repeated problems\n\n- item\n---\n\n";
+    const tail = `Later\nstill the title\n${line}\n\ntext\n`;
+    fs.writeFileSync(agents, head + tail, "utf8");
+    save("x");
+    expect(fs.readFileSync(agents, "utf8")).toBe(`${head}### No database\n\nx\n\n${tail}`);
+  });
+
+  it("does not let a note underline its own heading", () => {
+    const { agents, save } = setup();
+    save("Title\n---\nmore\n===");
+    expect(fs.readFileSync(agents, "utf8")).toContain("Title\n\\---\nmore\n\\===\n");
+  });
+
   it("does not come back after dismiss", () => {
     const { playbooks, workspace, task, repeat } = setup();
     repeat();

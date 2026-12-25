@@ -28,6 +28,21 @@ describe("failureSignature", () => {
     expect(wrapped("missing semicolon").signature).not.toBe(wrapped("unused variable").signature);
   });
 
+  it("does not pick a passing test or a wrapper line", () => {
+    const found = run([
+      "✓ handles the error path", "√ reports a failure", "PASS src/error.test.js",
+      "npm ERR! code ELIFECYCLE", " ELIFECYCLE  Test failed. See above for more details.", "Command failed: node check.js",
+      "Error: no database"
+    ].join("\n"))!;
+    expect(found.title).toBe("Error: no database");
+    expect(found.sample).toContain("handles the error path");
+  });
+
+  it("keeps work folders and hidden characters out of the sample", () => {
+    const found = run("Error:\x07 no\u200B data\u202Ebase\r\n\tat /home/u/work/a.ts:1\x1b\nsee http://localhost:3000/health")!;
+    expect(found.sample).toBe("Error: no database\n\tat <path>:1\nsee http://localhost:3000/health");
+  });
+
   it("masks a token in the sample", () => {
     const token = `ghp_${"a1B2".repeat(9)}`;
     const found = run(`Error: push refused for ${token}\n${"x".repeat(3000)}\nlast ${token}`)!;
