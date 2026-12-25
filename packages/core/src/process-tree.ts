@@ -73,7 +73,8 @@ export function resolveExecutable(
     }
     throw new Error(`Cannot resolve shell-free JS entrypoint from Windows shim: ${shim}`);
   }
-  if (bare) throw Object.assign(new Error(`spawn ${command} ENOENT: not found on PATH`), { code: "ENOENT" });
+  // Never the bare name: a full path that cannot exist fails with ENOENT the way a missing program always has.
+  if (bare) return { command: path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "acp-not-on-path", command), args };
 
   return { command, args };
 }

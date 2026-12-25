@@ -185,11 +185,14 @@ describe("resolveExecutable on Windows", () => {
 
   it("never runs a program that lies in the working directory", () => {
     expect(resolve([planted, path.join(cwd, "bin", "gh.exe"), installed]).command).toBe(installed);
-    expect(() => resolve([planted])).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    expect(resolve([planted]).command).toContain("acp-not-on-path");
   });
 
   it("never leaves a bare name to be searched for", () => {
-    for (const hits of [[], [".\\gh.exe"], ["gh.exe"]]) expect(() => resolve(hits), String(hits)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    for (const hits of [[], [".\\gh.exe"], ["gh.exe"]]) {
+      const { command } = resolve(hits);
+      expect(path.win32.isAbsolute(command) && command.includes("acp-not-on-path"), command).toBe(true);
+    }
   });
 
   it("reports an unresolved program as a missing one", async () => {
