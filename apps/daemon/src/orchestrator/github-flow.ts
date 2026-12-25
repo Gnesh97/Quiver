@@ -133,6 +133,8 @@ export class GithubFlow {
 
     const env = task.portBase ? buildTaskEnv({ taskId: task.id, portBase: task.portBase, dataDir }) : {};
     const checks = await runVerifyCommands(config, worktreePath, env);
+    // Also of failed checks: the next update must not send what they wrote.
+    await worktreeManager.recordCheckOutput(worktreePath);
     playbooks?.record(task, checks);
     const failed = checks.find((check) => !check.ok);
     if (failed) {
