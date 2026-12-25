@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,6 +18,17 @@ const CONFLICT_MARKER_RE = /^(?:<{7}|>{7}) .*$/gm;
 const PACKAGE_DIRS = new Set(["node_modules", ".venv"]);
 // User settings that would stash edits or replay recorded resolutions behind our back.
 const MERGE = ["-c", "merge.autoStash=false", "-c", "rerere.enabled=false", "merge", "--no-edit"];
+
+/** Tells two states of a path apart, also "deleted". Null for what cannot be compared, such as a directory. */
+function contentHash(file: string): string | null {
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return "deleted";
+    return createHash("sha256").update(stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file)).digest("hex");
+  } catch {
+    return null;
+  }
+}
 
 async function runGit(args: string[], cwd: string, maxBuffer = 10 * 1024 * 1024): Promise<string> {
   const git = resolveExecutable("git", args, { cwd });
@@ -367,9 +379,35 @@ export class WorktreeManager {
     return entries.length > 0 && entries.every((entry) => /^(?:clone|checkout):/.test(entry));
   }
 
+  /** Kept in the worktree's own git folder. */
+  private async checkOutputFile(worktreePath: string): Promise<string> {
+    return path.resolve(worktreePath, (await runGit(["rev-parse", "--git-path", "acp-check-output"], worktreePath)).trim());
+  }
+
+  /**
+   * To be called after checks ran in a worktree that was committed before them: what is uncommitted now is theirs.
+   * commitAll leaves such a path out while it stays as it is now; after a later edit it is committed again.
+   */
+  async recordCheckOutput(worktreePath: string): Promise<void> {
+    const entries = (await this.listUncommitted(worktreePath)).map((rel) => [rel, contentHash(path.join(worktreePath, rel))]);
+    fs.writeFileSync(await this.checkOutputFile(worktreePath), JSON.stringify(Object.fromEntries(entries.filter(([, hash]) => hash))));
+  }
+
+  private async unchangedCheckOutput(worktreePath: string): Promise<(rel: string) => boolean> {
+    let recorded = new Map<string, unknown>();
+    try {
+      recorded = new Map(Object.entries(JSON.parse(fs.readFileSync(await this.checkOutputFile(worktreePath), "utf8")) as object));
+    } catch {
+      // No checks ran here, or the record was cut short: everything counts as the task's work.
+    }
+    return (rel) => recorded.has(rel) && recorded.get(rel) === contentHash(path.join(worktreePath, rel));
+  }
+
   /** Commits the worktree and concludes a merge in progress. Returns false when there was nothing to commit. */
-  async commitAll(worktreePath: string, message: string, exclude: (rel: string) => boolean): Promise<boolean> {
+  async commitAll(worktreePath: string, message: string, excluded: (rel: string) => boolean): Promise<boolean> {
     const merging = await this.dropInterruptedMerge(worktreePath);
+    const checkOutput = await this.unchangedCheckOutput(worktreePath);
+    const exclude = (rel: string) => excluded(rel) || checkOutput(rel);
     const untracked = (await this.listUntracked(worktreePath)).filter((rel) => !exclude(rel));
     // git lists a nested repository as one directory and would commit only a link to it, losing its contents.
     const nested = untracked.filter((rel) => rel.endsWith("/"));
