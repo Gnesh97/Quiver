@@ -19,7 +19,8 @@ export function taskInput(prompt: string, profile: TaskProfileId, pill: Pill): O
 
 /** Running a plan keeps the account the person saw in it. */
 export function plannedInput(input: CreateTaskInput, preview: DryRunPreview): CreateTaskInput {
-  return { ...input, membershipId: preview.selectedMembershipId ?? undefined };
+  // A task that will wait takes whichever account frees up first, unless one was picked.
+  return { ...input, membershipId: preview.waits ? input.membershipId : preview.selectedMembershipId ?? undefined };
 }
 
 export function accountName(id: string, providers: Pick<ProviderState, "membershipId" | "label">[]): string {

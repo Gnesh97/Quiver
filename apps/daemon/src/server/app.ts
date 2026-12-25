@@ -309,7 +309,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         provider,
         override: parsed.data.override,
         skipVerification: parsed.data.skipVerification
-      }));
+      }, true));
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
     }
@@ -366,7 +366,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     }
     try {
       const { profile, membershipId, provider } = parsed.data;
-      const result = await deps.orchestrator.startTask(workspace, prompt, {
+      const result = await deps.orchestrator.startOrQueue(workspace, prompt, {
         issueNumber: issue?.number,
         profile,
         membershipId,

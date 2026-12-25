@@ -638,6 +638,8 @@ export const DryRunPreviewSchema = z.object({
   workspaceId: z.string().min(1),
   profile: TaskProfileIdSchema,
   selectedMembershipId: z.string().nullable(),
+  /** The account is busy: the task can be started and waits for one. */
+  waits: z.boolean().optional(),
   adapter: z.string().nullable(),
   fallbackOrder: z.array(z.string()),
   branchName: z.string().min(1),
