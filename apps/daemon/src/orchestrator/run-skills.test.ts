@@ -379,6 +379,22 @@ describe("skills of a continued task", () => {
     expect(added(f, task.id)).toEqual(["mine"]);
   });
 
+  it("does not leave a task waiting for an account that got free while its skills were read", async () => {
+    const f = setup();
+    write(path.join(f.global, "mine"));
+    f.providerPool.acquireSlot("m1");
+    const resolve = f.skills.resolve.bind(f.skills);
+    vi.spyOn(f.skills, "resolve").mockImplementation(async (...args) => {
+      const found = await resolve(...args);
+      if (args[0].length && f.providerPool.listStates()[0]!.activeRuns) f.providerPool.releaseSlot("m1");
+      return found;
+    });
+    const { task, run } = await f.orchestrator.startOrQueue(f.ws, "do it", { skills: [ref("mine")] });
+    expect(run).not.toBeNull();
+    expect(f.launches[0]!.input.prompt).toContain("Body of mine");
+    expect(added(f, task.id)).toEqual(["mine"]);
+  });
+
   it("the next CLI gets its own catalog", async () => {
     const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
     const ofClaude = write(path.join(f.home, ".claude", "skills", "of-claude"));

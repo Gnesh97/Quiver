@@ -565,13 +565,15 @@ export class RunOrchestrator {
 
   /** As startTask, but when every usable account is only busy, the task waits for one instead of being refused. */
   async startOrQueue(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<{ task: Task; run: TaskRun | null }> {
+    // Before the first attempt, which also refuses a bad choice now rather than when its turn comes. An await between
+    // the refusal below and `waiting.set` could miss the moment an account gets free.
+    const { skills, lost } = await this.chooseSkills(workspace, prompt, options);
+    const pinnedSkills = [...(options.pinnedSkills ?? []).filter((pin) => lost.includes(pin.name)), ...skills];
     try {
-      return await this.startTask(workspace, prompt, options);
+      return await this.startTask(workspace, prompt, { ...options, skills: [], pinnedSkills });
     } catch (err: unknown) {
       const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
       if ((err as { code?: string }).code !== "NO_MEMBERSHIP" || !usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
-      // Refused now rather than when its turn comes.
-      const { skills } = await this.chooseSkills(workspace, prompt, options);
       const task = this.deps.repo.runInTransaction(() => {
         const created = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix", issueNumber: options.issueNumber });
         this.deps.repo.skills.saveTaskSkills(created.id, skills);
