@@ -74,7 +74,15 @@ function keepsHidden(before: string, after: string): boolean {
   return lines(before).every((line) => shown.has(line) || kept.has(line));
 }
 
-const lstat = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false });
+// A part of the path can be a plain file (ENOTDIR on Linux): then there is nothing there.
+const lstat = (target: string) => {
+  try {
+    return fs.lstatSync(target, { throwIfNoEntry: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw err;
+  }
+};
 const isLink = (target: string): boolean => lstat(target)?.isSymbolicLink() ?? false;
 
 const pathKey = (target: string): string => (process.platform === "win32" ? target.toLowerCase() : target);
@@ -453,9 +461,11 @@ export class SkillService {
     // A CLI folder, and a skill in it, can be a link to somewhere else.
     const real = await Promise.all(roots.map((r) => realpathOr(r.root)));
     const skills = (await locateCliSkills(roots)).map((s) => s.realPath);
-    return [
-      ...new Set([this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.builtinDir, ...roots.map((r) => r.root), ...real, ...skills])
-    ];
+    const ours = [this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.builtinDir, ...roots.map((r) => r.root)];
+    // A link to a folder that holds the data folder would stop every task from editing its own worktree.
+    const dataDir = await realpathOr(this.dataDir);
+    const linked = [...real, ...skills].filter((target) => !isInside(target, dataDir));
+    return [...new Set([...ours, ...linked])];
   }
 
   /**

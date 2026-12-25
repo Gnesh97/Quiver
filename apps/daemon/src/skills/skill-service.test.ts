@@ -241,6 +241,20 @@ describe("SkillService", () => {
     expect([reads(kept), reads(pending)]).toEqual([1, 0]);
   });
 
+  it("does not write-protect a linked target that holds the data folder", async () => {
+    const f = setup();
+    link(f.base, path.join(f.home, ".claude/skills/everything"));
+    expect(await f.service.readOnlyPaths()).not.toContain(f.base);
+  });
+
+  it("still offers the other skills when .quiver is a plain file", async () => {
+    const f = setup();
+    skill(path.join(f.builtinDir, "bug-fix"));
+    fs.writeFileSync(path.join(f.root, ".quiver"), "");
+    const catalog = await f.service.catalogFor(f.workspace, f.codex);
+    expect(JSON.stringify(catalog)).toContain("bug-fix");
+  });
+
   it("never writes or deletes through a link", async () => {
     const f = setup();
     const outside = skill(path.join(f.base, "outside/demo"));
