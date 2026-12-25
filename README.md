@@ -48,6 +48,12 @@ On the first start a setup window opens:
 
 Open **Changes** to see what a task did. When the task is ready to merge, **Add to merge queue** is in **Checks & Review**.
 
+## Account limits, routing suggestions and repeated problems
+
+- **Account limits.** The app reads how full each account is when its tool reports it (Claude Code and Codex CLI), and counts its own runs otherwise. Routine work moves to an emptier account before a limit is hit; an account you pick yourself is always used. The thresholds are `quota.criticalRatio` and `quota.minHeadroomGain` in `providers.yaml`.
+- **Routing suggestions.** In **Settings > Usage & routing**, real runs of the last 30 days suggest a change to the model or effort of a task size. **Apply** changes that rule in `routing.yaml`; the file before the change is kept in `routing.yaml.bak`.
+- **Repeated problems.** When the same check fails the same way in three different tasks, the **Notes** tab offers to keep a note about it, in the project notes or in the project's `AGENTS.md`. Commit `AGENTS.md` afterwards, so that new tasks see it.
+
 ## Structure
 
 - `apps/daemon` — Local background service managing sessions, SQLite migrations, and CLI process execution (`node-pty`, `better-sqlite3`).

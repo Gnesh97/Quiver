@@ -18,7 +18,8 @@ describe("allocatePortBlock", () => {
     const server = net.createServer();
     await new Promise<void>((resolve) => server.listen(first + 3, host, resolve));
     try {
-      expect(await allocatePortBlock([])).toBeGreaterThanOrEqual(first + 10);
+      // Not "a later block": a block that was busy for the first call may be free again by now.
+      expect(await allocatePortBlock([])).not.toBe(first);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

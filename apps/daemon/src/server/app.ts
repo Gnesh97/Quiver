@@ -15,6 +15,7 @@ import {
   SendChatMessageInputSchema,
   RewindInputSchema,
   RoutingSuggestionSchema,
+  SavePlaybookInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
@@ -31,6 +32,7 @@ import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
 import type { Checkpoints } from "../orchestrator/checkpoints.js";
+import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
@@ -111,6 +113,7 @@ export interface DaemonAppDeps {
   mergeQueue?: MergeQueue;
   checkpoints?: Checkpoints;
   rebaseWatcher?: RebaseWatcher;
+  playbooks?: Playbooks;
   /** Must stop everything that starts work by itself before it returns. */
   onShutdown?: () => void;
 }
@@ -513,6 +516,35 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     broadcast({ kind: "memory.updated", item: result.replacement });
     return c.json(result);
   });
+
+  const { playbooks } = deps;
+  if (playbooks) {
+    app.get("/api/workspaces/:id/playbooks", (c) => {
+      const workspaceId = c.req.param("id");
+      if (!deps.repo.getWorkspace(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+      return c.json({ playbooks: playbooks.list(workspaceId) });
+    });
+
+    app.post("/api/workspaces/:id/playbooks/:signature/save", async (c) => {
+      const parsed = SavePlaybookInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        playbooks.save(c.req.param("id"), c.req.param("signature"), parsed.data);
+      } catch (err: unknown) {
+        return codedError(c, Object.assign(err as Error, { message: scrub((err as Error).message) }));
+      }
+      return c.json({ ok: true });
+    });
+
+    app.post("/api/workspaces/:id/playbooks/:signature/dismiss", (c) => {
+      try {
+        playbooks.dismiss(c.req.param("id"), c.req.param("signature"));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+      return c.json({ ok: true });
+    });
+  }
 
   const { leadChat } = deps;
   if (leadChat) {

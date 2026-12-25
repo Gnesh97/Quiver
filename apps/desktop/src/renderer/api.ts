@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 
 export interface DaemonConnection {
@@ -113,6 +113,12 @@ export const daemonApi = {
     }),
   getRunLogs: (c: DaemonConnection, runId: string, offset = 0) =>
     req<{ runId: string; entries: LogLine[]; nextOffset: number }>(c, `/api/runs/${encodeURIComponent(runId)}/logs?offset=${offset}`),
+  listPlaybooks: (c: DaemonConnection, workspaceId: string) =>
+    req<{ playbooks: PlaybookSuggestion[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/playbooks`),
+  savePlaybook: (c: DaemonConnection, workspaceId: string, signature: string, body: SavePlaybookInput) =>
+    req<{ ok: true }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/playbooks/${encodeURIComponent(signature)}/save`, { method: "POST", body: JSON.stringify(body) }),
+  dismissPlaybook: (c: DaemonConnection, workspaceId: string, signature: string) =>
+    req<{ ok: true }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/playbooks/${encodeURIComponent(signature)}/dismiss`, { method: "POST" }),
   listMemory: (c: DaemonConnection, workspaceId: string, opts: { q?: string; kind?: MemoryKind; includeSuperseded?: boolean } = {}) => {
     const qs = new URLSearchParams();
     if (opts.q) qs.set("q", opts.q);

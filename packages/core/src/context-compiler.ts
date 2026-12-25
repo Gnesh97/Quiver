@@ -12,12 +12,17 @@ const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 const REDACTIONS = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_SECRET]"],
+  // Before the e-mail pattern, which would take "password@host" for an address.
+  [/(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\/\s?#"'<>]+@/gi, "$1[REDACTED_SECRET]@"],
   [/(?<![\w.!#$%&'*+/=?^`{|}~-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]"],
   [/Bearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "[REDACTED_SECRET]"],
   [/sk-[A-Za-z0-9_-]{16,}/g, "[REDACTED_SECRET]"],
   [/gh[pousr]_[A-Za-z0-9]{20,}/g, "[REDACTED_SECRET]"],
   [/AKIA[0-9A-Z]{16}/g, "[REDACTED_SECRET]"],
-  [/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_SECRET]"]
+  [/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_SECRET]"],
+  [/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED_SECRET]"],
+  // Last, so that a value masked above is not counted again. "token === x" and "token => x" are code.
+  [/((?:password|passwd|token)=)(?![=>]|\[REDACTED)(?:"[^"\n]*"|'[^'\n]*'|[^\s&;,"'`]+)/gi, "$1[REDACTED_SECRET]"]
 ] as const;
 const STOPWORDS = new Set([
   "the", "and", "for", "are", "with", "from", "this", "that", "these", "those", "was", "were", "have",
@@ -32,9 +37,10 @@ const STOPWORDS = new Set([
 export function scrubSecretsAndPii(text: string): { text: string; maskedCount: number } {
   let maskedCount = 0;
   for (const [pattern, replacement] of REDACTIONS) {
-    text = text.replace(pattern, () => {
+    text = text.replace(pattern, (_match, kept: unknown) => {
       maskedCount++;
-      return replacement;
+      // "$1" is the part that stays, such as the name of the value. Without a group, the second argument is a number.
+      return replacement.replace("$1", typeof kept === "string" ? kept : "");
     });
   }
   return { text, maskedCount };
