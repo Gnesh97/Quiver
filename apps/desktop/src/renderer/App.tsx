@@ -23,6 +23,7 @@ import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { HistoryTab } from "./components/inspector/HistoryTab";
 import { Inspector } from "./components/inspector/Inspector";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
+import { UsagePanel } from "./components/settings/UsagePanel";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
@@ -405,6 +406,7 @@ export function App() {
       <SettingsDialog open={settingsOpen} workspace={project}
         providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
         serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
+        usage={conn ? <UsagePanel conn={conn} providers={providers} /> : <p className="text-muted-foreground">Not connected.</p>}
         onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
         error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
       <Toaster position="bottom-right" />

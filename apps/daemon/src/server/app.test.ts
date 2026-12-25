@@ -10,7 +10,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
 import type { AdapterContract } from "@acp/shared";
-import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
+import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
@@ -510,6 +510,36 @@ describe("Daemon Phase 1A routes", () => {
     expect((await sync("{")).status).toBe(400);
     expect((await sync(JSON.stringify({ allowBootstrapCommands: "yes" }))).status).toBe(400);
     expect((await post("/api/workspaces/nope/sync-config")).status).toBe(404);
+    f.db.close();
+  });
+
+  it("applies a suggestion with one request and the loader reloads", async () => {
+    const f = createFixture();
+    const file = path.join(f.dataDir, "routing.yaml");
+    fs.writeFileSync(file, "version: 1\ntierModels: {}\nmatrix:\n  - maxScore: 10\n    tier: balanced\n    effort: medium\n");
+    const routingConfigLoader = new RoutingConfigLoader(file);
+    for (let i = 0; i < 8; i++) {
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+      const run = f.repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log", membershipId: "m1" });
+      f.repo.insights.saveRunRouting(run.id, { score: 5, tier: "balanced", effort: "medium" });
+      f.repo.finishTaskRun(run.id, "failed", 1, { errorClass: "unknown" });
+    }
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const { app } = createDaemonApp({ ...f, orchestrator, routingConfigLoader });
+    const listed = await app.request("http://127.0.0.1:4000/api/routing/suggestions", { headers: f.headers });
+    const body = (await listed.json()) as { suggestions: { maxScore: number; from: object; to: object }[]; totals: unknown[] };
+    expect(body.totals).toEqual([{ membershipId: "m1", runs: 8, units: 0 }]);
+    expect(body.suggestions).toHaveLength(1);
+    const { maxScore, from, to } = body.suggestions[0]!;
+    const apply = (payload: unknown) => app.request("http://127.0.0.1:4000/api/routing/suggestions/apply",
+      { method: "POST", headers: f.headers, body: JSON.stringify(payload) });
+
+    expect((await apply({ maxScore })).status).toBe(400);
+    // Only what the service itself suggests can be applied.
+    expect((await apply({ maxScore, from, to: { tier: "frontier", effort: "max" } })).status).toBe(409);
+    expect((await apply({ maxScore, from, to })).status).toBe(200);
+    expect(routingConfigLoader.getConfig().matrix[0]).toEqual({ maxScore: 10, tier: "balanced", effort: "high" });
+    expect((await apply({ maxScore, from, to })).status).toBe(409);
     f.db.close();
   });
 

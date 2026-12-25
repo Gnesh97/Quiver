@@ -151,6 +151,37 @@ describe("first run to approved change", () => {
     await dialog.waitFor({ state: "detached" });
   });
 
+  it("applies a routing suggestion", async () => {
+    // Eight tasks of one size that all failed, written beside the running service.
+    const Database = createRequire(path.join(root, "apps/daemon/package.json"))("better-sqlite3") as new (file: string) => {
+      prepare(sql: string): { run(...values: unknown[]): unknown };
+      close(): void;
+    };
+    const db = new Database(path.join(dirs.data, "acp.sqlite"));
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO workspaces (id, name, root_path, created_at, updated_at) VALUES ('ws_seed', 'seed', 'seed', ?, ?)").run(now, now);
+    for (let i = 0; i < 8; i++) {
+      db.prepare("INSERT INTO tasks (id, workspace_id, prompt, status, created_at, updated_at) VALUES (?, 'ws_seed', 'p', 'failed', ?, ?)").run(`task_seed${i}`, now, now);
+      db.prepare("INSERT INTO task_runs (id, task_id, provider, status, log_path, exit_code, started_at) VALUES (?, ?, 'codex-cli', 'failed', 'log', 1, ?)").run(`run_seed${i}`, `task_seed${i}`, now);
+      db.prepare("INSERT INTO run_usage (run_id, score, tier, effort) VALUES (?, 5, 'balanced', 'medium')").run(`run_seed${i}`);
+    }
+    try {
+      await button("Settings").click();
+      const dialog = page.getByRole("dialog", { name: "Settings" });
+      await dialog.getByRole("tab", { name: "Usage & routing" }).click();
+      await dialog.getByText(/^Tasks scoring 4-6 often fail/).waitFor();
+      await dialog.getByRole("button", { name: "Apply" }).click();
+      await dialog.getByText(/^Tasks scoring 4-6 often fail: .*balanced\/medium/).waitFor({ state: "detached" });
+      expect(fs.readFileSync(path.join(dirs.config, "routing.yaml"), "utf8")).toMatch(/maxScore: 6\s+tier: balanced\s+effort: high/);
+      expect(fs.existsSync(path.join(dirs.config, "routing.yaml.bak"))).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+    } finally {
+      db.prepare("DELETE FROM workspaces WHERE id = 'ws_seed'").run();
+      db.close();
+    }
+  });
+
   it("saves a comment on a changed line", async () => {
     await page.getByText("+Phase note.").click();
     await button("Add comment").click();

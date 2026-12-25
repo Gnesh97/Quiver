@@ -118,6 +118,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       mcpTokens,
       dataDir,
       providerPool,
+      routingConfigLoader: routingLoader,
       ptyManager,
       leadChat,
       specEngine,

@@ -14,6 +14,7 @@ import {
   ResolveInboxInputSchema,
   SendChatMessageInputSchema,
   RewindInputSchema,
+  RoutingSuggestionSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
@@ -21,7 +22,7 @@ import {
   type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
-import { loadAcpConfig, scrubSecretsAndPii, type WorktreeManager } from "@acp/core";
+import { applyRoutingSuggestion, loadAcpConfig, scrubSecretsAndPii, suggestRouting, type RoutingConfigLoader, type WorktreeManager } from "@acp/core";
 import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { DaemonRepository } from "../db/repository.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
@@ -102,6 +103,7 @@ export interface DaemonAppDeps {
   mcpTokens?: ScopedMcpTokens;
   dataDir: string;
   providerPool?: ProviderPool;
+  routingConfigLoader?: RoutingConfigLoader;
   ptyManager?: PtyTerminalManager;
   leadChat?: LeadChatOrchestrator;
   specEngine?: SpecEngine;
@@ -224,6 +226,38 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const provider = deps.providerPool?.resetCooldown(c.req.param("id"));
     if (!provider) return c.json({ error: "Provider not found" }, 404);
     return c.json({ provider });
+  });
+
+  /** Suggestions and totals come from the last 30 days. */
+  const routingReport = () => {
+    const since = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+    const loader = deps.routingConfigLoader;
+    return {
+      suggestions: loader ? suggestRouting(deps.repo.insights.listRunFacts(since), loader.getConfig().matrix) : [],
+      totals: deps.repo.insights.listUsageTotals(since)
+    };
+  };
+
+  app.get("/api/routing/suggestions", (c) => c.json(routingReport()));
+
+  app.post("/api/routing/suggestions/apply", async (c) => {
+    const parsed = RoutingSuggestionSchema.pick({ maxScore: true, from: true, to: true })
+      .safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const loader = deps.routingConfigLoader;
+    if (!loader) return c.json({ error: "Routing settings are not available" }, 404);
+    if (!loader.reload()) return c.json({ error: "routing.yaml cannot be read. Fix the file, then try again." }, 409);
+    const { maxScore, from, to } = parsed.data;
+    const suggestion = routingReport().suggestions.find((s) => s.maxScore === maxScore
+      && s.from.tier === from.tier && s.from.effort === from.effort && s.to.tier === to.tier && s.to.effort === to.effort);
+    if (!suggestion) return c.json({ error: "That routing rule changed meanwhile. Look at the new suggestions." }, 409);
+    try {
+      await applyRoutingSuggestion(loader.filePath, suggestion);
+    } catch (err: unknown) {
+      return codedError(c, Object.assign(err as Error, { message: scrub((err as Error).message) }));
+    }
+    loader.reload();
+    return c.json({ ok: true });
   });
 
   app.get("/api/tasks", (c) => c.json({ tasks: deps.repo.listTasks() }));
