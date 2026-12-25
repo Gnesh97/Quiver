@@ -6,7 +6,7 @@
 
 ## 1. Temel Çalışma Disiplini
 
-1. **Sürüm ve Faz Kilidi (Katı Kural):** Faz 0 – 3B ve Faz 4 (Dilim A) tamamlandı. Geliştirme artık sürüm sırasıyla ilerler: **v0.1.0 (aktif) → v0.2.0 → v0.3.0 → v0.4.0 → v0.5.0+**. Aktif sürümün tüm maddeleri ve **Kabul Kriterleri (DoD)** tamamlanıp test edilmeden sonraki sürümden dosya, tablo veya soyutlama oluşturma. Aşağıdaki tablolardaki "Aktif Fazlar" sütunu, skill'in ilgili olduğu katmanı gösteren tarihsel bilgidir.
+1. **Sürüm ve Faz Kilidi (Katı Kural):** Faz 0 – 3B ve Faz 4 (Dilim A) tamamlandı. Geliştirme artık sürüm sırasıyla ilerler: **v0.1.0 → v0.2.0 → v0.3.0 → v0.4.0 → v0.5.0 (aktif: skills) → sonraki sürümler**. Aktif sürümün tüm maddeleri ve **Kabul Kriterleri (DoD)** tamamlanıp test edilmeden sonraki sürümden dosya, tablo veya soyutlama oluşturma. Aşağıdaki tablolardaki "Aktif Fazlar" sütunu, skill'in ilgili olduğu katmanı gösteren tarihsel bilgidir.
 2. **Önce Şema, Sonra Kod:** Her özellikte önce `packages/shared` içindeki Zod şemalarını ve gerekiyorsa `apps/daemon` SQLite migrasyonunu güncelle; ardından uygulama kodunu yaz.
 3. **BYO-Subscription Odağı:** İlk sürümlerde `openai-compat` / ham HTTP API veya `apps/cli` kapsam dışıdır. Tüm orkestrasyon mevcut abonelik CLI'ları (`codex-cli`, `claude-code`, `antigravity-cli`) üzerinden yürütülür; `AdapterContract` ileride genişletilebilir biçimde soyut tutulur.
 4. **Deterministik Test + Golden Trace:** `packages/core` mantığı ve `packages/adapters` parser/hata sınıflandırıcıları harici LLM çağrısı gerektirmeden `vitest` ve maskelenmiş kayıtlı akış fikstürleriyle doğrulanmalıdır.
