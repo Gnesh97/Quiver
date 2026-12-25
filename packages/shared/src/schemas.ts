@@ -399,7 +399,9 @@ export const ClassifiedErrorSchema = z.object({
   errorClass: ErrorClassSchema,
   retryAfterSec: z.number().int().positive().nullable(),
   matchedRule: z.string().nullable(),
-  summary: z.string()
+  summary: z.string(),
+  /** The limit covers some models only, so the account stays usable for the others. */
+  modelScoped: z.boolean().optional()
 });
 export type ClassifiedError = z.infer<typeof ClassifiedErrorSchema>;
 

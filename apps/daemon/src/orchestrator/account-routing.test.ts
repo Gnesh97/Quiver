@@ -198,6 +198,45 @@ describe("account routing", () => {
     expect(codexHomeOf({ ...m, codexHome: "rel/~x" })).toBe(path.resolve("rel/~x"));
   });
 
+  it("forgets the reported limits when an account moves to another codex home", () => {
+    const t = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
+    let codexHome = "/homes/one";
+    const loader = { getConfig: () => ({ memberships: [{ ...t.pool.getMembership("m1")!, codexHome }] }) };
+    const pool = new ProviderPool(t.repo, loader as unknown as ProvidersConfigLoader);
+    pool.observeQuota("m1", [{ window: "weekly", usedRatio: 0.9, resetsAt: null, status: "ok", observedAt: new Date().toISOString() }]);
+    pool.syncConfig();
+    expect(pool.getState("m1")!.quota).toHaveLength(1);
+    codexHome = "/homes/two";
+    pool.syncConfig();
+    expect(pool.getState("m1")!.quota).toEqual([]);
+  });
+
+  it("hands off a model-scoped limit without cooling the account down", async () => {
+    const limited: AdapterContract = {
+      ...fakeAdapter("codex-cli"),
+      buildCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", "process.exitCode = 1"], cwd }),
+      classifyError: () => ({ errorClass: "rate_limit", retryAfterSec: 600, matchedRule: "quota", summary: "q", modelScoped: true })
+    };
+    const t = setup([limited, fakeAdapter("claude-code")]);
+    const { task } = await t.orchestrator.startTask(t.ws, "p");
+    await vi.waitFor(() => expect(t.repo.getTask(task.id)!.status).toBe("done"), { timeout: 40_000 });
+    expect(t.repo.listTaskRuns(task.id).map((r) => r.membershipId)).toEqual(["m1", "m2"]);
+    expect(t.pool.getState("m1")!.cooldownUntil).toBeNull();
+  });
+
+  it("uses the new CLI's model when a diff comment fix moves to another account", async () => {
+    const t = setup([fakeAdapter("codex-cli", { utilization: 0.1 }), fakeAdapter("claude-code")]);
+    const { task } = await t.orchestrator.startTask(t.ws, "p");
+    await t.finished(task.id);
+    t.pool.markCooldown("m1", 600, "429");
+    const comment = t.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "fix" });
+    const { run } = await t.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await t.finished(task.id);
+    const tier = t.routed(task.id).tier as "balanced";
+    expect(run.provider).toBe("claude-code");
+    expect(run.model).toBe(t.routingConfigLoader.getConfig().tierModels["claude-code"]![tier]);
+  });
+
   it("saves score, tier and effort for every run", async () => {
     const t = setup([fakeAdapter("codex-cli", { utilization: 0.1 }), fakeAdapter("claude-code")]);
     const { task } = await t.orchestrator.startTask(t.ws, "p");

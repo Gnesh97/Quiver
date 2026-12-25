@@ -168,6 +168,7 @@ describe("agy usage and limits", () => {
   it("classifies a reached agy quota and reads when it resets", () => {
     const event = agy.parseLine(fixture("agy-usage.jsonl")[0]!, "stdout");
     expect(event.type).toBe("run.error");
-    expect(agy.classifyError(event.summary, rules)).toMatchObject({ errorClass: "rate_limit", retryAfterSec: 20494 });
+    expect(agy.classifyError(event.summary, rules)).toMatchObject({ errorClass: "rate_limit", retryAfterSec: 20494, modelScoped: true });
+    expect(agy.classifyError("429 quota reached", rules).modelScoped).toBeUndefined();
   });
 });

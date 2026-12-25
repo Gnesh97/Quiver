@@ -754,6 +754,13 @@ export class DaemonRepository {
     `).run(cfg.id, cfg.adapter, cfg.label, cfg.priority, Number(cfg.enabled), cfg.concurrencyLimit, cfg.windowLimit);
   }
 
+  /** Limits belong to the account in a codex home: another home forgets them. */
+  setProviderCodexHome(membershipId: string, codexHome: string): void {
+    const row = this.db.prepare("SELECT codex_home AS home FROM provider_state WHERE membership_id = ?").get(membershipId) as { home: string | null };
+    if (row.home !== null && row.home !== codexHome) this.insights.clearQuota(membershipId);
+    this.db.prepare("UPDATE provider_state SET codex_home = ? WHERE membership_id = ?").run(codexHome, membershipId);
+  }
+
   listProviderStates(): ProviderState[] {
     const rows = this.db.prepare("SELECT * FROM provider_state ORDER BY priority ASC, membership_id ASC").all() as ProviderStateRow[];
     return rows.map((row) => this.withQuota(row));
