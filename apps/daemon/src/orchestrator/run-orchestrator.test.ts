@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,6 +43,23 @@ async function survivors(pids: number[], since: number): Promise<{ pid: number; 
   }
   return found;
 }
+
+describe("survivors", () => {
+  it("names a process that really outlived a stop, and no newer or ended one", async () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"]);
+    const exited = once(child, "exit");
+    try {
+      await once(child, "spawn");
+      expect(await survivors([child.pid!], Date.now())).toMatchObject([{ pid: child.pid }]);
+      // Started after the stop: the number of an ended process, given to a new one.
+      expect(await survivors([child.pid!], Date.now() - 60_000)).toEqual([]);
+    } finally {
+      child.kill();
+      await exited;
+    }
+    expect(await survivors([child.pid!], Date.now())).toEqual([]);
+  }, 40_000);
+});
 
 describe("RunOrchestrator", () => {
   it("handles ENOENT spawn error without crashing and rolls back worktree", async () => {
