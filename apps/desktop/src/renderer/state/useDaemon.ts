@@ -354,7 +354,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     let cancelled = false;
     daemonApi.listPlaybooks(conn, selectedWs)
       .then(({ playbooks }) => { if (!cancelled) setProblems({ workspaceId: selectedWs, items: playbooks }); })
-      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+      // A daemon from an older app version may not know this route yet.
+      .catch((e: unknown) => { if (!cancelled && !conn.outdated) setError(errorMessage(e)); });
     return () => { cancelled = true; };
   }, [conn, selectedWs, problemsRevision]);
 
