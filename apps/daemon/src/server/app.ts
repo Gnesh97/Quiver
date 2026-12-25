@@ -312,7 +312,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         membershipId,
         provider,
         override: parsed.data.override,
-        skipVerification: parsed.data.skipVerification
+        skipVerification: parsed.data.skipVerification,
+        skills: parsed.data.skills
       }, true));
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
@@ -396,7 +397,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         membershipId,
         provider,
         override: parsed.data.override,
-        skipVerification: parsed.data.skipVerification
+        skipVerification: parsed.data.skipVerification,
+        skills: parsed.data.skills
       });
       return c.json(result, 201);
     } catch (err: unknown) {

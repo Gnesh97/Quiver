@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   AcpProjectConfigSchema,
+  skillBudget,
   TASK_PROFILES,
   type AcpProjectConfig,
   type AdapterMcpBridgeConfig,
@@ -25,6 +26,7 @@ import {
   type RewindInput,
   type RoutingDecision,
   type RoutingOverride,
+  type SkillRef,
   type SkillRegistry,
   type Task,
   type TaskProfileId,
@@ -47,6 +49,7 @@ import {
   loadSkillRegistry,
   routeTask2D,
   scrubSecretsAndPii,
+  selectedBlock,
   selectMcpTools,
   selectSkills,
   spawnProcess,
@@ -58,6 +61,7 @@ import {
 import { scopeMcpToken } from "../server/auth-middleware.js";
 import type { DaemonRepository } from "../db/repository.js";
 import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
+import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
@@ -74,6 +78,8 @@ const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
 /** How long a merged task keeps its restore points. */
 const MERGED_CHECKPOINT_DAYS = 14;
+/** What the skill folders may take of the command line: the prompt is an argument too, and Windows allows about 32k in all. */
+const MAX_SKILL_DIR_CHARS = 6_000;
 
 export interface McpEndpoint {
   baseUrl: string;
@@ -164,6 +170,13 @@ function isWithin(dir: string, roots: string[]): boolean {
   });
 }
 
+/** The folders a CLI may read these skills from. The ones that no longer fit are still there through get_skill. */
+function skillDirs(skills: FrozenSkill[]): string[] {
+  let used = 0;
+  // 13: the flag, two quotes and a space each.
+  return [...new Set(skills.map((skill) => skill.dir))].filter((dir) => (used += dir.length + 13) <= MAX_SKILL_DIR_CHARS);
+}
+
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
   return { mcpServers: { [serverName]: { command, args, env } } };
 }
@@ -207,6 +220,8 @@ export interface RunOrchestratorDeps {
   /** Saves a restore point when a run ends. */
   checkpoints?: Checkpoints;
   playbooks?: Playbooks;
+  /** Without it, no run is offered any skills. */
+  skills?: SkillService;
 }
 
 export interface StartTaskOptions {
@@ -223,6 +238,8 @@ export interface StartTaskOptions {
   issueNumber?: number;
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
+  /** Skills whose full text goes into the prompt. */
+  skills?: SkillRef[];
   /** Called once the task row exists, before the worktree is prepared. */
   onCreated?: (task: Task) => void;
 }
@@ -250,6 +267,8 @@ interface RunContext {
   approvedActions: Set<string>;
   circuitBreaker: CircuitBreaker | null;
   skipVerification: boolean;
+  /** The skills the user chose for the task. */
+  skills: FrozenSkill[];
   pauseReason?: { kind: "permission" | "doom_loop"; title: string; detail: string; fingerprint: string };
 }
 
@@ -260,6 +279,8 @@ interface LaunchRequest {
   isInitial?: boolean;
   routing?: RoutingDecision;
   contextSummary?: ContextSummary;
+  /** The catalog that the prompt holds. Without it the launch makes its own, for the record and the folder access. */
+  catalog?: SkillCatalog | null;
 }
 
 interface ActiveRun {
@@ -384,6 +405,27 @@ export class RunOrchestrator {
     return registry ? scrubSecretsAndPii(selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n")).text : "";
   }
 
+  /** The chosen skills, frozen. Throws BAD_REQUEST when one cannot be used or they do not fit beside the task. */
+  private async chooseSkills(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<FrozenSkill[]> {
+    if (!this.deps.skills || !options.skills?.length) return [];
+    const skills = await this.deps.skills.resolve(options.skills, workspace);
+    if (skillBudget({ profile: options.profile ?? "quick_fix", task: prompt, skills }).over) {
+      throw Object.assign(new Error("The chosen skills do not fit. Remove one or shorten the task."), { code: "BAD_REQUEST" });
+    }
+    return skills;
+  }
+
+  /** What this run is offered beside its chosen skills. Never throws: a task also runs without a catalog. */
+  private async catalogFor({ workspace, membership, adapter, skills }: Pick<RunContext, "workspace" | "membership" | "adapter" | "skills">): Promise<SkillCatalog | null> {
+    if (!this.deps.skills) return null;
+    try {
+      return await this.deps.skills.catalogFor(workspace, membership ?? { adapter: adapter.id }, skills);
+    } catch (err: unknown) {
+      console.error("[acp-daemon] the skills could not be listed:", err);
+      return { skills: [], snapshotRoot: "", block: "", warning: "The skills could not be listed, so none are offered." };
+    }
+  }
+
   /** Everything about the routing that does not depend on the account; `route` then adds the account's model. */
   private async scoreTask(workspace: Workspace, prompt: string, profile: TaskProfileId, override?: RoutingOverride) {
     const config = this.deps.routingConfigLoader?.getConfig();
@@ -451,6 +493,15 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       warnings.push(`The task will not start. ${toError(err).message}`);
     }
+    if (this.deps.skills) {
+      const skills = await this.chooseSkills(workspace, input.prompt ?? "", input).catch((err: unknown) => {
+        warnings.push(`The task will not start. ${toError(err).message}`);
+        return [];
+      });
+      const adapter = this.resolveAdapter(adapterId ?? DEFAULT_ADAPTER_ID);
+      const catalog = await this.catalogFor({ workspace, membership, adapter, skills });
+      if (catalog?.warning) warnings.push(catalog.warning);
+    }
     if (adapterId === "codex-cli" && fs.existsSync(path.join(workspace.rootPath, ".env"))) {
       warnings.push(
         "codex-cli does not support CLI --settings file deny rules; worktree isolation still avoids copying .env."
@@ -483,6 +534,8 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
       if ((err as { code?: string }).code !== "NO_MEMBERSHIP" || !usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
+      // Refused now rather than when its turn comes.
+      await this.chooseSkills(workspace, prompt, options);
       const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix", issueNumber: options.issueNumber });
       this.waiting.set(task.id, options);
       this.broadcast({ kind: "task.updated", task });
@@ -556,6 +609,7 @@ export class RunOrchestrator {
     select();
     // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
     const skills = this.skillsText(profile, prompt);
+    const chosen = await this.chooseSkills(workspace, prompt, options);
     const scored = await this.scoreTask(workspace, prompt, profile, options.override);
     // No await from here until the slot is taken, so concurrent starts cannot exceed the limit.
     const { membership, reason: accountReason } = select(scored?.tier);
@@ -566,7 +620,7 @@ export class RunOrchestrator {
 
     let context: RunContext;
     try {
-      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
+      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options, chosen);
       context = { ...context, model: routing?.model ?? null, effort: routing?.effort ?? null,
         tier: routing?.tier ?? "balanced", score: routing?.score ?? null, skipVerification: options.skipVerification ?? false };
       // Stopped while bootstrapping: nothing may be spawned for it.
@@ -582,10 +636,19 @@ export class RunOrchestrator {
     }
 
     for (;;) {
+      // Again for another account: its CLI may load other skills by itself.
+      const catalog = await this.catalogFor(context);
       try {
         const run = await this.launchRun(context, {
-          // Skills precede the context so CLI prompt clamping cuts the context first.
-          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (skills ? `\n\n# Skills\n${skills}` : "") + (scored?.compiledText ? `\n\n# Repository Context\n${scored.compiledText}` : ""),
+          // A prompt that is too long is cut at the end, so what matters most comes first.
+          promptText: [
+            TASK_PROFILES[profile].promptPrefix + prompt,
+            selectedBlock(chosen),
+            catalog?.block,
+            skills && `# Skills\n${skills}`,
+            scored?.compiledText && `# Repository Context\n${scored.compiledText}`
+          ].filter(Boolean).join("\n\n"),
+          catalog,
           isInitial: true,
           // A fallback for a missing CLI is another account than the reason names.
           routing: routing ? { ...routing, model: context.model,
@@ -707,7 +770,8 @@ export class RunOrchestrator {
         // Text from outside may ask for what the user once approved, so nothing carries over to its fix.
         approvedActions: comment.externalId ? new Set<string>() : this.approvedActions(taskId),
         circuitBreaker: null,
-        skipVerification: false
+        skipVerification: false,
+        skills: []
       };
 
       if (membership) pool!.acquireSlot(membership.id);
@@ -867,7 +931,8 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated, taskId, fromCheckpoint, issueNumber }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId, fromCheckpoint, issueNumber }: StartTaskOptions = {},
+    skills: FrozenSkill[] = []
   ): Promise<RunContext> {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
@@ -885,6 +950,7 @@ export class RunOrchestrator {
     if (this.stopRequested.has(task.id)) abort.abort();
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
+      if (skills.length > 0) this.deps.repo.skills.saveTaskSkills(task.id, skills);
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
         repoPath: workspace.rootPath,
         baseBranch: fromCheckpoint?.commitSha ?? workspace.mainBranch,
@@ -929,7 +995,8 @@ export class RunOrchestrator {
         score: null,
         approvedActions: new Set<string>(),
         circuitBreaker: null,
-        skipVerification: false
+        skipVerification: false,
+        skills
       };
     } catch (err: unknown) {
       const stopped = this.stopRequested.has(task.id);
@@ -1278,6 +1345,17 @@ export class RunOrchestrator {
     // An agent works in the folder again, so an earlier failed removal must not be repeated later.
     fs.rmSync(this.removeMarkFile(workspace.id, taskId), { force: true });
 
+    let catalog: SkillCatalog | null;
+    let readOnlyPaths: string[] | undefined;
+    try {
+      catalog = request.catalog === undefined ? await this.catalogFor(context) : request.catalog;
+      readOnlyPaths = await this.deps.skills?.readOnlyPaths();
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    const offered = catalog?.skills ?? [];
+
     const createRun = () => this.deps.repo.runInTransaction(() => {
       const r = this.deps.repo.createTaskRun({
         taskId,
@@ -1292,6 +1370,12 @@ export class RunOrchestrator {
       });
       if (context.score !== null && r.effort) {
         this.deps.repo.insights.saveRunRouting(r.id, { score: context.score, tier: context.tier, effort: r.effort });
+      }
+      if (this.deps.skills) {
+        this.deps.repo.skills.saveRunSkills(r.id, [
+          ...context.skills.map((skill) => ({ ...skill, selected: true })),
+          ...offered.map((skill) => ({ ...skill, selected: false }))
+        ]);
       }
       this.deps.repo.setMergeQueuedAt(taskId, null);
       const t = this.deps.repo.updateTaskStatus(taskId, "running")!;
@@ -1369,7 +1453,7 @@ export class RunOrchestrator {
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined) : undefined;
       const readOnly = context.profile === "cross_review";
       const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly });
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths);
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         writePrivateJson(settingsFile, settings);
@@ -1382,6 +1466,7 @@ export class RunOrchestrator {
       const input = {
         mcpConfigFile, mcpBridge,
         cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
+        addDirs: this.deps.skills && skillDirs([...context.skills, ...offered]),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         readOnly
       };
@@ -1452,6 +1537,8 @@ export class RunOrchestrator {
     this.broadcast({ kind: "task.updated", task: updatedTask });
     this.emitEvent(taskId, run.id, "run.started", { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification }, 0);
     if (request.routing) this.emitEvent(taskId, run.id, "routing.selected", request.routing);
+    if (request.isInitial) for (const { name } of context.skills) this.emitEvent(taskId, run.id, "skill.selected", { name });
+    if (catalog?.warning) this.warnOnce(taskId, catalog.warning);
     if (request.contextSummary) this.emitEvent(taskId, run.id, "context.compiled", request.contextSummary);
 
     const wireStream = (stream: "stdout" | "stderr", readable: NodeJS.ReadableStream | null) => {
@@ -1734,7 +1821,7 @@ export class RunOrchestrator {
       diffCommentId: previous ? this.deps.repo.findDiffCommentByRunId(previous.id)?.id ?? null : null,
       tier: storedTier === "fast" || storedTier === "frontier" ? storedTier : "balanced",
       skipVerification: started?.payload.skipVerification === true,
-      model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null,
+      model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
       adapter, membership, acpConfig,
       deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),

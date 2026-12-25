@@ -38,6 +38,8 @@ export interface FrozenSkill {
   dir: string;
   body: string;
   files: string[];
+  /** As in `SkillSummary`: what it takes of the prompt when it is chosen. */
+  cost: number;
 }
 
 export interface SkillList {
@@ -437,22 +439,40 @@ export class SkillService {
     });
   }
 
-  /** What a launch on this account is offered, frozen. A skill that cannot be frozen is left out. */
-  async catalogFor(workspace: Workspace, membership: ProviderMembershipConfig): Promise<SkillCatalog> {
+  /** Every folder that holds skills or their copies. No CLI may write there: it would leave instructions for later runs. */
+  async readOnlyPaths(): Promise<string[]> {
+    const roots = this.roots();
+    // A CLI folder, and a skill in it, can be a link to somewhere else.
+    const real = await Promise.all(roots.map((r) => realpathOr(r.root)));
+    const skills = (await this.discover(roots)).map((s) => s.realPath);
+    return [
+      ...new Set([this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.builtinDir, ...roots.map((r) => r.root), ...real, ...skills])
+    ];
+  }
+
+  /**
+   * What a launch on this account is offered, frozen. A skill that cannot be frozen is left out, and so
+   * are the names of `chosen`, which the launch already has in full.
+   */
+  async catalogFor(
+    workspace: Workspace,
+    membership: Pick<ProviderMembershipConfig, "adapter" | "codexHome">,
+    chosen: { name: string }[] = []
+  ): Promise<SkillCatalog> {
     const roots = this.roots();
     const found = (await this.discover(roots)).filter((s) => this.repo.skills.choice(s.realPath)?.choice === "keep");
     const codexHome = resolveCliHome(membership.codexHome ?? process.env.CODEX_HOME ?? path.join(this.home, ".codex"), this.home);
-    const chosen = resolveCatalog(await this.scan(workspace, found), {
+    const offered = resolveCatalog(await this.scan(workspace, found), {
       disabled: this.repo.skills.disabledKeys(workspace.id),
       trusted: (name, hash) => this.repo.skills.isTrusted(workspace.id, name, hash),
       nativeRoots: roots
         .filter((r) => r.adapters.includes(membership.adapter) && (!r.codexHome || r.codexHome === codexHome))
         .map((r) => r.root)
-    });
+    }).filter((skill) => !chosen.some((c) => c.name === skill.name));
     const skills: FrozenSkill[] = [];
     const entries: { name: string; description: string; hash: string }[] = [];
     const leftOut: string[] = [];
-    for (const skill of chosen) {
+    for (const skill of offered) {
       try {
         skills.push(await this.freeze(skill));
         entries.push(skill);
@@ -645,8 +665,8 @@ export class SkillService {
       if (made.hash !== skill.hash) throw new Error(`The skill ${skill.name} changed. Try again.`);
       pkg = await readSkillDir(made.dir);
     }
-    const { scope, name, hash } = skill;
-    return { scope, name, hash, dir, body: pkg.body, files: pkg.files.map((file) => file.path) };
+    const { scope, name, hash, cost } = skill;
+    return { scope, name, hash, dir, cost, body: pkg.body, files: pkg.files.map((file) => file.path) };
   }
 
   private async trustDir(workspaceId: string, dir: string): Promise<void> {

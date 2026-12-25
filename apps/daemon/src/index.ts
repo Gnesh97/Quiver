@@ -95,7 +95,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     const checkpoints = new Checkpoints({ store: new CheckpointStore(db) });
     const playbooks = new Playbooks({ repo, store: repo.insights, onBroadcast: (msg) => broadcast(msg) });
+    const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: path.join(defaultsDir, "skills"), home: os.homedir() });
     const orchestrator = new RunOrchestrator({
+      skills,
       checkpoints,
       playbooks,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),

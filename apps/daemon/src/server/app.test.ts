@@ -433,6 +433,21 @@ describe("Daemon Phase 1A routes", () => {
     f.db.close();
   });
 
+  it("hands the chosen skills to the preview and the start of a task", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const skills = [{ scope: "global" as const, name: "mine" }];
+    const preview = vi.spyOn(orchestrator, "previewDryRun").mockRejectedValue(new Error("no"));
+    const start = vi.spyOn(orchestrator, "startOrQueue").mockRejectedValue(new Error("no"));
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    for (const url of ["/api/tasks/dry-run", "/api/tasks"]) {
+      const body = JSON.stringify({ workspaceId: f.workspace.id, prompt: "p", skills });
+      expect((await app.request(`http://127.0.0.1:4000${url}`, { method: "POST", headers: f.headers, body })).status).toBe(400);
+    }
+    expect(preview).toHaveBeenCalledWith(f.workspace, expect.objectContaining({ skills }), true);
+    expect(start).toHaveBeenCalledWith(f.workspace, "p", expect.objectContaining({ skills }));
+  });
+
   it("serves providers and a deterministic dry-run preview, and validates steer/reset input", async () => {
     const f = createFixture();
     const configPath = path.join(f.dataDir, "providers.yaml");
