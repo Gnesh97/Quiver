@@ -2,11 +2,14 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureWorktreeSnapshot, deleteCheckpointRefs, verifyCommitExists } from "./checkpoint-snapshot.js";
 import { tmpDirs, cleanup, git, write, head, repoWithWorktree } from "./worktree-manager.test.setup.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.unstubAllEnvs();
+  cleanup();
+});
 
 const REF = "refs/acp/checkpoints/t1/c1";
 const none = () => false;
@@ -242,15 +245,16 @@ describe("captureWorktreeSnapshot time limit", () => {
     write(wt, ".gitattributes", "*.slow filter=slow\n");
     git(wt, "config", "filter.slow.clean", `"${process.execPath.replace(/\\/g, "/")}" "${script.replace(/\\/g, "/")}"`);
     write(wt, "a.slow", "a\n");
-    const temps = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("acp-checkpoint-")).sort();
-    const before = temps();
+    // Its own temporary folder: tests running beside this one make and remove "acp-checkpoint-" folders too.
+    const tmp = outsideDir();
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, tmp);
     const started = Date.now();
 
     await expect(captureWorktreeSnapshot(wt, REF, none, { timeoutMs: 1000 })).rejects.toThrow(/timed out/);
 
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(git(wt, "for-each-ref", REF)).toBe("");
-    expect(temps()).toEqual(before);
+    expect(fs.readdirSync(tmp).filter((name) => name.startsWith("acp-checkpoint-"))).toEqual([]);
   }, 30_000);
 });
 

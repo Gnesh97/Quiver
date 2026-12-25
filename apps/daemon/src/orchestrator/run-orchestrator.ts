@@ -578,6 +578,7 @@ export class RunOrchestrator {
     return this.startTask(workspace, input.prompt, {
       profile: input.profile ?? source.profile,
       membershipId: input.membershipId,
+      chatSessionId: source.chatSessionId ?? undefined,
       fromCheckpoint: { id: checkpoint.id, commitSha: checkpoint.commitSha }
     });
   }
