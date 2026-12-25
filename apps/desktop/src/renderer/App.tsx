@@ -98,7 +98,7 @@ export function App() {
     const show = (open: boolean) => toast.error(title, {
       id, duration: Infinity, closeButton: true,
       description: (<>
-        <p className="whitespace-pre-line [overflow-wrap:anywhere]">{description}</p>
+        <p className="max-h-[40vh] overflow-y-auto whitespace-pre-line [overflow-wrap:anywhere]">{description}</p>
         {details && (<>
           <button type="button" className="cursor-pointer underline" aria-expanded={open} onClick={() => show(!open)}>
             {open ? "Hide details" : "Details"}
