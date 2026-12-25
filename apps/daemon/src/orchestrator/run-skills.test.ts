@@ -557,6 +557,51 @@ describe("skills of a continued task", () => {
     expect(prompt).toContain("# Repository Context");
   });
 
+  it.each([false, true])("keeps the larger context beside the long task of a comment fix (chosen skills: %s)", async (chosen) => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "AGENTS.md"), `REPO RULES ${"r".repeat(chosen ? 1_000 : 6_000)}\n`);
+    fs.writeFileSync(path.join(f.ws.rootPath, "code.txt"), "frobnicate MATCHED FILE\n");
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "rules"], { cwd: f.ws.rootPath });
+    write(path.join(f.global, "mine"), `${"x".repeat(4_000)} END OF SKILL`);
+    const { task } = await f.orchestrator.startTask(f.ws, `do it ${"long task ".repeat(1_900)}`, { skills: chosen ? [ref("mine")] : [] });
+    await f.settled(task.id);
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1,
+      codeSnippet: "c".repeat(1_000), body: "frobnicate END OF COMMENT" });
+    const { run } = await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", "Cannot find module './x'", {});
+    // Nothing of the first run is in memory here.
+    const restarted = f.newOrchestrator();
+    cleanups.push(() => restarted.stopAll());
+    await restarted.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const prompt = clampCliPrompt(f.launches[2]!.input.prompt);
+    const parts = ["END OF COMMENT", "Original task, for background: do it", "REPO RULES", "MATCHED FILE", ...(chosen ? ["END OF SKILL"] : [])];
+    for (const part of parts) expect(prompt).toContain(part);
+  });
+
+  it("searches the repository for the words of the reviewer, not for the headings around them", async () => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "about.txt"), "inline diff review target file\n");
+    fs.writeFileSync(path.join(f.ws.rootPath, "code.txt"), "frobnicate\n");
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "files"], { cwd: f.ws.rootPath });
+    const { task } = await f.orchestrator.startTask(f.ws, "do it");
+    await f.settled(task.id);
+    const comment = f.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "Rename frobnicate" });
+    const { run } = await f.orchestrator.runDiffCommentFix(task.id, comment.id);
+    await f.settled(task.id);
+    const item = f.orchestrator.openInbox(task.id, run.id, "doom_loop", "t", "Cannot find module './x'", {});
+    const restarted = f.newOrchestrator();
+    cleanups.push(() => restarted.stopAll());
+    await restarted.resolveInboxItem(item.id, "approved");
+    await f.settled(task.id);
+    const { prompt } = f.launches[2]!.input;
+    expect(prompt).toContain("## code.txt");
+    expect(prompt).not.toContain("## about.txt");
+  });
+
   it("saves no comment whose fix is refused for its length", async () => {
     const f = setup();
     write(path.join(f.global, "mine"), "x".repeat(18_000));

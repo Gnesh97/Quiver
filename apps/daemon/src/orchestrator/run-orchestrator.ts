@@ -68,7 +68,7 @@ import { recordSkillUse, skillsReadByEvent } from "../mcp/skill-tools.js";
 import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
-import { buildCleanHandoffPrompt, CUT_MARK } from "./clean-handoff.js";
+import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
 import type { Checkpoints } from "./checkpoints.js";
@@ -330,6 +330,8 @@ const mergeByName = <T extends SkillRef>(known: T[], added: T[]): T[] =>
 
 /** What an approved recovery keeps free for the repository context it was approved to get. */
 const EXPANDED_CONTEXT_ROOM = 4_000;
+/** The task behind a comment is only background for its fix, so it may not take the room of that context. */
+const BACKGROUND_ROOM = 2_000;
 
 const lostSkills = (names: string[]): string =>
   `The saved copy of these skills is missing or was changed, so the task goes on without them: ${names.join(", ")}.`;
@@ -2004,13 +2006,19 @@ export class RunOrchestrator {
         const effort = EFFORT_ORDER[Math.min(EFFORT_ORDER.indexOf(context.effort ?? "medium") + 1, EFFORT_ORDER.length - 1)]!;
         context = { ...context, tier, effort, model: this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[tier] ?? null };
       }
+      const comment = context.diffCommentId ? this.deps.repo.getDiffComment(context.diffCommentId) : null;
+      const { prompt: background } = this.deps.repo.getTask(context.taskId)!;
       const compiled = escalation === "context_error"
-        ? await compileContext({ repoPath: context.worktreePath, prompt: context.rawPrompt,
+        // Only the first few words are searched for: the reviewer's, not the headings around them.
+        ? await compileContext({ repoPath: context.worktreePath, prompt: comment ? `${comment.body}\n${background}` : context.rawPrompt,
             tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths })
         : null;
       const expanded = compiled ? `\n\n# Repository Context\n${compiled.compiledText}` : "";
       const reserve = Math.min(EXPANDED_CONTEXT_ROOM, promptCost(expanded));
-      const handoff = await this.handoffPrompt(context, recentLines, `Circuit breaker approved: ${item.detail}`, reserve);
+      const rawPrompt = compiled && comment && context.rawPrompt.endsWith(background)
+        ? context.rawPrompt.slice(0, context.rawPrompt.length - background.length) + fit(background, BACKGROUND_ROOM)
+        : context.rawPrompt;
+      const handoff = await this.handoffPrompt({ ...context, rawPrompt }, recentLines, `Circuit breaker approved: ${item.detail}`, reserve);
       prompt = handoff;
       if (compiled) {
         // Reserve space for expanded context while retaining the reason, original
@@ -2018,7 +2026,7 @@ export class RunOrchestrator {
         const { promptText, catalog } = handoff;
         const chosen = selectedBlock(context.skills);
         // The last text that must stay: the chosen skills, which follow the task, or else the comment that is being fixed.
-        const last = chosen || (context.diffCommentId ? context.rawPrompt : "");
+        const last = chosen || (comment ? rawPrompt : "");
         const head = promptCost(promptText.slice(0, promptText.indexOf(last) + last.length));
         const limit = Math.min(8000 + head + promptCost(catalog?.block ?? ""), MAX_PROMPT_CHARS - reserve);
         // The catalog, the diff and the output make room for the context, the chosen skills do not.
