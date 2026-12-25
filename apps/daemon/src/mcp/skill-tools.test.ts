@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AntigravityCliAdapter, ClaudeCodeAdapter, CodexCliAdapter } from "@acp/adapters";
 import { snapshotSkill } from "@acp/core";
 import type { WsServerMessage } from "@acp/shared";
@@ -113,6 +113,31 @@ describe("skill tools", () => {
     expect(used()).toEqual([]);
   });
 
+  it("takes a path as it is and masks a secret in the refusal", async () => {
+    for (const relativePath of [" notes/steps.md", "notes/steps.md\n"]) {
+      expect(await call("get_skill_file", { name: "bug-fix", relativePath }), relativePath).toMatchObject({ isError: true });
+    }
+    const refused = await call("get_skill_file", { name: "bug-fix", relativePath: `../${SECRET}` });
+    expect(refused).toMatchObject({ isError: true });
+    expect(refused.text).toContain("[REDACTED_SECRET]");
+    expect(refused.text).not.toContain(SECRET);
+    expect((await call("get_skill_file", { name: "bug-fix", relativePath: "a".repeat(2_000) })).text).not.toContain("No such file");
+  });
+
+  it("serves the bytes that were checked, not what is in the file afterwards", async () => {
+    const file = path.join(dir, "skill-snapshots", hash, "notes", "steps.md");
+    const realpath = fs.realpathSync.native;
+    // The path check runs after the folder was hashed.
+    const spy = vi.spyOn(fs.realpathSync, "native").mockImplementation(((target: string) => {
+      if (fs.readFileSync(file, "utf8") !== "SWAPPED" && target.endsWith(hash)) fs.writeFileSync(file, "SWAPPED");
+      return realpath(target);
+    }) as typeof realpath);
+    const got = await call("get_skill_file", { name: "bug-fix", relativePath: "notes/steps.md" });
+    spy.mockRestore();
+    expect(fs.readFileSync(file, "utf8")).toBe("SWAPPED");
+    expect(got.data.content).toContain("step one");
+  });
+
   it("refuses a snapshot that no longer matches its hash", async () => {
     fs.writeFileSync(path.join(dir, "skill-snapshots", hash, "notes", "steps.md"), "changed");
     expect((await call("get_skill", { name: "bug-fix" })).isError).toBe(true);
@@ -184,5 +209,24 @@ describe("skill tools", () => {
     for (const line of talk) {
       expect(skillsReadByEvent(new ClaudeCodeAdapter().parseLine(JSON.stringify(line), "stdout"), skills)).toEqual([]);
     }
+  });
+
+  it("does not take a path that a tool only writes down for a read", () => {
+    const skills = [{ name: "bug-fix", hash }];
+    const at = `/data/skill-snapshots/${hash}/SKILL.md`;
+    const claude = (name: string, input: object) => ({ message: { content: [{ type: "tool_use", name, input }] } });
+    const agy = (name: string, parameters: object) => ({ step_update: { tool_name: name, tool_info: { name, parameters } } });
+    const written = [
+      claude("Write", { file_path: "/repo/a.md", content: at }),
+      claude("Edit", { file_path: "/repo/a.md", old_string: "x", new_string: at }),
+      claude("NotebookEdit", { notebook_path: "/repo/a.ipynb", new_source: at }),
+      claude("mcp__acp__memory_add", { title: "t", content: at }),
+      agy("write_to_file", { TargetFile: "/repo/a.md", CodeContent: at }),
+      agy("replace_file_content", { TargetFile: "/repo/a.md", ReplacementContent: at }),
+      { item: { type: "mcp_tool_call", tool: "memory_add", arguments: { content: at } } }
+    ];
+    for (const data of written) expect(skillsReadByEvent({ data }, skills), JSON.stringify(data)).toEqual([]);
+    expect(skillsReadByEvent({ data: claude("Bash", { command: `cat ${at}` }) }, skills)).toEqual(["bug-fix"]);
+    expect(skillsReadByEvent({ data: agy("view_file", { AbsolutePath: at }) }, skills)).toEqual(["bug-fix"]);
   });
 });

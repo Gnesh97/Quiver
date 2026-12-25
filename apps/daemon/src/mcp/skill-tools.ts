@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { readSkillDir, resolveInside, scrubSecretsAndPii, type SkillPackage } from "@acp/core";
+import { loadSkillDir, resolveInside, scrubSecretsAndPii } from "@acp/core";
 import {
-  SendChatMessageInputSchema,
+  SkillFilePathSchema,
   SkillNameSchema,
   type ParsedAdapterEvent,
   type SkillEventPayload,
@@ -32,19 +32,29 @@ export function recordSkillUse({ repo, onBroadcast }: SkillUseDeps, runId: strin
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => (typeof value === "object" && value !== null ? (value as Json) : {});
 
+/** Tools that change files. The paths in what they write were not opened. */
+const WRITES = /write|edit|replace/i;
+/** Free text in a call, such as a note to save or the prompt of a helper. */
+const FREE_TEXT = /content|prompt/i;
+
 /** What the CLI asked a tool to do. Its own words and a tool's output are not a read. */
 function toolInputs(data: Json): unknown[] {
   const content = object(data.message).content;
   const calls = Array.isArray(content) ? content.map(object).filter((block) => block.type === "tool_use") : [];
   const item = object(data.item);
-  const step = object(object(data.step_update).tool_info);
-  return [...calls.map((call) => call.input), item.command, item.arguments, step.parameters];
+  const step = object(data.step_update);
+  const info = object(step.tool_info);
+  return [
+    ...calls.map((call) => ({ tool: call.name, input: call.input })),
+    { tool: item.tool, input: [item.command, item.arguments] },
+    { tool: step.tool_name ?? info.name, input: info.parameters }
+  ].filter(({ tool }) => !WRITES.test(String(tool))).map(({ input }) => input);
 }
 
 /** The skills of the run whose frozen folder a CLI event opens by path. */
 export function skillsReadByEvent(event: Pick<ParsedAdapterEvent, "data">, skills: Pick<RunSkill, "name" | "hash">[]): string[] {
   // Separators may be `/`, `\` or, after JSON.stringify, `\\`.
-  const inputs = JSON.stringify(toolInputs(event.data));
+  const inputs = JSON.stringify(toolInputs(event.data), (key, value: unknown) => (FREE_TEXT.test(key) ? undefined : value));
   if (!inputs.includes("skill-snapshots")) return [];
   return skills
     .filter(({ hash }) => new RegExp(`skill-snapshots[\\\\/]+${hash}(?![0-9a-f])`, "i").test(inputs))
@@ -57,15 +67,15 @@ const scrub = (text: string): string => scrubSecretsAndPii(text.replace(/[\u0000
 const jsonResult = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 
 /** The frozen copy of one skill of this run, checked against the hash the run holds. */
-async function openSkill(deps: SkillUseDeps & { dataDir: string }, runId: string, name: string): Promise<{ dir: string; pkg: SkillPackage }> {
+async function openSkill(deps: SkillUseDeps & { dataDir: string }, runId: string, name: string) {
   const skill = deps.repo.skills.listRunSkills(runId).find((s) => s.name === name);
   if (!skill) throw new Error(`The skill ${name} is not available in this run`);
   const root = path.join(deps.dataDir, "skill-snapshots");
   const dir = resolveInside(root, skill.hash);
   const real = fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory();
-  const pkg = real ? await readSkillDir(dir).catch(() => null) : null;
-  if (pkg?.hash !== skill.hash) throw new Error(`The saved copy of ${name} is missing or was changed`);
-  return { dir, pkg };
+  const loaded = real ? await loadSkillDir(dir).catch(() => null) : null;
+  if (loaded?.pkg.hash !== skill.hash) throw new Error(`The saved copy of ${name} is missing or was changed`);
+  return { dir, ...loaded };
 }
 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
@@ -93,15 +103,20 @@ export function registerSkillTools(server: McpServer, deps: SkillUseDeps & { dat
     {
       title: "Read Skill File",
       description: "Read one text file of a skill listed for this run.",
-      inputSchema: { name: SkillNameSchema, relativePath: SendChatMessageInputSchema.shape.content },
+      inputSchema: { name: SkillNameSchema, relativePath: SkillFilePathSchema },
       annotations: READ_ONLY
     },
     async ({ name, relativePath }) => {
-      const { dir, pkg } = await openSkill(deps, runId, name);
-      const file = resolveInside(dir, relativePath);
-      // The package limits already hold every file to 256 KB.
-      if (!pkg.files.some((f) => f.path === relativePath)) throw new Error("No such file in this skill");
-      const bytes = await fs.promises.readFile(file);
+      const { dir, contents } = await openSkill(deps, runId, name);
+      try {
+        resolveInside(dir, relativePath);
+      } catch (err: unknown) {
+        // It quotes the path.
+        throw new Error(scrub(err instanceof Error ? err.message : String(err)));
+      }
+      // The bytes that were hashed: the file could have changed since. The package limits hold each to 256 KB.
+      const bytes = contents.get(relativePath);
+      if (!bytes) throw new Error("No such file in this skill");
       if (bytes.includes(0)) throw new Error("This file is not text");
       let text: string;
       try {

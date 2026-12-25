@@ -156,15 +156,21 @@ function hashFiles(files: LoadedFile[]): string {
 }
 
 export async function readSkillDir(dir: string): Promise<SkillPackage> {
+  return (await loadSkillDir(dir)).pkg;
+}
+
+/** As `readSkillDir`, with the content that its hash was made from. */
+export async function loadSkillDir(dir: string): Promise<{ pkg: SkillPackage; contents: Map<string, Buffer> }> {
   const files = await loadFiles(dir);
   const main = files.find((file) => file.path === "SKILL.md");
   if (!main) throw new Error("The skill folder has no SKILL.md");
-  return {
+  const pkg = {
     ...parseSkillMd(main.content.toString("utf8")),
     files: files.map((file) => ({ path: file.path, bytes: file.content.length })),
     hasScripts: files.some((file) => /^scripts\//i.test(file.path) || SCRIPT.test(file.path)),
     hash: hashFiles(files),
   };
+  return { pkg, contents: new Map(files.map((file) => [file.path, file.content])) };
 }
 
 /** `relative` (with `/`) under `root`, or an Error if it could reach anything outside. */
