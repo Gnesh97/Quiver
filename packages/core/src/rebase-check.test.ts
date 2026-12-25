@@ -98,7 +98,9 @@ describe("checkBranchRebaseStatus", () => {
 });
 
 describe("checkBranchRebaseStatus without side effects", () => {
-  const objects = (repo: string) => fs.readdirSync(path.join(repo, ".git", "objects"), { recursive: true }).sort();
+  // A commit can leave git's background maintenance running, whose lock file comes and goes on its own.
+  const objects = (repo: string) => fs.readdirSync(path.join(repo, ".git", "objects"), { recursive: true, encoding: "utf8" })
+    .filter((name) => !name.endsWith(".lock")).sort();
 
   it.each(["behind_clean", "conflict"] as const)("adds no objects to the repository (%s)", async (expected) => {
     const repo = repoWithBranch({ "shared.txt": "line 1\nline 2\nline 3\nline 4\nline 5\n" });
