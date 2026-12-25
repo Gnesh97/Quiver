@@ -655,7 +655,10 @@ export class RunOrchestrator {
         acpConfig,
         deniedAbsPaths,
         diffCommentId: comment.id,
-        model: lastRun?.model ?? null,
+        // A model name means nothing to another CLI.
+        model: lastRun?.provider === adapter.id
+          ? lastRun.model
+          : this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[routed?.tier ?? "balanced"] ?? null,
         effort: lastRun?.effort ?? null,
         tier: routed?.tier ?? "balanced",
         score: routed?.score ?? null,
@@ -1490,7 +1493,7 @@ export class RunOrchestrator {
       const classified = context.adapter.classifyError(active.recentErrorLines.join("\n"), rules);
       failure = { errorClass: classified.errorClass, summary: classified.summary };
       if (classified.errorClass === "rate_limit") {
-        pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
+        if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
         if (context.attemptHandoffs < (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) {
           next = pool.selectMembership({ excludeIds: context.triedMemberships, ...this.accountOptions(context.tier) });
         }

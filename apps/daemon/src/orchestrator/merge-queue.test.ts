@@ -48,6 +48,7 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(repo.getTask(b.id)!.status).toBe("needs_approval");
     const item = repo.listInboxItems({ taskId: b.id })[0]!;
     expect(item.kind).toBe("merge_conflict");
+    expect(item.payload).toEqual({ conflict: true });
     expect(item.detail).toContain("README.md");
     expect(fs.readFileSync(path.join(workspace.rootPath, "README.md"), "utf8")).toBe("a\n");
     expect(repo.getTask(b.id)!.mergeQueuedAt).toBeNull();

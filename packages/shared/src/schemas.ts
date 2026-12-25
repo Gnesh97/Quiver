@@ -111,6 +111,9 @@ export const RoutingFileSchema = z.object({
 });
 export type RoutingFile = z.infer<typeof RoutingFileSchema>;
 
+/** The finding that stands in for a reviewer whose output held no verdict, so that the gate stays closed. */
+export const NO_VERDICT_FINDING = "Audit returned no parseable verdict";
+
 export const RoutingPairSchema = z.object({ tier: ModelTierSchema, effort: EffortLevelSchema });
 export type RoutingPair = z.infer<typeof RoutingPairSchema>;
 
@@ -415,7 +418,9 @@ export const ClassifiedErrorSchema = z.object({
   errorClass: ErrorClassSchema,
   retryAfterSec: z.number().int().positive().nullable(),
   matchedRule: z.string().nullable(),
-  summary: z.string()
+  summary: z.string(),
+  /** The limit covers some models only, so the account stays usable for the others. */
+  modelScoped: z.boolean().optional()
 });
 export type ClassifiedError = z.infer<typeof ClassifiedErrorSchema>;
 

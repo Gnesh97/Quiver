@@ -297,7 +297,7 @@ export class LeadChatOrchestrator {
       const classified = adapter.classifyError(attempt.errorText, pool.getErrorRules());
       const missingBinary = attempt.spawnError?.code === "ENOENT" && fs.existsSync(workspace.rootPath);
       if (missingBinary) pool.markUnavailable(membership.id, attempt.errorText);
-      else if (classified.errorClass === "rate_limit") {
+      else if (classified.errorClass === "rate_limit" && !classified.modelScoped) {
         pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
       }
       tried.add(membership.id);

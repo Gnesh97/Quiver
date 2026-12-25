@@ -202,7 +202,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           setProblemsRevision((revision) => revision + 1);
           daemonApi.getRebaseStatus(c)
             .then(({ items }) => { if (!cancelled) setRebaseStatus(items); })
-            .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+            // A daemon from an older app version may not know this route yet.
+            .catch((e: unknown) => { if (!cancelled && !c.outdated) setError(errorMessage(e)); });
           daemonApi.listProviders(c)
             .then(({ providers: list }) => { if (!cancelled) setProviders(list); })
             .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });

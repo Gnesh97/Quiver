@@ -32,7 +32,8 @@ function timeLeft(until: string, now: number): string {
 
 /** What the CLI last said about its own limits, or null when there is nothing current. */
 export function limitText(account: ProviderState, now: number): string | null {
-  const parts = account.quota.flatMap((limit) => {
+  // A daemon from an older app version sends no quota.
+  const parts = (account.quota ?? []).flatMap((limit) => {
     // Without a reset time a report holds for the length of its window.
     const lasts = (limit.window === "weekly" ? 7 * 24 : 5) * 3600 * 1000;
     if ((limit.resetsAt ? Date.parse(limit.resetsAt) : Date.parse(limit.observedAt) + lasts) <= now) return [];

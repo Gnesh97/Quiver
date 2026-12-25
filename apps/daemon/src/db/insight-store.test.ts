@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { ProvidersFileSchema, type QuotaWindow } from "@acp/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NO_VERDICT_FINDING, ProvidersFileSchema, type QuotaWindow } from "@acp/shared";
 import { openDatabase } from "./connection.js";
 import { InsightStore } from "./insight-store.js";
 import { runMigrations } from "./migrate.js";
@@ -61,7 +61,7 @@ describe("InsightStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(8);
+    expect(db.pragma("user_version", { simple: true })).toBe(9);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual(before);
     expect(new InsightStore(db).listQuota("m1")).toEqual([]);
   });
@@ -202,6 +202,37 @@ describe("InsightStore", () => {
     const item = repo.createInboxItem({ taskId: task.id, runId: run.id, kind: "merge_conflict", title: "t", detail: "d", payload: { retry: true } });
     repo.resolveInboxItem(item.id, "approved");
     expect(verdicts()).toEqual({ [task.id]: false });
+  });
+
+  it("counts only a git conflict as no fix run", () => {
+    const { repo, add, verdicts } = judged();
+    const merged = (payload: Record<string, unknown>) => {
+      const { task, run } = add({ checks: [{ ok: true }], audit: null });
+      repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "log" });
+      repo.resolveInboxItem(repo.createInboxItem({ taskId: task.id, runId: run.id, kind: "merge_conflict", title: "t", detail: "d", payload }).id, "approved");
+      return task.id;
+    };
+    const conflicted = merged({ conflict: true });
+    const failedCheck = merged({});
+    expect(verdicts()).toEqual({ [conflicted]: true, [failedCheck]: false });
+  });
+
+  it("takes an audit without a usable verdict as none", () => {
+    const { add, verdicts } = judged();
+    const unusable = { reviewerMembershipId: "m2", summary: "chatter", findings: [{ severity: "high", summary: NO_VERDICT_FINDING }] };
+    const checked = add({ checks: [{ ok: true }], audit: unusable });
+    add({ checks: [], audit: unusable });
+    expect(verdicts()).toEqual({ [checked.task.id]: true });
+  });
+
+  it("reads each run's events and evidence through the task index", () => {
+    const { db, store } = openStore();
+    const prepare = vi.spyOn(db, "prepare");
+    store.listRunFacts("2000-01-01T00:00:00.000Z");
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${prepare.mock.calls[0]![0]}`).all("2000") as { detail: string }[];
+    const lookups = plan.map((row) => row.detail).filter((detail) => /^(SCAN|SEARCH) [ae]\b/.test(detail));
+    expect(lookups).toHaveLength(3);
+    for (const detail of lookups) expect(detail).toMatch(/^SEARCH .*task_id=\?/);
   });
 
   it("leaves out a run whose verification was skipped", () => {
