@@ -1,6 +1,18 @@
-# gnsh-orchestrator
+# Quiver
 
-Desktop and daemon control plane for orchestrating local subscription-based AI coding CLIs (`codex-cli`, `claude-code`, `antigravity-cli`) in one workspace.
+*A local desktop workspace for Claude Code, Codex, and your coding CLIs — isolated work folders, smart quota routing, one-click rollbacks, and verified Draft PRs.*
+
+Quiver drives the command line tools you already use (Claude Code, Codex CLI, Antigravity CLI), signed in with your own subscriptions.
+
+## Highlights
+
+- **Isolated work folders and a check gate.** Every task works in its own copy of your project (a git worktree). Your project's checks run before the result is ready to merge.
+- **Restore points and early conflict warnings.** Each run leaves a restore point; **Try again from here** starts a new task from it, and the old task stays as it is. You are warned when a task starts to conflict with your main branch.
+- **Account limits and routing suggestions.** Routine work moves to an emptier account before a limit is hit, and your real runs suggest a better model or effort per task size.
+- **Notes from repeated mistakes.** When the same check fails the same way again and again, keep a note about it in the project notes or in `AGENTS.md`.
+- **From GitHub issue to draft pull request.** Start a task from an issue, open a draft pull request, and send line comments back to the agent, all through your local `gh`.
+
+**Local, with no extra API bill.** Quiver runs on your computer. It has no server of its own and needs no API key, so it adds no API charges. Your tools still talk to their own providers and count against your subscription limits.
 
 ## Screenshots
 
@@ -22,7 +34,7 @@ The plan of a task before it runs, with the AI accounts:
 
 ### 1. Install the tools it drives
 
-You need [git](https://git-scm.com/) and at least one of these command line tools, installed and signed in with your own subscription:
+You need Windows, [git](https://git-scm.com/) and at least one of these command line tools, installed and signed in with your own subscription:
 
 | Tool | Install | Sign in |
 | --- | --- | --- |
@@ -34,7 +46,7 @@ The `npm` commands need Node.js. The app itself brings its own.
 
 ### 2. Download and install
 
-Download `gnsh-orchestrator-Setup-<version>.exe` from the [Releases](https://github.com/Gnesh97/gnsh-orchestrator/releases) page and run it.
+Download `Quiver-Setup-<version>.exe` from the [Releases](https://github.com/Gnesh97/quiver/releases) page and run it. Releases up to 0.4.0 carry the project's first name, `gnsh-orchestrator-Setup-<version>.exe`.
 
 The installer is **not code signed**, so Windows SmartScreen may say "Windows protected your PC". If you downloaded the file from the page above, choose **More info**, then **Run anyway**.
 
@@ -101,7 +113,7 @@ The background service (the daemon) keeps running after you close the window, so
 
 ## Notes
 
-- If the daemon does not start, read `daemon.log` in its data directory: `data/` in this repository, or `data` in the app's user data directory when installed (`%APPDATA%\gnsh-orchestrator` on Windows).
+- If the daemon does not start, read `daemon.log` in its data directory: `data/` in this repository, or `data` in the app's user data directory when installed (`%APPDATA%\gnsh-orchestrator` on Windows; the folder keeps the project's first name, so that upgrades find it).
 - Development moves one version at a time. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Orchestration targets existing local CLI subscriptions rather than raw third-party HTTP API keys.
 - Agent workers run as the same OS user as the daemon, so they are not isolated from it beyond each CLI's own sandbox and deny rules.

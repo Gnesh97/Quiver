@@ -22,7 +22,7 @@ const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp i
 const installDir = path.join(temp, "app");
 const sidecar = path.join(installDir, "resources", "sidecar");
 const node = path.join(sidecar, "node.exe");
-const uninstaller = path.join(installDir, "Uninstall gnsh-orchestrator.exe");
+const uninstaller = path.join(installDir, "Uninstall Quiver.exe");
 // Where the packaged app keeps them (apps/desktop/src/main/index.ts), so that the uninstaller is tested against them.
 const userData = path.join(process.env.APPDATA, "gnsh-orchestrator");
 const dataDir = path.join(userData, "data");

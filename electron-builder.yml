@@ -1,6 +1,7 @@
 # Run through `pnpm dist`, which fills build/ first (scripts/stage-sidecar.mjs).
+# The first name of the app, on purpose: Windows finds the installed version by it, so a new id would install a second app.
 appId: io.github.gnesh97.gnsh-orchestrator
-productName: gnsh-orchestrator
+productName: Quiver
 # build/desktop has no devDependencies, so the version cannot be read from there. Keep in step with apps/desktop.
 electronVersion: 45.8.2
 # The only native modules belong to the daemon and must match its Node, not Electron.
@@ -10,9 +11,9 @@ directories:
   output: build/release
   buildResources: build/resources
 extraMetadata:
-  # Name the user data and install directories; "@acp/desktop" would become part of both paths.
-  name: gnsh-orchestrator
-  productName: gnsh-orchestrator
+  # The name of the install directory; "@acp/desktop" would become part of the path. User data: src/main/user-data.ts.
+  name: quiver
+  productName: Quiver
 extraResources:
   - from: build/sidecar
     to: sidecar

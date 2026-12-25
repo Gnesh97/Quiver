@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#171717"/>
+  <!-- A quiver: three arrows from one point, also a small directed graph. -->
+  <g fill="none" stroke="#FAFAFA" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="256" cy="394" r="36"/>
+    <path d="M256 358 V106 M208 154 L256 106 L304 154"/>
+    <path d="M231 368 L122 178 M104 244 L122 178 L188 196"/>
+    <path d="M281 368 L390 178 M324 196 L390 178 L408 244"/>
+  </g>
+</svg>
