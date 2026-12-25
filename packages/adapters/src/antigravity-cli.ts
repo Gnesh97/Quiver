@@ -123,6 +123,8 @@ export class AntigravityCliAdapter implements AdapterContract {
   }
 
   classifyError(text: string, rules: ErrorRules): ClassifiedError {
-    return classifyError(text, rules);
+    const classified = classifyError(text, rules);
+    // agy counts third-party models apart from Gemini.
+    return /third-party quota reached/i.test(text) ? { ...classified, modelScoped: true } : classified;
   }
 }

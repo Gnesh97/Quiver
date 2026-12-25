@@ -57,6 +57,7 @@ export class ProviderPool {
   syncConfig(): void {
     for (const m of this.configLoader.getConfig().memberships) {
       this.repo.upsertProviderState(m);
+      this.repo.setProviderCodexHome(m.id, m.adapter === "codex-cli" ? codexHomeOf(m) : "");
     }
   }
 

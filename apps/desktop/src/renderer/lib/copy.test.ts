@@ -77,6 +77,7 @@ describe("copy", () => {
   it("says nothing without data", () => {
     const window = { window: "five_hour", usedRatio: 0.9, resetsAt: "2025-12-31T23:00:00Z", status: "ok", observedAt: "2025-12-31T22:00:00Z" } as const;
     expect(limitText(account({ quota: [] }), now)).toBeNull();
+    expect(limitText(account({ quota: undefined }), now)).toBeNull(); // an older daemon
     expect(limitText(account({ quota: [window] }), now)).toBeNull();
     expect(limitText(account({ quota: [{ ...window, resetsAt: null, observedAt: "2025-12-31T18:00:00Z" }] }), now)).toBeNull();
     expect(limitText(account({ quota: [{ ...window, resetsAt: null, usedRatio: null, observedAt: "2026-01-01T00:00:00Z" }] }), now)).toBeNull();
