@@ -129,6 +129,8 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
       const stat = await fs.promises.lstat(full, { bigint: true });
       if (stat.isSymbolicLink()) throw new Error(`A skill cannot contain a link: ${shown}`);
       if (stat.isDirectory()) {
+        // Claude Code loads `.claude/skills` from every folder it may read, and other CLIs have such folders too.
+        if (entry.startsWith(".")) throw new Error(`A skill cannot contain a folder whose name starts with a dot: ${shown}`);
         await walk(at);
         continue;
       }
