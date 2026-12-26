@@ -10,7 +10,7 @@ export const CLI_CHOICES: { value: CliChoice; label: string; description: string
   { value: "ignore", label: "Ignore", description: "Quiver does not use it. The tool that has it still does." }
 ];
 
-export const COMMIT_NOTE = "Commit this file before you start a new task.";
+export const COMMIT_NOTE = "Commit the skill's files before you start a new task.";
 
 export interface SkillTag {
   text: string;

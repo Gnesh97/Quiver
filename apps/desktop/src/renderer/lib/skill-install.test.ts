@@ -24,7 +24,7 @@ describe("skill installs", () => {
 
   it("tells you to commit after a project install", () => {
     expect(installedText({ name: "demo", scope: "project", needsCommit: true }))
-      .toEqual({ title: "demo is installed for one project.", next: "Commit this file before you start a new task." });
+      .toEqual({ title: "demo is installed for one project.", next: "Commit the skill's files before you start a new task." });
     expect(installedText({ name: "demo", scope: "global", needsCommit: false })).toEqual({ title: "demo is installed for all projects.", next: null });
   });
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import type { SkillSummary, Workspace } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { changedSkills, COMMIT_NOTE, groupSkills, markRead, markShown, shownVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
-import { importFailure, openInstalls, type InstallScope } from "@/lib/skill-install";
+import { importFailure, openInstalls, SCRIPTS_NOTE, type InstallScope } from "@/lib/skill-install";
 import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { useSkills } from "@/state/useSkills";
 import { CliSkillRow } from "./CliSkillRow";
@@ -67,6 +67,9 @@ function TrustNotice({ skills, changed, onRead, onTrust }: {
             <div className="min-w-0 flex-1 basis-56">
               <p className="text-[13px] leading-6 [overflow-wrap:anywhere]">{skill.name}</p>
               {changed.includes(skill) && <p role="status" className="text-xs leading-5 text-attention">Changed since you last saw it. Read it and its files again.</p>}
+              {skill.hasScripts && (
+                <p className="flex items-start gap-1.5 text-xs leading-5 text-attention"><TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{SCRIPTS_NOTE}</p>
+              )}
               <ul className="font-mono text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
                 {skill.files.map((file) => <li key={file}>{file}</li>)}
               </ul>
@@ -118,11 +121,11 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   project: Workspace | undefined;
   workspaces: Workspace[];
   revision: number;
+  /** Changes `revision`, so that the composer reads the skills again too. */
+  onRefresh: () => void;
   installs: SkillInstalls;
   /** Kept while the app is open: a skill that changes while another view is open was not read either. */
   seen: SeenSkills;
-  /** Changes `revision`, so that the composer reads the skills again too. */
-  onRefresh: () => void;
   onSeen: (update: (seen: SeenSkills) => SeenSkills) => void;
 }) {
   const workspaceId = project?.id ?? null;
