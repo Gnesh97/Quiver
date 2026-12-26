@@ -363,6 +363,21 @@ export function verificationCommandsApproved(workspace: Workspace, liveConfig: A
     JSON.stringify(liveConfig?.verify) === JSON.stringify(workspace.acpConfig?.verify);
 }
 
+// Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
+const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
+
+/** The test commands of .acp.yaml that the user approved, as the agent has to type them. */
+function approvedTestCommands(workspace: Workspace, config: AcpProjectConfig | null): string[] {
+  if (!verificationCommandsApproved(workspace, config)) return [];
+  return config!.verify.test
+    .map(({ command, args }) => [command, ...args])
+    .filter((words) => words.every((word) => PLAIN_WORD.test(word)))
+    .map((words) => words.join(" "));
+}
+
+const testHint = (commands: string[]): string =>
+  `# Tests\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
+
 const conflict = (message: string): Error => Object.assign(new Error(message), { code: "CONFLICT" });
 
 function inboxConflict(): Error {
@@ -1559,8 +1574,12 @@ export class RunOrchestrator {
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
       const readOnly = context.profile === "cross_review";
+      // Read again: the user may have turned the approval off since the task started.
+      const testCommands = readOnly || adapter.id === "codex-cli" ? []
+        : approvedTestCommands(this.deps.repo.getWorkspace(workspace.id) ?? workspace, context.acpConfig);
       const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths);
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands);
+      const promptText = testCommands.length ? `${request.promptText}\n\n${testHint(testCommands)}` : request.promptText;
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         writePrivateJson(settingsFile, settings);
@@ -1572,7 +1591,7 @@ export class RunOrchestrator {
       }
       const input = {
         mcpConfigFile, mcpBridge,
-        cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
+        cwd: worktreePath, prompt: clampCliPrompt(promptText), settingsFile,
         addDirs: this.deps.skills && skillDirs(context.skills, offered),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         readOnly
