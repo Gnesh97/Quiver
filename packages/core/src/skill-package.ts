@@ -107,7 +107,11 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
   const files: LoadedFile[] = [];
   let total = 0;
   let seen = 0;
-  const realRoot = await fs.promises.realpath(root);
+  const realRoot = await fs.promises.realpath(root).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT") throw err;
+    // What the user sees for a broken link: the system's message would be a path and a system call.
+    throw new Error("This skill folder was not found. If it is a link, the folder it points to was moved or deleted.");
+  });
   async function walk(parts: string[]): Promise<void> {
     const names: string[] = [];
     const lower = new Set<string>();

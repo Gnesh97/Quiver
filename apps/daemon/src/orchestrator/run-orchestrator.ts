@@ -2082,7 +2082,11 @@ export class RunOrchestrator {
         this.pausedByTask.set(taskId, active);
         this.openInbox(taskId, runId, "doom_loop", "Diff limit exceeded", `${trip.reason}: ${evidence.diffLineCount} changed lines`, { fingerprint: trip.fingerprint, reason: trip.reason });
       } else if (evidence.checks.every((check) => check.ok) && !evidence.audit?.findings.some((finding) => finding.severity === "high")) {
-        this.setTaskStatus(taskId, "ready_to_merge");
+        // A clean exit is not proof of work: an agent that was denied a permission ends the same way.
+        if (diff) this.setTaskStatus(taskId, "ready_to_merge");
+        else this.openInbox(taskId, runId, "verification_failed", "Nothing was changed",
+          "The agent finished without changing any file. It may have been blocked, for example by a denied permission. Check the activity before accepting.",
+          { artifactId: artifact.id, noChanges: true });
       } else {
         this.openInbox(taskId, runId, "verification_failed", "Verification requires approval", "One or more verification checks or high-severity audit findings require review.", { artifactId: artifact.id });
       }

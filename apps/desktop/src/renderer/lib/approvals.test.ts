@@ -21,6 +21,12 @@ describe("approvalView", () => {
     expect(labels(view)).toEqual(["Accept anyway", "Reject changes"]);
     expect(view.consequence).toContain("ready to merge");
   });
+  it("says that nothing changed instead of blaming checks", () => {
+    const view = approvalView(item("verification_failed", { noChanges: true }));
+    expect(view.title).toBe("Nothing was changed");
+    expect(labels(view)).toEqual(["Accept anyway", "Stop task"]);
+    expect(view.consequence).toContain("marks the task failed");
+  });
   it("returns a fixed checkout to the merge queue", () => {
     const view = approvalView(item("merge_conflict", { retry: true }));
     expect(view.approve).toBe("Back to merge queue");

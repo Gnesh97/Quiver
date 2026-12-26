@@ -48,7 +48,7 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
   const worktrees = new WorktreeManager();
   vi.spyOn(worktrees, "isDirty").mockResolvedValue(false);
   vi.spyOn(worktrees, "createWorktree").mockResolvedValue({ worktreePath: worktree, branchName: "acp/test" });
-  vi.spyOn(worktrees, "getDiff").mockResolvedValue("");
+  const getDiff = vi.spyOn(worktrees, "getDiff").mockResolvedValue("diff --git a/README.md b/README.md\n+x");
   vi.spyOn(worktrees, "assertRemovable").mockResolvedValue({ present: true, branch: "acp/test" });
   vi.spyOn(worktrees, "removeWorktree").mockResolvedValue(undefined);
   const builds: AdapterRunInput[] = [];
@@ -87,7 +87,7 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
     db.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  return { adapter, repo, workspace, orchestrator, builds, resumes, verify, messages, pool };
+  return { adapter, repo, workspace, orchestrator, builds, resumes, verify, messages, pool, getDiff };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -199,6 +199,7 @@ describe("Phase 2 orchestrator", () => {
 
   it("finishes a read-only task that changed nothing without verification or a merge and frees its worktree and port", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
     const { task } = await h.orchestrator.startTask(h.workspace, "tour of README.md", { profile: "cross_review" });
     await waitFor(() => h.repo.getTask(task.id)?.status === "done");
     expect(h.verify).not.toHaveBeenCalled();
@@ -217,6 +218,20 @@ describe("Phase 2 orchestrator", () => {
     expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
     expect(h.builds).toHaveLength(1);
   }, 20_000);
+
+  it("asks before calling a run that changed nothing ready to merge", async () => {
+    // A headless agent that is denied a permission can end cleanly without touching a file.
+    const h = setup(["done"], ["done"], emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    const item = h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!;
+    expect(item.kind).toBe("verification_failed");
+    expect(item.payload.noChanges).toBe(true);
+    expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
+  });
 
   it("opens a doom-loop inbox for a diff exceeding the configured limit", async () => {
     const h = setup(["done"], undefined, { ...emptyEvidence, diffLineCount: 1501 });

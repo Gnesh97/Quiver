@@ -17,8 +17,11 @@ export function approvalView(item: InboxItem): ApprovalView {
     case "doom_loop":
       return { title: "Stuck on the same error", approve: "Try again", reject: "Stop task", consequence: `Stop task ${REJECT}.` };
     case "verification_failed":
-      return { title: "Checks did not pass", approve: "Accept anyway", reject: "Reject changes",
-        consequence: `Accept anyway makes the task ready to merge. Reject changes ${REJECT}.` };
+      return item.payload.noChanges === true
+        ? { title: "Nothing was changed", approve: "Accept anyway", reject: "Stop task",
+          consequence: `Accept anyway makes the task ready to merge. Stop task ${REJECT}.` }
+        : { title: "Checks did not pass", approve: "Accept anyway", reject: "Reject changes",
+          consequence: `Accept anyway makes the task ready to merge. Reject changes ${REJECT}.` };
     case "merge_conflict":
       return item.payload.retry === true
         ? { title: "The merge could not run", approve: "Back to merge queue", reject: "Reject changes",
