@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SkeletonLines } from "@/components/ui/skeleton";
 import { field } from "@/lib/field";
-import { keepLineEnds, skillFailure } from "@/lib/skills";
+import { folderName, keepLineEnds, skillFailure } from "@/lib/skills";
 import { cn } from "@/lib/utils";
 
 /** The text of a skill: to read, or to change when `onSave` is given. */
@@ -20,6 +20,7 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
   onClose: () => void;
 }) {
   const { scope, name } = skill;
+  const folder = folderName(skill.dir);
   const [original, setOriginal] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
@@ -31,7 +32,7 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
 
   useEffect(() => {
     let cancelled = false;
-    daemonApi.readSkill(conn, { scope, name, workspaceId })
+    daemonApi.readSkill(conn, { scope, name, workspaceId, folder })
       .then(({ skillMd, hash }) => {
         if (cancelled) return;
         setOriginal(skillMd);
@@ -42,7 +43,7 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
         if (!cancelled) setFailure(skillFailure(error instanceof Error ? error.message : String(error)));
       });
     return () => { cancelled = true; };
-  }, [conn, scope, name, workspaceId]);
+  }, [conn, scope, name, workspaceId, folder]);
 
   function close() {
     if (saving) return;

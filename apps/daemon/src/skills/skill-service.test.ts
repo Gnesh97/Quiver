@@ -613,6 +613,29 @@ describe("SkillService", () => {
     expect(fs.readdirSync(store)).toEqual(["a-copy", "b-copy"]);
   });
 
+  it("reads, changes and removes the folder that is asked for when two hold a name", async () => {
+    const f = setup();
+    const own = skill(path.join(f.project, "mine"), "mine", "own");
+    const other = skill(path.join(f.project, "a-copy"), "mine", "other");
+    skill(path.join(f.root, "outside"), "mine");
+    const target = ref("project", "mine");
+    const text = (dir: string) => fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+
+    expect((await f.service.readSkillMd(target, f.workspace.id, "a-copy")).skillMd).toContain("other");
+    await f.service.save(target, f.workspace.id, md("mine", "edited"), { folder: "a-copy" });
+    expect([text(own), text(other)]).toEqual([md("mine", "own"), md("mine", "edited")]);
+
+    // Only a folder that the service lists itself, never a path.
+    for (const folder of ["gone", "../../outside", other, ".."]) {
+      await expect(f.service.remove(target, f.workspace.id, folder), folder).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(f.service.save(target, f.workspace.id, md("mine"), { folder }), folder).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(f.service.readSkillMd(target, f.workspace.id, folder), folder).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    await f.service.remove(target, f.workspace.id, "a-copy");
+    expect(fs.readdirSync(f.project)).toEqual(["mine"]);
+    expect(fs.existsSync(path.join(f.root, "outside/SKILL.md"))).toBe(true);
+  });
+
   it("editing a project skill keeps its approval but never gives one", async () => {
     const f = setup();
     const dir = skill(path.join(f.project, "demo"));

@@ -135,6 +135,21 @@ describe("skill routes", () => {
     expect((await f.read("team", "picked")).status).toBe(400);
   });
 
+  it("acts on the folder of the row when two hold the same name", async () => {
+    const f = setup();
+    const store = path.join(f.dataDir, "skills");
+    skill(path.join(store, "mine"), md("mine", "own"));
+    skill(path.join(store, "a-copy"), md("mine", "other"));
+    const target = { scope: "global", name: "mine", folder: "a-copy" };
+
+    const read = await f.app.request("/api/skills/global/mine?folder=a-copy");
+    expect(((await read.json()) as { skillMd: string }).skillMd).toBe(md("mine", "other"));
+    expect((await f.post("save", { ...target, skillMd: md("mine", "edited") })).status).toBe(200);
+    expect(fs.readFileSync(path.join(store, "a-copy/SKILL.md"), "utf8")).toBe(md("mine", "edited"));
+    expect((await f.post("delete", target)).status).toBe(200);
+    expect(fs.readdirSync(store)).toEqual(["mine"]);
+  });
+
   it("refuses to edit a built-in skill", async () => {
     const f = setup();
     skill(path.join(f.builtinDir, "shipped"));

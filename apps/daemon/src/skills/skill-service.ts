@@ -64,6 +64,7 @@ export interface SkillCatalog {
 
 const MAX_ENABLED = 20;
 const MAX_SKILL_MD = 64 * 1024;
+const GONE = "This skill was removed or renamed since you opened it. Copy your text before you close this window.";
 
 export const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) =>
   Object.assign(new Error(scrubSecretsAndPii(message).text), { code });
@@ -196,9 +197,13 @@ async function takeOut(dir: string): Promise<string> {
 /** A skill that a new one takes the place of, moved aside: names the new skill and the folder it was in. */
 const REPLACED = /^\.replaced-[0-9a-f]{8}\.([a-z0-9-]+)\.(.+)$/;
 
-/** The skill to change. Two folders can hold the same name; then the one that is called so is meant. */
-function pickOwn(listed: SkillSummary[], ref: SkillRef): SkillSummary | undefined {
+/**
+ * The skill to change. Two folders can hold the same name; then `folder` says which one, and without it the one
+ * that is called like the skill is meant. `folder` comes from a request, so it only picks from what is listed.
+ */
+function pickOwn(listed: SkillSummary[], ref: SkillRef, folder?: string): SkillSummary | undefined {
   const same = listed.filter((s) => s.scope === ref.scope && s.name === ref.name);
+  if (folder !== undefined) return same.find((s) => path.basename(s.dir) === folder);
   if (same.length < 2) return same[0];
   const named = same.find((s) => path.basename(s.dir) === ref.name);
   if (!named) {
@@ -292,10 +297,14 @@ export class SkillService {
   }
 
   /** The `SKILL.md` text of a listed skill, with secrets masked, and the hash of the whole skill it was read from. */
-  async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<{ skillMd: string; hash: string }> {
+  async readSkillMd(
+    ref: { scope: SkillScope; name: string }, workspaceId: string | null, folder?: string
+  ): Promise<{ skillMd: string; hash: string }> {
     const workspace = workspaceId ? this.workspace(workspaceId) : null;
     const listed = await this.scan(workspace, ref.scope === "cli" ? await locateCliSkills(this.roots()) : []);
-    const found = listed.find((s) => s.scope === ref.scope && s.name === ref.name);
+    const found = listed.find(
+      (s) => s.scope === ref.scope && s.name === ref.name && (folder === undefined || path.basename(s.dir) === folder)
+    );
     const file = found ? path.join(found.dir, "SKILL.md") : null;
     const stat = file ? lstat(file) : undefined;
     if (!found || !file || !stat) throw codedError("NOT_FOUND", "Skill not found.");
@@ -316,7 +325,7 @@ export class SkillService {
   }
 
   /** Writes the `SKILL.md` of a project or global skill, creating the skill if it is new. */
-  save(ref: SkillRef, workspaceId: string | null, skillMd: string): Promise<void> {
+  save(ref: SkillRef, workspaceId: string | null, skillMd: string, { folder }: { folder?: string | undefined } = {}): Promise<void> {
     return this.exclusive(async () => {
       const { root, workspace } = this.writableRoot(ref, workspaceId);
       if (Buffer.byteLength(skillMd) > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
@@ -328,7 +337,8 @@ export class SkillService {
       }
       if (parsed.name !== ref.name) throw codedError("BAD_REQUEST", `The name in SKILL.md must stay ${ref.name}.`);
 
-      const existing = pickOwn(await this.scan(workspace, []), ref);
+      const existing = pickOwn(await this.scan(workspace, []), ref, folder);
+      if (!existing && folder !== undefined) throw codedError("CONFLICT", GONE);
       const dir = existing?.dir ?? path.join(root, ref.name);
       if (!existing && lstat(dir)) throw codedError("CONFLICT", `The folder ${ref.name} already holds another skill.`);
       const file = path.join(dir, "SKILL.md");
@@ -354,10 +364,10 @@ export class SkillService {
     });
   }
 
-  remove(ref: SkillRef, workspaceId: string | null): Promise<void> {
+  remove(ref: SkillRef, workspaceId: string | null, folder?: string): Promise<void> {
     return this.exclusive(async () => {
       const { workspace } = this.writableRoot(ref, workspaceId);
-      const skill = pickOwn(await this.scan(workspace, []), ref);
+      const skill = pickOwn(await this.scan(workspace, []), ref, folder);
       if (!skill) throw codedError("NOT_FOUND", "Skill not found.");
       if (isLink(skill.dir)) await fs.promises.unlink(skill.dir);
       else await fs.promises.rm(await takeOut(skill.dir), { recursive: true });

@@ -32,6 +32,14 @@ describe("skills", () => {
     expect(groupSkills([skill({ name: "My Notes", error: "Bad name" })], [])[1].rows[0]!.editable).toBe(false);
   });
 
+  it("names the folder of skills that share a name", () => {
+    const folders = (list: SkillSummary[]) => groupSkills(list, []).slice(0, 2)
+      .flatMap((group) => group.rows.map((row) => "folder" in row && row.folder));
+    expect(folders([skill({}), skill({ dir: "C:\\data\\skills\\a-copy" }), skill({ name: "other" })])).toEqual(["notes", "a-copy", null]);
+    // The same name in another place is another skill.
+    expect(folders([skill({}), skill({ scope: "project" })])).toEqual([null, null]);
+  });
+
   it("shows undecided CLI skills as waiting", () => {
     const list = [cliSkill({}), cliSkill({ choice: "keep" }), cliSkill({ choice: "ignore" }), cliSkill({ choice: "moved" })];
     expect(groupSkills([], list)[3].rows.map((row) => row.tags.map((tag) => tag.text))).toEqual([

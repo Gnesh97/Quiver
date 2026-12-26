@@ -23,6 +23,8 @@ export interface SkillEntry {
   tags: SkillTag[];
   /** Whether the service lets the app change or delete it. */
   editable: boolean;
+  /** The folder it is in, when another skill of the same place has its name too. */
+  folder: string | null;
 }
 
 export interface CliEntry {
@@ -51,14 +53,21 @@ function tagsOf(skill: SkillSummary): SkillTag[] {
   ];
 }
 
+/** The last part of a path, on Windows too. */
+export const folderName = (dir: string): string => dir.split(/[\\/]/).pop()!;
+
 /** Every group is there, also when it is empty. */
 export function groupSkills(list: SkillSummary[], cli: CliSkill[]): SkillGroups {
-  const own = (scope: SkillSummary["scope"]): OwnGroup => ({
-    title: skillScopeLabel(scope),
-    rows: list.filter((skill) => skill.scope === scope).map((skill) => ({
-      skill, tags: tagsOf(skill), editable: scope !== "builtin" && SkillNameSchema.safeParse(skill.name).success
-    }))
-  });
+  const own = (scope: SkillSummary["scope"]): OwnGroup => {
+    const all = list.filter((skill) => skill.scope === scope);
+    return {
+      title: skillScopeLabel(scope),
+      rows: all.map((skill) => ({
+        skill, tags: tagsOf(skill), editable: scope !== "builtin" && SkillNameSchema.safeParse(skill.name).success,
+        folder: all.some((other) => other !== skill && other.name === skill.name) ? folderName(skill.dir) : null
+      }))
+    };
+  };
   return [
     own("project"),
     own("global"),

@@ -67,7 +67,9 @@ export function SkillRow({ entry, onOpen, onToggle, onDelete }: {
   onToggle: (enabled: boolean) => Promise<string | null>;
   onDelete: () => Promise<string | null>;
 }) {
-  const { skill, tags, editable } = entry;
+  const { skill, tags, editable, folder } = entry;
+  // Two rows can have one name; then every control says which one it is for.
+  const label = folder ? `${skill.name} in ${folder}` : skill.name;
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -81,24 +83,24 @@ export function SkillRow({ entry, onOpen, onToggle, onDelete }: {
 
   return (
     <RowLayout name={skill.name} tags={tags} description={skill.description} problem={failure ?? skill.error}
-      footer={skill.error && <p className="font-mono text-xs leading-5 text-subtle-foreground [overflow-wrap:anywhere]">{skill.dir}</p>}>
+      footer={(skill.error || folder) && <p className="font-mono text-xs leading-5 text-subtle-foreground [overflow-wrap:anywhere]">{skill.dir}</p>}>
       {editable ? (<>
-        <Button type="button" size="xs" variant="ghost" aria-label={`Edit ${skill.name}`} disabled={deleting} onClick={onOpen}>Edit</Button>
-        <Button type="button" size="xs" variant="ghost" aria-label={`Delete ${skill.name}`} disabled={deleting} onClick={() => setConfirming(true)}>
+        <Button type="button" size="xs" variant="ghost" aria-label={`Edit ${label}`} disabled={deleting} onClick={onOpen}>Edit</Button>
+        <Button type="button" size="xs" variant="ghost" aria-label={`Delete ${label}`} disabled={deleting} onClick={() => setConfirming(true)}>
           {deleting ? "Deleting..." : "Delete"}
         </Button>
       </>) : skill.error === null && (
-        <Button type="button" size="xs" variant="ghost" aria-label={`Read ${skill.name}`} onClick={onOpen}>Read</Button>
+        <Button type="button" size="xs" variant="ghost" aria-label={`Read ${label}`} onClick={onOpen}>Read</Button>
       )}
       {/* A skill that is broken or not allowed is off, whatever its switch was set to. */}
       {skill.error === null && (
-        <SkillSwitch label={`Use ${skill.name}`} checked={skill.enabled && skill.trusted} disabled={!skill.trusted || deleting}
+        <SkillSwitch label={`Use ${label}`} checked={skill.enabled && skill.trusted} disabled={!skill.trusted || deleting}
           onChange={async (enabled) => setFailure(await onToggle(enabled))} />
       )}
       <Dialog open={confirming} onOpenChange={setConfirming}>
         <DialogContent showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle className="leading-5 [overflow-wrap:anywhere]">Delete {skill.name}</DialogTitle>
+            <DialogTitle className="leading-5 [overflow-wrap:anywhere]">Delete {label}</DialogTitle>
             <DialogDescription>
               The skill and all its files will be deleted. This cannot be undone. Tasks that already use it are not affected.
             </DialogDescription>

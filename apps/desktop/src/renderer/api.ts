@@ -48,6 +48,8 @@ export interface SkillList {
 
 /** A skill, and the project it is looked up in. */
 type SkillTarget = SkillRef & { workspaceId: string | null };
+/** `folder` tells apart the skills that share a name. */
+type SkillFolderTarget = SkillTarget & { folder: string };
 
 /** An answer of the service that is not a success. The message ends with the status. */
 export class RequestError extends Error {
@@ -209,13 +211,13 @@ export const daemonApi = {
     req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/summarize-task`, { method: "POST", body: JSON.stringify({ taskId }) }),
   listSkills: (c: DaemonConnection, workspaceId: string | null) =>
     req<SkillList>(c, `/api/skills${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
-  readSkill: (c: DaemonConnection, { scope, name, workspaceId }: SkillTarget) =>
-    req<{ skillMd: string; hash: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
+  readSkill: (c: DaemonConnection, { scope, name, workspaceId, folder }: SkillFolderTarget) =>
+    req<{ skillMd: string; hash: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}?${new URLSearchParams({ folder, ...(workspaceId && { workspaceId }) })}`),
   setSkillEnabled: (c: DaemonConnection, body: SkillTarget & { enabled: boolean }) =>
     req<{ ok: true }>(c, "/api/skills/enabled", { method: "POST", body: JSON.stringify(body) }),
-  saveSkill: (c: DaemonConnection, body: SkillTarget & { skillMd: string }) =>
+  saveSkill: (c: DaemonConnection, body: SkillFolderTarget & { skillMd: string }) =>
     req<{ ok: true }>(c, "/api/skills/save", { method: "POST", body: JSON.stringify(body) }),
-  deleteSkill: (c: DaemonConnection, body: SkillTarget) =>
+  deleteSkill: (c: DaemonConnection, body: SkillFolderTarget) =>
     req<{ ok: true }>(c, "/api/skills/delete", { method: "POST", body: JSON.stringify(body) }),
   trustSkills: (c: DaemonConnection, workspaceId: string, skills: { name: string; hash: string }[]) =>
     req<{ ok: true }>(c, "/api/skills/trust", { method: "POST", body: JSON.stringify({ workspaceId, skills }) }),

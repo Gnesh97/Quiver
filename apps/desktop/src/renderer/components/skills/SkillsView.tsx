@@ -6,7 +6,7 @@ import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { changedSkills, COMMIT_NOTE, groupSkills, markRead, markShown, shownVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
+import { changedSkills, COMMIT_NOTE, folderName, groupSkills, markRead, markShown, shownVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
 import { importFailure, openInstalls, SCRIPTS_NOTE, type InstallScope } from "@/lib/skill-install";
 import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { useSkills } from "@/state/useSkills";
@@ -163,7 +163,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   }
 
   async function remove(skill: SkillSummary) {
-    const problem = await change(() => daemonApi.deleteSkill(conn!, { scope: skill.scope, name: skill.name, workspaceId }));
+    const problem = await change(() => daemonApi.deleteSkill(conn!, { scope: skill.scope, name: skill.name, workspaceId, folder: folderName(skill.dir) }));
     if (problem) return problem;
     setNote(skill.scope === "project" ? "Commit the deleted files before you start a new task." : null);
     setRefocus((count) => count + 1);
@@ -171,7 +171,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   }
 
   async function save(skill: SkillSummary, skillMd: string) {
-    const problem = await change(() => daemonApi.saveSkill(conn!, { scope: skill.scope, name: skill.name, workspaceId, skillMd }));
+    const problem = await change(() => daemonApi.saveSkill(conn!, { scope: skill.scope, name: skill.name, workspaceId, folder: folderName(skill.dir), skillMd }));
     if (!problem) setNote(skill.scope === "project" ? COMMIT_NOTE : null);
     return problem;
   }

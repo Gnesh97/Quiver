@@ -442,8 +442,10 @@ export const CliSkillSchema = z.object({
 export type CliSkill = z.infer<typeof CliSkillSchema>;
 
 const SkillWorkspaceIdSchema = z.string().min(1).nullable().default(null);
-export const SkillTargetInputSchema = SkillRefSchema.extend({ workspaceId: SkillWorkspaceIdSchema });
-export const SetSkillEnabledInputSchema = SkillTargetInputSchema.extend({ enabled: z.boolean() });
+const SkillSwitchTargetSchema = SkillRefSchema.extend({ workspaceId: SkillWorkspaceIdSchema });
+/** `folder` tells apart the skills that share a name. It is only compared with the folders the daemon lists. */
+export const SkillTargetInputSchema = SkillSwitchTargetSchema.extend({ folder: z.string().min(1).max(255).optional() });
+export const SetSkillEnabledInputSchema = SkillSwitchTargetSchema.extend({ enabled: z.boolean() });
 export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string() });
 export const ImportSkillInputSchema = z.object({
   path: z.string().min(1),
