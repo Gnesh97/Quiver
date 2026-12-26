@@ -121,6 +121,14 @@ describe("takeSlash", () => {
     expect(takeSlash("use /rev", 4, 8)).toEqual({ text: "use ", caret: 4 });
   });
 
+  it("removes the whole word when the caret is inside it", () => {
+    expect(takeSlash("/review", 0, 4)).toEqual({ text: "", caret: 0 });
+    expect(takeSlash("use /bug-fix now", 4, 7)).toEqual({ text: "use now", caret: 4 });
+    expect(takeSlash("/değiştir\nb", 0, 3)).toEqual({ text: "\nb", caret: 0 });
+    // What follows the word is the user's own text.
+    expect(takeSlash("use /review, please", 4, 8)).toEqual({ text: "use , please", caret: 4 });
+  });
+
   it("leaves one space between the words around it", () => {
     expect(takeSlash("use /rev now", 4, 8)).toEqual({ text: "use now", caret: 4 });
     expect(takeSlash("/rev now", 0, 4)).toEqual({ text: "now", caret: 0 });

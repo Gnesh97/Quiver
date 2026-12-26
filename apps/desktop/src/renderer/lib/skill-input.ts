@@ -6,9 +6,9 @@ export function slashQuery(text: string, caret: number): { query: string; start:
   return match ? { query: match[1]!, start: match.index } : null;
 }
 
-/** The text without the `/word` that chose a skill, and where the caret goes. */
+/** The text without the `/word` that chose a skill, also the part of it after the caret, and where the caret goes. */
 export function takeSlash(text: string, start: number, caret: number): { text: string; caret: number } {
-  return { text: text.slice(0, start) + text.slice(caret).replace(/^ /, ""), caret: start };
+  return { text: text.slice(0, start) + text.slice(caret).replace(/^[\p{L}\p{M}\p{N}_-]* ?/u, ""), caret: start };
 }
 
 const isUsable = (skill: SkillSummary): boolean => skill.enabled && skill.trusted && !skill.error;
