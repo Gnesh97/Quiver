@@ -11,13 +11,13 @@ export function initTempRepo(branch = "main"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-repo-"));
   tmpDirs.push(dir);
   execFileSync("git", ["init", "-b", branch], { cwd: dir });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  // Write local config directly instead of spawning git config processes.
+  // A global hooksPath of the developer must not replace the hooks under test.
+  fs.appendFileSync(path.join(dir, ".git", "config"),
+    `[user]\n\temail = test@example.com\n\tname = Test\n[core]\n\tautocrlf = false\n\thooksPath = ${path.join(dir, ".git", "hooks").replace(/\\/g, "/")}\n`);
   fs.writeFileSync(path.join(dir, "README.md"), "initial\n", "utf8");
   execFileSync("git", ["add", "README.md"], { cwd: dir });
-  const tree = execFileSync("git", ["write-tree"], { cwd: dir, encoding: "utf8" }).trim();
-  const commit = execFileSync("git", ["commit-tree", tree, "-m", "init"], { cwd: dir, encoding: "utf8" }).trim();
-  execFileSync("git", ["update-ref", "HEAD", commit], { cwd: dir });
+  execFileSync("git", ["commit", "-q", "--no-verify", "-m", "init"], { cwd: dir });
   return dir;
 }
 
@@ -34,8 +34,8 @@ function removeDir(dir: string): void {
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= 40 || (code !== "EPERM" && code !== "EBUSY")) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      if (attempt >= 200 || (code !== "EPERM" && code !== "EBUSY")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     }
   }
 }
@@ -48,10 +48,6 @@ export const head = (dir: string, rev = "HEAD") => git(dir, "rev-parse", rev).tr
 
 export async function repoWithWorktree() {
   const repo = initTempRepo();
-  git(repo, "config", "core.autocrlf", "false");
-  // A global hooksPath of the developer must not replace the hooks under test.
-  git(repo, "config", "core.hooksPath", path.join(repo, ".git", "hooks"));
-  git(repo, "reset", "--hard");
   const wtRoot = `${repo}-wt`;
   tmpDirs.push(wtRoot);
   const { worktreePath: wt, branchName: branch } = await manager.createWorktree({

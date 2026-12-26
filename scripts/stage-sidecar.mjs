@@ -78,7 +78,10 @@ async function stageNode() {
   if (!expected) throw new Error(`Node ${NODE_VERSION} has no build for ${target}`);
 
   const isValid = (content) => crypto.createHash("sha256").update(content).digest("hex") === expected;
-  const cached = path.join(root, "build/cache", NODE_VERSION, name);
+  const cacheRoot = process.env.ACP_SIDECAR_CACHE_DIR
+    ? path.resolve(process.env.ACP_SIDECAR_CACHE_DIR)
+    : path.join(root, "build/cache");
+  const cached = path.join(cacheRoot, NODE_VERSION, name);
   if (!fs.existsSync(cached) || !isValid(fs.readFileSync(cached))) {
     const content = await download(name);
     if (!isValid(content)) throw new Error(`The checksum of ${name} does not match SHASUMS256.txt`);

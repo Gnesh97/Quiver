@@ -25,7 +25,7 @@ const FAKE_DAEMON = `
     if (req.url === "/api/shutdown" && status === 200) setTimeout(() => {
       fs.rmSync(path.join(dir, "daemon.lock"));
       process.exit(0);
-    }, 300);
+    }, 50);
   }).listen(0, "127.0.0.1", () => fs.writeFileSync(path.join(dir, "runtime.json"),
     JSON.stringify({ port: server.address().port, pid: process.pid, startedAt: new Date().toISOString() })));
   fs.writeFileSync(path.join(dir, "path.txt"), process.env.PATH ?? "");
@@ -112,21 +112,23 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
 
   it("names the running daemon when its token is lost", async () => {
     const { dataDir, entry } = setup();
-    const { pid } = await ensureDaemonRunning(dataDir, entry, memoryStore());
-    await expect(ensureDaemonRunning(dataDir, entry, memoryStore(), 1500)).rejects.toThrow(new RegExp(`PID ${pid}`));
+    const { pid } = await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, undefined, { pollIntervalMs: 30 });
+    await expect(ensureDaemonRunning(dataDir, entry, memoryStore(), 700, undefined, undefined, {
+      requestTimeoutMs: 300, otherDaemonTimeoutMs: 500, pollIntervalMs: 30
+    })).rejects.toThrow(new RegExp(`PID ${pid}`));
   });
 
   it("leaves no daemon without a known token behind when the start takes too long", async () => {
     const { dataDir, entry } = setup();
     const store = memoryStore();
     vi.stubEnv("ACP_TEST_START_DELAY", "20000");
-    await expect(ensureDaemonRunning(dataDir, entry, store, 2500)).rejects.toThrow(/Timed out/);
+    await expect(ensureDaemonRunning(dataDir, entry, store, 1200, undefined, undefined, { pollIntervalMs: 30 })).rejects.toThrow(/Timed out/);
     expect(store.saved).toBeNull();
     await vi.waitFor(() => expect(isAlive(lockedBy(dataDir))).toBe(false), { timeout: 5000 });
     // The real daemon takes over the lock of a dead process itself.
     fs.rmSync(path.join(dataDir, "daemon.lock"));
     vi.stubEnv("ACP_TEST_START_DELAY", "0");
-    expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
+    expect((await ensureDaemonRunning(dataDir, entry, store, 30_000, undefined, undefined, { pollIntervalMs: 30 })).pid).toBe(lockedBy(dataDir));
   });
 
   it("reports why the daemon stopped while starting, and keeps it in the log", async () => {
@@ -134,7 +136,9 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     const logFile = path.join(dataDir, "daemon.log");
     fs.writeFileSync(logFile, "from an earlier start\n");
     vi.stubEnv("ACP_TEST_START_ERROR", "providers.yaml is broken");
-    const error = await ensureDaemonRunning(dataDir, entry, memoryStore()).then(() => null, (err: Error) => err);
+    const error = await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, undefined, {
+      requestTimeoutMs: 300, otherDaemonTimeoutMs: 300, pollIntervalMs: 30
+    }).then(() => null, (err: Error) => err);
     expect(error?.message).toMatch(/exit code 1[^]*providers\.yaml is broken/);
     expect(error?.message).toContain(logFile);
     expect(error?.message).not.toMatch(/earlier start|Timed out|\n\s+at /);
@@ -144,7 +148,7 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
   it("stops the daemon when its token cannot be saved", async () => {
     const { dataDir, entry } = setup();
     const store: ConnectionStore = { load: () => null, save: () => { throw new Error("disk full"); } };
-    await expect(ensureDaemonRunning(dataDir, entry, store)).rejects.toThrow(/disk full/);
+    await expect(ensureDaemonRunning(dataDir, entry, store, 30_000, undefined, undefined, { pollIntervalMs: 30 })).rejects.toThrow(/disk full/);
     await vi.waitFor(() => expect(isAlive(lockedBy(dataDir))).toBe(false), { timeout: 5000 });
   });
 
@@ -153,8 +157,8 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     const planted = await otherServer((res) => res.end(JSON.stringify({ ok: true, pid: process.pid })));
     fs.writeFileSync(path.join(dataDir, "runtime.json"),
       JSON.stringify({ port: planted.port, pid: process.pid, startedAt: new Date().toISOString() }));
-    vi.stubEnv("ACP_TEST_START_DELAY", "1000");
-    const { pid, port } = await ensureDaemonRunning(dataDir, entry, memoryStore());
+    vi.stubEnv("ACP_TEST_START_DELAY", "400");
+    const { pid, port } = await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, undefined, { pollIntervalMs: 30 });
     expect({ pid, planted: port === planted.port }).toEqual({ pid: lockedBy(dataDir), planted: false });
     expect(planted.received).toEqual([]);
   });
@@ -162,7 +166,7 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
   it("finds the daemon behind a shim that starts node as another process", async () => {
     const { dataDir, entry } = setup();
     vi.stubEnv("ACP_NODE_BIN", nodeShim(path.dirname(entry)));
-    expect((await ensureDaemonRunning(dataDir, entry, memoryStore())).pid).toBe(lockedBy(dataDir));
+    expect((await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, undefined, { pollIntervalMs: 30 })).pid).toBe(lockedBy(dataDir));
   });
 
   it("does not wait forever for a saved connection that accepts requests but never answers", async () => {
@@ -170,17 +174,17 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     const silent = await otherServer(() => {});
     const store = memoryStore();
     store.saved = { port: silent.port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64), outdated: false };
-    expect((await ensureDaemonRunning(dataDir, entry, store)).pid).toBe(lockedBy(dataDir));
+    expect((await ensureDaemonRunning(dataDir, entry, store, 30_000, undefined, undefined, { requestTimeoutMs: 300, pollIntervalMs: 30 })).pid).toBe(lockedBy(dataDir));
   });
 
   it("keeps a daemon of another version while it is busy, and says so", async () => {
     const { dataDir, entry } = setup();
     const store = memoryStore();
     vi.stubEnv("ACP_TEST_SHUTDOWN_STATUS", "409");
-    const old = await ensureDaemonRunning(dataDir, entry, store);
+    const old = await ensureDaemonRunning(dataDir, entry, store, 30_000, undefined, undefined, { pollIntervalMs: 30 });
     expect(old.outdated).toBe(false);
-    expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "1.0.0")).toEqual(old);
-    expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0")).toEqual({ ...old, outdated: true });
+    expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "1.0.0", undefined, { pollIntervalMs: 30 })).toEqual(old);
+    expect(await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0", undefined, { pollIntervalMs: 30 })).toEqual({ ...old, outdated: true });
     expect(await stopDaemon(old)).toEqual({ stopped: false, status: 409 });
     expect(isAlive(old.pid)).toBe(true);
     // Saved, the flag would survive the replacement.
@@ -190,8 +194,8 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
   it("reports a daemon that runs on after an unanswered shutdown request instead of asking to end it", async () => {
     const { dataDir, entry } = setup();
     vi.stubEnv("ACP_TEST_SHUTDOWN_STATUS", "0");
-    const daemon = await ensureDaemonRunning(dataDir, entry, memoryStore());
-    expect(await stopDaemon(daemon)).toEqual({ stopped: false, status: null });
+    const daemon = await ensureDaemonRunning(dataDir, entry, memoryStore(), 30_000, undefined, undefined, { pollIntervalMs: 30 });
+    expect(await stopDaemon(daemon, { requestTimeoutMs: 300 })).toEqual({ stopped: false, status: null });
     expect(isAlive(daemon.pid)).toBe(true);
   });
 
@@ -201,14 +205,14 @@ describe("ensureDaemonRunning", { timeout: 30_000 }, () => {
     const { port } = server.address() as AddressInfo;
     await new Promise((resolve) => server.close(resolve));
     const gone = { port, pid: process.pid, startedAt: new Date().toISOString(), token: "a".repeat(64), outdated: false };
-    expect(await stopDaemon(gone)).toEqual({ stopped: true, status: null });
+    expect(await stopDaemon(gone, { requestTimeoutMs: 250 })).toEqual({ stopped: true, status: null });
   });
 
   it("replaces an idle daemon of another version", async () => {
     const { dataDir, entry } = setup();
     const store = memoryStore();
-    const old = await ensureDaemonRunning(dataDir, entry, store);
-    const next = await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0");
+    const old = await ensureDaemonRunning(dataDir, entry, store, 30_000, undefined, undefined, { pollIntervalMs: 30 });
+    const next = await ensureDaemonRunning(dataDir, entry, store, 30_000, "2.0.0", undefined, { pollIntervalMs: 30 });
     expect(isAlive(old.pid)).toBe(false);
     expect(next).toMatchObject({ pid: lockedBy(dataDir), outdated: false });
     expect(next.pid).not.toBe(old.pid);

@@ -20,11 +20,11 @@ export interface ConnectionStore {
 }
 
 /** Null when the daemon does not answer. */
-async function checkHealth(info: DaemonConnectionInfo): Promise<{ version?: unknown } | null> {
+async function checkHealth(info: DaemonConnectionInfo, requestTimeoutMs = REQUEST_TIMEOUT_MS): Promise<{ version?: unknown } | null> {
   try {
     const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
       headers: { Authorization: `Bearer ${info.token}` },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: AbortSignal.timeout(requestTimeoutMs)
     });
     if (!res.ok) return null;
     const body = (await res.json()) as { ok?: unknown; pid?: unknown; version?: unknown };
@@ -48,25 +48,32 @@ export interface StopResult {
   status: number | null;
 }
 
+export interface StopDaemonOptions {
+  requestTimeoutMs?: number;
+  stopTimeoutMs?: number;
+}
+
 /** Resolves once the daemon has exited or is known to keep running. */
-export async function stopDaemon(connection: DaemonConnectionInfo): Promise<StopResult> {
+export async function stopDaemon(connection: DaemonConnectionInfo, opts: StopDaemonOptions = {}): Promise<StopResult> {
+  const requestTimeoutMs = opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const stopTimeoutMs = opts.stopTimeoutMs ?? STOP_TIMEOUT_MS;
   const { port, pid, token } = connection;
   let isRefused = false;
   try {
     const { status } = await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: AbortSignal.timeout(requestTimeoutMs)
     });
     // 503: another instance of the app asked first.
     if (status !== 200 && status !== 503) return { stopped: false, status };
   } catch (err: unknown) {
     isRefused = ((err as Error).cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED";
-    if (!isRefused && (await checkHealth(connection))) return { stopped: false, status: null };
+    if (!isRefused && (await checkHealth(connection, requestTimeoutMs))) return { stopped: false, status: null };
   }
   // The next daemon is locked out for as long as this process exists. It exits right after it stops listening, so a
   // process that is there long after a refused connection only has the same PID.
-  const deadline = Date.now() + (isRefused ? REQUEST_TIMEOUT_MS : STOP_TIMEOUT_MS);
+  const deadline = Date.now() + (isRefused ? requestTimeoutMs : stopTimeoutMs);
   while (isAlive(pid)) {
     if (Date.now() > deadline) {
       if (isRefused) break;
@@ -88,9 +95,9 @@ function readRuntimeInfo(dataDir: string): RuntimeInfo | null {
 }
 
 /** Whether a daemon answers there that does not accept our token. */
-async function isForeignDaemon({ port }: RuntimeInfo): Promise<boolean> {
+async function isForeignDaemon({ port }: RuntimeInfo, requestTimeoutMs = REQUEST_TIMEOUT_MS): Promise<boolean> {
   try {
-    return (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })).status === 401;
+    return (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(requestTimeoutMs) })).status === 401;
   } catch {
     return false;
   }
@@ -116,20 +123,30 @@ function readLogTail(logFile: string, offset: number): string {
   }
 }
 
+export interface EnsureDaemonOptions {
+  requestTimeoutMs?: number;
+  otherDaemonTimeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
 export async function ensureDaemonRunning(
   dataDir: string,
   daemonEntry: string,
   store: ConnectionStore,
   timeoutMs = 30_000,
   expectedVersion?: string,
-  resolveLoginPath?: () => Promise<string | null>
+  resolveLoginPath?: () => Promise<string | null>,
+  opts: EnsureDaemonOptions = {}
 ): Promise<DaemonConnectionInfo> {
+  const requestTimeoutMs = opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const otherDaemonTimeoutMs = opts.otherDaemonTimeoutMs ?? OTHER_DAEMON_TIMEOUT_MS;
+  const pollIntervalMs = opts.pollIntervalMs ?? 150;
   // Not runtime.json: a worker can write that file and would be sent the token.
   const existing = store.load();
-  const health = existing && (await checkHealth(existing));
+  const health = existing && (await checkHealth(existing, requestTimeoutMs));
   if (existing && health) {
     if (expectedVersion === undefined || health.version === expectedVersion) return existing;
-    if (!(await stopDaemon(existing)).stopped) return { ...existing, outdated: true };
+    if (!(await stopDaemon(existing, { requestTimeoutMs })).stopped) return { ...existing, outdated: true };
   }
 
   const token = crypto.randomBytes(32).toString("hex");
@@ -164,7 +181,7 @@ export async function ensureDaemonRunning(
   child.unref();
 
   let deadline = Date.now() + timeoutMs;
-  child.once("exit", () => { deadline = Math.min(deadline, Date.now() + OTHER_DAEMON_TIMEOUT_MS); });
+  child.once("exit", () => { deadline = Math.min(deadline, Date.now() + otherDaemonTimeoutMs); });
   while (Date.now() < deadline) {
     if (spawnErr) {
       throw new Error(`Failed to spawn sidecar daemon with ${nodeBin}: ${(spawnErr as Error).message}`);
@@ -172,7 +189,7 @@ export async function ensureDaemonRunning(
     const info = readRuntimeInfo(dataDir);
     // The file may be stale or written by a worker, and whoever listens on its port would be sent the token.
     const connection = info && info.pid === child.pid ? { ...info, token, outdated: false } : null;
-    if (connection && (await checkHealth(connection))) {
+    if (connection && (await checkHealth(connection, requestTimeoutMs))) {
       try {
         store.save(connection);
       } catch (err: unknown) {
@@ -183,15 +200,15 @@ export async function ensureDaemonRunning(
     }
     // Another instance of the app may have started the daemon first.
     const other = store.load();
-    if (other && (await checkHealth(other))) return other;
-    await new Promise((r) => setTimeout(r, 150));
+    if (other && (await checkHealth(other, requestTimeoutMs))) return other;
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
   // Nobody has the token of a daemon that finishes starting after this, and it would lock out the next one.
   if (child.exitCode === null && child.signalCode === null && child.kill()) {
     throw new Error(`Timed out waiting for sidecar daemon to start after ${timeoutMs / 1000}s, so it was stopped. Start the app again.\n\nLog file: ${logFile}`);
   }
   const running = readRuntimeInfo(dataDir);
-  if (running && (await isForeignDaemon(running))) {
+  if (running && (await isForeignDaemon(running, requestTimeoutMs))) {
     throw new Error(`A daemon is already running (PID ${running.pid}), but this app does not have its access token. ` +
       "End that process, then start the app again. Its running tasks will be interrupted.");
   }
