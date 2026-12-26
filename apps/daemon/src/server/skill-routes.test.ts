@@ -66,6 +66,21 @@ function setup() {
 
 const changed: WsServerMessage = { kind: "skills.changed" };
 
+/** Windows lets an account link to a file only in Developer Mode or with the symlink right. A folder junction needs neither. */
+function canLinkFiles(): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-link-"));
+  try {
+    fs.writeFileSync(path.join(dir, "target"), "");
+    fs.symlinkSync(path.join(dir, "target"), path.join(dir, "link"));
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("skill routes", () => {
   it("lists switched-off skills as off and project skills with their real approval", async () => {
     const f = setup();
@@ -182,7 +197,7 @@ describe("skill routes", () => {
     expect(await missing.text()).not.toContain(SECRET);
   });
 
-  it("does not show what a linked SKILL.md points to", async () => {
+  it.skipIf(!canLinkFiles())("does not show what a linked SKILL.md points to", async () => {
     const f = setup();
     const outside = path.join(f.home, "private.txt");
     fs.writeFileSync(outside, "private words");
