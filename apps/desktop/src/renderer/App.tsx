@@ -266,7 +266,8 @@ export function App() {
             workspaces={workspaces} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
             selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
             onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace}
-            onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }} onSelectChat={showChat}
+            onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
+            onWrite={() => document.querySelector<HTMLElement>("[data-composer]")?.focus()} onSelectChat={showChat}
             onSelectTask={(task) => {
               if (!task.chatSessionId || view !== "chat") setView("task");
               openTask(task.id);

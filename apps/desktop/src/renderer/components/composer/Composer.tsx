@@ -72,6 +72,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
       onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
       <textarea
         ref={box}
+        data-composer
         aria-label={text.label}
         placeholder={hasProject ? text.placeholder : "Add a project first"}
         disabled={!hasProject}
