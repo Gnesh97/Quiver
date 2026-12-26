@@ -25,6 +25,10 @@ else if (args[0] === "auth") {
   const issue = scenario.issues?.[args[2]];
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
+} else if (args[0] === "api" && scenario.api) {
+  const body = scenario.api[args.at(-1)];
+  if (body === undefined) fail("gh: Not Found (HTTP 404)");
+  process.stdout.write(typeof body === "string" ? body : JSON.stringify(body));
 } else if (args[0] === "api") {
   if (scenario.oldGh) fail("unknown flag: --slurp");
   // As gh does with --slurp: one array for each page.

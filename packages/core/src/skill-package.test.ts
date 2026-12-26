@@ -49,6 +49,11 @@ describe("skill package", () => {
     expect((await readSkillDir(write("p", { "SKILL.md": md(), "ref/a.md": "a" }))).hasScripts).toBe(false);
   });
 
+  it("counts a file that starts with #! as a script", async () => {
+    expect((await readSkillDir(write("s", { "SKILL.md": md(), "tools/run": "#!/bin/sh\necho hi\n" }))).hasScripts).toBe(true);
+    expect((await readSkillDir(write("t", { "SKILL.md": md(), "a.md": "Start with\n#!/bin/sh\n" }))).hasScripts).toBe(false);
+  });
+
   it("refuses a name with a space or a reserved Windows name", async () => {
     for (const name of ["my skill", "con", "lpt1", "Demo", "-a", "a".repeat(65)]) {
       expect(() => parseSkillMd(md(name)), name).toThrow(/name/);
@@ -131,6 +136,14 @@ describe("skill package", () => {
     expect(next.hash).not.toBe(snap.hash);
     expect(fs.readFileSync(path.join(snap.dir, "ref", "a.md"), "utf8")).toBe("old");
     expect(fs.readdirSync(snapshots).sort()).toEqual([snap.hash, next.hash].sort());
+  });
+
+  it.skipIf(process.platform === "win32")("a snapshot keeps execute bits", async () => {
+    const dir = write("s", { "SKILL.md": md(), "scripts/run": "x" });
+    fs.chmodSync(path.join(dir, "scripts", "run"), 0o755);
+    const snap = await snapshotSkill(dir, path.join(tmp, "snap"));
+    expect(fs.statSync(path.join(snap.dir, "scripts", "run")).mode & 0o100).toBe(0o100);
+    expect(fs.statSync(path.join(snap.dir, "SKILL.md")).mode & 0o111).toBe(0);
   });
 
   it("refuses a file replaced between the check and the read", async () => {

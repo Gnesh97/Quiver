@@ -222,6 +222,36 @@ describe("MCP HTTP server", () => {
     expect((await listTools("lead")).map((t) => t.name)).not.toContain("acp_run_spec");
   });
 
+  it("the lead can propose a skill but not install it", async () => {
+    const propose = vi.fn().mockResolvedValue({ id: "req_1", name: "demo", hasScripts: true, preview: "# text", status: "pending" });
+    deps.installer = { propose };
+    const url = "https://github.com/acme/app/tree/main/skills/demo";
+
+    const result = await call("lead", "acp_propose_skill", { url });
+
+    expect(result.data).toEqual({
+      requestId: "req_1", name: "demo", hasScripts: true,
+      note: "Waiting for the user to approve. Nothing is installed yet."
+    });
+    expect(propose).toHaveBeenCalledWith(url, { workspaceId: wsA, chatSessionId: chatA });
+    const names = (await listTools("lead")).map((t) => t.name);
+    expect(names.filter((name) => /skill|install|approve/.test(name))).toEqual(["acp_propose_skill"]);
+  });
+
+  it("a report turn cannot propose", async () => {
+    const propose = vi.fn();
+    deps.installer = { propose };
+    deps.isReportTurn = () => true;
+    expect((await listTools("lead")).map((t) => t.name)).not.toContain("acp_propose_skill");
+    expect((await call("lead", "acp_propose_skill", { url: "https://github.com/a/b" })).isError).toBe(true);
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  it("a worker has no propose tool", async () => {
+    deps.installer = { propose: vi.fn() };
+    expect((await listTools("worker")).map((t) => t.name).sort()).toEqual(MEMORY_TOOLS);
+  });
+
   it("reports orchestrator failures as tool errors", async () => {
     orchestrator.startTask.mockRejectedValue(new Error("No eligible provider membership is available"));
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });

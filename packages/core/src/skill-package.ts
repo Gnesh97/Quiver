@@ -21,13 +21,11 @@ export type SkillPackage = {
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RESERVED = /^(con|nul|aux|prn|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 const MAX_DESCRIPTION = 1024;
-const MAX_SKILL_MD = 64 * 1024;
-const MAX_FILE = 256 * 1024;
-const MAX_FILES = 50;
-const MAX_TOTAL = 1024 * 1024;
-const MAX_DEPTH = 4;
+/** Sizes in bytes; `depth` counts path segments. */
+export const SKILL_LIMITS = { skillMd: 64 * 1024, file: 256 * 1024, files: 50, total: 1024 * 1024, depth: 4 } as const;
 const MAX_ENTRIES = 200;
 const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|exe|com|dll|msi|msc|scr|lnk|reg|vbs|vbe|jse|wsf|wsh|hta|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|jar)$/i;
+const SHEBANG = Buffer.from("#!");
 
 export function parseSkillMd(text: string): { name: string; description: string; body: string } {
   const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -61,7 +59,10 @@ function isSafeSegment(segment: string): boolean {
     && !RESERVED.test(segment.split(".")[0]!.trimEnd());
 }
 
-type LoadedFile = { path: string; content: Buffer };
+type LoadedFile = { path: string; content: Buffer; executable: boolean };
+
+/** For a new file; the umask takes away what others may not do. Windows has no execute bit. */
+export const fileMode = (executable: boolean): number => (executable ? 0o777 : 0o666);
 
 /** A zero means the platform did not report the value, so there is nothing to compare. */
 function sameId(a: bigint, b: bigint): boolean {
@@ -123,7 +124,7 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
       const rel = at.join("/");
       const shown = JSON.stringify(rel);
       if (!isSafeSegment(entry)) throw new Error(`Unsafe file name in the skill: ${shown}`);
-      if (at.length > MAX_DEPTH) throw new Error(`The skill is nested too deep: ${shown}`);
+      if (at.length > SKILL_LIMITS.depth) throw new Error(`The skill is nested too deep: ${shown}`);
       const full = path.join(root, ...at);
       // lstat reports Windows junctions as links too.
       const stat = await fs.promises.lstat(full, { bigint: true });
@@ -135,13 +136,13 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
         continue;
       }
       if (!stat.isFile()) throw new Error(`A skill can only contain files and folders: ${shown}`);
-      if (files.length >= MAX_FILES) throw new Error(`A skill can have at most ${MAX_FILES} files`);
-      const limit = rel === "SKILL.md" ? MAX_SKILL_MD : MAX_FILE;
+      if (files.length >= SKILL_LIMITS.files) throw new Error(`A skill can have at most ${SKILL_LIMITS.files} files`);
+      const limit = rel === "SKILL.md" ? SKILL_LIMITS.skillMd : SKILL_LIMITS.file;
       const content = await readChecked(full, path.join(realRoot, ...at), rel, stat, limit);
       if (content.length > limit) throw new Error(`${shown} is larger than ${limit / 1024} KB`);
       total += content.length;
-      if (total > MAX_TOTAL) throw new Error("A skill can be at most 1 MB");
-      files.push({ path: rel, content });
+      if (total > SKILL_LIMITS.total) throw new Error("A skill can be at most 1 MB");
+      files.push({ path: rel, content, executable: (stat.mode & 0o111n) !== 0n });
     }
   }
   await walk([]);
@@ -167,7 +168,8 @@ export async function loadSkillDir(dir: string): Promise<{ pkg: SkillPackage; co
   const pkg = {
     ...parseSkillMd(main.content.toString("utf8")),
     files: files.map((file) => ({ path: file.path, bytes: file.content.length })),
-    hasScripts: files.some((file) => /^scripts\//i.test(file.path) || SCRIPT.test(file.path)),
+    hasScripts: files.some((file) => /^scripts\//i.test(file.path) || SCRIPT.test(file.path) ||
+      file.content.subarray(0, 2).equals(SHEBANG)),
     hash: hashFiles(files),
   };
   return { pkg, contents: new Map(files.map((file) => [file.path, file.content])) };
@@ -212,7 +214,7 @@ export async function snapshotSkill(dir: string, snapshotsDir: string): Promise<
     for (const file of files) {
       const target = path.join(staging, ...file.path.split("/"));
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      await fs.promises.writeFile(target, file.content, { flag: "wx" });
+      await fs.promises.writeFile(target, file.content, { flag: "wx", mode: fileMode(file.executable) });
     }
     if ((await readSkillDir(staging)).hash !== hash) throw new Error("The snapshot copy differs from the skill");
     const target = path.join(snapshotsDir, hash);

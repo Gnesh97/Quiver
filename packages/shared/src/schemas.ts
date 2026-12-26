@@ -463,6 +463,8 @@ export const SkillInstallRequestSchema = z.object({
   workspaceId: z.string().nullable(),
   chatSessionId: z.string().nullable(),
   sourceUrl: z.string(),
+  /** The full SHA of the commit that the link led to. */
+  commit: z.string(),
   status: z.enum(["pending", "installed", "dismissed"]),
   name: z.string(),
   description: z.string(),
@@ -472,6 +474,17 @@ export const SkillInstallRequestSchema = z.object({
   createdAt: z.string().datetime()
 });
 export type SkillInstallRequest = z.infer<typeof SkillInstallRequestSchema>;
+
+export const ProposeSkillInputSchema = z.object({
+  url: z.string().trim().min(1).max(2048),
+  workspaceId: SkillWorkspaceIdSchema,
+  chatSessionId: z.string().min(1).nullable().default(null)
+});
+export const ApproveSkillInstallInputSchema = z.object({
+  scope: z.enum(["project", "global"]),
+  /** Set only after the user has agreed to lose the skill that has the same name. */
+  replace: z.boolean().default(false)
+});
 
 export const TaskStatusSchema = z.enum([
   "queued",

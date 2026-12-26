@@ -10,6 +10,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
+import { SkillInstaller } from "../skills/skill-install.js";
 import { SkillService } from "../skills/skill-service.js";
 import { createDaemonApp } from "./app.js";
 import { scopeMcpToken } from "./auth-middleware.js";
@@ -53,7 +54,8 @@ function setup() {
   const service = new SkillService({ repo, providerPool, dataDir, builtinDir, home });
   const published: WsServerMessage[] = [];
   const app = new Hono();
-  registerSkillRoutes(app, service, (msg) => published.push(msg));
+  const publish = (msg: WsServerMessage) => published.push(msg);
+  registerSkillRoutes(app, service, new SkillInstaller({ repo, skills: service, onBroadcast: publish }), publish);
   const post = (route: string, body: unknown) =>
     app.request(`/api/skills/${route}`, { method: "POST", body: JSON.stringify(body) });
   const list = async () => (await app.request(`/api/skills?workspaceId=${workspace.id}`)).json() as Promise<any>;
@@ -188,7 +190,8 @@ describe("skill routes", () => {
     const scoped = scopeMcpToken(mcpTokens.lead, new URLSearchParams(query));
     const routes: [string, string][] = [
       ["GET", ""], ["GET", "/builtin/shipped"], ["POST", "/enabled"], ["POST", "/save"], ["POST", "/delete"],
-      ["POST", "/import"], ["POST", "/trust"], ["POST", "/cli-choice"], ["POST", "/cli-undo"]
+      ["POST", "/import"], ["POST", "/trust"], ["POST", "/cli-choice"], ["POST", "/cli-undo"],
+      ["GET", "/installs"], ["POST", "/installs"], ["GET", "/installs/some-id/file"], ["POST", "/installs/some-id/approve"], ["POST", "/installs/some-id/dismiss"]
     ];
     for (const token of [mcpTokens.worker, mcpTokens.lead, scoped]) {
       for (const [method, route] of routes) {

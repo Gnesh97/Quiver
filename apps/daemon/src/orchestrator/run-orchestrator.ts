@@ -2009,8 +2009,8 @@ export class RunOrchestrator {
       const comment = context.diffCommentId ? this.deps.repo.getDiffComment(context.diffCommentId) : null;
       const { prompt: background } = this.deps.repo.getTask(context.taskId)!;
       const compiled = escalation === "context_error"
-        // Only the first few words are searched for: the reviewer's, not the headings around them.
-        ? await compileContext({ repoPath: context.worktreePath, prompt: comment ? `${comment.body}\n${background}` : context.rawPrompt,
+        // Only the first few words are searched for: the reviewer's and the file's name, not the headings around them.
+        ? await compileContext({ repoPath: context.worktreePath, prompt: comment ? `${comment.body}\n${path.posix.basename(comment.filePath)}\n${background}` : context.rawPrompt,
             tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths })
         : null;
       const expanded = compiled ? `\n\n# Repository Context\n${compiled.compiledText}` : "";
