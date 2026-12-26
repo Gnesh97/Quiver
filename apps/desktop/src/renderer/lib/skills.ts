@@ -53,8 +53,8 @@ function tagsOf(skill: SkillSummary): SkillTag[] {
   ];
 }
 
-/** The last part of a path, on Windows too. */
-export const folderName = (dir: string): string => dir.split(/[\\/]/).pop()!;
+/** The last part of a path. A backslash only separates on Windows; elsewhere it is part of the name. */
+export const folderName = (dir: string): string => dir.split(dir.startsWith("/") ? "/" : /[\\/]/).pop()!;
 
 /** Every group is there, also when it is empty. */
 export function groupSkills(list: SkillSummary[], cli: CliSkill[]): SkillGroups {

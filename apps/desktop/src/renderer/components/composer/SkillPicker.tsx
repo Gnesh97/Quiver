@@ -54,7 +54,8 @@ export function useSkillMenu({ box, value, skills, onPick }: {
     else if (event.key === " ") {
       // A name typed in full is a choice; any other word stays text.
       const named = matches.find((skill) => skill.name === slash!.query);
-      if (!named) return false;
+      // With the caret inside a longer word, Space only splits it.
+      if (!named || /^[\p{L}\p{M}\p{N}_-]/u.test(value.slice(caret!))) return false;
       pick(named);
     } else return false;
     event.preventDefault();

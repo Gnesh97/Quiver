@@ -255,6 +255,17 @@ describe("SkillService", () => {
     expect(JSON.stringify(catalog)).toContain("bug-fix");
   });
 
+  it("uses the allowed one of two project skills with the same name", async () => {
+    const f = setup();
+    skill(path.join(f.project, "demo"), "demo", "first");
+    skill(path.join(f.project, "demo-copy"), "demo", "second");
+    const listed = (await f.service.list(f.workspace.id)).skills.filter((s) => s.name === "demo");
+    const copy = listed.find((s) => path.basename(s.dir) === "demo-copy")!;
+    await f.service.trustProject(f.workspace.id, [{ name: "demo", hash: copy.hash }]);
+    const [chosen] = await f.service.resolve([ref("project", "demo")], f.workspace);
+    expect(chosen!.hash).toBe(copy.hash);
+  });
+
   it("never writes or deletes through a link", async () => {
     const f = setup();
     const outside = skill(path.join(f.base, "outside/demo"));

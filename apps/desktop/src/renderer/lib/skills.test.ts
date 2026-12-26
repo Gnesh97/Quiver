@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CliSkill, SkillSummary } from "@acp/shared";
-import { groupSkills, keepLineEnds, markRead, readState, readVersions, skillFailure, toolNames, untrustedSkills, waitingCount } from "./skills";
+import { folderName, groupSkills, keepLineEnds, markRead, readState, readVersions, skillFailure, toolNames, untrustedSkills, waitingCount } from "./skills";
 
 const skill = (patch: Partial<SkillSummary>): SkillSummary => ({
   scope: "global", name: "notes", description: "", dir: "/data/skills/notes", hash: "h", enabled: true, trusted: true,
@@ -97,4 +97,9 @@ describe("skills", () => {
     expect(keepLineEnds("a\r\nb\r\n", "a\r\nc\n")).toBe("a\r\nc\r\n");
     expect(keepLineEnds("a\nb\n", "a\nc\n")).toBe("a\nc\n");
   });
+});
+
+it("keeps a backslash that is part of a folder name", () => {
+  expect(folderName("/repo/.quiver/skills/team\\copy")).toBe("team\\copy");
+  expect(folderName("C:\\repo\\.quiver\\skills\\copy")).toBe("copy");
 });

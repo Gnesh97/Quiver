@@ -616,9 +616,11 @@ export class SkillService {
     const skills: FrozenSkill[] = [];
     for (const ref of unique.values()) {
       const key = skillKey(ref);
-      const skill = listed.find(
+      const found = listed.filter(
         (s) => skillKey(s) === key && s.error === null && (s.scope !== "cli" || this.repo.skills.choice(s.dir)?.choice === "keep")
       );
+      // Two folders can declare one name, and only one of them may be allowed: that is the one meant.
+      const skill = found.find((s) => s.scope !== "project" || this.repo.skills.isTrusted(workspace.id, s.name, s.hash)) ?? found[0];
       if (!skill) throw codedError("BAD_REQUEST", `The skill ${ref.name} is not available.`);
       if (skill.scope === "project" && !this.repo.skills.isTrusted(workspace.id, skill.name, skill.hash)) {
         throw codedError("BAD_REQUEST", `Allow this project's skills before you use ${ref.name}.`);
