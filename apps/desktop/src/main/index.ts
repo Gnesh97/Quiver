@@ -8,6 +8,7 @@ import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-
 import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
+import { APP_ID } from "./app-id.js";
 import { userDataDir } from "./user-data.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 import { windowChrome } from "./window-options.js";
@@ -17,7 +18,11 @@ const repoRoot = path.resolve(__dirname, "../../../..");
 // A packaged app carries the daemon, its Node runtime and the default config in resources/sidecar.
 const packedSidecar = path.join(process.resourcesPath, "sidecar");
 // Before anything reads it: the folder is not named after the product.
-if (app.isPackaged) app.setPath("userData", userDataDir(app.getPath("appData")));
+if (app.isPackaged) {
+  app.setPath("userData", userDataDir(app.getPath("appData")));
+  // Without it Windows does not know that the window belongs to the installed shortcut.
+  app.setAppUserModelId(APP_ID);
+}
 const sidecarDir = app.isPackaged
   ? persistentSidecar(packedSidecar, app.getPath("userData"), app.getVersion())
   : packedSidecar;
