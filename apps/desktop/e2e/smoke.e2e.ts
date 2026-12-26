@@ -528,10 +528,16 @@ describe("first run to approved change", () => {
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
     const box = page.locator("textarea[aria-label='Task prompt']");
-    // A closing menu gives the focus back to its button, and the slash menu needs it in the text box.
     await page.getByRole("menu").waitFor({ state: "detached" });
-    await box.click();
-    await box.pressSequentially("Correct the README /bug");
+    // The closing menu puts the focus in the text box.
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Task prompt");
+    // A word that is only in a description is offered, but Enter does not take it by itself.
+    await page.keyboard.type("Correct the README /user");
+    const offered = page.getByRole("listbox", { name: "Skills" }).getByRole("option", { name: /^bug-fix/ });
+    await offered.waitFor();
+    expect(await offered.getAttribute("aria-selected")).toBe("false");
+    for (let i = 0; i < "user".length; i++) await page.keyboard.press("Backspace");
+    await page.keyboard.type("bug");
     await page.getByRole("listbox", { name: "Skills" }).getByRole("option", { name: /^bug-fix/, selected: true }).waitFor();
     await box.press("Enter");
     // Enter chose the skill and sent nothing.
@@ -579,6 +585,14 @@ describe("first run to approved change", () => {
     await card.getByRole("button", { name: "Install", exact: true }).click();
     await page.getByRole("region", { name: "release-notes is installed for all projects." }).getByRole("button", { name: "Close" }).click();
     expect(fs.readFileSync(path.join(installed, "SKILL.md"), "utf8")).toBe(text);
+    // The palette would lead away from changes that are not saved.
+    await button("Edit release-notes").click();
+    await page.getByRole("textbox", { name: "Text of release-notes" }).fill(`${text}More.`);
+    await page.keyboard.press("Control+k");
+    await page.keyboard.press("Escape");
+    await page.getByText("Your changes are not saved.").waitFor();
+    expect(await page.getByRole("dialog", { name: "Command palette" }).count()).toBe(0);
+    await button("Discard changes").click();
     await page.getByRole("region", { name: "All projects", exact: true }).getByRole("switch", { name: "Use release-notes", checked: true }).waitFor();
     expect(errors).toEqual([]);
   });
