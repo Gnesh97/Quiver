@@ -1,4 +1,5 @@
 import type { BranchRebaseStatus, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
+import type { UpdateState } from "../../main/update-state";
 
 /** Every label for a state the daemon reports. Screens do not spell these out themselves. */
 export type Tone = "working" | "attention" | "ready" | "failed" | "idle";
@@ -108,4 +109,22 @@ export function planWarning(text: string): string {
 export function githubLeftovers(task: { prUrl: string | null; branchPushed: boolean }): string {
   if (task.prUrl) return " The branch on GitHub and the pull request stay.";
   return task.branchPushed ? " The branch on GitHub stays." : "";
+}
+
+/** One line about the app's own update, for the banner and the settings. */
+export function updateText({ status, version, percent, problem }: UpdateState): string {
+  if (status === "error" && problem === "install") return "The update could not be installed. Close Quiver and open it again.";
+  if (status === "busy-deferred") return "Finish active work before restarting to update.";
+  if (status === "downloading") return `Downloading version ${version} (${percent ?? 0}%)`;
+  if (status === "downloaded") return problem === "stop" ? "Quiver could not restart to update. Try again." : `Version ${version} is ready.`;
+  if (status === "available" && problem === "download") return `The download of version ${version} did not finish.`;
+  return `Version ${version} is available.`;
+}
+
+export function updateStatusText(state: UpdateState): string {
+  if (state.problem === "check") return "Could not check for updates. Try again later.";
+  if (state.status === "idle") return "Not checked yet.";
+  if (state.status === "checking") return "Checking for updates...";
+  if (state.status === "up-to-date") return "Quiver is up to date.";
+  return updateText(state);
 }
