@@ -46,9 +46,10 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
   const dataDir = path.join(dir, "data");
   fs.mkdirSync(root);
   git(root, "init", "-b", "main");
-  for (const [key, value] of [["user.email", "t@example.com"], ["user.name", "T"], ["core.autocrlf", "false"],
-    // A global hooksPath of the developer must not replace the hooks under test.
-    ["core.hooksPath", path.join(root, ".git", "hooks")]]) git(root, "config", key!, value!);
+  // Write local config directly instead of spawning four git config processes.
+  // A global hooksPath of the developer must not replace the hooks under test.
+  fs.appendFileSync(path.join(root, ".git", "config"),
+    `[user]\n\temail = t@example.com\n\tname = T\n[core]\n\tautocrlf = false\n\thooksPath = ${path.join(root, ".git", "hooks").replace(/\\/g, "/")}\n`);
   fs.writeFileSync(path.join(root, "README.md"), "init\n");
   const test = verify ? [{ command: process.execPath, args: ["-e", verify(dir)] }] : [];
   fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, bootstrap, env: { denyPaths, template: envTemplate ?? null }, verify: { test } }));
