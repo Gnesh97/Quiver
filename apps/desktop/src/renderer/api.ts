@@ -1,5 +1,6 @@
 import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
+import type { UpdateState } from "../main/update-state.js";
 
 export interface DaemonConnection {
   baseUrl: string;
@@ -21,6 +22,16 @@ declare global {
       openInVsCode(targetPath: string): Promise<void>;
       openOnGithub(url: string): Promise<void>;
       notify(input: { title: string; body: string }): Promise<void>;
+      update: {
+        getState(): Promise<UpdateState>;
+        check(): Promise<void>;
+        download(): Promise<void>;
+        install(): Promise<void>;
+        dismiss(): Promise<void>;
+        openRelease(): Promise<void>;
+        setAutoCheck(on: boolean): Promise<void>;
+        onState(listener: (state: UpdateState) => void): () => void;
+      };
     };
   }
 }

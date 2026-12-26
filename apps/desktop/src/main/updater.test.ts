@@ -336,7 +336,7 @@ describe("electron-updater", () => {
   function fakeAutoUpdater() {
     const events = new EventEmitter();
     return Object.assign(events, {
-      autoDownload: true, autoInstallOnAppQuit: true, forceDevUpdateConfig: false, requestHeaders: null as Record<string, string> | null,
+      autoDownload: true, autoInstallOnAppQuit: true, forceDevUpdateConfig: false, requestHeaders: null as Record<string, number | string | string[] | undefined> | null,
       setFeedURL: vi.fn(),
       checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: "0.6.0" } })),
       downloadUpdate: async () => { events.emit("download-progress", { percent: 50 }); },

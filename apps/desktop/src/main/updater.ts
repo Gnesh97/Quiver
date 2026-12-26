@@ -86,7 +86,7 @@ export interface AutoUpdaterLike {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   forceDevUpdateConfig: boolean;
-  requestHeaders: Record<string, string> | null;
+  requestHeaders: Record<string, number | string | string[] | undefined> | null;
   setFeedURL(options: { provider: "generic"; url: string }): void;
   checkForUpdates(): Promise<{ isUpdateAvailable: boolean; updateInfo: { version: string } } | null>;
   downloadUpdate(): Promise<unknown>;

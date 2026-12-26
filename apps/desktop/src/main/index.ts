@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } from "electron";
+import electronUpdater from "electron-updater";
 import { DaemonConnectionInfoSchema, type DaemonConnectionInfo } from "@acp/shared";
 import { buildDynamicCsp } from "./csp.js";
 import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
@@ -9,6 +10,7 @@ import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
 import { APP_ID } from "./app-id.js";
+import { createElectronEngine, createFeedEngine, createUpdater, FEED_URL, loopbackFeed, waitForWritable } from "./updater.js";
 import { userDataDir } from "./user-data.js";
 import { openDirectoryInVsCode } from "./vscode.js";
 import { windowChrome } from "./window-options.js";
@@ -109,6 +111,39 @@ function buildMenu(connection: DaemonConnectionInfo): Menu {
   ]);
 }
 
+/** Its own window is the only one that hears about updates. */
+function setUpUpdates(win: BrowserWindow, connection: DaemonConnectionInfo) {
+  const testFeed = loopbackFeed(process.env.ACP_UPDATE_FEED_URL);
+  // macOS refuses an update of an app without a certificate, and only an AppImage can replace itself on Linux.
+  const isManual = process.platform === "darwin" || (process.platform === "linux" && app.isPackaged && !process.env.APPIMAGE);
+  const updater = createUpdater({
+    engine: isManual
+      ? createFeedEngine(testFeed ?? FEED_URL, process.platform === "darwin" ? "latest-mac.yml" : "latest-linux.yml", app.getVersion())
+      : createElectronEngine(electronUpdater.autoUpdater, testFeed),
+    currentVersion: app.getVersion(),
+    prefsFile: path.join(app.getPath("userData"), "update-prefs.json"),
+    isPackaged: app.isPackaged,
+    stopService: () => stopDaemon(connection),
+    // The installer gives up while the service's Node cannot be written (installer/check-daemon.nsh).
+    waitForRelease: async () => {
+      if (process.platform === "win32" && app.isPackaged) await waitForWritable(path.join(sidecarDir, "node.exe"), 10_000);
+    },
+    openExternal: (url) => shell.openExternal(url),
+    publish: (state) => {
+      if (!win.isDestroyed()) win.webContents.send("acp:update:state", state);
+    }
+  });
+  ipcMain.handle("acp:update:get-state", () => updater.getState());
+  ipcMain.handle("acp:update:check", () => updater.check(true));
+  ipcMain.handle("acp:update:download", () => updater.download());
+  ipcMain.handle("acp:update:install", () => updater.install());
+  ipcMain.handle("acp:update:dismiss", () => updater.dismiss());
+  // No address comes from the window: the updater builds the one it opens.
+  ipcMain.handle("acp:update:open-release", () => updater.openRelease());
+  ipcMain.handle("acp:update:set-auto-check", (_evt, on: unknown) => updater.setAutoCheck(on === true));
+  updater.start();
+}
+
 async function boot() {
   let isPathUnknown = false;
   const runtime = await ensureDaemonRunning(dataDir, daemonEntry, connectionStore, undefined, app.getVersion(), async () => {
@@ -193,6 +228,8 @@ async function boot() {
     event.preventDefault();
     void closeWithDaemon(win, runtime);
   });
+
+  setUpUpdates(win, runtime);
 
   if (devUrl) {
     await win.loadURL(devUrl);
