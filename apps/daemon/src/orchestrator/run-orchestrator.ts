@@ -368,7 +368,19 @@ const MAX_TEST_COMMAND_CHARS = 200;
 // Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
 const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
 
-/** The test commands of .acp.yaml that the user approved, as the agent has to type them. */
+function hasNpmTestScript(rootPath: string): boolean {
+  try {
+    return Boolean(JSON.parse(fs.readFileSync(path.join(rootPath, "package.json"), "utf8")).scripts?.test);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The test commands the agent may run without asking, as it has to type them: those of .acp.yaml that the user approved.
+ * A project without that file gets `npm test` if it has such a script, with no approval: the user chose this,
+ * knowing that the script runs code the agent may have written.
+ */
 function approvedTestCommands(workspace: Workspace): string[] {
   let config: AcpProjectConfig | null;
   try {
@@ -377,8 +389,10 @@ function approvedTestCommands(workspace: Workspace): string[] {
   } catch {
     return [];
   }
+  // Looked up in the user's checkout, so an agent cannot turn a project into one that has tests.
+  if (!config) return hasNpmTestScript(workspace.rootPath) ? ["npm test"] : [];
   if (!verificationCommandsApproved(workspace, config)) return [];
-  return config!.verify.test
+  return config.verify.test
     .map(({ command, args }) => [command, ...args])
     .filter((words) => words.every((word) => PLAIN_WORD.test(word)))
     .map((words) => words.join(" "))

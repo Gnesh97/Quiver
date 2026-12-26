@@ -132,6 +132,19 @@ describe("test commands of a run", () => {
     expect(input.prompt).not.toContain("pytest");
   });
 
+  it.each([
+    ["a test script", '{"scripts":{"test":"node test.mjs"}}', ["Bash(npm test)", "PowerShell(npm test)"]],
+    ["no test script", '{"scripts":{"build":"tsc"}}', []],
+    ["a broken package.json", "{", []]
+  ])("allows npm test without .acp.yaml only for %s", async (_, packageJson, expected) => {
+    const f = setup();
+    fs.writeFileSync(path.join(f.ws.rootPath, "package.json"), packageJson);
+    execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
+    execFileSync("git", ["commit", "-m", "package"], { cwd: f.ws.rootPath });
+    await f.orchestrator.startTask(f.ws, "do it");
+    expect(f.launches[0]!.allow).toEqual(expected);
+  });
+
   it("keeps the commands in a prompt that is cut", async () => {
     const { input } = await launch(true, "quick_fix", { prompt: "t".repeat(40_000) });
     expect(input.prompt).toContain("prompt truncated");
