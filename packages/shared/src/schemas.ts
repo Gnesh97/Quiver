@@ -442,15 +442,18 @@ export const CliSkillSchema = z.object({
 export type CliSkill = z.infer<typeof CliSkillSchema>;
 
 const SkillWorkspaceIdSchema = z.string().min(1).nullable().default(null);
-export const SkillTargetInputSchema = SkillRefSchema.extend({ workspaceId: SkillWorkspaceIdSchema });
-export const SetSkillEnabledInputSchema = SkillTargetInputSchema.extend({ enabled: z.boolean() });
-export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string() });
+const SkillSwitchTargetSchema = SkillRefSchema.extend({ workspaceId: SkillWorkspaceIdSchema });
+/** `folder` tells apart the skills that share a name. It is only compared with the folders the daemon lists. */
+export const SkillTargetInputSchema = SkillSwitchTargetSchema.extend({ folder: z.string().min(1).max(255).optional() });
+export const SetSkillEnabledInputSchema = SkillSwitchTargetSchema.extend({ enabled: z.boolean() });
+/** `version` is the one of the text that was read; a file that is another by now is not overwritten. */
+export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string(), version: z.string().min(1).optional() });
 export const ImportSkillInputSchema = z.object({
   path: z.string().min(1),
   scope: z.enum(["project", "global"]),
   workspaceId: SkillWorkspaceIdSchema
 });
-/** The project skills the user was shown; nothing else is approved. */
+/** The project skills the user has read; nothing else is approved. */
 export const TrustSkillsInputSchema = z.object({
   workspaceId: z.string().min(1),
   skills: z.array(z.object({ name: z.string(), hash: z.string().min(1) }))

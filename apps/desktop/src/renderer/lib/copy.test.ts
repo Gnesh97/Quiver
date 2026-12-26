@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers } from "./copy";
+import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -39,7 +39,7 @@ function visibleText(): { file: string; text: string }[] {
   const renderer = new URL("..", import.meta.url);
   const files = (readdirSync(renderer, { recursive: true }) as string[])
     .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"));
-  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/checks.ts", "lib/setup.ts", "lib/activity.ts"];
+  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/checks.ts", "lib/setup.ts", "lib/activity.ts", "lib/skills.ts", "lib/skill-install.ts"];
   const out = sources.flatMap((file) => textIn(readFileSync(new URL(file.replaceAll("\\", "/"), renderer), "utf8")).map((text) => ({ file, text })));
   // copy.ts is the dictionary itself: every string it can return is read.
   const copy = readFileSync(new URL("lib/copy.ts", renderer), "utf8");
@@ -114,6 +114,19 @@ describe("copy", () => {
     expect(conflictWarning(status("behind_clean"), "main")).toBeNull();
     expect(conflictWarning(status("conflict", ["a"]), "main")).toBe("Conflicts with main in 1 file");
     expect(conflictWarning(status("conflict", ["a", "b"]), "trunk")).toBe("Conflicts with trunk in 2 files");
+  });
+
+  it("names where a skill lives in plain words", () => {
+    expect((["project", "global", "cli", "builtin"] as const).map(skillScopeLabel)).toEqual(["This project", "All projects", "Your AI tools", "Built in"]);
+  });
+
+  it("says why chosen skills cannot be sent", () => {
+    const fits = { used: 12_300, limit: 23_500, over: false };
+    expect(skillsProblem({ count: 10, gone: [], budget: fits })).toBeNull();
+    expect(skillsProblem({ count: 11, gone: [], budget: fits })).toBe("You can use up to 10 skills at once. Remove 1 to continue.");
+    expect(skillsProblem({ count: 1, gone: ["notes"], budget: fits })).toBe("The skill notes can't be used any more. Remove it to continue.");
+    expect(skillsProblem({ count: 1, gone: [], budget: { ...fits, over: true } })).toBe("Too long to send. Remove a skill or shorten the text.");
+    expect(skillsSize(fits)).toBe("Skills and text: 12,300 of 23,500 characters");
   });
 
   it("shows no internal jargon in user-visible text", () => {

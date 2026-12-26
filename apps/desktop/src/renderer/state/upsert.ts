@@ -41,7 +41,7 @@ export function mergeMessages(byChat: Record<string, ChatMessage[]>, chatId: str
   return { ...byChat, [chatId]: [...current, ...fresh].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
 }
 
-export function withoutKey(record: Record<string, string>, key: string): Record<string, string> {
+export function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   if (!(key in record)) return record;
   const { [key]: _removed, ...rest } = record;
   return rest;

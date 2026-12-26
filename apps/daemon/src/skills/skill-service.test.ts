@@ -204,7 +204,7 @@ describe("SkillService", () => {
     const file = path.join(skill(path.join(f.dataDir, "skills/mine")), "SKILL.md");
     fs.writeFileSync(file, raw);
     const save = (text: string) => f.service.save(ref("global", "mine"), null, text);
-    const shown = await f.service.readSkillMd(ref("global", "mine"), null);
+    const { skillMd: shown } = await f.service.readSkillMd(ref("global", "mine"), null);
 
     const refused = [
       shown,
@@ -253,6 +253,17 @@ describe("SkillService", () => {
     fs.writeFileSync(path.join(f.root, ".quiver"), "");
     const catalog = await f.service.catalogFor(f.workspace, f.codex);
     expect(JSON.stringify(catalog)).toContain("bug-fix");
+  });
+
+  it("uses the allowed one of two project skills with the same name", async () => {
+    const f = setup();
+    skill(path.join(f.project, "demo"), "demo", "first");
+    skill(path.join(f.project, "demo-copy"), "demo", "second");
+    const listed = (await f.service.list(f.workspace.id)).skills.filter((s) => s.name === "demo");
+    const copy = listed.find((s) => path.basename(s.dir) === "demo-copy")!;
+    await f.service.trustProject(f.workspace.id, [{ name: "demo", hash: copy.hash }]);
+    const [chosen] = await f.service.resolve([ref("project", "demo")], f.workspace);
+    expect(chosen!.hash).toBe(copy.hash);
   });
 
   it("never writes or deletes through a link", async () => {
@@ -339,6 +350,22 @@ describe("SkillService", () => {
     expect((await list()).map((s) => s.trusted)).toEqual([false, false]);
     await f.service.trustProject(f.workspace.id, (await list()).filter((s) => s.name === "demo"));
     expect((await list()).map((s) => s.trusted)).toEqual([true, false]);
+  });
+
+  it("never allows a project skill that hides text", async () => {
+    const f = setup();
+    const dir = skill(path.join(f.project, "demo"));
+    const { hash } = (await f.service.list(f.workspace.id)).skills[0]!;
+    await f.service.trustProject(f.workspace.id, [{ name: "demo", hash }]);
+    fs.writeFileSync(path.join(dir, "notes.md"), "one\ntwo\u{e0041}");
+    const now = await f.service.readSkillMd(ref("project", "demo"), f.workspace.id);
+    await f.service.trustProject(f.workspace.id, [{ name: "demo", hash: now.hash }, { name: "demo", hash: "" }]);
+    const [listed] = (await f.service.list(f.workspace.id)).skills;
+    expect(listed).toMatchObject({ trusted: false, error: expect.stringContaining('"notes.md" has a character that cannot be seen: U+E0041 on line 2') });
+
+    const picked = skill(path.join(f.base, "src/picked"), "picked", "Body\u202e");
+    await expect(f.service.importPath(picked, "project", f.workspace.id)).rejects.toThrow(/"SKILL\.md".*U\+202E on line 5/);
+    expect(fs.existsSync(path.join(f.project, "picked"))).toBe(false);
   });
 
   it("warns when more than 20 skills are on", async () => {
@@ -595,6 +622,64 @@ describe("SkillService", () => {
     await expect(f.service.remove(ref("global", "mine"), null)).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(f.service.save(ref("global", "mine"), null, md("mine"))).rejects.toMatchObject({ code: "CONFLICT" });
     expect(fs.readdirSync(store)).toEqual(["a-copy", "b-copy"]);
+  });
+
+  it("reads, changes and removes the folder that is asked for when two hold a name", async () => {
+    const f = setup();
+    const own = skill(path.join(f.project, "mine"), "mine", "own");
+    const other = skill(path.join(f.project, "a-copy"), "mine", "other");
+    skill(path.join(f.root, "outside"), "mine");
+    const target = ref("project", "mine");
+    const text = (dir: string) => fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+
+    expect((await f.service.readSkillMd(target, f.workspace.id, "a-copy")).skillMd).toContain("other");
+    await f.service.save(target, f.workspace.id, md("mine", "edited"), { folder: "a-copy" });
+    expect([text(own), text(other)]).toEqual([md("mine", "own"), md("mine", "edited")]);
+
+    // Only a folder that the service lists itself, never a path.
+    for (const folder of ["gone", "../../outside", other, ".."]) {
+      await expect(f.service.remove(target, f.workspace.id, folder), folder).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(f.service.save(target, f.workspace.id, md("mine"), { folder }), folder).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(f.service.readSkillMd(target, f.workspace.id, folder), folder).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    await f.service.remove(target, f.workspace.id, "a-copy");
+    expect(fs.readdirSync(f.project)).toEqual(["mine"]);
+    expect(fs.existsSync(path.join(f.root, "outside/SKILL.md"))).toBe(true);
+  });
+
+  it("does not overwrite a SKILL.md that changed since it was read", async () => {
+    const f = setup();
+    const dir = skill(path.join(f.dataDir, "skills/mine"));
+    const file = path.join(dir, "SKILL.md");
+    const target = ref("global", "mine");
+    const save = (text: string, version: string) => f.service.save(target, null, text, { folder: "mine", version });
+    const read = async () => (await f.service.readSkillMd(target, null, "mine")).version;
+
+    const first = await read();
+    fs.writeFileSync(file, md("mine", "changed elsewhere"));
+    await expect(save(md("mine", "draft"), first)).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringContaining("changed on disk") });
+    expect(fs.readFileSync(file, "utf8")).toBe(md("mine", "changed elsewhere"));
+
+    // Another file of the skill is not what is being saved.
+    const second = await read();
+    fs.writeFileSync(path.join(dir, "notes.md"), "n");
+    await save(md("mine", "draft"), second);
+    expect(fs.readFileSync(file, "utf8")).toBe(md("mine", "draft"));
+
+    // A broken skill can be repaired here, and has a version too.
+    fs.writeFileSync(file, "broken 1");
+    const broken = await read();
+    fs.writeFileSync(file, "broken 2");
+    await expect(save(md("mine"), broken)).rejects.toMatchObject({ code: "CONFLICT" });
+    await save(md("mine"), await read());
+
+    // One that is gone is not made again.
+    const last = await read();
+    fs.rmSync(file);
+    await expect(save(md("mine"), last)).rejects.toMatchObject({ code: "CONFLICT" });
+    fs.rmSync(dir, { recursive: true });
+    await expect(save(md("mine"), last)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(fs.existsSync(dir)).toBe(false);
   });
 
   it("editing a project skill keeps its approval but never gives one", async () => {

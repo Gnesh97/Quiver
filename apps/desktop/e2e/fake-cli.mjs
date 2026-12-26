@@ -21,6 +21,8 @@ if (process.env.CODEX_HOME) {
   const day = path.join(process.env.CODEX_HOME, "sessions", String(now.getFullYear()), two(now.getMonth() + 1), two(now.getDate()));
   fs.mkdirSync(day, { recursive: true });
   const rate_limits = { primary: { used_percent: 90, window_minutes: 300, resets_in_seconds: 2400 } };
+  // What it was asked, for a test to look at.
+  fs.appendFileSync(path.join(process.env.CODEX_HOME, "asked.jsonl"), `${JSON.stringify(process.argv.slice(2))}\n`);
   fs.writeFileSync(path.join(day, `rollout-e2e-${thread}.jsonl`),
     `${JSON.stringify({ timestamp: now.toISOString(), type: "event_msg", payload: { type: "token_count", rate_limits } })}\n`);
 }

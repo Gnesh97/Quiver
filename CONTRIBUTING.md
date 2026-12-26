@@ -35,7 +35,7 @@ Tests must be deterministic and must not call a language model. If you change an
 
 ## Version rule
 
-Development moves one version at a time: v0.1.0 (current), v0.2.0 (checkpoints and early conflict warnings), v0.3.0 (quota management), v0.4.0 (GitHub issues and draft pull requests), then v0.5.0 and later (more tools). Do not add files, tables or abstractions for a later version before every item and acceptance criterion of the current one is done and tested. If you are unsure where a change fits, open an issue first.
+Development moves one version at a time: v0.1.0, v0.2.0 (checkpoints and early conflict warnings), v0.3.0 (quota management), v0.4.0 (GitHub issues and draft pull requests), v0.5.0 (skills, current), then later versions (more tools). Do not add files, tables or abstractions for a later version before every item and acceptance criterion of the current one is done and tested. If you are unsure where a change fits, open an issue first.
 
 ## Pull requests
 

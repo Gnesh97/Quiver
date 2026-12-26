@@ -11,6 +11,7 @@ Quiver drives the command line tools you already use (Claude Code, Codex CLI, An
 - **Account limits and routing suggestions.** Routine work moves to an emptier account before a limit is hit, and your real runs suggest a better model or effort per task size.
 - **Notes from repeated mistakes.** When the same check fails the same way again and again, keep a note about it in the project notes or in `AGENTS.md`.
 - **From GitHub issue to draft pull request.** Start a task from an issue, open a draft pull request, and send line comments back to the agent, all through your local `gh`.
+- **One place for skills.** Give every tool the same instructions (`SKILL.md` packages), for all projects or for one. Type `/` to add one to a task.
 
 **Local, with no extra API bill.** Quiver runs on your computer. It has no server of its own and needs no API key, so it adds no API charges. Your tools still talk to their own providers and count against your subscription limits.
 
@@ -27,6 +28,10 @@ A comment on a changed line:
 The plan of a task before it runs, with the AI accounts:
 
 ![The plan preview above the composer and the AI accounts in the sidebar](assets/screenshots/plan-preview.png)
+
+The skills of a project, before they are allowed:
+
+![The Skills page asking to allow the skill of a project, above the built-in ones](assets/screenshots/skills.png)
 
 ## Install and run your first task
 
@@ -75,6 +80,17 @@ These need the [GitHub CLI](https://cli.github.com/) (`gh`), signed in with `gh 
 - **Review comments.** **Get review comments** brings in the line comments of the pull request, without the replies, outdated ones and ones on removed lines. It skips people who are not an owner, member or collaborator unless you include them, and marks their comments. Nothing runs until you choose **Ask agent to fix** on one; **Update pull request** then sends the fix.
 
 What is sent to GitHub, only after you confirm: the task's branch (every commit of it, with its message and files) and, when the pull request is opened, a title and a description with the check results, the review summary and the issue number. The app never posts comments, never merges and never force-pushes. Text read from issues and comments is written by other people: it is given to your agent marked as untrusted, so read it before you ask for a fix.
+
+## Skills
+
+A skill is a folder with a `SKILL.md` file: instructions that an agent opens when a task calls for them. **Skills** in the sidebar lists the ones that come with Quiver, yours for all projects, and the ones in the project's `.quiver/skills` folder.
+
+- **Use one.** Agents see a short list of the skills that are turned on and open what fits. To send one along yourself, type `/` in the message box and choose it. The task shows which skills were added and used.
+- **Skills of a project.** They stay off until you open each one with **Read** and choose **Trust this project's skills**. Only the ones you have read are allowed. When one changes later, for example after a `git pull`, Quiver asks again. After you add or edit one, commit it before you start a new task.
+- **Skills your AI tools already have.** Quiver finds them and leaves them alone until you choose: **Move to Quiver** (the original goes to a backup folder, and you can undo it), **Keep where it is** or **Ignore**.
+- **Install from GitHub.** **Add skill > Add from GitHub** takes a link to the skill's folder or its `SKILL.md`. You can read every text file first, and nothing is installed until you choose **Install**. A download that holds what looks like a secret, or characters that cannot be seen, is refused.
+
+Downloads from GitHub work without a sign-in, but GitHub limits how many requests it answers that way. For a higher limit, or a private repository, sign in with `gh auth login`. Quiver itself never runs the scripts in a skill; an agent may, if you let it.
 
 ## Structure
 

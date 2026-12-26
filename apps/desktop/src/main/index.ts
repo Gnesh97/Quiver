@@ -139,6 +139,16 @@ async function boot() {
     return res.canceled ? null : (res.filePaths[0] ?? null);
   });
 
+  ipcMain.handle("acp:select-skill-file", async () => {
+    const res = await dialog.showOpenDialog({ properties: ["openFile"], filters: [{ name: "Markdown", extensions: ["md"] }] });
+    const file = res.canceled ? undefined : res.filePaths[0];
+    if (!file) return null;
+    // A typed name gets past the filter.
+    if (path.extname(file).toLowerCase() === ".md") return file;
+    await dialog.showMessageBox({ type: "info", message: "Choose a file that ends in .md" });
+    return null;
+  });
+
   ipcMain.handle("acp:open-in-vscode", (_evt, targetPath: string) => {
     openDirectoryInVsCode(targetPath);
   });

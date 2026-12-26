@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -16,7 +16,9 @@ import {
   catalogBlock,
   cliSkillRoots,
   discoverCliSkills,
+  hiddenInSkill,
   listSkills,
+  loadSkillDir,
   locateCliSkills,
   parseSkillMd,
   readSkillDir,
@@ -62,9 +64,13 @@ export interface SkillCatalog {
 
 const MAX_ENABLED = 20;
 const MAX_SKILL_MD = 64 * 1024;
+const GONE = "This skill was removed or renamed since you opened it. Copy your text before you close this window.";
 
 export const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) =>
   Object.assign(new Error(scrubSecretsAndPii(message).text), { code });
+
+/** Names the exact text of one `SKILL.md`, also of a broken skill. */
+const versionOf = (file: Buffer): string => createHash("sha256").update(file).digest("hex");
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -194,9 +200,13 @@ async function takeOut(dir: string): Promise<string> {
 /** A skill that a new one takes the place of, moved aside: names the new skill and the folder it was in. */
 const REPLACED = /^\.replaced-[0-9a-f]{8}\.([a-z0-9-]+)\.(.+)$/;
 
-/** The skill to change. Two folders can hold the same name; then the one that is called so is meant. */
-function pickOwn(listed: SkillSummary[], ref: SkillRef): SkillSummary | undefined {
+/**
+ * The skill to change. Two folders can hold the same name; then `folder` says which one, and without it the one
+ * that is called like the skill is meant. `folder` comes from a request, so it only picks from what is listed.
+ */
+function pickOwn(listed: SkillSummary[], ref: SkillRef, folder?: string): SkillSummary | undefined {
   const same = listed.filter((s) => s.scope === ref.scope && s.name === ref.name);
+  if (folder !== undefined) return same.find((s) => path.basename(s.dir) === folder);
   if (same.length < 2) return same[0];
   const named = same.find((s) => path.basename(s.dir) === ref.name);
   if (!named) {
@@ -289,11 +299,15 @@ export class SkillService {
     return { skills, cli: [...cli, ...(await this.movedSkills(shown))], warning: manyWarning(on.size) };
   }
 
-  /** The `SKILL.md` text of a listed skill, with secrets masked. */
-  async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<string> {
+  /** The `SKILL.md` text of a listed skill, with secrets masked, the hash of the whole skill it was read from, and the `version` that `save` checks. */
+  async readSkillMd(
+    ref: { scope: SkillScope; name: string }, workspaceId: string | null, folder?: string
+  ): Promise<{ skillMd: string; hash: string; version: string }> {
     const workspace = workspaceId ? this.workspace(workspaceId) : null;
     const listed = await this.scan(workspace, ref.scope === "cli" ? await locateCliSkills(this.roots()) : []);
-    const found = listed.find((s) => s.scope === ref.scope && s.name === ref.name);
+    const found = listed.find(
+      (s) => s.scope === ref.scope && s.name === ref.name && (folder === undefined || path.basename(s.dir) === folder)
+    );
     const file = found ? path.join(found.dir, "SKILL.md") : null;
     const stat = file ? lstat(file) : undefined;
     if (!found || !file || !stat) throw codedError("NOT_FOUND", "Skill not found.");
@@ -302,7 +316,10 @@ export class SkillService {
       throw codedError("BAD_REQUEST", "This skill is a link to another place. Open it there.");
     }
     if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
-    return scrubSecretsAndPii(await fs.promises.readFile(file, "utf8")).text;
+    // From the same bytes, so that an approval names what was read. A broken skill has no hash and cannot be approved.
+    const loaded = await loadSkillDir(found.dir).catch(() => null);
+    const text = loaded?.contents.get("SKILL.md") ?? (await fs.promises.readFile(file));
+    return { skillMd: scrubSecretsAndPii(text.toString("utf8")).text, hash: loaded?.pkg.hash ?? "", version: versionOf(text) };
   }
 
   setEnabled(ref: SkillRef, workspaceId: string | null, enabled: boolean): void {
@@ -311,7 +328,10 @@ export class SkillService {
   }
 
   /** Writes the `SKILL.md` of a project or global skill, creating the skill if it is new. */
-  save(ref: SkillRef, workspaceId: string | null, skillMd: string): Promise<void> {
+  save(
+    ref: SkillRef, workspaceId: string | null, skillMd: string,
+    { folder, version }: { folder?: string | undefined; version?: string | undefined } = {}
+  ): Promise<void> {
     return this.exclusive(async () => {
       const { root, workspace } = this.writableRoot(ref, workspaceId);
       if (Buffer.byteLength(skillMd) > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
@@ -323,15 +343,19 @@ export class SkillService {
       }
       if (parsed.name !== ref.name) throw codedError("BAD_REQUEST", `The name in SKILL.md must stay ${ref.name}.`);
 
-      const existing = pickOwn(await this.scan(workspace, []), ref);
+      const existing = pickOwn(await this.scan(workspace, []), ref, folder);
+      if (!existing && (folder ?? version) !== undefined) throw codedError("CONFLICT", GONE);
       const dir = existing?.dir ?? path.join(root, ref.name);
       if (!existing && lstat(dir)) throw codedError("CONFLICT", `The folder ${ref.name} already holds another skill.`);
       const file = path.join(dir, "SKILL.md");
       if (isLink(dir) || isLink(file)) throw codedError("BAD_REQUEST", "This skill is a link to another place. Edit it there.");
 
       // The text shown in the app has secrets masked; saving it must not replace the real ones.
-      const before = existing && lstat(file) ? await fs.promises.readFile(file, "utf8") : "";
-      if (!keepsHidden(before, skillMd)) {
+      const before = existing && lstat(file) ? await fs.promises.readFile(file) : Buffer.alloc(0);
+      if (version !== undefined && versionOf(before) !== version) {
+        throw codedError("CONFLICT", "This skill changed on disk since you opened it. Copy your text, then close this window and open the skill again.");
+      }
+      if (!keepsHidden(before.toString("utf8"), skillMd)) {
         throw codedError("BAD_REQUEST", "This SKILL.md holds hidden values. Edit the file itself to keep them.");
       }
 
@@ -349,10 +373,10 @@ export class SkillService {
     });
   }
 
-  remove(ref: SkillRef, workspaceId: string | null): Promise<void> {
+  remove(ref: SkillRef, workspaceId: string | null, folder?: string): Promise<void> {
     return this.exclusive(async () => {
       const { workspace } = this.writableRoot(ref, workspaceId);
-      const skill = pickOwn(await this.scan(workspace, []), ref);
+      const skill = pickOwn(await this.scan(workspace, []), ref, folder);
       if (!skill) throw codedError("NOT_FOUND", "Skill not found.");
       if (isLink(skill.dir)) await fs.promises.unlink(skill.dir);
       else await fs.promises.rm(await takeOut(skill.dir), { recursive: true });
@@ -375,7 +399,11 @@ export class SkillService {
         const from = single ?? source;
         let pkg: SkillPackage;
         try {
-          pkg = await readSkillDir(from);
+          const loaded = await loadSkillDir(from);
+          pkg = loaded.pkg;
+          // The project would list it as broken.
+          const hidden = workspace && hiddenInSkill(pkg.description, loaded.contents);
+          if (hidden) throw new Error(`${hidden} Remove it first.`);
         } catch (err: unknown) {
           throw codedError("BAD_REQUEST", messageOf(err));
         }
@@ -588,9 +616,11 @@ export class SkillService {
     const skills: FrozenSkill[] = [];
     for (const ref of unique.values()) {
       const key = skillKey(ref);
-      const skill = listed.find(
+      const found = listed.filter(
         (s) => skillKey(s) === key && s.error === null && (s.scope !== "cli" || this.repo.skills.choice(s.dir)?.choice === "keep")
       );
+      // Two folders can declare one name, and only one of them may be allowed: that is the one meant.
+      const skill = found.find((s) => s.scope !== "project" || this.repo.skills.isTrusted(workspace.id, s.name, s.hash)) ?? found[0];
       if (!skill) throw codedError("BAD_REQUEST", `The skill ${ref.name} is not available.`);
       if (skill.scope === "project" && !this.repo.skills.isTrusted(workspace.id, skill.name, skill.hash)) {
         throw codedError("BAD_REQUEST", `Allow this project's skills before you use ${ref.name}.`);

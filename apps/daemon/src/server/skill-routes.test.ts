@@ -119,7 +119,14 @@ describe("skill routes", () => {
     const own = skill(path.join(f.home, ".claude/skills/mine"));
 
     expect((await f.post("save", { scope: "global", name: "new-one", skillMd: md("new-one") })).status).toBe(200);
-    expect(await (await f.read("global", "new-one")).json()).toEqual({ skillMd: md("new-one") });
+    expect(await (await f.read("global", "new-one")).json()).toEqual({
+      skillMd: md("new-one"),
+      // The version that was read, so that an approval can name it.
+      hash: (await f.list()).skills.find((s: { name: string }) => s.name === "new-one").hash,
+      version: expect.stringMatching(/^[0-9a-f]{64}$/)
+    });
+    const stale = await f.post("save", { scope: "global", name: "new-one", skillMd: md("new-one", "x"), version: "0".repeat(64) });
+    expect(stale.status).toBe(409);
     const imported = await f.post("import", { path: source, scope: "global" });
     expect(await imported.json()).toEqual({ skill: { scope: "global", name: "picked" } });
     expect((await f.post("delete", { scope: "global", name: "picked" })).status).toBe(200);
@@ -129,6 +136,21 @@ describe("skill routes", () => {
     expect(f.published).toEqual([changed, changed, changed, changed, changed]);
     expect((await f.read("global", "picked")).status).toBe(404);
     expect((await f.read("team", "picked")).status).toBe(400);
+  });
+
+  it("acts on the folder of the row when two hold the same name", async () => {
+    const f = setup();
+    const store = path.join(f.dataDir, "skills");
+    skill(path.join(store, "mine"), md("mine", "own"));
+    skill(path.join(store, "a-copy"), md("mine", "other"));
+    const target = { scope: "global", name: "mine", folder: "a-copy" };
+
+    const read = await f.app.request("/api/skills/global/mine?folder=a-copy");
+    expect(((await read.json()) as { skillMd: string }).skillMd).toBe(md("mine", "other"));
+    expect((await f.post("save", { ...target, skillMd: md("mine", "edited") })).status).toBe(200);
+    expect(fs.readFileSync(path.join(store, "a-copy/SKILL.md"), "utf8")).toBe(md("mine", "edited"));
+    expect((await f.post("delete", target)).status).toBe(200);
+    expect(fs.readdirSync(store)).toEqual(["mine"]);
   });
 
   it("refuses to edit a built-in skill", async () => {

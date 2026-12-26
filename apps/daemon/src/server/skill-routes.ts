@@ -101,7 +101,7 @@ export function registerSkillRoutes(app: Hono, skills: SkillService, installer: 
     if (!scope.success) return c.json({ error: "Unknown kind of skill" }, 400);
     try {
       const ref = { scope: scope.data, name: c.req.param("name") };
-      return c.json({ skillMd: await skills.readSkillMd(ref, c.req.query("workspaceId") || null) });
+      return c.json(await skills.readSkillMd(ref, c.req.query("workspaceId") || null, c.req.query("folder") || undefined));
     } catch (err: unknown) {
       return failure(c, err);
     }
@@ -126,8 +126,9 @@ export function registerSkillRoutes(app: Hono, skills: SkillService, installer: 
 
   change("enabled", SetSkillEnabledInputSchema, ({ scope, name, workspaceId, enabled }) =>
     skills.setEnabled({ scope, name }, workspaceId, enabled));
-  change("save", SaveSkillInputSchema, ({ scope, name, workspaceId, skillMd }) => skills.save({ scope, name }, workspaceId, skillMd));
-  change("delete", SkillTargetInputSchema, ({ scope, name, workspaceId }) => skills.remove({ scope, name }, workspaceId));
+  change("save", SaveSkillInputSchema, ({ scope, name, workspaceId, skillMd, folder, version }) =>
+    skills.save({ scope, name }, workspaceId, skillMd, { folder, version }));
+  change("delete", SkillTargetInputSchema, ({ scope, name, workspaceId, folder }) => skills.remove({ scope, name }, workspaceId, folder));
   change("import", ImportSkillInputSchema, async (input) => ({
     skill: await skills.importPath(input.path, input.scope, input.workspaceId)
   }));

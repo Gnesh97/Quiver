@@ -1,4 +1,4 @@
-import type { BranchRebaseStatus, ProviderState, TaskStatus } from "@acp/shared";
+import type { BranchRebaseStatus, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 
 /** Every label for a state the daemon reports. Screens do not spell these out themselves. */
 export type Tone = "working" | "attention" | "ready" | "failed" | "idle";
@@ -21,6 +21,29 @@ export function conflictWarning(status: BranchRebaseStatus | undefined, mainBran
   if (status?.status !== "conflict") return null;
   const count = status.conflictingFiles.length;
   return `Conflicts with ${mainBranch} in ${count} ${count === 1 ? "file" : "files"}`;
+}
+
+const SKILL_SCOPE: Record<SkillScope, string> = { project: "This project", global: "All projects", cli: "Your AI tools", builtin: "Built in" };
+
+/** Where a skill lives, said the same way on every screen. */
+export function skillScopeLabel(scope: SkillScope): string {
+  return SKILL_SCOPE[scope];
+}
+
+type SkillBudget = ReturnType<typeof skillBudget>;
+
+export function skillsSize({ used, limit }: SkillBudget): string {
+  return `Skills and text: ${used.toLocaleString("en-US")} of ${limit.toLocaleString("en-US")} characters`;
+}
+
+/** The most skills the background service takes with one text. */
+const MAX_SKILLS = 10;
+
+/** Why the text cannot go out with the skills chosen for it. */
+export function skillsProblem({ count, gone, budget }: { count: number; gone: string[]; budget: SkillBudget }): string | null {
+  if (gone[0]) return `The skill ${gone[0]} can't be used any more. Remove it to continue.`;
+  if (count > MAX_SKILLS) return `You can use up to ${MAX_SKILLS} skills at once. Remove ${count - MAX_SKILLS} to continue.`;
+  return count > 0 && budget.over ? "Too long to send. Remove a skill or shorten the text." : null;
 }
 
 function timeLeft(until: string, now: number): string {

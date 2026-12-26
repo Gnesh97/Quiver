@@ -96,6 +96,35 @@ describe("skill catalog", () => {
     expect(picked(resolveCatalog(skills, open))).toEqual(["global:good"]);
   });
 
+  it("lists a project skill with characters that cannot be seen as broken", async () => {
+    const files: [string, string, string][] = [
+      ["tags", "references/a.md", "one\ntwo\u{e0041}"], ["bidi", "a.md", "\u202eone"], ["name", "a\u200b.md", "x"]
+    ];
+    for (const root of ["project", "global"]) {
+      for (const [name, file, text] of files) {
+        const target = path.join(skill(root, name), file);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, text);
+      }
+      skill(root, "main", "Does a thing", "Body\u{e0041}");
+      skill(root, "yaml", '"a\\u200bb"');
+      skill(root, "emoji", "Does a thing", "Warning \u26a0\ufe0f");
+    }
+    const skills = await list();
+    const errors = Object.fromEntries(skills.filter((s) => s.scope === "project").map((s) => [s.name, s.error]));
+    const after = "Remove it to use this skill.";
+    expect(errors).toEqual({
+      tags: `"references/a.md" has a character that cannot be seen: U+E0041 on line 2. ${after}`,
+      bidi: `"a.md" has a character that cannot be seen: U+202E on line 1. ${after}`,
+      name: `The file name "a\\u{200B}.md" has a character that cannot be seen: U+200B on line 1. ${after}`,
+      main: `"SKILL.md" has a character that cannot be seen: U+E0041 on line 5. ${after}`,
+      yaml: `The description in "SKILL.md" has a character that cannot be seen: U+200B on line 1. ${after}`,
+      emoji: null
+    });
+    // Also one that was allowed before.
+    expect(resolveCatalog(skills, open).filter((s) => s.scope === "project").map((s) => s.name)).toEqual(["emoji"]);
+  });
+
   it("cuts the catalog at 4000 characters and says how many are missing", () => {
     const header = '# Available skills\nRead a skill before you do work it describes: call get_skill("<name>"). If that tool is missing or fails, read /snap/<folder>/SKILL.md (read only).';
     expect(catalogBlock([{ name: "a", description: "Line one\n# two", hash: "h1" }], "/snap")).toEqual({

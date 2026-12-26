@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { hasSecret, scrubSecretsAndPii } from "./context-compiler.js";
 import { runGh } from "./github.js";
+import { hiddenText, quoteName } from "./hidden-text.js";
 import { ProcessError } from "./process-tree.js";
 import { fileMode, readSkillDir, resolveInside, SKILL_LIMITS, type SkillPackage } from "./skill-package.js";
 
@@ -24,18 +25,6 @@ const MAX_ENTRIES = 100;
 /** For everything one link may ask of GitHub. */
 const DEADLINE_MS = 2 * 60_000;
 const SIGN_IN = "For a private repository, or a higher limit, sign in with `gh auth login`.";
-/**
- * Characters that show nothing or reorder what is shown, other than those that make up an emoji: control characters
- * but tab and line endings, line and paragraph separators, annotation marks, and what Unicode says to ignore.
- */
-const HIDDEN = new RegExp(
-  "(?!(?<=\\p{Emoji})[\\ufe0e\\ufe0f])" +
-  "(?!(?<=\\p{Extended_Pictographic}[\\ufe0f\\u{1f3fb}-\\u{1f3ff}]?)\\u200d\\p{Extended_Pictographic})" +
-  "[\\p{Default_Ignorable_Code_Point}\\0-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ufff9-\\ufffb]", "gu");
-
-const codeOf = (char: string) => char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
-/** A name from the package, so that it cannot be read as a part of the message. */
-const quote = (name: string) => JSON.stringify(name).replace(HIDDEN, (char) => `\\u{${codeOf(char)}}`);
 
 export function parseSkillUrl(url: string): SkillUrl {
   const refuse = () => new Error("Give a link to a skill folder or its SKILL.md on https://github.com/.");
@@ -224,7 +213,7 @@ async function listFiles(get: Get, repo: string, link: SkillUrl, top: TreeEntry[
     for (const entry of entries) {
       const at = [...parts, entry.path];
       const rel = at.join("/");
-      const shown = quote(rel);
+      const shown = quoteName(rel);
       if (entry.path.includes("/")) throw new Error(`Not a safe path inside the skill: ${shown}`);
       resolveInside(stagingDir, rel);
       if (at.length > SKILL_LIMITS.depth) throw new Error(`The skill is nested too deep: ${shown}`);
@@ -253,9 +242,9 @@ async function listFiles(get: Get, repo: string, link: SkillUrl, top: TreeEntry[
 
 async function download(get: Get, repo: string, file: Wanted): Promise<Buffer> {
   const blob = JSON.parse(await get(`${repo}/git/blobs/${file.sha}`)) as { content?: unknown; encoding?: unknown };
-  if (blob.encoding !== "base64" || typeof blob.content !== "string") throw new Error(`GitHub did not send ${quote(file.path)}.`);
+  if (blob.encoding !== "base64" || typeof blob.content !== "string") throw new Error(`GitHub did not send ${quoteName(file.path)}.`);
   const content = Buffer.from(blob.content, "base64");
-  if (content.length !== file.size) throw new Error(`${quote(file.path)} did not arrive with the size GitHub announced.`);
+  if (content.length !== file.size) throw new Error(`${quoteName(file.path)} did not arrive with the size GitHub announced.`);
   return content;
 }
 
@@ -266,15 +255,12 @@ function checkSecret(shown: string, text: string): void {
 /** Refuses what the person who approves the skill could not see: text that would be masked, or that shows nothing. */
 function checkVisible(shown: string, text: string): void {
   checkSecret(shown, text);
-  // A mark at the very start only names the encoding.
-  const hidden = text.replace(/^\ufeff/, " ").matchAll(HIDDEN).next().value;
-  if (!hidden) return;
-  const line = text.slice(0, hidden.index).split("\n").length;
-  throw new Error(`${shown} has a character that cannot be seen: U+${codeOf(hidden[0])} on line ${line}. Such a skill is not installed.`);
+  const hidden = hiddenText(shown, text);
+  if (hidden) throw new Error(`${hidden} Such a skill is not installed.`);
 }
 
 function checkFile(file: { path: string; content: Buffer }): void {
-  const shown = quote(file.path);
+  const shown = quoteName(file.path);
   checkVisible(`The file name ${shown}`, file.path);
   const text = file.content.toString("utf8");
   if (isUtf8(file.content)) checkVisible(shown, text);

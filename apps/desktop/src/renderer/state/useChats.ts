@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { ChatMessage, ChatSession } from "@acp/shared";
 import type { Drafts } from "../lib/composer";
+import type { SkillChips } from "../lib/skill-input";
 import { mergeMessages, upsertNewest, withoutKey } from "./upsert";
 
 export function useChatStore() {
@@ -10,6 +11,8 @@ export function useChatStore() {
   const [streamingByChat, setStreamingByChat] = useState<Record<string, string>>({});
   // Everything typed in the composer, keyed by draftKey().
   const [drafts, setDrafts] = useState<Drafts>({});
+  // The skills chosen for each of those texts.
+  const [skillChips, setSkillChips] = useState<SkillChips>({});
 
   const updateChatSession = useCallback((session: ChatSession) => {
     setChats((prev) => upsertNewest(prev, session));
@@ -24,7 +27,7 @@ export function useChatStore() {
 
   return {
     chats, setChats, selectedChatId, setSelectedChatId, messagesByChat, setMessagesByChat,
-    streamingByChat, setStreamingByChat, drafts, setDrafts, updateChatSession, addChatMessage
+    streamingByChat, setStreamingByChat, drafts, setDrafts, skillChips, setSkillChips, updateChatSession, addChatMessage
   };
 }
 

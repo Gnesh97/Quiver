@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
-import { TASK_PROFILES } from "@acp/shared";
+import { skillBudget, TASK_PROFILES } from "@acp/shared";
 import type { ChatMessage, CreateMemoryInput, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
@@ -23,6 +23,8 @@ import { SpecPanel } from "./components/SpecPanel";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { HistoryTab } from "./components/inspector/HistoryTab";
 import { Inspector } from "./components/inspector/Inspector";
+import { InstallCard } from "./components/skills/InstallCard";
+import { SkillsView } from "./components/skills/SkillsView";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
@@ -34,8 +36,11 @@ import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { conflictWarning, taskStatusLabel } from "./lib/copy";
+import { conflictWarning, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { shortcutFor } from "./lib/shortcuts";
+import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
+import { openInstalls } from "./lib/skill-install";
+import type { SeenSkills } from "./lib/skills";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
 import { useDaemon } from "./state/useDaemon";
@@ -50,7 +55,7 @@ export function App() {
     paletteOpen, setPaletteOpen, wizardOpen, setWizardOpen, settingsOpen, setSettingsOpen
   } = ui;
   const chatStore = useChatStore();
-  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts } = chatStore;
+  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
   const onTaskChange = useCallback(() => {
     setTerminalOpen(false);
   }, []);
@@ -59,10 +64,11 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
 
   const [issueOpen, setIssueOpen] = useState(false);
+  const [seenSkills, setSeenSkills] = useState<SeenSkills>({});
   // The project that can use GitHub: it has a GitHub remote and gh is signed in.
   const [githubWs, setGithubWs] = useState<string | null>(null);
   useEffect(() => {
@@ -81,7 +87,8 @@ export function App() {
     const shortcut = shortcutFor({
       key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
       inTerminal: event.target instanceof Element && event.target.closest(".xterm") !== null,
-      modalOpen: document.querySelector("dialog[open], [role=dialog]") !== null
+      modalOpen: document.querySelector("dialog[open], [role=dialog]") !== null,
+      unsaved: document.querySelector("[data-unsaved]") !== null
     });
     if (!shortcut) return;
     event.preventDefault();
@@ -171,7 +178,21 @@ export function App() {
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
   const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
   const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
-  const canSubmit = Boolean(composerText.trim()) && (
+  const chips = skillChips[boxKey] ?? [];
+  const chosen = chosenSkills(chips, skills);
+  // A note adds to what the task already carries. The service counts again and has the last word.
+  const noted = mode === "guide" ? activeTask : undefined;
+  const carried = noted && activeDetail
+    ? matchSkills(skills ?? [], "").filter(({ name }) => !chips.some((chip) => chip.name === name) &&
+      activeDetail.events.some((event) => event.type === "skill.selected" && event.payload.name === name))
+    : [];
+  const budget = skillBudget({
+    profile: noted?.profile ?? (mode === "newTask" ? profile : "quick_fix"),
+    task: noted ? `${noted.prompt}\n${composerText.trim()}` : composerText.trim(),
+    skills: [...chosen.usable, ...carried]
+  });
+  const chipsProblem = skillsProblem({ count: chips.length, gone: chosen.gone, budget });
+  const canSubmit = Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
     mode === "newTask" ? canStart && !preview : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
 
@@ -188,20 +209,26 @@ export function App() {
     if (mode === "newTask") return void handleStartTask();
     if (mode === "guide") return handleSteerTask();
     const content = composerText.trim();
+    const sentSkills = chips.length > 0 ? chips : undefined;
     let key = boxKey;
     writeComposer("");
+    setSkillChips((prev) => removeSkills(prev, boxKey, sentSkills));
     const sent = await (activeChat && conn
-      ? handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content))
-      : handleStartChat(content, (chatId) => {
+      ? handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content, sentSkills))
+      : handleStartChat(content, sentSkills, (chatId) => {
         // The new chat takes over what was typed while it was being made.
         const from = key;
         key = draftKey({ mode: "chat", chatId, workspaceId: selectedWs });
         setDrafts((prev) => moveDraft(prev, from, key));
+        setSkillChips((prev) => moveSkills(prev, from, key));
       }));
-    // A failed send gives the text back.
-    if (!sent) setDrafts((prev) => restoreFailed(prev, key, content));
+    // A failed send gives the text and its skills back.
+    if (sent) return;
+    setDrafts((prev) => restoreFailed(prev, key, content));
+    setSkillChips((prev) => (sentSkills ?? []).reduce((next, skill) => addSkill(next, key, skill), prev));
   }
 
+  const chatInstalls = openInstalls(skillInstalls.requests, skillInstalls.results).filter((request) => request.chatSessionId === activeChat?.id);
   const activityRuns = runIds.map((id) => ({ id }));
   const detailLoading = Boolean(selectedTaskId) && !activeDetail && detailFailed !== selectedTaskId;
 
@@ -239,12 +266,14 @@ export function App() {
             workspaces={workspaces} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
             selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
             onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace}
-            onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }} onSelectChat={showChat}
+            onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
+            onWrite={() => document.querySelector<HTMLElement>("[data-composer]")?.focus()} onSelectChat={showChat}
             onSelectTask={(task) => {
               if (!task.chatSessionId || view !== "chat") setView("task");
               openTask(task.id);
             }}
-            onOpenSpecs={() => setView("specs")} onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={() => setSettingsOpen(true)}
+            skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
             warningFor={warningFor}
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
@@ -257,6 +286,7 @@ export function App() {
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
+          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} workspaces={workspaces} revision={skillsRevision} onRefresh={refreshSkills} installs={skillInstalls} seen={seenSkills} onSeen={setSeenSkills} />}
           {view === "chat" && (activeChat && conn ? (
             <>
               <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
@@ -278,6 +308,10 @@ export function App() {
                 onSuggest={composerText ? undefined : writeComposer}
                 onDiscardTask={(taskId) => void handleDiscardTask(taskId)}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
+                requests={chatInstalls.map((request) => (
+                  <InstallCard key={request.id} conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
+                    onGone={() => document.querySelector<HTMLElement>("[role=log]")?.focus()} />
+                ))}
               />
             </>
           ) : (
@@ -320,13 +354,15 @@ export function App() {
               openTask(item.taskId);
               ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
             }} />
-          {view !== "specs" && (<>
+          {view !== "specs" && view !== "skills" && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate" title={instruction}>Unsent note: {instruction}</span>
                 <Button size="xs" variant="outline" onClick={() => {
                   // A draft already there is kept, with the note after it.
-                  setDrafts((prev) => moveDraft(prev, draftKey({ mode: "guide", taskId: activeTask.id, workspaceId: selectedWs }), boxKey));
+                  const noteKey = draftKey({ mode: "guide", taskId: activeTask.id, workspaceId: selectedWs });
+                  setDrafts((prev) => moveDraft(prev, noteKey, boxKey));
+                  setSkillChips((prev) => moveSkills(prev, noteKey, boxKey));
                   invalidatePreview();
                 }}>Use as a new task</Button>
               </p>
@@ -347,6 +383,10 @@ export function App() {
               onChange={writeComposer}
               onSubmit={() => void submitComposer()}
               canSubmit={canSubmit}
+              skills={skills ?? []}
+              chosen={{ refs: chips, gone: chosen.gone, budget, problem: chipsProblem }}
+              onAddSkill={(skill) => setSkillChips((prev) => addSkill(prev, boxKey, skill))}
+              onRemoveSkill={(skill) => setSkillChips((prev) => removeSkill(prev, boxKey, skill))}
               busyLabel={mode === "newTask" && starting ? "Starting..." : mode === "guide" && steering ? "Sending..." : null}
               onStop={view === "chat"
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
@@ -363,7 +403,7 @@ export function App() {
                   {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </ComposerSelect>
                 <AutoPill pill={pill} onChange={setPill} providers={providers} input={input} onPreview={handleWizardPreview} />
-                <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={handlePreview}>
+                <Button type="button" size="sm" variant="ghost" disabled={!canStart || chipsProblem !== null} onClick={handlePreview}>
                   {previewing ? "Previewing..." : "Preview plan"}
                 </Button>
                 {githubWs === selectedWs && (
