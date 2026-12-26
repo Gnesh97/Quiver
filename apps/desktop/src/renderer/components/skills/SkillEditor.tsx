@@ -63,7 +63,7 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
-      <DialogContent showCloseButton={false} className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl">
+      <DialogContent showCloseButton={false} data-unsaved={changed || undefined} className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="leading-5 [overflow-wrap:anywhere]">{onSave ? `Edit ${name}` : name}</DialogTitle>
           <DialogDescription>

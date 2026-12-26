@@ -87,7 +87,8 @@ export function App() {
     const shortcut = shortcutFor({
       key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
       inTerminal: event.target instanceof Element && event.target.closest(".xterm") !== null,
-      modalOpen: document.querySelector("dialog[open], [role=dialog]") !== null
+      modalOpen: document.querySelector("dialog[open], [role=dialog]") !== null,
+      unsaved: document.querySelector("[data-unsaved]") !== null
     });
     if (!shortcut) return;
     event.preventDefault();
