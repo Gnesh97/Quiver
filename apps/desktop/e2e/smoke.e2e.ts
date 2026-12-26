@@ -498,17 +498,28 @@ describe("first run to approved change", () => {
   });
 
   it("asks before using a project's skills", async () => {
-    writeSkill(path.join(dirs.repo, ".quiver", "skills", "demo"), "demo", "Use when the demo project changes.");
+    const folder = path.join(dirs.repo, ".quiver", "skills");
+    writeSkill(path.join(folder, "demo"), "demo", "Use when the demo project changes.");
     git("add", ".quiver");
     git("commit", "-qm", "skills");
+    // Not committed: it is deleted below, and a task needs a clean project.
+    writeSkill(path.join(folder, "demo-copy"), "demo", "Use the other demo.");
     await button("Skills").click();
     const project = page.getByRole("region", { name: "This project", exact: true });
+    // Two folders hold one name: each row acts on its own folder.
+    await project.getByRole("button", { name: "Delete demo in demo-copy", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete skill" }).click();
+    await project.getByRole("button", { name: "Delete demo", exact: true }).waitFor();
+    expect(fs.readdirSync(folder)).toEqual(["demo"]);
     const use = project.getByRole("switch", { name: "Use demo" });
     await project.getByText("Not allowed yet").waitFor();
     expect(await use.isChecked()).toBe(false);
     expect(await use.isDisabled()).toBe(true);
     const notice = page.getByRole("region", { name: "Skills to allow" });
     await notice.getByText("This project brings its own skills. Read them before you allow them.").waitFor();
+    const trust = notice.getByRole("button", { name: "Trust this project's skills" });
+    await notice.getByText("Not read yet").waitFor();
+    expect(await trust.isDisabled()).toBe(true);
     await notice.getByRole("button", { name: "Read demo before allowing it" }).click();
     const reader = page.getByRole("dialog");
     await reader.getByText("Use when the demo project changes.").first().waitFor();
@@ -516,12 +527,33 @@ describe("first run to approved change", () => {
     await reader.waitFor({ state: "detached" });
     if (shoot) await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
     await picture("skills");
-    await notice.getByRole("button", { name: "Trust this project's skills" }).click();
+    await trust.click();
     await notice.waitFor({ state: "detached" });
     await project.getByText("Not allowed yet").waitFor({ state: "detached" });
     expect(await use.isChecked()).toBe(true);
     expect(await use.isEnabled()).toBe(true);
-    expect(errors).toEqual([]);
+
+    // A file that changed while the editor was open is not overwritten, and the draft stays.
+    await project.getByRole("button", { name: "Edit demo", exact: true }).click();
+    const text = page.getByRole("dialog").getByRole("textbox", { name: "Text of demo" });
+    const draft = `${await text.inputValue()}\nMy draft\n`;
+    await text.fill(draft);
+    const file = path.join(folder, "demo", "SKILL.md");
+    const before = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, `${before}\nChanged elsewhere\n`);
+    await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+    await page.getByRole("dialog").getByRole("alert").getByText(/changed on disk since you opened it/).waitFor();
+    expect(await text.inputValue()).toBe(draft);
+    expect(fs.readFileSync(file, "utf8")).toBe(`${before}\nChanged elsewhere\n`);
+    fs.writeFileSync(file, before);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Discard changes" }).click();
+    // The refused save read the list again while the file was another one.
+    await button("Refresh").click();
+    await project.getByText("Not allowed yet").waitFor({ state: "detached" });
+    // The daemon refused with a 409, which the browser logs.
+    expect(errors.filter((error) => !error.includes("409"))).toEqual([]);
+    errors.length = 0;
   });
 
   it("adds a skill with a slash and shows it on the task", async () => {
