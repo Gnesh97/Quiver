@@ -114,14 +114,14 @@ describe("test commands of a run", () => {
   const command = (name: string, ...args: string[]) => ({ command: name, args, timeoutSec: 60 });
   const verify = { build: [command("make")], test: [command("node", "test.mjs"), command("sh", "-c", "a && b"), command("pytest", "*")] };
 
-  async function launch(approved: boolean, profile: "quick_fix" | "cross_review" = "quick_fix") {
-    const f = setup();
+  async function launch(approved: boolean, profile: "quick_fix" | "cross_review" = "quick_fix", { prompt = "do it", script = "" } = {}) {
+    const f = setup("claude-code", { script });
     fs.writeFileSync(path.join(f.ws.rootPath, ".acp.yaml"), JSON.stringify({ version: 1, verify }));
     execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
     execFileSync("git", ["commit", "-m", "config"], { cwd: f.ws.rootPath });
     const ws = f.repo.updateWorkspaceAcpConfig(f.ws.id, loadAcpConfig(f.ws.rootPath), approved)!;
-    await f.orchestrator.startTask(ws, "do it", { profile });
-    return f.launches[0]!;
+    const { task } = await f.orchestrator.startTask(ws, prompt, { profile });
+    return { ...f.launches[0]!, f, task };
   }
 
   it("lets the agent run the approved test commands, and only those", async () => {
@@ -130,6 +130,20 @@ describe("test commands of a run", () => {
     expect(allow).toEqual(["Bash(node test.mjs)", "PowerShell(node test.mjs)"]);
     expect(input.prompt).toContain("- node test.mjs");
     expect(input.prompt).not.toContain("pytest");
+  });
+
+  it("keeps the commands in a prompt that is cut", async () => {
+    const { input } = await launch(true, "quick_fix", { prompt: "t".repeat(40_000) });
+    expect(input.prompt).toContain("prompt truncated");
+    expect(input.prompt.endsWith("- node test.mjs")).toBe(true);
+    expect(clampCliPrompt(input.prompt)).toBe(input.prompt);
+  });
+
+  it("stops allowing a command that has left .acp.yaml since the task started", async () => {
+    const { f, task } = await launch(true, "quick_fix", { script: "setInterval(() => {}, 1000)" });
+    fs.writeFileSync(path.join(f.ws.rootPath, ".acp.yaml"), JSON.stringify({ version: 1 }));
+    await f.orchestrator.steerTask(task.id, "go on");
+    expect(f.launches[1]!.allow).toEqual([]);
   });
 
   it.each([["without approval", false, "quick_fix"], ["in a read-only run", true, "cross_review"]] as const)(
