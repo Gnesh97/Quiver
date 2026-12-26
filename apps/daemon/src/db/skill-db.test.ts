@@ -36,7 +36,7 @@ const count = (db: ReturnType<typeof openDatabase>, table: string) =>
   (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 describe("SkillDb", () => {
-  it("migrates 012 to 013 and keeps the tasks", () => {
+  it("migrates 012 to the current schema and keeps the tasks", () => {
     const { dir, db } = openTempDatabase();
     const migrations = new URL("./migrations/", import.meta.url);
     for (const file of fs.readdirSync(migrations).sort().filter((name) => Number(name.split("_")[0]) <= 12)) {
@@ -53,8 +53,9 @@ describe("SkillDb", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(13);
-    expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual(before);
+    expect(db.pragma("user_version", { simple: true })).toBe(14);
+    expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...(before as object),
+      selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null });
     expect(new DaemonRepository(db).skills.listTaskSkills("task-old")).toEqual([]);
   });
 

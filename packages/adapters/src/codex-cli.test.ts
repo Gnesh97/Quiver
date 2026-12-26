@@ -85,3 +85,11 @@ describe("CodexCliAdapter", () => {
     expect(() => getAdapter("missing")).toThrow(/Unknown adapter/);
   });
 });
+
+it("preserves the legacy Auto command for a custom gpt-5.5 tier", () => {
+  const adapter = getAdapter("codex-cli");
+  const input = { cwd: "/repo", prompt: "hello", model: "gpt-5.5", effort: "max" as const };
+  for (const cmd of [adapter.buildCommand(input), adapter.buildResumeCommand({ ...input, sessionId: "abc" })]) {
+    expect(cmd.args).toContain('model_reasoning_effort="max"');
+  }
+});

@@ -80,3 +80,9 @@ describe("upsertSpec", () => {
     expect(upsertSpec([], spec("running"))).toEqual([spec("running")]);
   });
 });
+
+it("lets a paused pass resume without going backwards from approval", () => {
+  const running = spec("running");
+  expect(upsertSpec([spec("awaiting_model")], running)).toEqual([running]);
+  expect(upsertSpec([spec("awaiting_approval")], spec("awaiting_model"))).toEqual([spec("awaiting_approval")]);
+});

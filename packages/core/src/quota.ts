@@ -64,3 +64,43 @@ export function orderByQuota<T extends { id: string; priority: number }>(
     ...above
   ];
 }
+
+export interface QuotaSignal {
+  accountId: string;
+  window: QuotaWindow["window"] | "local";
+  endsAt: string;
+  source: "counter" | "cli";
+  status: "warning" | "exhausted";
+}
+
+/** Preserve each window separately so dismissing a local warning cannot silence a weekly limit. */
+export function quotaSignals(
+  state: ProviderState,
+  windows: readonly QuotaWindow[],
+  policy: { criticalRatio: number; windowDurationSec: number },
+  now: number,
+  previous: readonly Pick<QuotaSignal, "accountId" | "window" | "endsAt">[] = []
+): QuotaSignal[] {
+  const accountId = state.membershipId;
+  const signals: QuotaSignal[] = [];
+  if (state.windowStartedAt !== null) {
+    const end = Date.parse(state.windowStartedAt) + policy.windowDurationSec * 1000;
+    if (end > now && state.windowCount / state.windowLimit >= policy.criticalRatio) {
+      signals.push({ accountId, window: "local", endsAt: new Date(end).toISOString(), source: "counter",
+        status: state.windowCount >= state.windowLimit ? "exhausted" : "warning" });
+    }
+  }
+  for (const w of windows) {
+    const ratio = w.usedRatio ?? 0;
+    if (w.status === "ok" && ratio < policy.criticalRatio) continue;
+    const duration = w.window === "weekly" ? WEEK_SEC : policy.windowDurationSec;
+    const observed = Date.parse(w.observedAt);
+    // A new report without a reset must not shift the end forward on every turn.
+    const prior = w.resetsAt === null && previous.find((p) => p.accountId === accountId &&
+      p.window === w.window && Date.parse(p.endsAt) > observed);
+    const end = w.resetsAt ? Date.parse(w.resetsAt) : prior ? Date.parse(prior.endsAt) : observed + duration * 1000;
+    if (end > now) signals.push({ accountId, window: w.window, endsAt: new Date(end).toISOString(), source: "cli",
+      status: w.status === "exhausted" || ratio >= 1 ? "exhausted" : "warning" });
+  }
+  return signals;
+}

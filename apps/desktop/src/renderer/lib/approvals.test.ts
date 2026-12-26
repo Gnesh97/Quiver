@@ -58,3 +58,7 @@ describe("approval queue", () => {
     expect(shownIndex([{ id: "a" }], { id: "b", index: 1 })).toBe(0);
   });
 });
+
+it("never offers generic approval for a quota pause", () => {
+  expect(pendingApprovals([item("quota_reached")])).toEqual([]);
+});

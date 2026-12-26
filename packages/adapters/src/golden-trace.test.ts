@@ -366,3 +366,18 @@ describe("Golden Trace Replay", () => {
     }
   });
 });
+
+it("keeps validated targets unchanged on start and resume", async () => {
+  const { MANUAL_MODELS } = await import("@acp/shared");
+  for (const [id, models] of Object.entries(MANUAL_MODELS)) {
+    const adapter = getAdapter(id);
+    for (const { model, efforts } of models) for (const effort of efforts) {
+      const input = { cwd: "/repo", prompt: "check", model, effort };
+      for (const { args } of [adapter.buildCommand(input), adapter.buildResumeCommand({ ...input, sessionId: "id" })]) {
+        expect(args[args.indexOf(id === "codex-cli" ? "-m" : "--model") + 1]).toBe(model);
+        if (id === "codex-cli") expect(args).toContain(`model_reasoning_effort="${effort}"`);
+        else expect(args[args.indexOf("--effort") + 1]).toBe(effort);
+      }
+    }
+  }
+});
