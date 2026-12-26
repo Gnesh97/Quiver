@@ -119,7 +119,8 @@ function setUpUpdates(win: BrowserWindow, connection: DaemonConnectionInfo) {
   const updater = createUpdater({
     engine: isManual
       ? createFeedEngine(testFeed ?? FEED_URL, process.platform === "darwin" ? "latest-mac.yml" : "latest-linux.yml", app.getVersion())
-      : createElectronEngine(electronUpdater.autoUpdater, testFeed),
+      : createElectronEngine(electronUpdater.autoUpdater, testFeed,
+        { appImage: process.env.APPIMAGE, resourcesPath: process.resourcesPath, env: process.env }),
     currentVersion: app.getVersion(),
     prefsFile: path.join(app.getPath("userData"), "update-prefs.json"),
     isPackaged: app.isPackaged,

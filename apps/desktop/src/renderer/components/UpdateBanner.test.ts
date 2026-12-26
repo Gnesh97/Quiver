@@ -23,7 +23,8 @@ describe("UpdateNotice", () => {
     [{ status: "downloaded", problem: "stop" }, "Quiver could not restart to update. Try again.", ["Restart to update", "Later"]],
     [{ status: "manual-download" }, "Version 0.6.0 is available.", ["Download update", "Later"]],
     [{ status: "busy-deferred" }, "Finish active work before restarting to update.", ["Restart to update", "Later"]],
-    [{ status: "error", problem: "install" }, "The update could not be installed. Close Quiver and open it again.", []]
+    [{ status: "error", problem: "install" }, "The update could not be installed. Close Quiver and open it again.", ["Download update"]],
+    [{ status: "downloaded", problem: "blocked" }, "Version 0.6.0 cannot be installed from here.", ["Download update", "Later"]]
   ] as const)("says what %j means", (patch, text, expected) => {
     const html = render(patch);
     expect(html).toContain(text);

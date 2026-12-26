@@ -61,6 +61,14 @@ jobs:
             echo "::warning title=Not notarized::APPLE_ID is not set: the app is signed but not notarized."
           fi
           pnpm exec electron-builder --publish never ${args[@]+"${args[@]}"}
+      # Without these, installed apps cannot see the release.
+      - name: The update files are there
+        run: |
+          case "$RUNNER_OS" in
+            Windows) grep -E '^version:' build/release/latest.yml; ls build/release/*.blockmap ;;
+            macOS) grep -E '^version:' build/release/latest-mac.yml ;;
+            *) grep -E '^version:' build/release/latest-linux.yml ;;
+          esac
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)

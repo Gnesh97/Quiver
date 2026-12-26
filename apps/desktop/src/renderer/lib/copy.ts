@@ -116,6 +116,7 @@ export function updateText({ status, version, percent, problem }: UpdateState): 
   if (status === "error" && problem === "install") return "The update could not be installed. Close Quiver and open it again.";
   if (status === "busy-deferred") return "Finish active work before restarting to update.";
   if (status === "downloading") return `Downloading version ${version} (${percent ?? 0}%)`;
+  if (problem === "blocked") return `Version ${version} cannot be installed from here.`;
   if (status === "downloaded") return problem === "stop" ? "Quiver could not restart to update. Try again." : `Version ${version} is ready.`;
   if (status === "available" && problem === "download") return `The download of version ${version} did not finish.`;
   return `Version ${version} is available.`;

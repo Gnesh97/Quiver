@@ -3,7 +3,7 @@ export type UpdateStatus =
   | "idle" | "checking" | "available" | "downloading" | "downloaded" | "manual-download" | "up-to-date" | "error" | "busy-deferred";
 
 /** What did not work. The renderer words it. */
-export type UpdateProblem = "check" | "download" | "stop" | "install";
+export type UpdateProblem = "check" | "download" | "stop" | "blocked" | "install";
 
 export interface UpdateState {
   status: UpdateStatus;

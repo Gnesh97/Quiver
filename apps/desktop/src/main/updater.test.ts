@@ -44,6 +44,7 @@ function fakeEngine(patch: { manual?: boolean; check?: Mock<UpdateEngine["check"
     manual: false,
     check: vi.fn<UpdateEngine["check"]>(async () => "0.6.0"),
     download: vi.fn<UpdateEngine["download"]>(async (onPercent) => onPercent(41.6)),
+    prepare: vi.fn<UpdateEngine["prepare"]>(async () => {}),
     install: vi.fn<UpdateEngine["install"]>(),
     ...patch
   };
@@ -183,6 +184,27 @@ describe("downloading", () => {
   });
 });
 
+describe("a check that answers late", () => {
+  it.each([null, "0.6.0"])("does not overwrite a download started meanwhile (answer: %s)", async (answer) => {
+    let reply: (version: string | null) => void = () => {};
+    let finish = () => {};
+    const engine = fakeEngine();
+    engine.download.mockRejectedValueOnce(new Error("offline"));
+    const { updater } = make({ engine });
+    await updater.check();
+    engine.check.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve; }));
+    engine.download.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const late = updater.check();
+    const download = updater.download();
+    reply(answer);
+    await late;
+    expect(updater.getState()).toMatchObject({ status: "downloading", version: "0.6.0" });
+    finish();
+    await download;
+    expect(engine.download).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("restart to update", () => {
   async function downloaded(patch: Parameters<typeof make>[0] = {}) {
     const engine = fakeEngine();
@@ -238,6 +260,19 @@ describe("restart to update", () => {
     expect(updater.getState()).toMatchObject({ status: "error", problem: "install" });
     await updater.check();
     expect(updater.getState()).toMatchObject({ status: "error", problem: "install" });
+  });
+
+  it("leaves the service running when the install cannot work, and offers the release page", async () => {
+    const { updater, engine, stopService, opened } = await downloaded();
+    engine.prepare.mockRejectedValueOnce(new Error("folder not writable"));
+    await updater.install();
+    expect(updater.getState()).toMatchObject({ status: "downloaded", problem: "blocked" });
+    expect(stopService).not.toHaveBeenCalled();
+    expect(engine.install).not.toHaveBeenCalled();
+    await updater.openRelease();
+    expect(opened).toEqual(["https://github.com/Gnesh97/Quiver/releases/tag/v0.6.0"]);
+    await updater.install();
+    expect(engine.install).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing before a download", async () => {
@@ -339,7 +374,7 @@ describe("electron-updater", () => {
       autoDownload: true, autoInstallOnAppQuit: true, forceDevUpdateConfig: false, requestHeaders: null as Record<string, number | string | string[] | undefined> | null,
       setFeedURL: vi.fn(),
       checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: "0.6.0" } })),
-      downloadUpdate: async () => { events.emit("download-progress", { percent: 50 }); },
+      downloadUpdate: async (): Promise<string[]> => { events.emit("download-progress", { percent: 50 }); return []; },
       quitAndInstall: vi.fn()
     });
   }
@@ -354,6 +389,32 @@ describe("electron-updater", () => {
     await engine.download((percent) => percents.push(percent));
     expect(percents).toEqual([50]);
     expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it("can install only while the download is there and the AppImage can be replaced", async () => {
+    const file = path.join(tempDir(), "update.bin");
+    fs.writeFileSync(file, "new");
+    const autoUpdater = fakeAutoUpdater();
+    autoUpdater.downloadUpdate = async () => [file];
+    const engine = createElectronEngine(autoUpdater, null, { appImage: path.join(tempDir(), "Quiver.AppImage") });
+    await engine.download(() => {});
+    await expect(engine.prepare()).resolves.toBeUndefined();
+
+    const elsewhere = createElectronEngine(autoUpdater, null, { appImage: path.join(tempDir(), "gone", "Quiver.AppImage") });
+    await elsewhere.download(() => {});
+    await expect(elsewhere.prepare()).rejects.toThrow();
+
+    fs.rmSync(file);
+    await expect(engine.prepare()).rejects.toThrow();
+  });
+
+  it.each([
+    ["/tmp/appimage_extracted_1a2b/resources", "1"],
+    ["/tmp/.mount_Quiver/resources", undefined]
+  ])("starts the new version the way this one runs (%s)", (resourcesPath, expected) => {
+    const env: NodeJS.ProcessEnv = {};
+    createElectronEngine(fakeAutoUpdater(), null, { resourcesPath, env }).install(() => {});
+    expect(env.APPIMAGE_EXTRACT_AND_RUN).toBe(expected);
   });
 
   it("uses a test feed when one is given", () => {

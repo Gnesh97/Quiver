@@ -1,6 +1,7 @@
 // The app's own update: what is known, what is fetched, and when it may be installed. No Electron here, so that it can be
 // tested; index.ts hands it what it needs. Only release metadata is read, and nothing about the user is sent.
 import fs from "node:fs";
+import path from "node:path";
 import type { StopResult } from "./daemon-launcher.js";
 import type { UpdateState } from "./update-state.js";
 
@@ -49,6 +50,8 @@ export interface UpdateEngine {
   /** The newer version, or null. */
   check(): Promise<string | null>;
   download(onPercent: (percent: number) => void): Promise<void>;
+  /** Rejects when an install could not work. Asked before anything is stopped. */
+  prepare(): Promise<void>;
   /** Quits the app and installs. A failure that shows later goes to `onError`. */
   install(onError: (err: unknown) => void): void;
 }
@@ -77,6 +80,7 @@ export function createFeedEngine(feed: string, fileName: string, currentVersion:
       return isNewer(version, currentVersion) ? version : null;
     },
     download: () => Promise.reject(cannot()),
+    prepare: () => Promise.reject(cannot()),
     install: () => { throw cannot(); }
   };
 }
@@ -95,7 +99,9 @@ export interface AutoUpdaterLike {
   removeListener(event: string, listener: (arg: any) => void): unknown;
 }
 
-export function createElectronEngine(autoUpdater: AutoUpdaterLike, testFeed: string | null): UpdateEngine {
+export function createElectronEngine(autoUpdater: AutoUpdaterLike, testFeed: string | null,
+  running: { appImage?: string; resourcesPath?: string; env?: NodeJS.ProcessEnv } = {}): UpdateEngine {
+  let downloaded: string | undefined;
   // Downloads are started here, and only "Restart to update" installs: quitting must not, while the service may be busy.
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
@@ -116,12 +122,26 @@ export function createElectronEngine(autoUpdater: AutoUpdaterLike, testFeed: str
       const onProgress = (progress: { percent: number }) => onPercent(progress.percent);
       autoUpdater.on("download-progress", onProgress);
       try {
-        await autoUpdater.downloadUpdate();
+        [downloaded] = (await autoUpdater.downloadUpdate()) as string[];
       } finally {
         autoUpdater.removeListener("download-progress", onProgress);
       }
     },
+    // Failures that would otherwise show only after the app, or its service, is gone.
+    async prepare() {
+      if (!downloaded) return;
+      // A virus scanner may have taken the installer away.
+      fs.accessSync(downloaded, fs.constants.R_OK);
+      if (!running.appImage) return;
+      // The old AppImage is deleted before the new one is moved there.
+      const dir = path.dirname(running.appImage);
+      fs.accessSync(dir, fs.constants.W_OK);
+      const { bavail, bsize } = fs.statfsSync(dir);
+      if (bavail * bsize < fs.statSync(downloaded).size) throw new Error(`${dir} has no room for the update`);
+    },
     install(onError) {
+      // Without FUSE the new AppImage only starts the way this one did, and it is started without its arguments.
+      if (running.env && running.resourcesPath?.includes("appimage_extracted_")) running.env.APPIMAGE_EXTRACT_AND_RUN = "1";
       autoUpdater.on("error", onError);
       autoUpdater.quitAndInstall();
     }
@@ -231,6 +251,8 @@ export function createUpdater(deps: {
     } finally {
       isChecking = false;
     }
+    // A download or an install may have started while the answer was on its way.
+    if (isInstalling || ["downloading", "downloaded", "busy-deferred"].includes(view.status)) return;
     if (version === null) return set({ status: "up-to-date", version: null, problem: null });
     set({ status: engine.manual ? "manual-download" : "available", version, problem: null });
     await download();
@@ -239,6 +261,13 @@ export function createUpdater(deps: {
   async function install(): Promise<void> {
     if (isInstalling || (view.status !== "downloaded" && view.status !== "busy-deferred")) return;
     isInstalling = true;
+    try {
+      await engine.prepare();
+    } catch (err: unknown) {
+      console.warn("[acp-desktop] the update cannot be installed:", (err as Error).message);
+      isInstalling = false;
+      return set({ status: "downloaded", problem: "blocked" });
+    }
     let isStopped = false;
     const failed = (err: unknown) => {
       console.warn("[acp-desktop] the update could not be installed:", (err as Error).message);
@@ -282,7 +311,11 @@ export function createUpdater(deps: {
       prefs.dismissedVersion = view.version;
       savePrefs();
     },
-    openRelease: () => deps.openExternal(releaseUrl(view.version ?? deps.currentVersion)),
+    async openRelease(): Promise<void> {
+      const url = releaseUrl(view.version ?? deps.currentVersion);
+      if (!isReleaseUrl(url)) throw new Error("Not a release page of this app");
+      await deps.openExternal(url);
+    },
     setAutoCheck(on: boolean): void {
       prefs.autoCheck = on;
       savePrefs();
