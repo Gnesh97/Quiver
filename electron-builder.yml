@@ -10,6 +10,12 @@ directories:
   app: build/desktop
   output: build/release
   buildResources: build/resources
+# Where an installed app looks for updates, and what makes the build write the latest*.yml files. Nothing is uploaded from
+# here: every build runs with --publish never, and the release workflow collects the files into a draft.
+publish:
+  provider: github
+  owner: Gnesh97
+  repo: Quiver
 extraMetadata:
   # The name of the install directory; "@acp/desktop" would become part of the path. User data: src/main/user-data.ts.
   name: quiver

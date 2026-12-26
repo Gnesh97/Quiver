@@ -73,6 +73,8 @@ jobs:
             build/release/*.exe
             build/release/*.dmg
             build/release/*.AppImage
+            build/release/latest*.yml
+            build/release/*.blockmap
           if-no-files-found: error
 
   # One job creates the release, so that parallel builds cannot create a draft each.

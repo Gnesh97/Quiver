@@ -49,6 +49,10 @@ jobs:
           args=()
           if [ "$RUNNER_OS" = macOS ]; then args=(--config electron-builder.adhoc.yml); fi
           pnpm dist ${args[@]+"${args[@]}"}
+      - name: The update files are there
+        run: |
+          ls build/release
+          if [ "$RUNNER_OS" = macOS ]; then grep -E '^version:' build/release/latest-mac.yml; else grep -E '^version:' build/release/latest-linux.yml; fi
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)

@@ -123,9 +123,18 @@ Run the desktop app after building:
 pnpm --filter @acp/desktop start
 ```
 
+## Updates
+
+The installed app looks for a new release on GitHub shortly after it starts and then every six hours. It sends nothing about you; you can switch the checks off in **Settings > Service**.
+
+- **Windows and the Linux AppImage:** the new version is downloaded in the background. **Restart to update** installs it, and only when no task or terminal is open.
+- **macOS:** the app is not signed, so it cannot install updates itself. **Download update** opens the release page.
+
+Versions up to 0.5.1 have no updater: install the next one by hand once.
+
 ## Upgrading and uninstalling
 
-The background service (the daemon) keeps running after you close the window, so tasks can finish. Before you upgrade or uninstall, open **Settings** and choose **Stop background service and quit** (on macOS it is also in the File menu). The installer and the uninstaller do not end a running service: they ask you to stop it first, and with `/S` they exit with code 2.
+The background service (the daemon) keeps running after you close the window, so tasks can finish. Before you uninstall or run an installer yourself, open **Settings** and choose **Stop background service and quit** (on macOS it is also in the File menu). The installer and the uninstaller do not end a running service: they ask you to stop it first, and with `/S` they exit with code 2.
 
 ## Notes
 

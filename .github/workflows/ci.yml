@@ -42,6 +42,10 @@ jobs:
         run: pnpm test:e2e
       - name: Package
         run: pnpm dist
+      - name: The update files are there
+        run: |
+          grep -E '^version:' build/release/latest.yml
+          ls build/release/*.blockmap
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)
