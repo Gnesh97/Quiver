@@ -118,6 +118,8 @@ function eventRow(event: Event): ActivityRow | null {
   if (event.type === "run.handoff") {
     return { id, kind: "handoff", text: handoffText(str(event.payload.fromMembershipId), str(event.payload.toMembershipId)), ok: null, detail: "" };
   }
+  if (event.type === "skill.selected") return { id, kind: "guide", text: `Added skill: ${str(event.payload.name)}`, ok: null, detail: "" };
+  if (event.type === "skill.used") return { id, kind: "read", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "run.steered") return { id, kind: "guide", text: `You: ${str(event.payload.summary)}`, ok: null, detail: "" };
   return null;
 }
@@ -128,6 +130,9 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
     const calls = new Map<string, ActivityRow>();
     let output = null as ActivityRow | null;
     let lastMessage = "";
+    // A chosen skill is part of the task's prompt, so it comes before what the run did.
+    const own = events.filter((event) => event.runId === run.id);
+    for (const event of own.filter((e) => e.type === "skill.selected")) rows.push(eventRow(event)!);
     for (const entry of logsByRun[run.id] ?? []) {
       let parsed = cache.get(entry);
       if (!parsed) cache.set(entry, parsed = parseLine(entry));
@@ -155,8 +160,8 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
         if (item.callId) calls.set(item.callId, next);
       }
     }
-    for (const event of events) {
-      if (event.runId !== run.id) continue;
+    for (const event of own) {
+      if (event.type === "skill.selected") continue;
       const next = eventRow(event);
       if (next) rows.push(next);
     }

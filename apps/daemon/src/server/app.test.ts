@@ -433,6 +433,38 @@ describe("Daemon Phase 1A routes", () => {
     f.db.close();
   });
 
+  it("hands the chosen skills to the preview and the start of a task", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const skills = [{ scope: "global" as const, name: "mine" }];
+    const preview = vi.spyOn(orchestrator, "previewDryRun").mockRejectedValue(new Error("no"));
+    const start = vi.spyOn(orchestrator, "startOrQueue").mockRejectedValue(new Error("no"));
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    for (const url of ["/api/tasks/dry-run", "/api/tasks"]) {
+      const body = JSON.stringify({ workspaceId: f.workspace.id, prompt: "p", skills });
+      expect((await app.request(`http://127.0.0.1:4000${url}`, { method: "POST", headers: f.headers, body })).status).toBe(400);
+    }
+    expect(preview).toHaveBeenCalledWith(f.workspace, expect.objectContaining({ skills }), true);
+    expect(start).toHaveBeenCalledWith(f.workspace, "p", expect.objectContaining({ skills }));
+    f.db.close();
+  });
+
+  it("hands the chosen skills to a note for a running task", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const skills = [{ scope: "global" as const, name: "mine" }];
+    const steer = vi.spyOn(orchestrator, "steerTask").mockRejectedValue(Object.assign(new Error("no room"), { code: "BAD_REQUEST" }));
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const send = () => app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/steer`,
+      { method: "POST", headers: f.headers, body: JSON.stringify({ instruction: "go", skills }) });
+    expect((await send()).status).toBe(400);
+    expect(steer).toHaveBeenCalledWith(task.id, "go", skills);
+    steer.mockRejectedValue(new Error("no active run"));
+    expect((await send()).status).toBe(409);
+    f.db.close();
+  });
+
   it("serves providers and a deterministic dry-run preview, and validates steer/reset input", async () => {
     const f = createFixture();
     const configPath = path.join(f.dataDir, "providers.yaml");

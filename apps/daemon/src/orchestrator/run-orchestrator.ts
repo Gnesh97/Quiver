@@ -5,6 +5,9 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   AcpProjectConfigSchema,
+  MAX_PROMPT_CHARS,
+  promptCost,
+  skillBudget,
   TASK_PROFILES,
   type AcpProjectConfig,
   type AdapterMcpBridgeConfig,
@@ -25,6 +28,7 @@ import {
   type RewindInput,
   type RoutingDecision,
   type RoutingOverride,
+  type SkillRef,
   type SkillRegistry,
   type Task,
   type TaskProfileId,
@@ -36,6 +40,7 @@ import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter, readCodexRollout } f
 import {
   allocatePortBlock,
   buildTaskEnv,
+  bySkillScope,
   childEnv,
   classifyEscalation,
   compileContext,
@@ -47,6 +52,7 @@ import {
   loadSkillRegistry,
   routeTask2D,
   scrubSecretsAndPii,
+  selectedBlock,
   selectMcpTools,
   selectSkills,
   spawnProcess,
@@ -57,10 +63,13 @@ import {
 } from "@acp/core";
 import { scopeMcpToken } from "../server/auth-middleware.js";
 import type { DaemonRepository } from "../db/repository.js";
+import type { SkillPin } from "../db/skill-db.js";
+import { recordSkillUse, skillsReadByEvent } from "../mcp/skill-tools.js";
 import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
+import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
-import { buildCleanHandoffPrompt } from "./clean-handoff.js";
-import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
+import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
+import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
 import type { Checkpoints } from "./checkpoints.js";
 import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
@@ -74,6 +83,8 @@ const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
 /** How long a merged task keeps its restore points. */
 const MERGED_CHECKPOINT_DAYS = 14;
+/** What the skill folders may take of the command line: the prompt is an argument too, and Windows allows about 32k in all. */
+const MAX_SKILL_DIR_CHARS = 6_000;
 
 export interface McpEndpoint {
   baseUrl: string;
@@ -94,12 +105,14 @@ export function buildMcpBridge(
   scope: "worker" | "lead",
   workspaceId: string,
   chatSessionId?: string,
-  tools?: string[]
+  tools?: string[],
+  runId?: string
 ): AdapterMcpBridgeConfig {
   const query = new URLSearchParams({
     workspaceId,
     ...(chatSessionId ? { chatSessionId } : {}),
-    ...(tools ? { tools: tools.join(",") } : {})
+    ...(tools ? { tools: tools.join(",") } : {}),
+    ...(runId ? { runId } : {})
   });
   return {
     serverName: "acp",
@@ -164,6 +177,14 @@ function isWithin(dir: string, roots: string[]): boolean {
   });
 }
 
+/** The folders a CLI may read these skills from. The ones that no longer fit are still there through get_skill. */
+export function skillDirs(chosen: FrozenSkill[], offered: FrozenSkill[]): string[] {
+  let used = 0;
+  const skills = [...chosen, ...[...offered].sort(bySkillScope)];
+  // 13: the flag, two quotes and a space each.
+  return [...new Set(skills.map((skill) => skill.dir))].filter((dir) => (used += dir.length + 13) <= MAX_SKILL_DIR_CHARS);
+}
+
 export function mcpConfigPayload({ serverName, command, args, env }: AdapterMcpBridgeConfig) {
   return { mcpServers: { [serverName]: { command, args, env } } };
 }
@@ -207,6 +228,8 @@ export interface RunOrchestratorDeps {
   /** Saves a restore point when a run ends. */
   checkpoints?: Checkpoints;
   playbooks?: Playbooks;
+  /** Without it, no run is offered any skills. */
+  skills?: SkillService;
 }
 
 export interface StartTaskOptions {
@@ -223,6 +246,10 @@ export interface StartTaskOptions {
   issueNumber?: number;
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
+  /** Skills whose full text goes into the prompt. */
+  skills?: SkillRef[];
+  /** Skills that were chosen before, for another task or for the chat message that starts this one. */
+  pinnedSkills?: SkillPin[];
   /** Called once the task row exists, before the worktree is prepared. */
   onCreated?: (task: Task) => void;
 }
@@ -250,6 +277,8 @@ interface RunContext {
   approvedActions: Set<string>;
   circuitBreaker: CircuitBreaker | null;
   skipVerification: boolean;
+  /** The skills the user chose for the task. */
+  skills: FrozenSkill[];
   pauseReason?: { kind: "permission" | "doom_loop"; title: string; detail: string; fingerprint: string };
 }
 
@@ -260,6 +289,10 @@ interface LaunchRequest {
   isInitial?: boolean;
   routing?: RoutingDecision;
   contextSummary?: ContextSummary;
+  /** The catalog that the prompt holds. Without it the launch makes its own, for the record and the folder access. */
+  catalog?: SkillCatalog | null;
+  /** Skills that this launch adds to the task. */
+  addedSkills?: FrozenSkill[];
 }
 
 interface ActiveRun {
@@ -281,6 +314,27 @@ function pushBounded(buffer: string[], line: string, max: number): void {
   buffer.push(line);
   if (buffer.length > max) buffer.shift();
 }
+
+const skillsDoNotFit = (advice: string): Error =>
+  Object.assign(new Error(`The chosen skills do not fit. ${advice}.`), { code: "BAD_REQUEST" });
+
+function requireCommentFits(comment: CommentText, chosen: string): void {
+  if (commentFits(comment, chosen)) return;
+  throw Object.assign(new Error("The comment does not fit beside the skills chosen for this task, so no fix was started. " +
+    "Shorten the comment, or fix it in a task with fewer skills."), { code: "BAD_REQUEST" });
+}
+
+/** get_skill goes by name, so a newly chosen skill replaces the one that has its name, also an older copy of itself. */
+const mergeByName = <T extends SkillRef>(known: T[], added: T[]): T[] =>
+  [...known.filter((skill) => !added.some((a) => a.name === skill.name)), ...added];
+
+/** What an approved recovery keeps free for the repository context it was approved to get. */
+const EXPANDED_CONTEXT_ROOM = 4_000;
+/** The task behind a comment is only background for its fix, so it may not take the room of that context. */
+const BACKGROUND_ROOM = 2_000;
+
+const lostSkills = (names: string[]): string =>
+  `The saved copy of these skills is missing or was changed, so the task goes on without them: ${names.join(", ")}.`;
 
 const noMembership = (message: string): Error => Object.assign(new Error(message), { code: "NO_MEMBERSHIP" });
 
@@ -384,6 +438,53 @@ export class RunOrchestrator {
     return registry ? scrubSecretsAndPii(selectSkills(registry, profile, prompt).map((s) => s.instructions).join("\n\n")).text : "";
   }
 
+  /** The chosen skills, frozen. Throws BAD_REQUEST when one cannot be used or they do not fit beside the task. */
+  private async chooseSkills(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<{ skills: FrozenSkill[]; lost: string[] }> {
+    if (!this.deps.skills) return { skills: [], lost: [] };
+    // A task that waited holds what was chosen then, not what its skills look like now.
+    const pins = options.taskId ? this.deps.repo.skills.listTaskSkills(options.taskId) : options.pinnedSkills ?? [];
+    const refs = options.taskId ? [] : options.skills ?? [];
+    const { skills: pinned, lost } = await this.deps.skills.pinned(pins, workspace);
+    const skills = mergeByName(pinned, await this.deps.skills.resolve(refs, workspace));
+    if (skills.length && skillBudget({ profile: options.profile ?? "quick_fix", task: prompt, skills }).over) {
+      // A rewind keeps the task's skills, so only the message can change.
+      throw skillsDoNotFit(options.fromCheckpoint ? "Shorten the new message" : "Remove one or shorten the task");
+    }
+    return { skills, lost };
+  }
+
+  /** The context of a run that continues the task, with the task's skills from their checked copies. Never throws. */
+  private async withTaskSkills(context: RunContext): Promise<RunContext> {
+    return { ...context, skills: await this.taskSkills(context) ?? context.skills };
+  }
+
+  private async taskSkills({ taskId, workspace }: Pick<RunContext, "taskId" | "workspace">): Promise<FrozenSkill[] | null> {
+    if (!this.deps.skills) return null;
+    const { skills, lost } = await this.deps.skills.pinned(this.deps.repo.skills.listTaskSkills(taskId), workspace);
+    if (lost.length) this.warnOnce(taskId, lostSkills(lost));
+    return skills;
+  }
+
+  /** What a resumed session was offered: its prompt still names those copies. For the record and the folder access. */
+  private async resumedCatalog({ workspace, skills: chosen }: RunContext, runId: string | undefined): Promise<SkillCatalog | null> {
+    if (!this.deps.skills || !runId) return null;
+    const offered = this.deps.repo.skills.listRunSkills(runId)
+      .filter((skill) => !skill.selected && !chosen.some((c) => c.name === skill.name));
+    const { skills } = await this.deps.skills.pinned(offered, workspace);
+    return { skills, snapshotRoot: "", block: "", warning: null };
+  }
+
+  /** What this run is offered beside its chosen skills. Never throws: a task also runs without a catalog. */
+  private async catalogFor({ workspace, membership, adapter, skills }: Pick<RunContext, "workspace" | "membership" | "adapter" | "skills">): Promise<SkillCatalog | null> {
+    if (!this.deps.skills) return null;
+    try {
+      return await this.deps.skills.catalogFor(workspace, membership ?? { adapter: adapter.id }, skills);
+    } catch (err: unknown) {
+      console.error("[acp-daemon] the skills could not be listed:", err);
+      return { skills: [], snapshotRoot: "", block: "", warning: "The skills could not be listed, so none are offered." };
+    }
+  }
+
   /** Everything about the routing that does not depend on the account; `route` then adds the account's model. */
   private async scoreTask(workspace: Workspace, prompt: string, profile: TaskProfileId, override?: RoutingOverride) {
     const config = this.deps.routingConfigLoader?.getConfig();
@@ -451,6 +552,15 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       warnings.push(`The task will not start. ${toError(err).message}`);
     }
+    if (this.deps.skills) {
+      const { skills } = await this.chooseSkills(workspace, input.prompt ?? "", input).catch((err: unknown) => {
+        warnings.push(`The task will not start. ${toError(err).message}`);
+        return { skills: [] };
+      });
+      const adapter = this.resolveAdapter(adapterId ?? DEFAULT_ADAPTER_ID);
+      const catalog = await this.catalogFor({ workspace, membership, adapter, skills });
+      if (catalog?.warning) warnings.push(catalog.warning);
+    }
     if (adapterId === "codex-cli" && fs.existsSync(path.join(workspace.rootPath, ".env"))) {
       warnings.push(
         "codex-cli does not support CLI --settings file deny rules; worktree isolation still avoids copying .env."
@@ -478,12 +588,20 @@ export class RunOrchestrator {
 
   /** As startTask, but when every usable account is only busy, the task waits for one instead of being refused. */
   async startOrQueue(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<{ task: Task; run: TaskRun | null }> {
+    // Before the first attempt, which also refuses a bad choice now rather than when its turn comes. An await between
+    // the refusal below and `waiting.set` could miss the moment an account gets free.
+    const { skills, lost } = await this.chooseSkills(workspace, prompt, options);
+    const pinnedSkills = [...(options.pinnedSkills ?? []).filter((pin) => lost.includes(pin.name)), ...skills];
     try {
-      return await this.startTask(workspace, prompt, options);
+      return await this.startTask(workspace, prompt, { ...options, skills: [], pinnedSkills });
     } catch (err: unknown) {
       const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
       if ((err as { code?: string }).code !== "NO_MEMBERSHIP" || !usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
-      const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix", issueNumber: options.issueNumber });
+      const task = this.deps.repo.runInTransaction(() => {
+        const created = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile ?? "quick_fix", issueNumber: options.issueNumber });
+        this.deps.repo.skills.saveTaskSkills(created.id, skills);
+        return created;
+      });
       this.waiting.set(task.id, options);
       this.broadcast({ kind: "task.updated", task });
       this.emitEvent(task.id, null, "task.warning", { summary: "Every account that can run this task is busy. It starts by itself when one is free." });
@@ -556,6 +674,7 @@ export class RunOrchestrator {
     select();
     // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
     const skills = this.skillsText(profile, prompt);
+    const { skills: chosen, lost } = await this.chooseSkills(workspace, prompt, options);
     const scored = await this.scoreTask(workspace, prompt, profile, options.override);
     // No await from here until the slot is taken, so concurrent starts cannot exceed the limit.
     const { membership, reason: accountReason } = select(scored?.tier);
@@ -566,7 +685,7 @@ export class RunOrchestrator {
 
     let context: RunContext;
     try {
-      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options);
+      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options, chosen);
       context = { ...context, model: routing?.model ?? null, effort: routing?.effort ?? null,
         tier: routing?.tier ?? "balanced", score: routing?.score ?? null, skipVerification: options.skipVerification ?? false };
       // Stopped while bootstrapping: nothing may be spawned for it.
@@ -581,11 +700,23 @@ export class RunOrchestrator {
       throw err;
     }
 
+    if (lost.length) this.warnOnce(context.taskId, lostSkills(lost));
+
     for (;;) {
+      // Again for another account: its CLI may load other skills by itself.
+      const catalog = await this.catalogFor(context);
       try {
         const run = await this.launchRun(context, {
-          // Skills precede the context so CLI prompt clamping cuts the context first.
-          promptText: TASK_PROFILES[profile].promptPrefix + prompt + (skills ? `\n\n# Skills\n${skills}` : "") + (scored?.compiledText ? `\n\n# Repository Context\n${scored.compiledText}` : ""),
+          // A prompt that is too long is cut at the end, so what matters most comes first.
+          promptText: [
+            TASK_PROFILES[profile].promptPrefix + prompt,
+            selectedBlock(chosen),
+            catalog?.block,
+            skills && `# Skills\n${skills}`,
+            scored?.compiledText && `# Repository Context\n${scored.compiledText}`
+          ].filter(Boolean).join("\n\n"),
+          catalog,
+          addedSkills: chosen,
           isInitial: true,
           // A fallback for a missing CLI is another account than the reason names.
           routing: routing ? { ...routing, model: context.model,
@@ -596,7 +727,8 @@ export class RunOrchestrator {
       } catch (err: unknown) {
         const next = this.nextAfterMissingBinary(context, err, options.provider);
         if (!next) {
-          this.setTaskStatus(context.taskId, "failed");
+          // As above: startTask decides about a queued row that was stopped before its run existed.
+          if (!options.taskId || (err as { code?: string }).code !== "STOPPED") this.setTaskStatus(context.taskId, "failed");
           await this.rollbackWorktree(context.taskId, context);
           throw err;
         }
@@ -644,8 +776,15 @@ export class RunOrchestrator {
       profile: input.profile ?? source.profile,
       membershipId: input.membershipId,
       chatSessionId: source.chatSessionId ?? undefined,
-      fromCheckpoint: { id: checkpoint.id, commitSha: checkpoint.commitSha }
+      fromCheckpoint: { id: checkpoint.id, commitSha: checkpoint.commitSha },
+      pinnedSkills: this.deps.repo.skills.listTaskSkills(source.id)
     });
+  }
+
+  /** Throws BAD_REQUEST when the comment has no room beside the task's skills. */
+  async checkCommentFits(task: Task, comment: CommentText): Promise<void> {
+    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    if (workspace) requireCommentFits(comment, selectedBlock(await this.taskSkills({ taskId: task.id, workspace }) ?? []));
   }
 
   async runDiffCommentFix(taskId: string, commentId: string): Promise<{ run: TaskRun; comment: DiffComment }> {
@@ -665,6 +804,10 @@ export class RunOrchestrator {
     if (!workspace) throw new Error(`Workspace ${task.workspaceId} not found`);
 
     return this.withTransition(taskId, async () => {
+      const skills = await this.taskSkills({ taskId, workspace }) ?? [];
+      const chosen = selectedBlock(skills);
+      // Also for a resumed session, as a failover would need both. Before anything changes, so the task stays as it is.
+      requireCommentFits(comment, chosen);
       const acpConfig = loadAcpConfig(workspace.rootPath);
       const deniedAbsPaths = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, worktreePath, acpConfig);
       const lastRun = this.deps.repo.listTaskRuns(taskId).at(-1);
@@ -679,11 +822,11 @@ export class RunOrchestrator {
         lastRun.membershipId === (membership?.id ?? null)
           ? lastRun.externalSessionId
           : null;
-      const promptText = buildDiffCommentPrompt(comment, task.prompt);
+      const rawPrompt = buildDiffCommentPrompt(comment, task.prompt);
       const context: RunContext = {
         taskId,
         // Carries the comment into failover and steering handoff prompts.
-        rawPrompt: promptText,
+        rawPrompt,
         // A fix run edits files, so a read-only profile constraint must not follow it.
         profile: "quick_fix",
         workspace,
@@ -707,12 +850,20 @@ export class RunOrchestrator {
         // Text from outside may ask for what the user once approved, so nothing carries over to its fix.
         approvedActions: comment.externalId ? new Set<string>() : this.approvedActions(taskId),
         circuitBreaker: null,
-        skipVerification: false
+        skipVerification: false,
+        skills
       };
 
       if (membership) pool!.acquireSlot(membership.id);
+      let slotOwnedHere = membership !== null;
       try {
-        const run = await this.launchRun(context, { promptText, resumeSessionId });
+        const catalog = resumeSessionId ? await this.resumedCatalog(context, lastRun?.id) : await this.catalogFor(context);
+        // Not in rawPrompt: a handoff adds the skills by itself.
+        const promptText = resumeSessionId
+          ? rawPrompt
+          : buildDiffCommentPrompt(comment, task.prompt, { chosen, catalog: catalog?.block });
+        slotOwnedHere = false;
+        const run = await this.launchRun(context, { promptText, resumeSessionId, catalog });
         // A short fix could end before the queue reaches the task, and be merged without anyone having queued it.
         const changed = this.deps.repo.getTask(taskId)!;
         if (changed.mergeQueuedAt) {
@@ -727,16 +878,32 @@ export class RunOrchestrator {
         if (this.stopRequested.has(taskId)) await this.killActive(taskId);
         return { run, comment: this.deps.repo.getDiffComment(comment.id)! };
       } catch (err: unknown) {
+        if (slotOwnedHere) pool!.releaseSlot(membership!.id);
         this.setTaskStatus(taskId, "failed");
         throw err;
       }
     });
   }
 
-  async steerTask(taskId: string, instruction: string): Promise<{ runId: string }> {
+  private steerable(taskId: string): ActiveRun {
     if (this.transitioning.has(taskId)) throw new Error(`Task ${taskId} is already in transition`);
     const active = this.activeByTask.get(taskId);
     if (!active || active.stopMode !== "none") throw new Error(`Task ${taskId} has no active run to steer`);
+    return active;
+  }
+
+  /** `skills` are added to the task. A later handoff needs all of its skills, so all of them must fit. */
+  async steerTask(taskId: string, instruction: string, skills: SkillRef[] = []): Promise<{ runId: string }> {
+    let active = this.steerable(taskId);
+    let addedSkills: FrozenSkill[] = [];
+    const withAdded = <T extends SkillRef>(known: T[]) => mergeByName<T | FrozenSkill>(known, addedSkills);
+    if (skills.length && this.deps.skills) {
+      // Before the run is stopped, so that a refusal changes nothing.
+      const { workspace, profile, rawPrompt, steering, skills: known } = active.context;
+      addedSkills = await this.deps.skills.resolve(skills, workspace);
+      if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("Remove one or shorten the note");
+      active = this.steerable(taskId);
+    }
 
     return this.withTransition(taskId, async () => {
       active.stopMode = "steer";
@@ -752,7 +919,7 @@ export class RunOrchestrator {
         throw new Error(`Task ${taskId} was stopped during steering`);
       }
 
-      const context: RunContext = { ...active.context, steering: [...active.context.steering, instruction] };
+      let context: RunContext = { ...active.context, steering: [...active.context.steering, instruction] };
       // Reserve before the next await so another task cannot take the slot while the diff is collected.
       let slotOwnedHere = false;
       try {
@@ -762,12 +929,14 @@ export class RunOrchestrator {
         }
         this.emitEvent(taskId, active.runId, "run.steered", { summary: instruction });
         const resumeSessionId = context.adapter.capabilities.supportsSessionResume ? active.externalSessionId : null;
-        const promptText = resumeSessionId
-          ? instruction
+        if (addedSkills.length) this.deps.repo.skills.saveTaskSkills(taskId, withAdded<SkillPin>(this.deps.repo.skills.listTaskSkills(taskId)));
+        context = await this.withTaskSkills(context);
+        const prompt = resumeSessionId
+          ? { promptText: [instruction, selectedBlock(addedSkills)].filter(Boolean).join("\n\n"), catalog: await this.resumedCatalog(context, active.runId) }
           : await this.handoffPrompt(context, active.recentLines, "User steering");
 
         slotOwnedHere = false;
-        const run = await this.launchRun(context, { promptText, resumeSessionId });
+        const run = await this.launchRun(context, { ...prompt, resumeSessionId, addedSkills });
         if (this.stopRequested.has(taskId)) await this.killActive(taskId);
         return { runId: run.id };
       } catch (err: unknown) {
@@ -867,7 +1036,8 @@ export class RunOrchestrator {
     profile: TaskProfileId,
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
-    { chatSessionId, onCreated, taskId, fromCheckpoint, issueNumber }: StartTaskOptions = {}
+    { chatSessionId, onCreated, taskId, fromCheckpoint, issueNumber }: StartTaskOptions = {},
+    skills: FrozenSkill[] = []
   ): Promise<RunContext> {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
@@ -885,6 +1055,7 @@ export class RunOrchestrator {
     if (this.stopRequested.has(task.id)) abort.abort();
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
+      if (!taskId && skills.length > 0) this.deps.repo.skills.saveTaskSkills(task.id, skills);
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
         repoPath: workspace.rootPath,
         baseBranch: fromCheckpoint?.commitSha ?? workspace.mainBranch,
@@ -929,7 +1100,8 @@ export class RunOrchestrator {
         score: null,
         approvedActions: new Set<string>(),
         circuitBreaker: null,
-        skipVerification: false
+        skipVerification: false,
+        skills
       };
     } catch (err: unknown) {
       const stopped = this.stopRequested.has(task.id);
@@ -1278,6 +1450,19 @@ export class RunOrchestrator {
     // An agent works in the folder again, so an earlier failed removal must not be repeated later.
     fs.rmSync(this.removeMarkFile(workspace.id, taskId), { force: true });
 
+    let catalog: SkillCatalog | null;
+    let readOnlyPaths: string[] | undefined;
+    try {
+      catalog = request.catalog === undefined ? await this.catalogFor(context) : request.catalog;
+      readOnlyPaths = await this.deps.skills?.readOnlyPaths();
+      // No await from here until the process is spawned, so a stop cannot be missed in between.
+      if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    const offered = catalog?.skills ?? [];
+
     const createRun = () => this.deps.repo.runInTransaction(() => {
       const r = this.deps.repo.createTaskRun({
         taskId,
@@ -1292,6 +1477,12 @@ export class RunOrchestrator {
       });
       if (context.score !== null && r.effort) {
         this.deps.repo.insights.saveRunRouting(r.id, { score: context.score, tier: context.tier, effort: r.effort });
+      }
+      if (this.deps.skills) {
+        this.deps.repo.skills.saveRunSkills(r.id, [
+          ...context.skills.map((skill) => ({ ...skill, selected: true })),
+          ...offered.map((skill) => ({ ...skill, selected: false }))
+        ]);
       }
       this.deps.repo.setMergeQueuedAt(taskId, null);
       const t = this.deps.repo.updateTaskStatus(taskId, "running")!;
@@ -1366,10 +1557,10 @@ export class RunOrchestrator {
       const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
       const registry = this.skillRegistry();
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
-      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined) : undefined;
+      const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
       const readOnly = context.profile === "cross_review";
       const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly });
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths);
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         writePrivateJson(settingsFile, settings);
@@ -1382,6 +1573,7 @@ export class RunOrchestrator {
       const input = {
         mcpConfigFile, mcpBridge,
         cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
+        addDirs: this.deps.skills && skillDirs(context.skills, offered),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         readOnly
       };
@@ -1452,8 +1644,12 @@ export class RunOrchestrator {
     this.broadcast({ kind: "task.updated", task: updatedTask });
     this.emitEvent(taskId, run.id, "run.started", { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification }, 0);
     if (request.routing) this.emitEvent(taskId, run.id, "routing.selected", request.routing);
+    for (const { name } of request.addedSkills ?? []) this.emitEvent(taskId, run.id, "skill.selected", { name });
+    if (catalog?.warning) this.warnOnce(taskId, catalog.warning);
     if (request.contextSummary) this.emitEvent(taskId, run.id, "context.compiled", request.contextSummary);
 
+    // Fixed for the run, so read once.
+    const runSkills = this.deps.skills ? this.deps.repo.skills.listRunSkills(run.id) : [];
     const wireStream = (stream: "stdout" | "stderr", readable: NodeJS.ReadableStream | null) => {
       if (!readable) return;
       const rl = readline.createInterface({ input: readable });
@@ -1482,6 +1678,9 @@ export class RunOrchestrator {
           pushBounded(active.recentErrorLines, line, MAX_RECENT_ERROR_LINES);
         }
         if (parsed.highSignal) this.emitEvent(taskId, run.id, parsed.type, { summary: parsed.summary, stream }, offset);
+        for (const name of skillsReadByEvent(parsed, runSkills)) {
+          recordSkillUse({ repo: this.deps.repo, onBroadcast: (msg) => this.broadcast(msg) }, run.id, name);
+        }
         if (active.stopMode === "none") this.checkEvent(active, parsed);
       });
     };
@@ -1727,14 +1926,17 @@ export class RunOrchestrator {
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);
     const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
+    const comment = previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
     const storedTier = started?.payload.tier;
     let context: RunContext = {
-      taskId, rawPrompt: task.prompt, profile: task.profile, workspace, worktreePath: task.worktreePath,
+      taskId, profile: task.profile, workspace, worktreePath: task.worktreePath,
+      // After a restart as well, the fix of a comment needs the comment. Resolving a conflict is not that fix.
+      rawPrompt: comment && item.kind !== "merge_conflict" ? buildDiffCommentPrompt(comment, task.prompt) : task.prompt,
       branchName: task.branchName ?? "", attemptHandoffs: 0, triedMemberships: new Set(), steering: [],
-      diffCommentId: previous ? this.deps.repo.findDiffCommentByRunId(previous.id)?.id ?? null : null,
+      diffCommentId: comment?.id ?? null,
       tier: storedTier === "fast" || storedTier === "frontier" ? storedTier : "balanced",
       skipVerification: started?.payload.skipVerification === true,
-      model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null,
+      model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
       adapter, membership, acpConfig,
       deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),
@@ -1777,19 +1979,22 @@ export class RunOrchestrator {
     recentLines: string[]
   ): Promise<{ context: RunContext; request: LaunchRequest }> {
     const { adapter, membership, acpConfig } = context;
+    context = await this.withTaskSkills(context);
     let resumeSessionId: string | null = null;
-    let promptText: string;
+    let prompt: Pick<LaunchRequest, "promptText" | "catalog">;
     let contextSummary: ContextSummary | undefined;
     if (item.kind === "permission") {
       if (adapter.capabilities.supportsSessionResume && previous?.provider === adapter.id && previous.membershipId === (membership?.id ?? null)) {
         resumeSessionId = previous.externalSessionId;
       }
       const reason = `User approved the requested action: ${item.detail}`;
-      promptText = resumeSessionId ? `${reason}\nContinue the original task.` : await this.handoffPrompt(context, recentLines, reason);
+      prompt = resumeSessionId
+        ? { promptText: `${reason}\nContinue the original task.`, catalog: await this.resumedCatalog(context, previous?.id) }
+        : await this.handoffPrompt(context, recentLines, reason);
     } else if (item.kind === "merge_conflict") {
       // Resolving a conflict edits files and is not the previous run's comment fix.
       context = { ...context, profile: "quick_fix", diffCommentId: null, approvedActions: this.approvedActions(context.taskId) };
-      promptText = await this.handoffPrompt(context, recentLines, `The branch could not be merged into ${context.workspace.mainBranch}. ` +
+      prompt = await this.handoffPrompt(context, recentLines, `The branch could not be merged into ${context.workspace.mainBranch}. ` +
         `Fix the cause; where the worktree has conflict markers, resolve them keeping the intent of both sides. ` +
         `Listed files without conflict markers (binary files, or modified on one side and deleted on the other) also need an explicit decision: ` +
         `keep, replace or delete each one.\n${item.detail}`);
@@ -1801,18 +2006,36 @@ export class RunOrchestrator {
         const effort = EFFORT_ORDER[Math.min(EFFORT_ORDER.indexOf(context.effort ?? "medium") + 1, EFFORT_ORDER.length - 1)]!;
         context = { ...context, tier, effort, model: this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[tier] ?? null };
       }
-      promptText = await this.handoffPrompt(context, recentLines, `Circuit breaker approved: ${item.detail}`);
-      if (escalation === "context_error") {
-        const compiled = await compileContext({ repoPath: context.worktreePath, prompt: context.rawPrompt,
-          tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths });
+      const comment = context.diffCommentId ? this.deps.repo.getDiffComment(context.diffCommentId) : null;
+      const { prompt: background } = this.deps.repo.getTask(context.taskId)!;
+      const compiled = escalation === "context_error"
+        // Only the first few words are searched for: the reviewer's, not the headings around them.
+        ? await compileContext({ repoPath: context.worktreePath, prompt: comment ? `${comment.body}\n${background}` : context.rawPrompt,
+            tokenBudget: this.tokenBudget + 2000, denyPaths: acpConfig?.env.denyPaths })
+        : null;
+      const expanded = compiled ? `\n\n# Repository Context\n${compiled.compiledText}` : "";
+      const reserve = Math.min(EXPANDED_CONTEXT_ROOM, promptCost(expanded));
+      const rawPrompt = compiled && comment && context.rawPrompt.endsWith(background)
+        ? context.rawPrompt.slice(0, context.rawPrompt.length - background.length) + fit(background, BACKGROUND_ROOM)
+        : context.rawPrompt;
+      const handoff = await this.handoffPrompt({ ...context, rawPrompt }, recentLines, `Circuit breaker approved: ${item.detail}`, reserve);
+      prompt = handoff;
+      if (compiled) {
         // Reserve space for expanded context while retaining the reason, original
-        // task and current diff at the beginning of the Clean Handoff.
-        promptText = `${clampCliPrompt(promptText, 8000)}\n\n# Repository Context\n${compiled.compiledText}`;
+        // task and current diff at the beginning of the Clean Handoff. Skills do not count: chosen ones must stay whole.
+        const { promptText, catalog } = handoff;
+        const chosen = selectedBlock(context.skills);
+        // The last text that must stay: the chosen skills, which follow the task, or else the comment that is being fixed.
+        const last = chosen || (comment ? rawPrompt : "");
+        const head = promptCost(promptText.slice(0, promptText.indexOf(last) + last.length));
+        const limit = Math.min(8000 + head + promptCost(catalog?.block ?? ""), MAX_PROMPT_CHARS - reserve);
+        // The catalog, the diff and the output make room for the context, the chosen skills do not.
+        prompt = { catalog, promptText: clampCliPrompt(promptText, chosen ? Math.max(limit, head + CUT_MARK) : limit) + expanded };
         contextSummary = compiled.summary;
       }
     }
     return { context, request: {
-      promptText, resumeSessionId, contextSummary,
+      ...prompt, resumeSessionId, contextSummary,
       handoffFromRunId: item.kind === "doom_loop" ? item.runId ?? undefined : undefined
     } };
   }
@@ -1899,9 +2122,9 @@ export class RunOrchestrator {
     let reservedId: string | null = next.id;
     try {
       announce(next.id);
-      let context = this.switchMembership(from.context, next);
+      let context = this.switchMembership(await this.withTaskSkills(from.context), next);
       for (;;) {
-        const promptText = await this.handoffPrompt(context, from.recentLines, `Rate limit on ${membership!.id}`);
+        const prompt = await this.handoffPrompt(context, from.recentLines, `Rate limit on ${membership!.id}`);
         if (this.stopRequested.has(taskId)) {
           this.deps.providerPool!.releaseSlot(reservedId!);
           this.setTaskStatus(taskId, "failed");
@@ -1909,7 +2132,7 @@ export class RunOrchestrator {
         }
         reservedId = null;
         try {
-          await this.launchRun(context, { promptText, handoffFromRunId: from.runId });
+          await this.launchRun(context, { ...prompt, handoffFromRunId: from.runId });
           break;
         } catch (err: unknown) {
           const fallback = this.nextAfterMissingBinary(context, err);
@@ -1933,26 +2156,32 @@ export class RunOrchestrator {
     this.broadcast({ kind: "diff.comment.updated", comment });
   }
 
-  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string): Promise<string> {
+  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog">>> {
     let diff: string;
     try {
       diff = await this.deps.worktreeManager.getDiff(context.worktreePath, context.workspace.mainBranch);
     } catch {
       diff = "(diff unavailable; inspect the worktree directly)";
     }
-    return buildCleanHandoffPrompt({
+    // For this account: another CLI loads other skills by itself.
+    const catalog = await this.catalogFor(context);
+    const promptText = buildCleanHandoffPrompt({
       originalPrompt: context.rawPrompt,
       diff: scrubSecretsAndPii(diff).text,
       recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
       reason,
       // The new session knows nothing of the first prompt.
+      chosenSkills: selectedBlock(context.skills),
+      catalog: catalog?.block,
       skills: this.skillsText(context.profile, context.rawPrompt) || undefined,
-      steeringInstruction: context.steering.join("\n") || undefined,
+      steering: context.steering,
+      reserve,
       constraints:
         context.profile === "cross_review"
           ? "Do not edit files. This task is a read-only cross-review."
           : undefined
     });
+    return { promptText, catalog };
   }
 
   setTaskStatus(taskId: string, status: Task["status"]): void {

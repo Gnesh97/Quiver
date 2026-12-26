@@ -26,7 +26,8 @@ if (process.env.CODEX_HOME) {
 }
 
 const lead = process.env.ACP_MCP_URL?.includes("/mcp/lead");
-if (lead) {
+/** Calls a tool of the Quiver MCP server this run was given. */
+async function callTool(name, args) {
   const response = await fetch(process.env.ACP_MCP_URL, {
     method: "POST",
     headers: {
@@ -34,14 +35,21 @@ if (lead) {
       "content-type": "application/json",
       accept: "application/json, text/event-stream"
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "acp_dispatch_task", arguments: { prompt: "Add a license note to the README" } } })
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
   });
-  if (!response.ok) throw new Error(`dispatch failed: ${response.status}`);
+  const body = await response.text();
+  if (!response.ok || body.includes('"isError":true') || body.includes('"error":')) throw new Error(`${name} failed: ${response.status} ${body}`);
+}
+
+if (lead) {
+  await callTool("acp_dispatch_task", { prompt: "Add a license note to the README" });
   say("I started a task for that.\n\n- It adds one line to `README.md`\n- You review it before it is merged\n\n```bash\ngit log --oneline\n```");
 } else if (process.argv.some((arg) => arg.includes("read-only"))) {
   // A review turn may only read, and this stand-in has no opinion.
   say("I could not review this.");
 } else {
+  // As a real CLI does with a skill that fits the work.
+  if (process.argv.some((arg) => arg.includes("# Available skills"))) await callTool("get_skill", { name: "bug-fix" });
   say("I'll read the README, add the note and check the result.");
   item({ type: "command_execution", command: "cat README.md", exit_code: 0, aggregated_output: fs.readFileSync("README.md", "utf8") });
   fs.appendFileSync("README.md", "\nPhase note.\n");

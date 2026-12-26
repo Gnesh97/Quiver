@@ -22,6 +22,9 @@ export interface DiscoveredSkill extends CliSkill {
   entries: string[];
 }
 
+/** Where a skill is, before anything in it is read. */
+export type LocatedSkill = Omit<DiscoveredSkill, "name" | "description" | "error">;
+
 /** `~` is expanded here because no shell reads providers.yaml. */
 export function resolveCliHome(dir: string, home: string): string {
   return path.resolve(dir.replace(/^~(?=$|[\\/])/, () => home));
@@ -68,30 +71,33 @@ async function entriesOf(root: CliSkillRoot): Promise<Entry[]> {
   return entries.filter((entry) => entry !== null);
 }
 
-/** One skill per real folder, however many CLI folders link to it. */
-export async function discoverCliSkills(roots: CliSkillRoot[]): Promise<DiscoveredSkill[]> {
+/** One skill per real folder, however many CLI folders link to it. Reads no package. */
+export async function locateCliSkills(roots: CliSkillRoot[]): Promise<LocatedSkill[]> {
   const folders = new Map<string, Entry[]>();
   for (const entry of (await Promise.all(roots.map(entriesOf))).flat()) {
     const key = process.platform === "win32" ? entry.realPath.toLowerCase() : entry.realPath;
     folders.set(key, [...(folders.get(key) ?? []), entry]);
   }
+  return [...folders.values()].map((found) => ({
+    path: found[0]!.entry,
+    realPath: found[0]!.realPath,
+    nativeAdapters: [...new Set(found.flatMap((item) => item.root.adapters))],
+    roots: [...new Set(found.map((item) => item.root.root))],
+    entries: [...new Set(found.map((item) => item.entry))],
+    choice: "pending"
+  }));
+}
+
+/** As `locateCliSkills`, with the name and description of each, or why it cannot be read. */
+export async function discoverCliSkills(roots: CliSkillRoot[]): Promise<DiscoveredSkill[]> {
   return Promise.all(
-    [...folders.values()].map(async (found): Promise<DiscoveredSkill> => {
-      const { entry, realPath } = found[0]!;
-      const base = {
-        path: entry,
-        realPath,
-        nativeAdapters: [...new Set(found.flatMap((item) => item.root.adapters))],
-        roots: [...new Set(found.map((item) => item.root.root))],
-        entries: [...new Set(found.map((item) => item.entry))],
-        choice: "pending" as const
-      };
+    (await locateCliSkills(roots)).map(async (located): Promise<DiscoveredSkill> => {
       try {
-        const { name, description } = await readSkillDir(realPath);
-        return { ...base, name, description: scrubSecretsAndPii(description).text, error: null };
+        const { name, description } = await readSkillDir(located.realPath);
+        return { ...located, name, description: scrubSecretsAndPii(description).text, error: null };
       } catch (err: unknown) {
         const error = scrubSecretsAndPii(err instanceof Error ? err.message : String(err)).text;
-        return { ...base, name: path.basename(entry), description: "", error };
+        return { ...located, name: path.basename(located.path), description: "", error };
       }
     })
   );

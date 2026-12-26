@@ -16,18 +16,22 @@ import {
   cliSkillRoots,
   discoverCliSkills,
   listSkills,
+  locateCliSkills,
   parseSkillMd,
   readSkillDir,
   renameRetry,
   resolveCatalog,
   resolveCliHome,
   scrubSecretsAndPii,
+  skillCost,
   snapshotSkill,
   type CliSkillRoot,
   type DiscoveredSkill,
+  type LocatedSkill,
   type SkillPackage
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+import type { SkillPin } from "../db/skill-db.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 
 /** A skill as a launch uses it: `dir` is the frozen copy named by `hash`. */
@@ -38,6 +42,8 @@ export interface FrozenSkill {
   dir: string;
   body: string;
   files: string[];
+  /** As in `SkillSummary`: what it takes of the prompt when it is chosen. */
+  cost: number;
 }
 
 export interface SkillList {
@@ -61,7 +67,22 @@ const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: str
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-const lstat = (target: string) => fs.lstatSync(target, { throwIfNoEntry: false });
+/** Whether every line of `before` that is shown with something hidden is still there as it was. A line of a key counts too. */
+function keepsHidden(before: string, after: string): boolean {
+  const lines = (text: string) => text.split(/\r?\n/);
+  const [shown, kept] = [new Set(lines(scrubSecretsAndPii(before).text)), new Set(lines(after))];
+  return lines(before).every((line) => shown.has(line) || kept.has(line));
+}
+
+// A part of the path can be a plain file (ENOTDIR on Linux): then there is nothing there.
+const lstat = (target: string) => {
+  try {
+    return fs.lstatSync(target, { throwIfNoEntry: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw err;
+  }
+};
 const isLink = (target: string): boolean => lstat(target)?.isSymbolicLink() ?? false;
 
 const pathKey = (target: string): string => (process.platform === "win32" ? target.toLowerCase() : target);
@@ -251,6 +272,22 @@ export class SkillService {
     return { skills, cli: [...cli, ...(await this.movedSkills(shown))], warning: manyWarning(on.size) };
   }
 
+  /** The `SKILL.md` text of a listed skill, with secrets masked. */
+  async readSkillMd(ref: { scope: SkillScope; name: string }, workspaceId: string | null): Promise<string> {
+    const workspace = workspaceId ? this.workspace(workspaceId) : null;
+    const listed = await this.scan(workspace, ref.scope === "cli" ? await locateCliSkills(this.roots()) : []);
+    const found = listed.find((s) => s.scope === ref.scope && s.name === ref.name);
+    const file = found ? path.join(found.dir, "SKILL.md") : null;
+    const stat = file ? lstat(file) : undefined;
+    if (!found || !file || !stat) throw codedError("NOT_FOUND", "Skill not found.");
+    // A repository can commit a link, which must not show what is outside of it.
+    if (isLink(found.dir) || !stat.isFile()) {
+      throw codedError("BAD_REQUEST", "This skill is a link to another place. Open it there.");
+    }
+    if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
+    return scrubSecretsAndPii(await fs.promises.readFile(file, "utf8")).text;
+  }
+
   setEnabled(ref: SkillRef, workspaceId: string | null, enabled: boolean): void {
     if (ref.scope === "project") this.workspace(workspaceId);
     this.repo.skills.setEnabled(ref, workspaceId, enabled);
@@ -274,6 +311,12 @@ export class SkillService {
       if (!existing && lstat(dir)) throw codedError("CONFLICT", `The folder ${ref.name} already holds another skill.`);
       const file = path.join(dir, "SKILL.md");
       if (isLink(dir) || isLink(file)) throw codedError("BAD_REQUEST", "This skill is a link to another place. Edit it there.");
+
+      // The text shown in the app has secrets masked; saving it must not replace the real ones.
+      const before = existing && lstat(file) ? await fs.promises.readFile(file, "utf8") : "";
+      if (!keepsHidden(before, skillMd)) {
+        throw codedError("BAD_REQUEST", "This SKILL.md holds hidden values. Edit the file itself to keep them.");
+      }
 
       // An edit must not approve the other files of a skill that the user has not allowed.
       const trusted = !existing || (workspace !== null && this.repo.skills.isTrusted(workspace.id, existing.name, existing.hash));
@@ -412,22 +455,38 @@ export class SkillService {
     });
   }
 
-  /** What a launch on this account is offered, frozen. A skill that cannot be frozen is left out. */
-  async catalogFor(workspace: Workspace, membership: ProviderMembershipConfig): Promise<SkillCatalog> {
+  /** Every folder that holds skills or their copies. No CLI may write there: it would leave instructions for later runs. */
+  async readOnlyPaths(): Promise<string[]> {
     const roots = this.roots();
-    const found = (await this.discover(roots)).filter((s) => this.repo.skills.choice(s.realPath)?.choice === "keep");
+    // A CLI folder, and a skill in it, can be a link to somewhere else.
+    const real = await Promise.all(roots.map((r) => realpathOr(r.root)));
+    const skills = (await locateCliSkills(roots)).map((s) => s.realPath);
+    const ours = [this.globalRoot(), this.snapshotRoot(), this.backupRoot(), this.builtinDir, ...roots.map((r) => r.root)];
+    // A link to a folder that holds the data folder would stop every task from editing its own worktree.
+    const dataDir = await realpathOr(this.dataDir);
+    const linked = [...real, ...skills].filter((target) => !isInside(target, dataDir));
+    return [...new Set([...ours, ...linked])];
+  }
+
+  /**
+   * What a launch on this account is offered, frozen. A skill that cannot be frozen is left out, and so
+   * are the names of `chosen`, which the launch already has in full.
+   */
+  async catalogFor(
+    workspace: Workspace,
+    membership: Pick<ProviderMembershipConfig, "adapter" | "codexHome">,
+    chosen: { name: string }[] = []
+  ): Promise<SkillCatalog> {
+    const roots = this.roots();
     const codexHome = resolveCliHome(membership.codexHome ?? process.env.CODEX_HOME ?? path.join(this.home, ".codex"), this.home);
-    const chosen = resolveCatalog(await this.scan(workspace, found), {
-      disabled: this.repo.skills.disabledKeys(workspace.id),
-      trusted: (name, hash) => this.repo.skills.isTrusted(workspace.id, name, hash),
-      nativeRoots: roots
-        .filter((r) => r.adapters.includes(membership.adapter) && (!r.codexHome || r.codexHome === codexHome))
-        .map((r) => r.root)
-    });
+    const nativeRoots = roots
+      .filter((r) => r.adapters.includes(membership.adapter) && (!r.codexHome || r.codexHome === codexHome))
+      .map((r) => r.root);
+    const offered = (await this.usable(workspace, roots, nativeRoots)).filter((skill) => !chosen.some((c) => c.name === skill.name));
     const skills: FrozenSkill[] = [];
     const entries: { name: string; description: string; hash: string }[] = [];
     const leftOut: string[] = [];
-    for (const skill of chosen) {
+    for (const skill of offered) {
       try {
         skills.push(await this.freeze(skill));
         entries.push(skill);
@@ -448,10 +507,12 @@ export class SkillService {
   /** The skills the user chose, frozen. Any that cannot be used stops the request. */
   async resolve(refs: SkillRef[], workspace: Workspace): Promise<FrozenSkill[]> {
     if (!refs.length) return [];
-    const listed = await this.scan(workspace, await this.discover());
-    const unique = new Map(refs.map((ref) => [skillKey(ref), ref]));
+    const listed = await this.scan(workspace, await locateCliSkills(this.roots()));
+    // One skill per name, the last one chosen: get_skill goes by name.
+    const unique = new Map(refs.map((ref) => [ref.name, ref]));
     const skills: FrozenSkill[] = [];
-    for (const [key, ref] of unique) {
+    for (const ref of unique.values()) {
+      const key = skillKey(ref);
       const skill = listed.find(
         (s) => skillKey(s) === key && s.error === null && (s.scope !== "cli" || this.repo.skills.choice(s.dir)?.choice === "keep")
       );
@@ -466,6 +527,46 @@ export class SkillService {
       }
     }
     return skills;
+  }
+
+  /**
+   * The skills a task or run holds, read from their frozen copies. A copy that is gone or was changed is made
+   * again when the original still has that content; otherwise the skill is `lost`. Never throws.
+   */
+  async pinned(pins: SkillPin[], workspace: Workspace): Promise<{ skills: FrozenSkill[]; lost: string[] }> {
+    const skills: FrozenSkill[] = [];
+    const lost: string[] = [];
+    for (const pin of pins) {
+      try {
+        const pkg = await this.frozenCopy(pin.hash);
+        const source = pkg ? null : (await this.scan(workspace, await locateCliSkills(this.roots())))
+          .find((s) => skillKey(s) === skillKey(pin) && s.hash === pin.hash);
+        if (pkg) skills.push(this.frozen(pin, pkg));
+        else if (source) skills.push(await this.freeze(source));
+        else lost.push(pin.name);
+      } catch {
+        lost.push(pin.name);
+      }
+    }
+    return { skills, lost };
+  }
+
+  /** Which skill each name means in this project, whatever CLI is to read it. */
+  async named(names: string[], workspace: Workspace): Promise<SkillRef[]> {
+    const usable = await this.usable(workspace, this.roots(), []);
+    return names.map((name) => {
+      const skill = usable.find((s) => s.name === name);
+      if (!skill) throw codedError("BAD_REQUEST", `The skill ${name} is not available.`);
+      return { scope: skill.scope, name };
+    });
+  }
+
+  private async usable(workspace: Workspace, roots: CliSkillRoot[], nativeRoots: string[]): Promise<SkillSummary[]> {
+    return resolveCatalog(await this.scan(workspace, await locateCliSkills(roots)), {
+      disabled: this.repo.skills.disabledKeys(workspace.id),
+      trusted: (name, hash) => this.repo.skills.isTrusted(workspace.id, name, hash),
+      nativeRoots
+    });
   }
 
   private async move(skill: DiscoveredSkill): Promise<void> {
@@ -597,7 +698,7 @@ export class SkillService {
   }
 
   /** Every skill that can be listed; `cli` ones are those of `found` that the user keeps. */
-  private scan(workspace: Workspace | null, found: DiscoveredSkill[]) {
+  private scan(workspace: Workspace | null, found: LocatedSkill[]) {
     return listSkills({
       builtin: this.builtinDir,
       global: this.globalRoot(),
@@ -610,18 +711,26 @@ export class SkillService {
   }
 
   private async freeze(skill: SkillSummary): Promise<FrozenSkill> {
-    const snapshots = this.snapshotRoot();
-    const dir = path.join(snapshots, skill.hash);
-    let pkg = await readSkillDir(dir).catch(() => null);
-    if (pkg?.hash !== skill.hash) {
+    let pkg = await this.frozenCopy(skill.hash);
+    if (!pkg) {
       // This also replaces an altered snapshot, in one step: another run may be reading it.
-      const made = await snapshotSkill(skill.dir, snapshots);
+      const made = await snapshotSkill(skill.dir, this.snapshotRoot());
       // Approval was for this hash, so other content must not slip in.
       if (made.hash !== skill.hash) throw new Error(`The skill ${skill.name} changed. Try again.`);
       pkg = await readSkillDir(made.dir);
     }
-    const { scope, name, hash } = skill;
-    return { scope, name, hash, dir, body: pkg.body, files: pkg.files.map((file) => file.path) };
+    return this.frozen(skill, pkg);
+  }
+
+  /** The frozen copy with this hash, or null when it is missing or holds something else. */
+  private async frozenCopy(hash: string): Promise<SkillPackage | null> {
+    const pkg = await readSkillDir(path.join(this.snapshotRoot(), hash)).catch(() => null);
+    return pkg?.hash === hash ? pkg : null;
+  }
+
+  private frozen({ scope, name, hash }: SkillPin, { body, files: all }: SkillPackage): FrozenSkill {
+    const files = all.map((file) => file.path);
+    return { scope, name, hash, dir: path.join(this.snapshotRoot(), hash), cost: skillCost(name, body, files), body, files };
   }
 
   private async trustDir(workspaceId: string, dir: string): Promise<void> {
@@ -637,8 +746,8 @@ export class SkillService {
     return cliSkillRoots(memberships, this.home, process.env);
   }
 
-  private discover(roots = this.roots()): Promise<DiscoveredSkill[]> {
-    return discoverCliSkills(roots);
+  private discover(): Promise<DiscoveredSkill[]> {
+    return discoverCliSkills(this.roots());
   }
 
   private workspace(id: string | null): Workspace {

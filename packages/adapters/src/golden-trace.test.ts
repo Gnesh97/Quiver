@@ -330,4 +330,39 @@ describe("Golden Trace Replay", () => {
     expect(buildCliSettingsPayload("codex-cli", ["C:\\repo\\.env"])).toBeNull();
     expect(buildCliSettingsPayload("claude-code", [])).toBeNull();
   });
+
+  it("denies only writing to read-only folders", async () => {
+    const { buildCliSettingsPayload } = await import("./index.js");
+    const edits = (p: string) => [`Edit(${p})`, `Edit(${p}/**)`];
+
+    expect(buildCliSettingsPayload("claude-code", [], undefined, ["C:\\data\\skills"])).toEqual({
+      permissions: { deny: [...edits("//c/data/skills"), ...edits("/c/data/skills")] }
+    });
+    expect(buildCliSettingsPayload("antigravity-cli", [], undefined, ["/data/skills"])).toEqual({
+      permissions: { deny: ["write_file(/data/skills)", "write_file(/data/skills/**)"] }
+    });
+    expect(buildCliSettingsPayload("antigravity-cli", ["/repo/.env"], undefined, ["/data/skills"])).toEqual({
+      permissions: { deny: ["read_file(/repo/.env)", "write_file(/repo/.env)", "write_file(/data/skills)", "write_file(/data/skills/**)"] }
+    });
+    expect(buildCliSettingsPayload("codex-cli", [], undefined, ["/data/skills"])).toBeNull();
+    expect(buildCliSettingsPayload("claude-code", [], undefined, [" "])).toBeNull();
+  });
+
+  it("gives claude one --add-dir per extra folder, on new and resumed runs", () => {
+    const claude = getAdapter("claude-code");
+    const input = { cwd: "/repo", prompt: "hi", addDirs: ["/a", "/b c"] };
+    for (const { args } of [claude.buildCommand(input), claude.buildResumeCommand({ ...input, sessionId: "c1" })]) {
+      // --add-dir takes several values, so only another flag or `--` may follow each folder.
+      expect(args.slice(-6)).toEqual(["--add-dir", "/a", "--add-dir", "/b c", "--", "hi"]);
+    }
+    expect(claude.buildCommand({ cwd: "/repo", prompt: "hi" }).args).not.toContain("--add-dir");
+  });
+
+  it("gives agy one --add-dir per extra folder, on new and resumed runs", () => {
+    const agy = getAdapter("antigravity-cli");
+    const input = { cwd: "/repo", prompt: "hi", addDirs: ["/a", "/b c"] };
+    for (const { args } of [agy.buildCommand(input), agy.buildResumeCommand({ ...input, sessionId: "c1" })]) {
+      expect(args.join("|")).toContain("--add-dir|/a|--add-dir|/b c");
+    }
+  });
 });

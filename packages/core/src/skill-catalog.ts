@@ -12,6 +12,13 @@ const MAX_LINE_DESCRIPTION = 120;
 const WORST_DIR = "x".repeat(300);
 const PRIORITY: Record<SkillScope, number> = { project: 0, global: 1, cli: 2, builtin: 3 };
 
+/** Sorts what matters most first, where not every skill has room. */
+export const bySkillScope = (a: { scope: SkillScope }, b: { scope: SkillScope }): number => PRIORITY[a.scope] - PRIORITY[b.scope];
+
+/** What a chosen skill takes of a prompt. */
+export const skillCost = (name: string, body: string, files: string[]): number =>
+  promptCost(selectedBlock([{ name, body, dir: WORST_DIR, files }]));
+
 /** A skill folder found in a CLI's own directories; `roots` are all the CLI directories it shows up in. */
 export interface CliSkillSource {
   dir: string;
@@ -40,7 +47,7 @@ async function readSummary(scope: SkillScope, dir: string): Promise<ListedSkill>
   try {
     const { name, description, body, files, hasScripts, hash } = await readSkillDir(dir);
     const paths = files.map((file) => file.path);
-    const cost = promptCost(selectedBlock([{ name, body, dir: WORST_DIR, files: paths }]));
+    const cost = skillCost(name, body, paths);
     return { ...baseOf(scope, dir), name, description: scrub(description), hash, cost, hasScripts, files: paths, error: null };
   } catch (err: unknown) {
     return failed(scope, dir, err instanceof Error ? err.message : String(err));

@@ -46,6 +46,13 @@ describe("activityRows", () => {
     expect(out.map((row) => [row.kind, row.text])).toEqual([["handoff", "a hit its usage limit. b is continuing the task."], ["guide", "You: use pnpm"]]);
   });
 
+  it("shows added and used skills in the activity list", () => {
+    const event = (id: number, type: string, name: string) => ({ id, runId: "r1", type, payload: { name } }) as unknown as Event;
+    const said = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Done." } });
+    const out = activityRows(runs, { r1: lines(said) }, [event(1, "skill.selected", "bug-fix"), event(2, "skill.used", "bug-fix")]);
+    expect(out.map((row) => row.text)).toEqual(["Added skill: bug-fix", "Done.", "Used skill: bug-fix"]);
+  });
+
   it("parses only what is new and keeps a late backfill in order", () => {
     const message = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } });
     const first = { offset: 5, stream: "stdout", line: message("second") };

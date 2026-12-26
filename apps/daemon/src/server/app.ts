@@ -41,6 +41,8 @@ import type { SpecEngine } from "../spec/spec-engine.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
+import { registerSkillRoutes } from "./skill-routes.js";
+import type { SkillService } from "../skills/skill-service.js";
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const RESYNC_INTERVAL_MS = 1000;
@@ -118,6 +120,7 @@ export interface DaemonAppDeps {
   rebaseWatcher?: RebaseWatcher;
   playbooks?: Playbooks;
   githubFlow?: GithubFlow;
+  skills?: SkillService;
   /** Must stop everything that starts work by itself before it returns. */
   onShutdown?: () => void;
 }
@@ -309,7 +312,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         membershipId,
         provider,
         override: parsed.data.override,
-        skipVerification: parsed.data.skipVerification
+        skipVerification: parsed.data.skipVerification,
+        skills: parsed.data.skills
       }, true));
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
@@ -322,10 +326,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const task = deps.repo.getTask(c.req.param("id"));
     if (!task) return c.json({ error: "Task not found" }, 404);
     try {
-      const { runId } = await deps.orchestrator.steerTask(task.id, parsed.data.instruction);
+      const { runId } = await deps.orchestrator.steerTask(task.id, parsed.data.instruction, parsed.data.skills);
       return c.json({ ok: true, runId });
     } catch (err: unknown) {
-      return c.json({ error: err instanceof Error ? err.message : "Failed to steer task" }, 409);
+      return c.json({ error: err instanceof Error ? err.message : "Failed to steer task" },
+        (err as { code?: string } | null)?.code === "BAD_REQUEST" ? 400 : 409);
     }
   });
 
@@ -393,7 +398,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         membershipId,
         provider,
         override: parsed.data.override,
-        skipVerification: parsed.data.skipVerification
+        skipVerification: parsed.data.skipVerification,
+        skills: parsed.data.skills
       });
       return c.json(result, 201);
     } catch (err: unknown) {
@@ -484,6 +490,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const task = deps.repo.getTask(c.req.param("id"));
     if (!task) return c.json({ error: "Task not found" }, 404);
     const { triggerFix, ...input } = parsed.data;
+    if (triggerFix) {
+      try {
+        // Before it is saved: the draft stays open to be shortened, and sending it again must not add a second comment.
+        await deps.orchestrator.checkCommentFits(task, input);
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    }
     const comment = deps.repo.createDiffComment({ taskId: task.id, ...input });
     broadcast({ kind: "diff.comment.updated", comment });
     if (!triggerFix) return c.json({ comment, run: null }, 201);
@@ -656,7 +670,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const parsed = SendChatMessageInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       try {
-        return c.json(await leadChat.sendMessage(c.req.param("id"), parsed.data.content));
+        return c.json(await leadChat.sendMessage(c.req.param("id"), parsed.data.content, parsed.data.skills));
       } catch (err: unknown) {
         return codedError(c, err);
       }
@@ -731,8 +745,10 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     });
   }
 
-  const mcpDeps = { repo: deps.repo, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
-    isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false };
+  const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
+    isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
+    turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills };
+  if (deps.skills) registerSkillRoutes(app, deps.skills, broadcast);
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));
   app.all("/mcp/lead", (c) => handleMcpHttpRequest("lead", c.req.raw, mcpDeps));
 

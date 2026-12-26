@@ -196,6 +196,65 @@ describe("SkillService", () => {
     await expect(f.service.remove(ref("global", "mine"), null)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
+  it("never replaces a hidden value, also when the text shows fewer of them", async () => {
+    const f = setup();
+    const secret = "sk-1234567890abcdef123456";
+    const key = "-----BEGIN PRIVATE KEY-----\r\nabc\r\n-----END PRIVATE KEY-----";
+    const raw = md("mine", `literal [REDACTED_SECRET]\nkey ${secret}\nlast\n${key}`);
+    const file = path.join(skill(path.join(f.dataDir, "skills/mine")), "SKILL.md");
+    fs.writeFileSync(file, raw);
+    const save = (text: string) => f.service.save(ref("global", "mine"), null, text);
+    const shown = await f.service.readSkillMd(ref("global", "mine"), null);
+
+    const refused = [
+      shown,
+      shown.replace("literal [REDACTED_SECRET]\n", ""),
+      shown.replace("literal [REDACTED_SECRET]\nkey [REDACTED_SECRET]\n", ""),
+      raw.replace(key, "")
+    ];
+    for (const text of refused) await expect(save(text), text).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(fs.readFileSync(file, "utf8")).toBe(raw);
+
+    // With every hidden value still in it, the rest can change; an editor may also have changed the line ends.
+    const edited = raw.replace("last", "edited").replaceAll("\r\n", "\n");
+    await save(edited);
+    expect(fs.readFileSync(file, "utf8")).toBe(edited);
+  });
+
+  it("reads no package to find the folders no CLI may write, and one that is not offered never for a launch", async () => {
+    const f = setup();
+    const kept = skill(path.join(f.home, ".claude/skills/kept"));
+    const pending = skill(path.join(f.base, "dotfiles/pending"));
+    link(pending, path.join(f.home, ".claude/skills/pending"));
+    await f.service.choose(kept, "keep");
+    const open = vi.spyOn(fs.promises, "open");
+    const reads = (dir: string) => open.mock.calls.filter(([file]) => file === path.join(dir, "SKILL.md")).length;
+
+    const paths = await f.service.readOnlyPaths();
+    expect(paths).toEqual(expect.arrayContaining([kept, pending]));
+    expect(open).not.toHaveBeenCalled();
+
+    await f.service.catalogFor(f.workspace, f.codex);
+    expect([reads(kept), reads(pending)]).toEqual([2, 0]); // Once to list it, once to freeze it.
+    open.mockClear();
+    await f.service.catalogFor(f.workspace, f.codex);
+    expect([reads(kept), reads(pending)]).toEqual([1, 0]);
+  });
+
+  it("does not write-protect a linked target that holds the data folder", async () => {
+    const f = setup();
+    link(f.base, path.join(f.home, ".claude/skills/everything"));
+    expect(await f.service.readOnlyPaths()).not.toContain(f.base);
+  });
+
+  it("still offers the other skills when .quiver is a plain file", async () => {
+    const f = setup();
+    skill(path.join(f.builtinDir, "bug-fix"));
+    fs.writeFileSync(path.join(f.root, ".quiver"), "");
+    const catalog = await f.service.catalogFor(f.workspace, f.codex);
+    expect(JSON.stringify(catalog)).toContain("bug-fix");
+  });
+
   it("never writes or deletes through a link", async () => {
     const f = setup();
     const outside = skill(path.join(f.base, "outside/demo"));
@@ -560,5 +619,18 @@ describe("SkillService", () => {
     await f.service.resolve([ref("global", "glob")], f.workspace);
     expect(rm.mock.calls.map(([target]) => target)).not.toContain(frozen!.dir);
     expect(fs.readFileSync(path.join(frozen!.dir, "SKILL.md"), "utf8")).toContain("Body of glob");
+  });
+
+  it("finds what a skill name means, whichever CLI asks", async () => {
+    const f = setup();
+    const kept = skill(path.join(f.home, ".claude/skills/kept"));
+    await f.service.choose(kept, "keep");
+    for (const root of [path.join(f.dataDir, "skills"), f.builtinDir]) skill(path.join(root, "both"));
+    skill(path.join(f.project, "mine"));
+    expect(await f.service.named(["both", "kept"], f.workspace)).toEqual([ref("global", "both"), ref("cli", "kept")]);
+    // Not approved by the user yet.
+    await expect(f.service.named(["mine"], f.workspace)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    f.service.setEnabled(ref("global", "both"), null, false);
+    expect(await f.service.named(["both"], f.workspace)).toEqual([ref("builtin", "both")]);
   });
 });

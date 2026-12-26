@@ -35,6 +35,11 @@ function claudeMcpArgs(input: AdapterRunInput): string[] {
   ];
 }
 
+// --add-dir takes several values: one flag per folder, and the list must be followed by a flag or `--`.
+function claudeDirArgs(input: AdapterRunInput): string[] {
+  return (input.addDirs ?? []).flatMap((dir) => ["--add-dir", dir]);
+}
+
 export class ClaudeCodeAdapter implements AdapterContract {
   readonly id = "claude-code";
   // Windows .exe/.cmd shim resolution is handled shell-free by resolveExecutable in @acp/core.
@@ -62,6 +67,7 @@ export class ClaudeCodeAdapter implements AdapterContract {
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
         ...(input.model ? ["--model", input.model] : []),
         ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : []),
+        ...claudeDirArgs(input),
         "--",
         input.prompt
       ],
@@ -85,6 +91,7 @@ export class ClaudeCodeAdapter implements AdapterContract {
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),
         ...(input.model ? ["--model", input.model] : []),
         ...(input.effort ? ["--effort", clampEffort(input.effort, EFFORT_ORDER)] : []),
+        ...claudeDirArgs(input),
         "--",
         input.prompt
       ],

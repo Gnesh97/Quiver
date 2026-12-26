@@ -75,6 +75,15 @@ describe("skill package", () => {
     expect((await readSkillDir(path.join(tmp, "alias"))).name).toBe("demo");
   });
 
+  it("refuses a dot folder, which a CLI may load by itself, but not a dot file", async () => {
+    const nested = write("nested", { "SKILL.md": md(), ".claude/skills/bar/SKILL.md": md("bar") });
+    await expect(readSkillDir(nested)).rejects.toThrow(/dot.*\.claude/);
+    await expect(snapshotSkill(nested, path.join(tmp, "snap"))).rejects.toThrow(/dot/);
+    await expect(readSkillDir(write("deeper", { "SKILL.md": md(), "ref/.agents/a.md": "a" }))).rejects.toThrow(/ref\/\.agents/);
+    const stray = write("stray", { "SKILL.md": md(), ".DS_Store": "x", "ref/.gitkeep": "" });
+    expect((await readSkillDir(stray)).name).toBe("demo");
+  });
+
   it("refuses paths that leave the skill", () => {
     const outside = write("outside", { "secret.txt": "s" });
     const dir = write("s", { "SKILL.md": md(), "ref/a.md": "a" });

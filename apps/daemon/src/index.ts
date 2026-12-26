@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,7 @@ import { VerificationGate } from "./orchestrator/verification-gate.js";
 import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
+import { SkillService } from "./skills/skill-service.js";
 import { SpecEngine } from "./spec/spec-engine.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
 
@@ -84,7 +86,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     routingConfigLoader = routingLoader;
     const verificationGate = new VerificationGate({ providerPool });
     let mcpBaseUrl: string | null = null;
+    const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: path.join(defaultsDir, "skills"), home: os.homedir() });
     const leadChat = new LeadChatOrchestrator({
+      skills,
       repo,
       providerPool,
       dataDir,
@@ -94,6 +98,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const checkpoints = new Checkpoints({ store: new CheckpointStore(db) });
     const playbooks = new Playbooks({ repo, store: repo.insights, onBroadcast: (msg) => broadcast(msg) });
     const orchestrator = new RunOrchestrator({
+      skills,
       checkpoints,
       playbooks,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.worker } : null),
@@ -131,6 +136,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       checkpoints,
       rebaseWatcher,
       playbooks,
+      skills,
       githubFlow: new GithubFlow({ repo, orchestrator, worktreeManager, dataDir, playbooks }),
       onShutdown: () => shutdown()
     });

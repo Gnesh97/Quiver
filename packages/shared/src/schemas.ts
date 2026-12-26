@@ -398,6 +398,9 @@ export const SkillNameSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
   .refine((name) => !/^(con|nul|aux|prn|com[1-9]|lpt[1-9])$/.test(name), "Windows reserves this name");
 
+/** A file in a skill, taken as it is: a name may start with a space. Four names of 255 characters is the deepest a skill goes. */
+export const SkillFilePathSchema = z.string().min(1).max(1024);
+
 export const SkillRefSchema = z.object({ scope: SkillScopeSchema, name: SkillNameSchema });
 export type SkillRef = z.infer<typeof SkillRefSchema>;
 
@@ -437,6 +440,23 @@ export const CliSkillSchema = z.object({
   error: z.string().nullable()
 });
 export type CliSkill = z.infer<typeof CliSkillSchema>;
+
+const SkillWorkspaceIdSchema = z.string().min(1).nullable().default(null);
+export const SkillTargetInputSchema = SkillRefSchema.extend({ workspaceId: SkillWorkspaceIdSchema });
+export const SetSkillEnabledInputSchema = SkillTargetInputSchema.extend({ enabled: z.boolean() });
+export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string() });
+export const ImportSkillInputSchema = z.object({
+  path: z.string().min(1),
+  scope: z.enum(["project", "global"]),
+  workspaceId: SkillWorkspaceIdSchema
+});
+/** The project skills the user was shown; nothing else is approved. */
+export const TrustSkillsInputSchema = z.object({
+  workspaceId: z.string().min(1),
+  skills: z.array(z.object({ name: z.string(), hash: z.string().min(1) }))
+});
+export const SkillChoiceInputSchema = z.object({ realPath: z.string().min(1), choice: z.enum(["move", "keep", "ignore"]) });
+export const UndoSkillMoveInputSchema = z.object({ realPath: z.string().min(1) });
 
 export const SkillInstallRequestSchema = z.object({
   id: z.string().min(1),
@@ -626,6 +646,9 @@ export const EventSchema = z.object({
   createdAt: z.string().datetime()
 });
 export type Event = z.infer<typeof EventSchema>;
+
+/** The payload of `skill.selected` and `skill.used`: one event per skill. */
+export type SkillEventPayload = { name: string };
 
 export const AdapterCapabilitiesSchema = z.object({
   supportsJsonStream: z.boolean(),
