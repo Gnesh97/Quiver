@@ -17,11 +17,6 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      electron_config_cache: ${{ runner.temp }}/electron-cache
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
-      ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
     defaults:
       run:
         shell: bash
@@ -73,10 +68,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm run test --maxWorkers=6
-      - run: node scripts/stage-sidecar.mjs
+      - name: Stage sidecar
+        env:
+          ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
+        run: node scripts/stage-sidecar.mjs
       # Only this step sees the signing secrets. Empty variables break electron-builder, so only non-empty ones are set.
       - name: Package
         env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          electron_config_cache: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
           S_CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
           S_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.CSC_KEY_PASSWORD || runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
           S_APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}

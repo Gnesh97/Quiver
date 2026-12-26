@@ -82,9 +82,6 @@ jobs:
   e2e:
     runs-on: windows-latest
     timeout-minutes: 20
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      electron_config_cache: ${{ runner.temp }}/electron-cache
     defaults:
       run:
         shell: bash
@@ -124,6 +121,9 @@ jobs:
       - run: pnpm build
       - name: End-to-end tests
         timeout-minutes: 10
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          electron_config_cache: ${{ runner.temp }}/electron-cache
         run: pnpm test:e2e
 
   package:
@@ -133,11 +133,6 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
-      electron_config_cache: ${{ runner.temp }}/electron-cache
-      ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
-      ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
     defaults:
       run:
         shell: bash
@@ -188,6 +183,10 @@ jobs:
         env:
           # electron-builder skips all macOS signing on pull requests otherwise.
           CSC_FOR_PULL_REQUEST: true
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          electron_config_cache: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
+          ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
         run: |
           args=()
           if [ "$RUNNER_OS" = macOS ]; then args=(--config electron-builder.adhoc.yml); fi
