@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { promptCost, skillKey, type CliSkill, type SkillScope, type SkillSummary } from "@acp/shared";
 import { hasSecret, scrubSecretsAndPii } from "./context-compiler.js";
-import { readSkillDir } from "./skill-package.js";
+import { hiddenInSkill } from "./hidden-text.js";
+import { loadSkillDir } from "./skill-package.js";
 
 /** Which skills a launch is offered, and the text that offers them. */
 
@@ -45,7 +46,11 @@ function failed(scope: SkillScope, dir: string, message: string): ListedSkill {
  */
 async function readSummary(scope: SkillScope, dir: string): Promise<ListedSkill> {
   try {
-    const { name, description, body, files, hasScripts, hash } = await readSkillDir(dir);
+    const { pkg, contents } = await loadSkillDir(dir);
+    const { name, description, body, files, hasScripts, hash } = pkg;
+    // It comes with the repository, so what cannot be seen may be meant to go unseen.
+    const hidden = scope === "project" ? hiddenInSkill(description, contents) : null;
+    if (hidden) return failed(scope, dir, `${hidden} Remove it to use this skill.`);
     const paths = files.map((file) => file.path);
     const cost = skillCost(name, body, paths);
     return { ...baseOf(scope, dir), name, description: scrub(description), hash, cost, hasScripts, files: paths, error: null };

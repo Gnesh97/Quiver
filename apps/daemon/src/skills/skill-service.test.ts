@@ -341,6 +341,22 @@ describe("SkillService", () => {
     expect((await list()).map((s) => s.trusted)).toEqual([true, false]);
   });
 
+  it("never allows a project skill that hides text", async () => {
+    const f = setup();
+    const dir = skill(path.join(f.project, "demo"));
+    const { hash } = (await f.service.list(f.workspace.id)).skills[0]!;
+    await f.service.trustProject(f.workspace.id, [{ name: "demo", hash }]);
+    fs.writeFileSync(path.join(dir, "notes.md"), "one\ntwo\u{e0041}");
+    const now = await f.service.readSkillMd(ref("project", "demo"), f.workspace.id);
+    await f.service.trustProject(f.workspace.id, [{ name: "demo", hash: now.hash }, { name: "demo", hash: "" }]);
+    const [listed] = (await f.service.list(f.workspace.id)).skills;
+    expect(listed).toMatchObject({ trusted: false, error: expect.stringContaining('"notes.md" has a character that cannot be seen: U+E0041 on line 2') });
+
+    const picked = skill(path.join(f.base, "src/picked"), "picked", "Body\u202e");
+    await expect(f.service.importPath(picked, "project", f.workspace.id)).rejects.toThrow(/"SKILL\.md".*U\+202E on line 5/);
+    expect(fs.existsSync(path.join(f.project, "picked"))).toBe(false);
+  });
+
   it("warns when more than 20 skills are on", async () => {
     const f = setup();
     for (let i = 0; i < 21; i++) skill(path.join(f.dataDir, `skills/s-${i}`));

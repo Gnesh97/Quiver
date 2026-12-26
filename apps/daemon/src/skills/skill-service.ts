@@ -16,6 +16,7 @@ import {
   catalogBlock,
   cliSkillRoots,
   discoverCliSkills,
+  hiddenInSkill,
   listSkills,
   loadSkillDir,
   locateCliSkills,
@@ -379,7 +380,11 @@ export class SkillService {
         const from = single ?? source;
         let pkg: SkillPackage;
         try {
-          pkg = await readSkillDir(from);
+          const loaded = await loadSkillDir(from);
+          pkg = loaded.pkg;
+          // The project would list it as broken.
+          const hidden = workspace && hiddenInSkill(pkg.description, loaded.contents);
+          if (hidden) throw new Error(`${hidden} Remove it first.`);
         } catch (err: unknown) {
           throw codedError("BAD_REQUEST", messageOf(err));
         }
