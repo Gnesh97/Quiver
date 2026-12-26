@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -34,20 +34,183 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm typecheck
-      # A private repository gets 2-core Windows runners, where Vitest would start one worker.
-      # Most of the test time is spent waiting for git and node processes, so more workers than cores still help.
-      - run: pnpm run test --maxWorkers=4
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude build and temp paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            "$env:LOCALAPPDATA\pnpm",
+            "$env:LOCALAPPDATA\pnpm-store",
+            "$env:LOCALAPPDATA\electron",
+            "$env:LOCALAPPDATA\electron-builder"
+          ) | Where-Object { $_ } | Select-Object -Unique
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { Write-Host "::warning::Could not exclude ${p}: $_" }
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # Public runners have 4 cores, and most test time is spent waiting on git and node subprocesses.
+      # Running 6 workers across the split test files keeps them busy without overloading the runner.
+      - run: pnpm run test --maxWorkers=6
+
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude build and temp paths from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            "$env:LOCALAPPDATA\pnpm",
+            "$env:LOCALAPPDATA\pnpm-store",
+            "$env:LOCALAPPDATA\electron",
+            "$env:LOCALAPPDATA\electron-builder"
+          ) | Where-Object { $_ } | Select-Object -Unique
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { Write-Host "::warning::Could not exclude ${p}: $_" }
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+          cache: pnpm
+      - name: Cache Electron binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/electron-cache
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.yml') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - name: End-to-end tests
         timeout-minutes: 10
+        env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          electron_config_cache: ${{ runner.temp }}/electron-cache
         run: pnpm test:e2e
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude build and temp paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            "$env:LOCALAPPDATA\pnpm",
+            "$env:LOCALAPPDATA\pnpm-store",
+            "$env:LOCALAPPDATA\electron",
+            "$env:LOCALAPPDATA\electron-builder"
+          ) | Where-Object { $_ } | Select-Object -Unique
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { Write-Host "::warning::Could not exclude ${p}: $_" }
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+          cache: pnpm
+      - name: Cache Electron and electron-builder
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/electron-cache
+            ${{ runner.temp }}/electron-builder-cache
+          key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.yml') }}
+          restore-keys: electron-builder-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache sidecar Node binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sidecar-cache
+          key: sidecar-node-${{ runner.os }}-${{ runner.arch }}-24.19.0
+      - run: pnpm install --frozen-lockfile
+      # No certificate here: macOS gets an ad-hoc signature, which cannot use the hardened runtime.
       - name: Package
-        run: pnpm dist
+        env:
+          # electron-builder skips all macOS signing on pull requests otherwise.
+          CSC_FOR_PULL_REQUEST: true
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          electron_config_cache: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
+          ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
+        run: |
+          args=()
+          if [ "$RUNNER_OS" = macOS ]; then args=(--config electron-builder.adhoc.yml); fi
+          pnpm dist ${args[@]+"${args[@]}"}
       - name: Smoke test the packaged daemon
         run: |
           sidecar=$(find "$PWD/build/release" -type d -path '*esources/sidecar' | head -n 1 || true)
           [ -n "$sidecar" ] || { echo "::error::No packaged resources/sidecar directory under build/release."; exit 1; }
           pnpm smoke:packaged "$sidecar"
+      - name: Daemon after closing the AppImage
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 xvfb x11-utils dbus-x11 gnome-keyring
+          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" DISPLAY=:99
+          mkdir -p "$XDG_CONFIG_HOME"
+          Xvfb :99 >/dev/null 2>&1 &
+          sleep 2
+          images=("$PWD"/build/release/*.AppImage)
+          bash scripts/smoke-appimage.sh "${images[0]}" no-keyring
+          dbus-run-session -- bash scripts/smoke-appimage.sh "${images[0]}" keyring
       - name: Install, upgrade and uninstall
+        if: runner.os == 'Windows'
         # A dialog from the installer would wait for ever; the script has its own limits as well.
         timeout-minutes: 20
         run: pnpm test:installer build/release/*-Setup-*.exe

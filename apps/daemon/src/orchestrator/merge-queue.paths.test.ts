@@ -46,7 +46,7 @@ describe("MergeQueue: what never lands", { timeout: 60_000 }, () => {
   });
 
   it.each(["secrets", "secrets/", "./secrets", "/secrets"])("neither commits nor lands anything below a denied directory (%s)", async (denied) => {
-    const { repo, root, orchestrator, task, mainFiles, mainHead, land } = await setup({ denyPaths: [denied] });
+    const { repo, orchestrator, task, mainFiles, mainHead, land } = await setup({ denyPaths: [denied] });
     const start = mainHead();
     const a = await task({ "a.txt": "a\n" });
     const secret = path.join(a.worktreePath!, "secrets", "deep", "k.txt");
@@ -64,7 +64,10 @@ describe("MergeQueue: what never lands", { timeout: 60_000 }, () => {
     expect(repo.getTask(a.id)!.status).toBe("done");
     expect(mainFiles()).toContain("a.txt");
     expect(mainFiles()).not.toContain("secrets/deep/k.txt");
+  });
 
+  it("rejects a committed file below a denied .env directory", async () => {
+    const { repo, root, task, mainHead, land } = await setup();
     const before = mainHead();
     const b = await task({ "b.txt": "b\n" });
     fs.mkdirSync(path.join(b.worktreePath!, ".env"));

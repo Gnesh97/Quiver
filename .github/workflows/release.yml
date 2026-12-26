@@ -21,6 +21,22 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Exclude build and temp paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            "$env:LOCALAPPDATA\pnpm",
+            "$env:LOCALAPPDATA\pnpm-store",
+            "$env:LOCALAPPDATA\electron",
+            "$env:LOCALAPPDATA\electron-builder"
+          ) | Where-Object { $_ } | Select-Object -Unique
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { Write-Host "::warning::Could not exclude ${p}: $_" }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -31,17 +47,37 @@ jobs:
         with:
           # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
           node-version: 24.19.0
+          cache: pnpm
+      - name: Cache Electron and electron-builder
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/electron-cache
+            ${{ runner.temp }}/electron-builder-cache
+          key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.yml') }}
+          restore-keys: electron-builder-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache sidecar Node binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sidecar-cache
+          key: sidecar-node-${{ runner.os }}-${{ runner.arch }}-24.19.0
       - name: The tag names the version of the app
         run: |
           version=$(node -p 'require("./apps/desktop/package.json").version')
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version of apps/desktop/package.json."; exit 1; }
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm test
-      - run: node scripts/stage-sidecar.mjs
+      - run: pnpm run test --maxWorkers=6
+      - name: Stage sidecar
+        env:
+          ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
+        run: node scripts/stage-sidecar.mjs
       # Only this step sees the signing secrets. Empty variables break electron-builder, so only non-empty ones are set.
       - name: Package
         env:
+          ELECTRON_CACHE: ${{ runner.temp }}/electron-cache
+          electron_config_cache: ${{ runner.temp }}/electron-cache
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
           S_CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
           S_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.CSC_KEY_PASSWORD || runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
           S_APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
