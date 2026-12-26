@@ -17,6 +17,7 @@ interface SpecPanelProps {
 
 const statusText: Record<SpecPayload["status"], string> = {
   running: "Architect and skeptic passes running...",
+  awaiting_model: "Waiting for a model",
   awaiting_approval: "Awaiting approval",
   approved: "Approved",
   failed: "Failed"

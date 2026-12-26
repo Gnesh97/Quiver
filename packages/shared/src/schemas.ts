@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { EffortLevelSchema, ModelSelectionSchema, SelectionStateSchema } from "./model-selection.js";
+export { EffortLevelSchema, type EffortLevel } from "./model-selection.js";
 
 const SafeRelPathSchema = z
   .string()
@@ -58,9 +60,6 @@ export type AcpProjectConfig = z.infer<typeof AcpProjectConfigSchema>;
 
 export const ModelTierSchema = z.enum(["fast", "balanced", "frontier"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
-
-export const EffortLevelSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
-export type EffortLevel = z.infer<typeof EffortLevelSchema>;
 
 export const RoutingSignalsSchema = z.object({
   oracleStrength: z.number().int().min(0).max(2),
@@ -140,7 +139,7 @@ export const ContextSummarySchema = z.object({
 });
 export type ContextSummary = z.infer<typeof ContextSummarySchema>;
 
-export const InboxItemKindSchema = z.enum(["permission", "doom_loop", "verification_failed", "merge_conflict"]);
+export const InboxItemKindSchema = z.enum(["permission", "doom_loop", "verification_failed", "merge_conflict", "quota_reached"]);
 export type InboxItemKind = z.infer<typeof InboxItemKindSchema>;
 
 export const InboxItemStatusSchema = z.enum(["pending", "approved", "rejected", "dismissed"]);
@@ -162,6 +161,7 @@ export const InboxItemSchema = z.object({
 export type InboxItem = z.infer<typeof InboxItemSchema>;
 
 export const ResolveInboxInputSchema = z.object({
+  selection: ModelSelectionSchema.optional(),
   decision: z.enum(["approved", "rejected", "dismissed"]),
   note: z.string().optional()
 });
@@ -331,7 +331,10 @@ export const DagPlanSchema = z.object({ nodes: z.array(DagNodeSchema) });
 export type DagPlan = z.infer<typeof DagPlanSchema>;
 
 export const SpecPayloadSchema = z.object({
-  status: z.enum(["running", "awaiting_approval", "approved", "failed"]),
+  selectionState: SelectionStateSchema.optional(),
+  pausedPass: z.enum(["architect", "skeptic"]).optional(),
+  pauseId: z.string().min(1).optional(),
+  status: z.enum(["running", "awaiting_model", "awaiting_approval", "approved", "failed"]),
   request: z.string(),
   chatSessionId: z.string().nullable(),
   /** The GitHub issue the request came from; its tasks carry the number. */
@@ -364,6 +367,7 @@ export const IssuePreviewInputSchema = z.object({
 export type IssuePreviewInput = z.input<typeof IssuePreviewInputSchema>;
 
 export const CreateSpecInputSchema = z.object({
+  selection: ModelSelectionSchema.optional(),
   request: z.string().trim().min(1).max(8000),
   chatSessionId: z.string().optional(),
   /** `request` is then what the user asks for; the issue text is added to it. */
@@ -528,6 +532,7 @@ export const GithubReviewCommentSchema = z.object({
 });
 
 export const TaskSchema = z.object({
+  selectionState: SelectionStateSchema.optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   prompt: z.string().min(1),
@@ -555,6 +560,7 @@ export const TaskSchema = z.object({
 export type Task = z.infer<typeof TaskSchema>;
 
 export const CreateTaskInputSchema = z.object({
+  selection: ModelSelectionSchema.optional(),
   workspaceId: z.string().min(1),
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.default("quick_fix"),
@@ -566,10 +572,12 @@ export const CreateTaskInputSchema = z.object({
   /** `prompt` is then what the user asks for; the issue text is added to it. */
   issue: IssueSelectionSchema.optional(),
   skills: ChosenSkillsSchema
-});
+}).refine((input) => !input.selection || !(input.membershipId || input.provider || input.override),
+  "Choose either a model selection or legacy routing options.");
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 
 export const SteerTaskInputSchema = z.object({
+  selection: ModelSelectionSchema.optional(),
   instruction: z.string().trim().min(1).max(4000),
   skills: ChosenSkillsSchema
 });
@@ -598,6 +606,7 @@ export const TaskRunStatusSchema = z.enum([
 export type TaskRunStatus = z.infer<typeof TaskRunStatusSchema>;
 
 export const TaskRunSchema = z.object({
+  selection: ModelSelectionSchema.optional(),
   id: z.string().min(1),
   taskId: z.string().min(1),
   provider: z.string().min(1),
@@ -834,10 +843,12 @@ export type CreateMemoryInput = z.infer<typeof CreateMemoryInputSchema>;
 export const SupersedeMemoryInputSchema = CreateMemoryInputSchema.partial({ kind: true });
 export type SupersedeMemoryInput = z.infer<typeof SupersedeMemoryInputSchema>;
 
-export const ChatSessionStatusSchema = z.enum(["idle", "running", "failed"]);
+export const ChatSessionStatusSchema = z.enum(["idle", "running", "awaiting_model", "failed"]);
 export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
 
 export const ChatSessionSchema = z.object({
+  leadState: SelectionStateSchema.optional(),
+  workerSelection: ModelSelectionSchema.optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   title: z.string().min(1),
@@ -868,17 +879,23 @@ export const ChatMessageSchema = z.object({
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 
 export const CreateChatSessionInputSchema = z.object({
+  leadSelection: ModelSelectionSchema.optional(),
+  workerSelection: ModelSelectionSchema.optional(),
   title: z.string().trim().min(1).max(120).default("New Chat"),
   membershipId: z.string().trim().min(1).optional(),
   autoWake: z.boolean().default(false)
-});
+}).refine((input) => !input.membershipId || !(input.leadSelection || input.workerSelection),
+  "Choose either model selections or a legacy account.");
 export type CreateChatSessionInput = z.infer<typeof CreateChatSessionInputSchema>;
 
 export const UpdateChatSessionInputSchema = z.object({
+  leadSelection: ModelSelectionSchema.optional(),
+  workerSelection: ModelSelectionSchema.optional(),
   title: z.string().trim().min(1).max(120).optional(),
   autoWake: z.boolean().optional(),
   membershipId: z.string().trim().min(1).optional()
-});
+}).refine((input) => !input.membershipId || !(input.leadSelection || input.workerSelection),
+  "Choose either model selections or a legacy account.");
 export type UpdateChatSessionInput = z.infer<typeof UpdateChatSessionInputSchema>;
 
 export const SendChatMessageInputSchema = z.object({
@@ -903,10 +920,12 @@ export const CheckpointSchema = z.object({
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 
 export const RewindInputSchema = z.object({
+  selection: ModelSelectionSchema.optional(),
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.optional(),
   membershipId: z.string().trim().min(1).optional()
-});
+}).refine((input) => !input.selection || !input.membershipId,
+  "Choose either a model selection or a legacy account.");
 export type RewindInput = z.infer<typeof RewindInputSchema>;
 
 /** Whether a task's branch could take in the main branch without conflicts. */
@@ -966,3 +985,32 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("skill.install"), request: SkillInstallRequestSchema })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
+
+/** Resume by reference to stored messages and checked skill copies, never by replaying raw CLI output. */
+export const PendingTurnSchema = z.strictObject({
+  pauseId: z.string().min(1),
+  messageId: z.string().min(1).nullable(),
+  reportTaskId: z.string().min(1).nullable(),
+  dispatchedTaskIds: z.array(z.string().min(1)),
+  skills: z.array(SkillRefSchema.extend({ hash: z.string().min(1) }))
+}).refine((turn) => (turn.messageId === null) !== (turn.reportTaskId === null));
+export type PendingTurn = z.infer<typeof PendingTurnSchema>;
+
+export const TaskContinuationSchema = z.strictObject({
+  pauseId: z.string().min(1),
+  runId: z.string().min(1).nullable(),
+  checkpointId: z.string().min(1).nullable(),
+  commentId: z.string().min(1).nullable(),
+  instructions: z.array(z.string().max(4000))
+});
+export type TaskContinuation = z.infer<typeof TaskContinuationSchema>;
+
+export const QuotaNoticeSchema = z.strictObject({
+  accountId: ProviderMembershipConfigSchema.shape.id,
+  window: z.enum(["local", "five_hour", "weekly"]),
+  endsAt: z.string().datetime(),
+  firstObservedAt: z.string().datetime(),
+  dismissedAt: z.string().datetime().nullable(),
+  revision: z.number().int().nonnegative()
+});
+export type QuotaNotice = z.infer<typeof QuotaNoticeSchema>;

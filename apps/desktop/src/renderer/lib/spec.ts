@@ -34,7 +34,7 @@ export function pinnedSpecId(selectedId: string | null, specs: Pick<Artifact, "i
 // Artifacts have no updatedAt; a spec only ever moves forward through these stages.
 function stage(spec: Artifact): number {
   const { status, taskIds } = spec.payload as SpecPayload;
-  if (status === "running") return 0;
+  if (status === "running" || status === "awaiting_model") return 0;
   if (status !== "approved") return 1;
   return Object.keys(taskIds).length > 0 ? 3 : 2;
 }

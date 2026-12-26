@@ -12,6 +12,8 @@ const REJECT = "marks the task failed";
 
 export function approvalView(item: InboxItem): ApprovalView {
   switch (item.kind) {
+    case "quota_reached":
+      throw new Error("A model must be chosen to continue.");
     case "permission":
       return { title: "The agent is asking for permission", approve: "Allow", reject: "Deny", consequence: `Deny ${REJECT}.` };
     case "doom_loop":
@@ -32,7 +34,7 @@ export function approvalView(item: InboxItem): ApprovalView {
 }
 
 export function pendingApprovals(items: InboxItem[]): InboxItem[] {
-  return items.filter((item) => item.status === "pending").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return items.filter((item) => item.status === "pending" && item.kind !== "quota_reached").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 /** The request on screen stays there when the queue around it changes: its buttons must not end up under another one. */

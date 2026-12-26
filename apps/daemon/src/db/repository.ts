@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import {
+  ModelSelectionSchema, type ModelSelection,
   AcpProjectConfigSchema,
   type AcpProjectConfig,
   type Artifact,
@@ -35,6 +36,7 @@ import {
   type Workspace
 } from "@acp/shared";
 import { InsightStore } from "./insight-store.js";
+import { ModelStore, readChoice, readState } from "./model-store.js";
 import { SkillDb } from "./skill-db.js";
 
 interface WorkspaceRow {
@@ -66,6 +68,7 @@ interface DiffCommentRow {
 }
 
 interface TaskRow {
+  selection_state_json: string | null;
   id: string;
   workspace_id: string;
   prompt: string;
@@ -104,6 +107,8 @@ interface MemoryItemRow {
 }
 
 interface ChatSessionRow {
+  lead_state_json: string | null;
+  worker_selection_json: string | null;
   id: string;
   workspace_id: string;
   title: string;
@@ -166,6 +171,7 @@ export function escapeFtsQuery(raw: string): string {
 }
 
 interface TaskRunRow {
+  selection_json: string | null;
   id: string;
   task_id: string;
   provider: string;
@@ -276,6 +282,7 @@ const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
 });
 
 const mapTask = (r: TaskRow): Task => ({
+  ...(r.selection_state_json != null && { selectionState: readState(r.selection_state_json) }),
   id: r.id,
   workspaceId: r.workspace_id,
   prompt: r.prompt,
@@ -314,6 +321,8 @@ const mapMemoryItem = (r: MemoryItemRow): MemoryItem => ({
 });
 
 const mapChatSession = (r: ChatSessionRow): ChatSession => ({
+  ...(r.lead_state_json != null && { leadState: readState(r.lead_state_json) }),
+  ...(r.worker_selection_json != null && { workerSelection: readChoice(r.worker_selection_json) }),
   id: r.id,
   workspaceId: r.workspace_id,
   title: r.title,
@@ -339,6 +348,7 @@ const mapChatMessage = (r: ChatMessageRow): ChatMessage => ({
 });
 
 const mapRun = (r: TaskRunRow): TaskRun => ({
+  ...(r.selection_json != null && { selection: readChoice(r.selection_json) }),
   id: r.id,
   taskId: r.task_id,
   provider: r.provider,
@@ -415,10 +425,12 @@ export class DaemonRepository {
   /** Account limits, run facts and repeated failures. */
   readonly insights: InsightStore;
   readonly skills: SkillDb;
+  readonly models: ModelStore;
 
   constructor(private readonly db: Database.Database) {
     this.insights = new InsightStore(db);
     this.skills = new SkillDb(db);
+    this.models = new ModelStore(db);
   }
 
   private withQuota(row: ProviderStateRow): ProviderState {
@@ -721,6 +733,7 @@ export class DaemonRepository {
   }
 
   createTaskRun(input: {
+    selection?: ModelSelection;
     taskId: string;
     provider: string;
     pid: number | null;
@@ -736,12 +749,13 @@ export class DaemonRepository {
     const handoffFromRunId = input.handoffFromRunId ?? null;
     const model = input.model ?? null;
     const effort = input.effort ?? null;
+    const selection = ModelSelectionSchema.optional().parse(input.selection);
     this.db
       .prepare(
-        `INSERT INTO task_runs (id, task_id, provider, membership_id, handoff_from_run_id, model, effort, status, pid, log_path, exit_code, started_at, ended_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, NULL)`
+        `INSERT INTO task_runs (id, task_id, provider, membership_id, handoff_from_run_id, model, effort, selection_json, status, pid, log_path, exit_code, started_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, NULL)`
       )
-      .run(id, input.taskId, input.provider, membershipId, handoffFromRunId, model, effort, input.pid, input.logPath, startedAt);
+      .run(id, input.taskId, input.provider, membershipId, handoffFromRunId, model, effort, selection ? JSON.stringify(selection) : null, input.pid, input.logPath, startedAt);
     return {
       id,
       taskId: input.taskId,
@@ -749,6 +763,7 @@ export class DaemonRepository {
       membershipId,
       externalSessionId: null,
       handoffFromRunId,
+      ...(selection && { selection }),
       errorClass: null,
       summary: null,
       status: "running",

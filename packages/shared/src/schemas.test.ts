@@ -600,3 +600,31 @@ describe("chosen skills", () => {
     expect(SteerTaskInputSchema.parse({ instruction: "go", skills: [a, b, a] }).skills).toEqual([a, b]);
   });
 });
+
+describe("model selections", () => {
+  const primary = { accountId: "one", model: "gpt-6-luna", reasoningEffort: "high" } as const;
+  const choice = { mode: "pinned", primary, fallback: null } as const;
+  const task = { workspaceId: "ws", prompt: "Test" };
+
+  it("rejects partial picks, nested backups and backups on Auto", () => {
+    for (const selection of [
+      { ...choice, primary: { ...primary, model: "" } },
+      { ...choice, primary: { ...primary, reasoningEffort: undefined } },
+      { ...choice, fallback: { ...primary, accountId: "two", fallback: primary } },
+      { ...choice, fallback: { ...primary, model: "gpt-6.2-sol" } },
+      { mode: "auto", fallback: primary }
+    ]) expect(CreateTaskInputSchema.safeParse({ ...task, selection }).success).toBe(false);
+  });
+
+  it("distinguishes explicit Auto from inheritance and rejects competing legacy inputs", () => {
+    expect(CreateTaskInputSchema.parse(task)).not.toHaveProperty("selection");
+    expect(CreateTaskInputSchema.parse({ ...task, selection: { mode: "auto" } })).toHaveProperty("selection.mode", "auto");
+    for (const legacy of [{ membershipId: "one" }, { provider: "codex-cli" }, { override: { tier: "fast" } }]) {
+      expect(CreateTaskInputSchema.safeParse({ ...task, selection: choice, ...legacy }).success).toBe(false);
+    }
+    const chat = { leadSelection: choice, workerSelection: { mode: "auto" } };
+    expect(CreateChatSessionInputSchema.parse(chat)).toMatchObject(chat);
+    expect(UpdateChatSessionInputSchema.safeParse({ ...chat, membershipId: "one" }).success).toBe(false);
+    expect(SteerTaskInputSchema.parse({ instruction: "go", selection: choice })).toHaveProperty("selection", choice);
+  });
+});

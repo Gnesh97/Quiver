@@ -65,3 +65,7 @@ describe("boxSwapped", () => {
     expect(boxSwapped(writing, writing)).toBe(false);
   });
 });
+
+it("does not send a second message while waiting for a model", () => {
+  expect(composerMode({ view: "chat", chatStatus: "awaiting_model" })).toBe("chatBusy");
+});

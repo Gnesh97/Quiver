@@ -61,8 +61,9 @@ describe("InsightStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(13);
-    expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...usage(before), issue_number: null, pr_number: null, pr_url: null, branch_pushed: 0 });
+    expect(db.pragma("user_version", { simple: true })).toBe(14);
+    expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...usage(before), issue_number: null, pr_number: null, pr_url: null, branch_pushed: 0,
+        selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null });
     expect(new InsightStore(db).listQuota("m1")).toEqual([]);
   });
 
