@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -23,6 +23,11 @@ export function InstallDialog({ source, project, onDownload, onImport, onClose }
   const [scope, setScope] = useState<InstallScope>("global");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const openRef = useRef(true);
+  useEffect(() => {
+    openRef.current = true;
+    return () => { openRef.current = false; };
+  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -30,6 +35,8 @@ export function InstallDialog({ source, project, onDownload, onImport, onClose }
     setBusy(true);
     setFailure(null);
     const problem = await (github ? onDownload(url.trim()) : onImport(source.path, scope));
+    // Closed meanwhile: another dialog may be open now.
+    if (!openRef.current) return;
     setBusy(false);
     if (problem) setFailure(problem);
     else onClose();

@@ -174,8 +174,12 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   }
 
   async function pickLocal(pick: () => Promise<string | null>) {
-    const path = await pick();
-    if (path) setAdding({ kind: "local", path });
+    try {
+      const path = await pick();
+      if (path) setAdding({ kind: "local", path });
+    } catch (error: unknown) {
+      toast.error("The skill could not be opened", { description: skillFailure(error instanceof Error ? error.message : String(error)), duration: Infinity, closeButton: true });
+    }
   }
 
   async function download(url: string): Promise<string | null> {
