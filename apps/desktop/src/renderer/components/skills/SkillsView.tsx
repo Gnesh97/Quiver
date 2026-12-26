@@ -113,7 +113,7 @@ function LoadingRows() {
 }
 
 /** Every skill Quiver knows, by where it lives, and what the agents may use. */
-export function SkillsView({ conn, project, workspaces, revision, installs, seen, onSeen }: {
+export function SkillsView({ conn, project, workspaces, revision, onRefresh, installs, seen, onSeen }: {
   conn: DaemonConnection | null;
   project: Workspace | undefined;
   workspaces: Workspace[];
@@ -121,10 +121,12 @@ export function SkillsView({ conn, project, workspaces, revision, installs, seen
   installs: SkillInstalls;
   /** Kept while the app is open: a skill that changes while another view is open was not read either. */
   seen: SeenSkills;
+  /** Changes `revision`, so that the composer reads the skills again too. */
+  onRefresh: () => void;
   onSeen: (update: (seen: SeenSkills) => SeenSkills) => void;
 }) {
   const workspaceId = project?.id ?? null;
-  const { list, failure, loading, reload, change } = useSkills(conn, project?.id ?? "", revision);
+  const { list, failure, loading, change } = useSkills(conn, project?.id ?? "", revision);
   const [open, setOpen] = useState<{ skill: SkillSummary; editable: boolean } | null>(null);
   /** What to do next after a change to the project's files. */
   const [note, setNote] = useState<string | null>(null);
@@ -209,7 +211,7 @@ export function SkillsView({ conn, project, workspaces, revision, installs, seen
           <p className="text-xs leading-5 text-pretty text-muted-foreground">Instructions that agents open when a task calls for them.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="ghost" disabled={!conn || loading} onClick={() => void reload()}>{loading && list ? "Refreshing..." : "Refresh"}</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={!conn || loading} onClick={onRefresh}>{loading && list ? "Refreshing..." : "Refresh"}</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button ref={addRef} type="button" size="sm" disabled={!conn}>Add skill<ChevronDown aria-hidden="true" data-icon="inline-end" /></Button>
@@ -236,7 +238,7 @@ export function SkillsView({ conn, project, workspaces, revision, installs, seen
       {failure && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 p-3 text-xs leading-5">
           <p className="min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]">The skills could not be loaded. {failure}</p>
-          <Button type="button" size="xs" variant="outline" disabled={loading} onClick={() => void reload()}>Try again</Button>
+          <Button type="button" size="xs" variant="outline" disabled={loading} onClick={onRefresh}>Try again</Button>
         </div>
       )}
       {!list ? !failure && <LoadingRows /> : (<>
@@ -284,7 +286,7 @@ export function SkillsView({ conn, project, workspaces, revision, installs, seen
         <SkillEditor key={open.skill.dir} conn={conn} workspaceId={workspaceId} skill={open.skill}
           onRead={(hash) => {
             onSeen((prev) => markRead(prev, open.skill, hash));
-            if (hash !== open.skill.hash) void reload();
+            if (hash !== open.skill.hash) onRefresh();
           }}
           onSave={open.editable ? (skillMd) => save(open.skill, skillMd) : undefined} onClose={() => setOpen(null)} />
       )}

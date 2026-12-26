@@ -44,5 +44,5 @@ export function useSkills(conn: DaemonConnection | null, workspaceId: string, re
     return problem;
   }, [reload]);
 
-  return { list, failure, loading, reload, change };
+  return { list, failure, loading, change };
 }

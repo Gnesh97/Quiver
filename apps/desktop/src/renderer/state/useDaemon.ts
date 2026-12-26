@@ -85,6 +85,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [problemsRevision, setProblemsRevision] = useState(0);
   const [skillList, setSkillList] = useState<{ workspaceId: string; items: SkillSummary[] } | null>(null);
   const [skillsRevision, setSkillsRevision] = useState(0);
+  /** Reads the skills again wherever they are shown: on the Skills page and in the composer. */
+  const refreshSkills = useCallback(() => setSkillsRevision((revision) => revision + 1), []);
   const skillInstalls = useSkillInstalls(conn, skillsRevision, setError);
   const { upsert: updateInstall } = skillInstalls;
   const [specs, setSpecs] = useState<Artifact[]>([]);
@@ -842,6 +844,6 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
-    skillsRevision, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }
