@@ -1,3 +1,4 @@
+import { ModelEffortsSchema } from "./model-catalog.js";
 import { z } from "zod";
 import { EffortLevelSchema, ModelSelectionSchema, SelectionStateSchema } from "./model-selection.js";
 export { EffortLevelSchema, type EffortLevel } from "./model-selection.js";
@@ -90,6 +91,7 @@ export const RoutingOverrideSchema = z.object({
 export type RoutingOverride = z.infer<typeof RoutingOverrideSchema>;
 
 export const RoutingFileSchema = z.object({
+  modelEfforts: ModelEffortsSchema.optional(),
   version: z.literal(1),
   contextTokenBudget: fileInt().positive().default(6000),
   circuitBreaker: z.object({

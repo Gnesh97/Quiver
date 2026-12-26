@@ -1,3 +1,4 @@
+import { codexEfforts } from "@acp/shared";
 import type {
   AdapterCapabilities,
   AdapterCommand,
@@ -12,12 +13,12 @@ import type {
   ParsedAdapterEvent,
   TokenUsage
 } from "@acp/shared";
-import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
+import { clampEffort } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 import { asRecord, tokenUsage } from "./usage.js";
 
 function effectiveEffort(model: string | null | undefined, effort: EffortLevel): EffortLevel {
-  return clampEffort(effort, model === "gpt-6-luna" || model === "gpt-6.3-astra" ? EFFORT_ORDER.slice(0, -1) : EFFORT_ORDER);
+  return clampEffort(effort, codexEfforts(model));
 }
 
 function modelEffortArgs(input: AdapterRunInput): string[] {

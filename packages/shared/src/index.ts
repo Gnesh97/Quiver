@@ -1,3 +1,4 @@
+export * from "./model-catalog.js";
 export * from "./model-selection.js";
 export * from "./schemas.js";
 export * from "./adapter.js";

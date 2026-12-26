@@ -24,3 +24,4 @@ export * from "./skill-package.js";
 export * from "./skill-catalog.js";
 export * from "./skill-discovery.js";
 export * from "./skill-github.js";
+export * from "./model-selection.js";

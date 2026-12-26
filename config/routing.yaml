@@ -4,6 +4,10 @@ circuitBreaker:
   maxRepeatedErrors: 3
   maxConsecutiveToolErrors: 4
   maxDiffLines: 1500
+# Optional modelEfforts restricts manual picks only. Omit it to allow all verified efforts.
+# modelEfforts:
+#   claude-code:
+#     claude-haiku-5-5: [low, medium, high]
 tierModels:
   codex-cli:
     fast: gpt-6-luna

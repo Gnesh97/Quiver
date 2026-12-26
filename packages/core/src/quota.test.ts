@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderState, QuotaWindow } from "@acp/shared";
-import { orderByQuota, usedRatio } from "./quota.js";
+import { orderByQuota, quotaSignals, usedRatio } from "./quota.js";
 
 const now = Date.parse("2026-12-25T12:00:00.000Z");
 const iso = (offsetSec: number) => new Date(now + offsetSec * 1000).toISOString();
@@ -93,5 +93,35 @@ describe("orderByQuota", () => {
     expect(order({ a: 0.1, b: 0.6, c: 0.5 }, { weight: "heavy", top: ["b", "c"] })).toEqual(["b", "c", "a"]);
     expect(order({ b: 0.6, c: 0.3 }, { weight: "heavy", top: ["b", "c"] })).toEqual(["c", "b", "a"]);
     expect(order({ b: 0.9 }, { weight: "heavy", top: ["b"] })).toEqual(["a", "c", "b"]);
+  });
+});
+
+describe("quotaSignals", () => {
+  const policy = { criticalRatio: 0.85, windowDurationSec: 18000 };
+  it("warns at 51 of 60, expires at reset", () => {
+    const signals = (windowCount: number, start = -60) =>
+      quotaSignals(state({ windowLimit: 60, windowStartedAt: iso(start), windowCount }), [], policy, now);
+    expect(signals(50)).toEqual([]);
+    expect(signals(51)).toEqual([{ accountId: "m1", window: "local", endsAt: iso(17940), status: "warning", source: "counter" }]);
+    expect(signals(60)[0]?.status).toBe("exhausted");
+    expect(signals(60, -18000)).toEqual([]);
+  });
+
+  it("honors warning without a ratio and keeps concurrent windows separate", () => {
+    const warnings = [window({ status: "warning", resetsAt: null }), window({ window: "weekly", usedRatio: 1, resetsAt: null })];
+    const signals = quotaSignals(state(), warnings, policy, now);
+    expect(signals).toEqual([
+      { accountId: "m1", window: "five_hour", endsAt: iso(17940), source: "cli", status: "warning" },
+      { accountId: "m1", window: "weekly", endsAt: iso(604740), source: "cli", status: "exhausted" }
+    ]);
+    const repeated = [{ ...warnings[0]!, observedAt: iso(0) }];
+    expect(quotaSignals(state(), repeated, policy, now, signals)).toEqual(signals.slice(0, 1));
+  });
+
+  it("ignores expired evidence and honors explicit signals even with a low ratio", () => {
+    expect(quotaSignals(state(), [window({ status: "exhausted", resetsAt: iso(0) })], policy, now)).toEqual([]);
+    for (const status of ["warning", "exhausted"] as const) {
+      expect(quotaSignals(state(), [window({ status, usedRatio: 0.01 })], policy, now)[0]?.status).toBe(status);
+    }
   });
 });

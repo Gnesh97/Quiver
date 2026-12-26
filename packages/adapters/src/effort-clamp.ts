@@ -1,6 +1,6 @@
-import type { EffortLevel } from "@acp/shared";
+import { EffortLevelSchema, type EffortLevel } from "@acp/shared";
 
-export const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
+export const EFFORT_ORDER = EffortLevelSchema.options;
 
 export function clampEffort(effort: EffortLevel, supported: readonly EffortLevel[]): EffortLevel {
   if (supported.includes(effort)) return effort;
