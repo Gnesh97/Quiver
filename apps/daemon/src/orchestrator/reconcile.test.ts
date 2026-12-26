@@ -221,7 +221,7 @@ describe("reconcileOnStartup specs", () => {
 });
 
 describe("reconcileOnStartup DAG tasks", () => {
-  it("keeps never-run DAG tasks queued but fails other stuck tasks", async () => {
+  it("keeps recoverable tasks queued and fails tasks interrupted during preparation", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
     tmpDirs.push(dir);
     const db = openDatabase(path.join(dir, "acp.sqlite"));
@@ -231,12 +231,20 @@ describe("reconcileOnStartup DAG tasks", () => {
       const ws = repo.createWorkspace({ name: "w", rootPath: dir });
       const dag = repo.createTask({ workspaceId: ws.id, prompt: "dag", specArtifactId: "art_x" });
       const manual = repo.createTask({ workspaceId: ws.id, prompt: "manual" });
+      const waiting = repo.createTask({ workspaceId: ws.id, prompt: "wait", queuedStart: { skipVerification: true } });
+      const partial = repo.createTask({ workspaceId: ws.id, prompt: "partial", queuedStart: {} });
+      const partialDag = repo.createTask({ workspaceId: ws.id, prompt: "partial DAG", specArtifactId: "art_x" });
+      repo.setTaskWorktree(partial.id, dir, "acp/partial");
+      repo.setTaskWorktree(partialDag.id, dir, "acp/partial-dag");
       const worktreeManager = new WorktreeManager();
       vi.spyOn(worktreeManager, "pruneWorktrees").mockResolvedValue(undefined);
 
-      expect(await reconcileOnStartup(repo, worktreeManager)).toBe(1);
+      expect(await reconcileOnStartup(repo, worktreeManager)).toBe(3);
       expect(repo.getTask(dag.id)?.status).toBe("queued");
+      expect(repo.getTask(waiting.id)?.status).toBe("queued");
       expect(repo.getTask(manual.id)?.status).toBe("failed");
+      expect(repo.getTask(partial.id)?.status).toBe("failed");
+      expect(repo.getTask(partialDag.id)?.status).toBe("failed");
     } finally {
       db.close();
     }

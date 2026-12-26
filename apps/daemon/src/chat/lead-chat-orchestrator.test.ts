@@ -24,6 +24,7 @@ let dir: string;
 let db: ReturnType<typeof openDatabase>;
 let repo: DaemonRepository;
 let pool: ProviderPool;
+let providerConfig: ProvidersConfigLoader;
 let lead: LeadChatOrchestrator;
 let calls: Call[];
 let scripts: string[];
@@ -33,8 +34,9 @@ let workspace: ReturnType<DaemonRepository["createWorkspace"]>;
 
 const reply = (text: string, sid = "ext-1") => `console.log(JSON.stringify({ sid: "${sid}", text: "${text}" }));`;
 const rateLimited = `console.error("429 rate limit"); process.exitCode = 1;`;
-const gated = (file: string, text: string) =>
-  `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(t);${reply(text)}}},20);`;
+const afterGate = (file: string, script: string) =>
+  `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(t);${script}}},20);`;
+const gated = (file: string, text: string) => afterGate(file, reply(text));
 
 function fakeAdapter(id: string, agyMcp = false): AdapterContract {
   const build = (kind: Call["kind"], input: Call["input"]) => {
@@ -83,7 +85,8 @@ function createLead(memberships: Array<[string, string]>, resolveAdapter = fakeA
       `  - { id: ${id}, adapter: ${adapter}, label: ${id}, binary: fake, priority: ${i + 1}, concurrencyLimit: 1 }\n`
   );
   fs.writeFileSync(file, `version: 1\nmemberships:\n${rows.join("")}errorRules: {}\n`, "utf8");
-  pool = new ProviderPool(repo, new ProvidersConfigLoader(file));
+  providerConfig = new ProvidersConfigLoader(file);
+  pool = new ProviderPool(repo, providerConfig);
   lead = new LeadChatOrchestrator({
     repo,
     providerPool: pool,
@@ -135,6 +138,183 @@ afterEach(async () => {
 });
 
 describe("LeadChatOrchestrator", () => {
+  it("runs the exact Lead choice and keeps a running turn's next choice after completion", async () => {
+    const initial = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const worker = { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } as const;
+    const next = { ...initial, primary: { ...initial.primary, model: "gpt-6-luna", reasoningEffort: "xhigh" } } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection: initial, workerSelection: worker });
+    const gate = path.join(dir, "finish-first");
+    scripts.push(gated(gate, "first answer"));
+    const first = lead.sendMessage(session.id, "first question");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "high" } });
+    const running = repo.getChatSession(session.id)!;
+    const revision = running.leadState!.revision;
+    const changed = lead.updateSession(session.id, { leadSelection: next, revision });
+    expect(changed).toMatchObject({ leadState: { selection: initial, nextSelection: next, revision: revision + 1 }, workerSelection: worker });
+    expect(() => lead.updateSession(session.id, { workerSelection: { mode: "auto" }, revision })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    expect(() => lead.updateSession(session.id, { membershipId: "claude-a" })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    fs.writeFileSync(gate, "");
+    const result = await first;
+    expect(result.session).toMatchObject({ leadState: changed.leadState, workerSelection: worker, externalSessionId: "ext-1" });
+
+    const retargeted = await lead.sendMessage(session.id, "second question");
+    expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6-luna", effort: "xhigh" } });
+    expect(calls[1]!.input.prompt).toContain("first answer");
+    expect(retargeted.session).toMatchObject({ leadState: { selection: next, nextSelection: null }, workerSelection: worker });
+
+    const effortOnly = { ...next, primary: { ...next.primary, reasoningEffort: "low" } } as const;
+    lead.updateSession(session.id, { leadSelection: effortOnly, revision: retargeted.session.leadState!.revision });
+    await lead.sendMessage(session.id, "third question");
+    expect(calls[2]).toMatchObject({ kind: "resume", adapter: "codex-cli", input: { model: "gpt-6-luna", effort: "low", sessionId: "ext-1" } });
+  });
+
+  it("stops a pinned turn on a CLI rate limit even with a configured backup", async () => {
+    const leadSelection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" },
+      fallback: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection });
+    scripts.push(rateLimited, reply("unexpected retry"));
+    const result = await lead.sendMessage(session.id, "try once");
+    expect(calls.map(({ adapter }) => adapter)).toEqual(["codex-cli"]);
+    expect(result.session).toMatchObject({ status: "failed", membershipId: "codex-b", externalSessionId: null });
+    expect(pool.getState("claude-a")?.windowCount).toBe(0);
+  });
+
+  it("keeps a legacy Lead model and effort when only the Worker choice changes", async () => {
+    const session = repo.createChatSession({ workspaceId: workspace.id, membershipId: "codex-b", adapter: "codex-cli",
+      model: "gpt-6.2-sol", effort: "medium" });
+    const workerSelection = { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } as const;
+    lead.updateSession(session.id, { workerSelection, revision: 0 });
+    await lead.sendMessage(session.id, "use my existing chat configuration");
+    expect(calls[0]).toMatchObject({ adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "medium" } });
+  });
+
+  it("keeps a next choice pending when the account becomes unavailable during preparation", async () => {
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const session = newSession();
+    expect(repo.models.saveChat(session.id, { selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 },
+      { mode: "auto" }, 0)).toBe(true);
+    const catalog = SkillService.prototype.catalogFor;
+    const prepare = vi.spyOn(SkillService.prototype, "catalogFor").mockImplementationOnce(async function (this: SkillService, ...args) {
+      const result = await catalog.apply(this, args);
+      pool.markUnavailable("codex-b", "CLI missing");
+      return result;
+    });
+    try {
+      await expect(lead.sendMessage(session.id, "try the next choice")).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(calls).toHaveLength(0);
+      expect(repo.getChatSession(session.id)?.leadState).toMatchObject({ selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 });
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("keeps the previous execution and pending choice when the pinned binary fails to spawn", async () => {
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id);
+      if (id !== "codex-cli") return adapter;
+      return { ...adapter, buildCommand: (input) => ({ ...adapter.buildCommand(input), command: path.join(dir, "missing-cli") }) };
+    });
+    const session = newSession();
+    await lead.sendMessage(session.id, "first question");
+    const pending = { selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 } as const;
+    expect(repo.models.saveChat(session.id, pending, { mode: "auto" }, 0)).toBe(true);
+
+    const result = await lead.sendMessage(session.id, "try the next choice");
+
+    expect(result.session).toMatchObject({ status: "failed", leadState: pending, membershipId: "claude-a", externalSessionId: "ext-1" });
+    expect(pool.getState("codex-b")?.windowCount).toBe(0);
+  });
+
+  it("applies a pending Auto choice when its first eligible CLI fails to spawn and another starts", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id);
+      if (id !== "claude-code") return adapter;
+      return { ...adapter, buildCommand: (input) => ({ ...adapter.buildCommand(input), command: path.join(dir, "missing-cli") }) };
+    });
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection: selection });
+    expect(repo.models.saveChat(session.id, { selection, nextSelection: { mode: "auto" }, activeSlot: null, revision: 1 },
+      { mode: "auto" }, 0)).toBe(true);
+
+    const result = await lead.sendMessage(session.id, "use Auto");
+
+    expect(result.session).toMatchObject({ status: "idle", membershipId: "codex-b",
+      leadState: { selection: { mode: "auto" }, nextSelection: null, activeSlot: null, revision: 2 } });
+    expect(calls.map(({ adapter }) => adapter)).toEqual(["claude-code", "codex-cli"]);
+  });
+
+  it("keeps a newly submitted primary choice when a pending choice starts its fallback", async () => {
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" },
+      fallback: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const session = newSession();
+    expect(repo.models.saveChat(session.id, { selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 },
+      { mode: "auto" }, 0)).toBe(true);
+    pool.markCooldown("codex-b", 300, "Rate limit");
+    const catalog = SkillService.prototype.catalogFor;
+    const prepare = vi.spyOn(SkillService.prototype, "catalogFor").mockImplementationOnce(async function (this: SkillService, ...args) {
+      const result = await catalog.apply(this, args);
+      lead.updateSession(session.id, { leadSelection: selection, revision: 1 });
+      pool.resetCooldown("codex-b");
+      return result;
+    });
+    try {
+      const first = await lead.sendMessage(session.id, "use the available fallback");
+      expect(first.session.leadState).toMatchObject({ selection, activeSlot: "fallback", nextSelection: selection });
+      await lead.sendMessage(session.id, "use the primary again");
+      expect(calls.map(({ adapter }) => adapter)).toEqual(["claude-code", "codex-cli"]);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it.each(["success", "rate limit"])("keeps a replacement Lead account clear of a late %s", async (outcome) => {
+    const leadSelection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection });
+    const gate = path.join(dir, "finish-old-account");
+    scripts.push(afterGate(gate, outcome === "success" ? reply("from the old account") : rateLimited));
+    const first = lead.sendMessage(session.id, "first question");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const newHome = path.join(dir, "new-codex-home");
+    fs.mkdirSync(newHome);
+    const config = fs.readFileSync(providerConfig.filePath, "utf8");
+    fs.writeFileSync(providerConfig.filePath, config.replace("id: codex-b,", `id: codex-b, codexHome: ${JSON.stringify(newHome)},`));
+    expect(providerConfig.reload()).toBe(true);
+    pool.syncConfig();
+    fs.writeFileSync(gate, "");
+
+    const result = await first;
+    expect(result.session).toMatchObject({ externalSessionId: null, status: outcome === "success" ? "idle" : "failed" });
+    expect(pool.getState("codex-b")?.cooldownUntil).toBeNull();
+    await lead.sendMessage(session.id, "use the new account");
+    expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "high" } });
+  });
+
+  it("rebuilds an Auto thread after the account's Codex home link is retargeted", async () => {
+    createLead([["codex-b", "codex-cli"]]);
+    const oldHome = path.join(dir, "old-codex-home");
+    const newHome = path.join(dir, "new-codex-home");
+    const homeLink = path.join(dir, "codex-home");
+    fs.mkdirSync(oldHome);
+    fs.mkdirSync(newHome);
+    fs.symlinkSync(oldHome, homeLink, "junction");
+    const config = fs.readFileSync(providerConfig.filePath, "utf8");
+    fs.writeFileSync(providerConfig.filePath, config.replace("id: codex-b,", `id: codex-b, codexHome: ${JSON.stringify(homeLink)},`));
+    expect(providerConfig.reload()).toBe(true);
+    pool.syncConfig();
+    const session = newSession();
+    await lead.sendMessage(session.id, "keep this history");
+
+    fs.unlinkSync(homeLink);
+    fs.symlinkSync(newHome, homeLink, "junction");
+    await lead.sendMessage(session.id, "use the new account");
+
+    expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli" });
+    expect(calls[1]?.input.prompt).toContain("keep this history");
+  });
+
   it("runs a read-only, non-nested turn without a worker slot and cleans up MCP config", async () => {
     const session = newSession();
     onCall = () => {

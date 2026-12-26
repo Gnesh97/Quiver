@@ -74,12 +74,15 @@ export async function reconcileOnStartup(
     }
   }
 
-  // Catch tasks stuck in running/queued/verifying after a crash. A never-run DAG task is only waiting for the scheduler.
-  const stuckTasks = repo.listTasks().filter((t) =>
-    t.status === "running" || t.status === "verifying" || (t.status === "queued" && !(t.specArtifactId && t.runCount === 0)));
+  // The scheduler can recover a never-started task with its launch options. A partial worktree can have bootstrap changes.
+  const stuckTasks = repo.listTasks().filter((t) => {
+    if (t.status !== "queued") return t.status === "running" || t.status === "verifying";
+    return t.runCount !== 0 || t.worktreePath !== null || (t.specArtifactId === null && !repo.models.queuedStart(t.id));
+  });
   for (const task of stuckTasks) {
     repo.runInTransaction(() => {
       repo.updateTaskStatus(task.id, "failed");
+      repo.models.setQueuedStart(task.id, null);
       repo.appendEvent({
         taskId: task.id,
         runId: null,

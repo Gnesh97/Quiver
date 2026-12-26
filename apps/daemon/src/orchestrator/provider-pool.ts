@@ -1,8 +1,15 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ErrorRules, ProviderMembershipConfig, ProviderState, QuotaWindow } from "@acp/shared";
+import {
+  selectionSchema, type ErrorRules, type ModelCatalog, type ModelEfforts, type ModelSelection, type ModelTarget,
+  type ProviderMembershipConfig, type ProviderState, type QuotaWindow
+} from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import { orderByQuota, usedRatio, type ProvidersConfigLoader } from "@acp/core";
+import {
+  buildModelCatalog, exhaustedAccounts, orderByQuota, quotaSignals, usedRatio,
+  type Availability, type ProvidersConfigLoader, type QuotaSignal
+} from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 
 /** A codex home as an absolute path. No shell reads providers.yaml, so a leading ~ is expanded here. */
@@ -10,14 +17,34 @@ function resolveHome(dir: string): string {
   return path.resolve(dir.replace(/^~(?=$|[\\/])/, () => os.homedir()));
 }
 
-/** Added to the environment of every codex process of an account that has its own CODEX_HOME. */
+/** Resolve configured or inherited Codex homes before the process changes working directory. */
 export function codexEnv(m: ProviderMembershipConfig | null): Record<string, string> {
-  return m?.adapter === "codex-cli" && m.codexHome ? { CODEX_HOME: resolveHome(m.codexHome) } : {};
+  return m?.adapter === "codex-cli" && (m.codexHome !== undefined || process.env.CODEX_HOME !== undefined)
+    ? { CODEX_HOME: codexHomeOf(m) }
+    : {};
 }
 
 /** The folder a codex account writes its sessions to. */
 export function codexHomeOf(m: ProviderMembershipConfig): string {
   return resolveHome(m.codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"));
+}
+
+function normalizeHome(home: string): string {
+  return process.platform === "win32" ? home.toLowerCase() : home;
+}
+
+function resolvedCodexHome(m: ProviderMembershipConfig): string | undefined {
+  if (m.adapter !== "codex-cli") return undefined;
+  try {
+    const home = fs.realpathSync.native(codexHomeOf(m));
+    return fs.statSync(home).isDirectory() ? normalizeHome(home) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function quotaHomeOf(m: ProviderMembershipConfig): string {
+  return resolvedCodexHome(m) ?? normalizeHome(codexHomeOf(m));
 }
 
 export interface SelectOptions {
@@ -33,6 +60,7 @@ export interface SelectOptions {
 
 export class ProviderPool {
   private readonly activeCounts = new Map<string, number>();
+  private modelEfforts: ModelEfforts = {};
 
   constructor(
     private readonly repo: DaemonRepository,
@@ -55,10 +83,89 @@ export class ProviderPool {
   }
 
   syncConfig(): void {
-    for (const m of this.configLoader.getConfig().memberships) {
-      this.repo.upsertProviderState(m);
-      this.repo.setProviderCodexHome(m.id, m.adapter === "codex-cli" ? codexHomeOf(m) : "");
+    this.repo.runInTransaction(() => {
+      for (const m of this.configLoader.getConfig().memberships) {
+        this.repo.upsertProviderState(m);
+        if (m.adapter === "codex-cli") this.quotaIdentity(m.id);
+        else this.repo.setProviderCodexHome(m.id, "");
+      }
+    });
+  }
+
+  setModelEfforts(efforts: ModelEfforts): void {
+    this.modelEfforts = efforts;
+  }
+
+  private quotaAccounts() {
+    return this.configLoader.getConfig().memberships.map((m) => ({ ...m, quotaKey: resolvedCodexHome(m) }));
+  }
+
+  modelCatalog(): ModelCatalog {
+    return buildModelCatalog(this.quotaAccounts(), this.modelEfforts);
+  }
+
+  exhaustedAccounts(membershipId: string): ReadonlySet<string> {
+    return exhaustedAccounts(this.quotaAccounts(), membershipId);
+  }
+
+  validateSelection(selection: ModelSelection): void {
+    const catalog = selection.mode === "auto" ? [] : this.modelCatalog();
+    const result = selectionSchema(catalog).safeParse(selection);
+    if (!result.success) {
+      throw Object.assign(new Error(result.error.issues[0]?.message ?? "Choose an available account, model and effort."), {
+        status: 409, code: "CONFLICT"
+      });
     }
+  }
+
+  quotaSignalsFor(membershipId: string, now = Date.now()): QuotaSignal[] {
+    const membership = this.getMembership(membershipId);
+    if (!membership) return [];
+    this.quotaIdentity(membershipId);
+    const state = this.getState(membershipId);
+    if (!state) return [];
+    return quotaSignals(state, state.quota, {
+      criticalRatio: this.configLoader.getConfig().quota.criticalRatio,
+      windowDurationSec: membership.windowDurationSec
+    }, now, this.repo.models.listNotices());
+  }
+
+  checkTarget(
+    target: ModelTarget,
+    role: "lead" | "worker" | "spec",
+    { reserved, reservedWindowStartedAt }: { reserved?: boolean; reservedWindowStartedAt?: string | null } = {}
+  ): Availability {
+    const membership = this.getMembership(target.accountId);
+    if (!membership || !selectionSchema(buildModelCatalog([membership], this.modelEfforts))
+      .safeParse({ mode: "pinned", primary: target, fallback: null }).success) return "invalid";
+
+    const identity = this.quotaIdentity(membership.id);
+    const state = this.getState(membership.id);
+    if (!state || state.healthStatus === "unavailable") return "unavailable";
+    const heldSlot = reserved && role !== "lead" && state.activeRuns > 0 ? 1 : 0;
+    const heldTurn = reservedWindowStartedAt === undefined || reservedWindowStartedAt === state.windowStartedAt ? heldSlot : 0;
+
+    const now = Date.now();
+    const { memberships, quota } = this.configLoader.getConfig();
+    const aliases = memberships.filter((m) => m.id === membership.id ||
+      (m.adapter === membership.adapter && this.quotaIdentity(m.id) === identity));
+    const notices = this.repo.models.listNotices();
+    let counted = 0;
+    let windowLimit = membership.windowLimit;
+    for (const alias of aliases) {
+      const current = alias.id === membership.id ? state : this.getState(alias.id);
+      if (!current) continue;
+      if (alias.enabled) windowLimit = Math.min(windowLimit, alias.windowLimit);
+      if (current.cooldownUntil && Date.parse(current.cooldownUntil) > now) return "limited";
+      if (quotaSignals(current, current.quota, {
+        criticalRatio: quota.criticalRatio, windowDurationSec: alias.windowDurationSec
+      }, now, notices).some((signal) => signal.source === "cli" && signal.status === "exhausted")) return "limited";
+      if (current.windowStartedAt && Date.parse(current.windowStartedAt) + alias.windowDurationSec * 1000 > now) {
+        counted += Math.max(0, current.windowCount - (alias.id === membership.id ? heldTurn : 0));
+      }
+    }
+    if (counted >= windowLimit) return "limited";
+    return role !== "lead" && state.activeRuns - heldSlot >= membership.concurrencyLimit ? "busy" : "ready";
   }
 
   private overlayActive(state: ProviderState): ProviderState {
@@ -132,10 +239,23 @@ export class ProviderPool {
     return { membership: chosen, reason };
   }
 
+  /** Refresh the private account binding before using its quota or resuming its CLI session. */
+  quotaIdentity(membershipId: string): string | null {
+    const membership = this.getMembership(membershipId);
+    if (!membership) return null;
+    if (membership.adapter !== "codex-cli") return `${membership.adapter}:${membership.id}`;
+    const home = quotaHomeOf(membership);
+    this.repo.setProviderCodexHome(membership.id, home, normalizeHome(codexHomeOf(membership)));
+    return `${membership.adapter}:${home}`;
+  }
+
   /** Keeps what a CLI reported about its account limits. */
-  observeQuota(membershipId: string, windows: QuotaWindow[]): void {
-    if (windows.length === 0) return;
-    for (const window of windows) this.repo.insights.saveQuota(membershipId, window);
+  observeQuota(membershipId: string, windows: QuotaWindow[], expectedIdentity?: string | null): void {
+    if (windows.length === 0 || expectedIdentity === null) return;
+    if (expectedIdentity !== undefined && expectedIdentity !== this.quotaIdentity(membershipId)) return;
+    this.repo.runInTransaction(() => {
+      for (const window of windows) this.repo.insights.saveQuota(membershipId, window);
+    });
     this.emit(membershipId);
   }
 
@@ -162,13 +282,14 @@ export class ProviderPool {
       .map((m) => m.id);
   }
 
-  acquireSlot(membershipId: string): void {
+  /** Returns the window containing this slot's usage for a recheck before launch. */
+  acquireSlot(membershipId: string): string | null {
     const cfg = this.configLoader.getMembership(membershipId);
     const before = this.activeCounts.get(membershipId) ?? 0;
     this.activeCounts.set(membershipId, before + 1);
     try {
       if (cfg) this.repo.incrementProviderWindow(membershipId, cfg.windowDurationSec);
-      this.emit(membershipId);
+      return this.emit(membershipId)?.windowStartedAt ?? null;
     } catch (err: unknown) {
       // The caller does not own the slot, so nobody would release it.
       this.activeCounts.set(membershipId, before);
@@ -221,8 +342,9 @@ export class ProviderPool {
     return results;
   }
 
-  private emit(membershipId: string): void {
+  private emit(membershipId: string): ProviderState | null {
     const state = this.getState(membershipId);
     if (state) this.onUpdated?.(state);
+    return state;
   }
 }

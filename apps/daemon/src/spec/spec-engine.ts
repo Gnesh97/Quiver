@@ -5,10 +5,12 @@ import {
   SpecDraftSchema,
   SpecReviewSchema,
   TaskProfileIdSchema,
+  initialSelectionState,
   type AdapterContract,
   type ApproveSpecInput,
   type Artifact,
   type CreateSpecInput,
+  type ModelTarget,
   type ProviderMembershipConfig,
   type SpecPayload,
   type Workspace,
@@ -17,6 +19,7 @@ import {
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import { childEnv, loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+import { activated, pickModel, workerChoice } from "../orchestrator/model-choice.js";
 import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
@@ -81,9 +84,12 @@ export class SpecEngine {
   }
 
   start(workspace: Workspace, input: CreateSpecInput): Artifact {
+    const selection = workerChoice(this.deps.repo, workspace.id, input.chatSessionId, input.selection);
+    if (selection.mode === "pinned") this.deps.providerPool.validateSelection(selection);
     const request = scrub(input.request);
     const payload: SpecPayload = {
       status: "running", request, chatSessionId: input.chatSessionId ?? null, issueNumber: input.issue?.number ?? null,
+      selectionState: initialSelectionState(selection),
       draft: null, review: null, plan: null, resolutions: {}, taskIds: {},
       architectMembershipId: null, skepticMembershipId: null, sameMembershipFallback: false, error: null
     };
@@ -130,13 +136,29 @@ export class SpecEngine {
   private async runPasses(specId: string, workspace: Workspace, payload: SpecPayload): Promise<void> {
     const pool = this.deps.providerPool;
     try {
-      const architect = pool.selectMembership();
+      const state = payload.selectionState ?? initialSelectionState();
+      const pick = pickModel(pool, state, "spec");
+      if (pick.kind === "wait" || pick.kind === "pause") throw new Error("The chosen account is busy or has reached a limit.");
+      const pinned = pick.kind === "ready" ? pick : null;
+      const architect = pinned?.membership ?? pool.selectMembership();
       if (!architect) throw new Error("No eligible provider membership for the architect pass");
       payload.architectMembershipId = architect.id;
+      const quotaIdentity = pinned ? pool.quotaIdentity(architect.id) : null;
+      const next = activated(state, pick);
+      if (next !== state) {
+        payload.selectionState = next;
+        this.save(specId, payload);
+      }
       payload.draft = await this.runPass(architect, workspace.rootPath,
-        [DRAFT_PROMPT, "Request:", payload.request].join("\n"), SpecDraftSchema);
+        [DRAFT_PROMPT, "Request:", payload.request].join("\n"), SpecDraftSchema, pinned?.target);
 
-      let skeptic = pool.selectMembership({ excludeIds: new Set([architect.id]) });
+      let skeptic = pinned ? pool.getMembership(pinned.target.accountId) : pool.selectMembership({ excludeIds: new Set([architect.id]) });
+      if (pinned) {
+        pool.validateSelection(next.selection);
+        if (!skeptic || skeptic.adapter !== architect.adapter || pool.quotaIdentity(skeptic.id) !== quotaIdentity) {
+          throw new Error("The chosen account has changed since the architect pass.");
+        }
+      }
       if (!skeptic) {
         const fallback = pool.selectMembership({ preferredId: architect.id });
         if (fallback?.id !== architect.id) throw new Error("No eligible provider membership for the review pass");
@@ -145,7 +167,7 @@ export class SpecEngine {
       }
       payload.skepticMembershipId = skeptic.id;
       const review = await this.runPass(skeptic, workspace.rootPath,
-        [REVIEW_PROMPT, "Request:", payload.request, "Draft:", JSON.stringify(payload.draft)].join("\n"), SpecReviewSchema);
+        [REVIEW_PROMPT, "Request:", payload.request, "Draft:", JSON.stringify(payload.draft)].join("\n"), SpecReviewSchema, pinned?.target);
       // One resolution must not unlock two red flags.
       if (new Set(review.assumptions.map((a) => a.id)).size !== review.assumptions.length) {
         throw new Error("Review has duplicate assumption ids");
@@ -163,12 +185,15 @@ export class SpecEngine {
     membership: ProviderMembershipConfig,
     cwd: string,
     prompt: string,
-    schema: JsonSchemaLike<T>
+    schema: JsonSchemaLike<T>,
+    target?: ModelTarget
   ): Promise<T> {
     // Cutting it would hide the end of the draft from the reviewer.
     if (clampCliPrompt(prompt) !== prompt) throw new Error("The request and draft are too long to be reviewed completely. Ask for a smaller spec.");
     const adapter = this.resolveAdapter(membership.adapter);
-    this.deps.providerPool.acquireSlot(membership.id);
+    const pool = this.deps.providerPool;
+    if (target && pool.checkTarget(target, "spec") !== "ready") throw new Error("The chosen account cannot start this pass.");
+    pool.acquireSlot(membership.id);
     let settingsFile: string | undefined;
     try {
       const denied = this.bootstrapManager.collectDeniedAbsPaths(cwd, cwd, loadAcpConfig(cwd));
@@ -178,7 +203,7 @@ export class SpecEngine {
         settingsFile = path.join(this.deps.dataDir, "runs", `spec-${crypto.randomUUID().slice(0, 8)}-settings.json`);
         writePrivateJson(settingsFile, settings);
       }
-      const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile });
+      const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile, model: target?.model, effort: target?.reasoningEffort });
       const env = childEnv(codexEnv(membership));
       delete env.CLAUDECODE;
       const { stdout, stderr } = await runProcess(command.command === adapter.binary ? membership.binary : command.command, command.args, {
@@ -194,7 +219,7 @@ export class SpecEngine {
       return scrubDeep(parsed);
     } finally {
       if (settingsFile) fs.rmSync(settingsFile, { force: true });
-      this.deps.providerPool.releaseSlot(membership.id);
+      pool.releaseSlot(membership.id);
     }
   }
 }

@@ -1,26 +1,28 @@
+import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { scrubSecretsAndPii } from "@acp/core";
 import {
   CreateMemoryInputSchema,
   CreateSpecInputSchema,
+  CreateTaskInputSchema,
   InboxItemSchema,
   InboxItemStatusSchema,
   MemoryKindSchema,
   ProposeSkillInputSchema,
-  RoutingOverrideSchema,
   RuntimeInfoSchema,
   SendChatMessageInputSchema,
   SkillNameSchema,
   TaskProfileIdSchema,
   UpdateChatSessionInputSchema,
+  type CreateTaskInput,
   type Task,
-  type TaskRun,
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
-import type { RunOrchestrator, StartTaskOptions } from "../orchestrator/run-orchestrator.js";
+import { workerChoice } from "../orchestrator/model-choice.js";
+import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { SkillPin } from "../db/skill-db.js";
 import type { SkillInstaller } from "../skills/skill-install.js";
 import type { SkillService } from "../skills/skill-service.js";
@@ -30,13 +32,7 @@ import { registerSkillTools } from "./skill-tools.js";
 export interface McpServerDeps {
   repo: DaemonRepository;
   dataDir: string;
-  orchestrator: Pick<RunOrchestrator, "previewDryRun" | "steerTask"> & {
-    startTask: (
-      workspace: Workspace,
-      prompt: string,
-      options?: StartTaskOptions & { chatSessionId?: string }
-    ) => Promise<{ task: Task; run: TaskRun }>;
-  };
+  orchestrator: Pick<RunOrchestrator, "previewDryRun" | "startOrQueue" | "steerTask">;
   onBroadcast: (msg: WsServerMessage) => void;
   isReportTurn?: (chatSessionId: string) => boolean;
   /** The skills of the chat message that is being answered. */
@@ -51,11 +47,14 @@ const memoryFields = CreateMemoryInputSchema.shape;
 const id = InboxItemSchema.shape.id;
 const prompt = SendChatMessageInputSchema.shape.content;
 const optionalFlag = UpdateChatSessionInputSchema.shape.autoWake;
+const taskFields = CreateTaskInputSchema.shape;
 const routingFields = {
   prompt,
   profile: TaskProfileIdSchema.optional(),
-  membershipId: UpdateChatSessionInputSchema.shape.membershipId,
-  override: RoutingOverrideSchema.optional()
+  membershipId: taskFields.membershipId,
+  provider: taskFields.provider,
+  override: taskFields.override,
+  selection: taskFields.selection
 };
 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
@@ -78,6 +77,24 @@ function requireWorkspace(deps: McpServerDeps, workspaceId: string): Workspace {
   const workspace = deps.repo.getWorkspace(workspaceId);
   if (!workspace) throw new Error("Workspace not found");
   return workspace;
+}
+
+function scopedWorkerChoice(
+  repo: DaemonRepository,
+  workspaceId: string,
+  chatSessionId: string,
+  { selection, membershipId, provider, override }: Pick<CreateTaskInput, "selection" | "membershipId" | "provider" | "override">
+) {
+  const configured = workerChoice(repo, workspaceId, chatSessionId);
+  const legacyRouting = membershipId || provider || override;
+  if (configured.mode === "pinned") {
+    if (legacyRouting || (selection && !isDeepStrictEqual(selection, configured))) {
+      throw new Error("Use the Worker selection set for this chat.");
+    }
+    return configured;
+  }
+  if (selection && legacyRouting) throw new Error("Choose either a model selection or legacy routing options.");
+  return legacyRouting ? undefined : selection ?? configured;
 }
 
 function registerMemoryTools(server: McpServer, deps: McpServerDeps, workspaceId: string, tools?: string[]): void {
@@ -177,7 +194,9 @@ export function createWorkerMcpServer(deps: McpServerDeps, workspaceId: string, 
 
 export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, chatSessionId: string): McpServer {
   const server = new McpServer({ name: "acp-lead-mcp-server", version: "1.0.0" });
-  registerMemoryTools(server, deps, workspaceId);
+  // Worker evidence is untrusted text, so a report turn gets read-only tools.
+  const report = deps.isReportTurn?.(chatSessionId) ?? false;
+  registerMemoryTools(server, deps, workspaceId, report ? ["memory_search"] : undefined);
 
   server.registerTool(
     "acp_preview_task",
@@ -188,12 +207,13 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
       inputSchema: routingFields,
       annotations: READ_ONLY
     },
-    async (input) =>
-      jsonResult(await deps.orchestrator.previewDryRun(requireWorkspace(deps, workspaceId), input))
+    async (input) => {
+      const selection = scopedWorkerChoice(deps.repo, workspaceId, chatSessionId, input);
+      return jsonResult(await deps.orchestrator.previewDryRun(
+        requireWorkspace(deps, workspaceId), { ...input, chatSessionId, selection }, true
+      ));
+    }
   );
-
-  // Worker evidence is untrusted text, so a report turn gets no tool that acts on it.
-  const report = deps.isReportTurn?.(chatSessionId) ?? false;
 
   if (!report) server.registerTool(
     "acp_dispatch_task",
@@ -214,11 +234,12 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
       const others = [...new Set(names)].filter((name) => !pinnedSkills.some((skill) => skill.name === name));
       if (others.length && !deps.skills) throw new Error("Skills are not available");
       const skills = others.length ? await deps.skills!.named(others, workspace) : [];
+      const selection = scopedWorkerChoice(deps.repo, workspaceId, chatSessionId, options);
       // Worktree bootstrap can outlast the MCP call timeout, so reply once the task exists.
       // Later launch failures are recorded on the task by the orchestrator.
       const task = await new Promise<Task>((resolve, reject) => {
         deps.orchestrator
-          .startTask(workspace, taskPrompt, { ...options, skills, pinnedSkills, chatSessionId, onCreated: resolve })
+          .startOrQueue(workspace, taskPrompt, { ...options, selection, skills, pinnedSkills, chatSessionId, onCreated: resolve })
           .then((started) => resolve(started.task), reject);
       });
       return jsonResult({ taskId: task.id, status: task.status });
@@ -246,11 +267,12 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
       title: "Run Adversarial Spec",
       description:
         "Draft and challenge a feature spec with two read-only CLI passes. Returns without waiting; the user approves the result.",
-      inputSchema: { request: CreateSpecInputSchema.shape.request },
+      inputSchema: { request: CreateSpecInputSchema.shape.request, selection: CreateSpecInputSchema.shape.selection },
       annotations: WRITE
     },
-    async ({ request }) => {
-      const spec = specEngine.start(requireWorkspace(deps, workspaceId), { request, chatSessionId });
+    async ({ request, selection: requested }) => {
+      const selection = scopedWorkerChoice(deps.repo, workspaceId, chatSessionId, { selection: requested });
+      const spec = specEngine.start(requireWorkspace(deps, workspaceId), { request, chatSessionId, selection });
       return jsonResult({ specId: spec.id, status: spec.payload.status });
     }
   );

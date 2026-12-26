@@ -1,13 +1,17 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
+import type { ModelCatalog, WsServerMessage } from "@acp/shared";
 import { readApiToken, startDaemon } from "./index.js";
 import { DaemonRepository } from "./db/repository.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
+import { resolveDefaultsDir } from "./paths.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -25,6 +29,55 @@ describe("readApiToken", () => {
 });
 
 describe("startDaemon", () => {
+  it("serves configured model efforts and announces a routing reload", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-catalog-"));
+    const configDir = path.join(dataDir, "config");
+    fs.mkdirSync(configDir);
+    const routingPath = path.join(configDir, "routing.yaml");
+    const routing = fs.readFileSync(path.join(resolveDefaultsDir(process.env), "routing.yaml"), "utf8");
+    const withEffort = (effort: string) => `${routing}\nmodelEfforts:\n  claude-code:\n    claude-haiku-5-5: [${effort}]\n`;
+    fs.writeFileSync(routingPath, withEffort("low"));
+    vi.stubEnv("ACP_CONFIG_DIR", configDir);
+    vi.spyOn(ProviderPool.prototype, "runHealthChecks").mockResolvedValue([]);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    const token = "f".repeat(64);
+    const address = await startDaemon({ dataDir, port: 0, token });
+    const base = `127.0.0.1:${address.port}`;
+    const headers = { authorization: `Bearer ${token}` };
+    const socket = new WebSocket(`ws://${base}/ws?token=${token}`);
+    const received: WsServerMessage[] = [];
+    socket.on("message", (message) => received.push(JSON.parse(message.toString()) as WsServerMessage));
+    const readEfforts = async () => {
+      const response = await fetch(`http://${base}/api/model-catalog`, { headers });
+      expect(response.status).toBe(200);
+      const catalog = await response.json() as ModelCatalog;
+      return catalog.find((entry) => entry.accountId === "claude-primary")?.models.find((model) => model.model === "claude-haiku-5-5")?.efforts;
+    };
+
+    try {
+      await once(socket, "open");
+      expect(await readEfforts()).toEqual(["low"]);
+
+      fs.writeFileSync(`${routingPath}.tmp`, withEffort("high"));
+      fs.renameSync(`${routingPath}.tmp`, routingPath);
+      await vi.waitFor(() => expect(received.some((message) => message.kind === "providers.synced")).toBe(true), { timeout: 4_000 });
+      expect(await readEfforts()).toEqual(["high"]);
+    } finally {
+      socket.terminate();
+      await fetch(`http://${base}/api/shutdown`, { method: "POST", headers });
+      await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+      signals.forEach((signal, i) => {
+        for (const listener of process.listeners(signal)) {
+          if (!before[i]!.includes(listener)) process.removeListener(signal, listener);
+        }
+      });
+      vi.unstubAllEnvs();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("wakes queued DAG tasks when something changes and every 30s until shutdown", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-daemon-"));
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
-import type { AdapterContract } from "@acp/shared";
+import type { AdapterContract, ModelSelection } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
@@ -24,6 +24,11 @@ import { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
 
 const tmpDirs: string[] = [];
+const pinnedWorker = {
+  mode: "pinned",
+  primary: { accountId: "claude-b", model: "claude-haiku-5-5", reasoningEffort: "high" },
+  fallback: null
+} satisfies ModelSelection;
 
 function createMockRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-api-"));
@@ -291,13 +296,16 @@ describe("Daemon Phase 1A routes", () => {
     });
     const base = `/api/workspaces/${f.workspace.id}/specs`;
 
-    expect((await send(base, { request: "x", chatSessionId: foreign })).status).toBe(400);
+    expect((await send(base, { request: "x", chatSessionId: foreign })).status).toBe(404);
     expect((await send(base, {})).status).toBe(400);
     expect((await send("/api/workspaces/nope/specs", { request: "x" })).status).toBe(404);
     expect(specEngine.start).not.toHaveBeenCalled();
-    const created = await send(base, { request: "x" });
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id, workerSelection: pinnedWorker });
+    const selection = { mode: "auto" };
+    const created = await send(base, { request: "x", chatSessionId: chat.id, selection });
     expect(created.status).toBe(202);
     expect(await created.json()).toEqual({ spec });
+    expect(specEngine.start).toHaveBeenCalledWith(f.workspace, expect.objectContaining({ chatSessionId: chat.id, selection }));
     expect(await (await send(base)).json()).toEqual({ specs: [] });
     expect((await send("/api/specs/art_1/approve", { resolutions: {} })).status).toBe(409);
     f.db.close();
@@ -449,6 +457,48 @@ describe("Daemon Phase 1A routes", () => {
     f.db.close();
   });
 
+  it("preview and launch agree for an explicit Auto over chat defaults", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id, workerSelection: pinnedWorker });
+    const preview = vi.spyOn(orchestrator, "previewDryRun").mockRejectedValue(new Error("no"));
+    const launch = vi.spyOn(orchestrator, "startOrQueue").mockRejectedValue(new Error("no"));
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const input = { workspaceId: f.workspace.id, prompt: "p", chatSessionId: chat.id, selection: { mode: "auto" } };
+
+    for (const endpoint of ["/api/tasks/dry-run", "/api/tasks"]) {
+      await app.request(`http://127.0.0.1:4000${endpoint}`, { method: "POST", headers: f.headers, body: JSON.stringify(input) });
+    }
+
+    const options = expect.objectContaining({ chatSessionId: chat.id, selection: input.selection });
+    expect(preview).toHaveBeenCalledWith(f.workspace, options, true);
+    expect(launch).toHaveBeenCalledWith(f.workspace, input.prompt, options);
+    f.db.close();
+  });
+
+  it("rejects legacy overrides, foreign chats and stale pins before creating a task", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const ownChat = f.repo.createChatSession({ workspaceId: f.workspace.id, workerSelection: pinnedWorker });
+    const other = f.repo.createWorkspace({ name: "other", rootPath: path.join(f.dataDir, "other") });
+    const foreignChat = f.repo.createChatSession({ workspaceId: other.id });
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const input = { workspaceId: f.workspace.id, prompt: "p", chatSessionId: ownChat.id };
+
+    for (const endpoint of ["/api/tasks/dry-run", "/api/tasks"]) {
+      const post = (options: Partial<typeof input> & Record<string, unknown>) => app.request(`http://127.0.0.1:4000${endpoint}`, {
+        method: "POST", headers: f.headers, body: JSON.stringify({ ...input, ...options })
+      });
+      expect((await post({ selection: { mode: "pinned" } })).status).toBe(400);
+      expect((await post({ membershipId: "codex-a" })).status).toBe(400);
+      expect((await post({ chatSessionId: foreignChat.id, selection: { mode: "auto" } })).status).toBe(404);
+      expect((await post({})).status).toBe(409);
+    }
+
+    expect(f.repo.listTasks()).toEqual([]);
+    f.db.close();
+  });
+
   it("hands the chosen skills to a note for a running task", async () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator(f);
@@ -457,9 +507,9 @@ describe("Daemon Phase 1A routes", () => {
     const { app } = createDaemonApp({ ...f, orchestrator });
     const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
     const send = () => app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/steer`,
-      { method: "POST", headers: f.headers, body: JSON.stringify({ instruction: "go", skills }) });
+      { method: "POST", headers: f.headers, body: JSON.stringify({ instruction: "go", skills, selection: pinnedWorker }) });
     expect((await send()).status).toBe(400);
-    expect(steer).toHaveBeenCalledWith(task.id, "go", skills);
+    expect(steer).toHaveBeenCalledWith(task.id, "go", skills, pinnedWorker);
     steer.mockRejectedValue(new Error("no active run"));
     expect((await send()).status).toBe(409);
     f.db.close();
@@ -492,6 +542,14 @@ describe("Daemon Phase 1A routes", () => {
 
     const providers = await app.request("http://127.0.0.1:4000/api/providers", { headers: f.headers });
     expect(((await providers.json()) as { providers: unknown[] }).providers).toHaveLength(2);
+
+    providerPool.setModelEfforts({ "claude-code": { "claude-haiku-5-5": ["low", "high"] } });
+    const catalog = await app.request("http://127.0.0.1:4000/api/model-catalog", { headers: f.headers });
+    expect(catalog.status).toBe(200);
+    expect(await catalog.json()).toContainEqual({
+      accountId: "claude-b", adapter: "claude-code", backupAccountIds: ["codex-a"],
+      models: expect.arrayContaining([{ model: "claude-haiku-5-5", efforts: ["low", "high"] }])
+    });
 
     const preview = await post("/api/tasks/dry-run", { workspaceId: f.workspace.id, prompt: "p" });
     expect(preview.status).toBe(200);

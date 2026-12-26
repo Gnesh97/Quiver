@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NO_VERDICT_FINDING, ProvidersFileSchema, type QuotaWindow } from "@acp/shared";
+import { NO_VERDICT_FINDING, ProvidersFileSchema, type ModelSelection, type QuotaWindow } from "@acp/shared";
 import { openDatabase } from "./connection.js";
 import { InsightStore } from "./insight-store.js";
 import { runMigrations } from "./migrate.js";
@@ -61,9 +61,9 @@ describe("InsightStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(14);
+    expect(db.pragma("user_version", { simple: true })).toBe(15);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...usage(before), issue_number: null, pr_number: null, pr_url: null, branch_pushed: 0,
-        selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null });
+        selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null, queued_start_json: null });
     expect(new InsightStore(db).listQuota("m1")).toEqual([]);
   });
 
@@ -174,6 +174,24 @@ describe("InsightStore", () => {
     expect(facts[0]).toMatchObject({ adapter: "codex-cli", score: 5, tier: "balanced", effort: "medium", units: 1 });
     expect(store.listRunFacts("2999-01-01T00:00:00.000Z")).toEqual([]);
     expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toEqual([{ membershipId: "m1", runs: 8, units: 8 }]);
+  });
+
+  it("excludes pinned runs from routing facts while counting their usage", () => {
+    const { repo, store, ws } = openStore();
+    const judgedRun = (selection: ModelSelection) => {
+      const task = repo.createTask({ workspaceId: ws.id, prompt: "p" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", membershipId: "one", pid: null, logPath: "log", selection });
+      store.saveRunRouting(run.id, { score: 5, tier: "balanced", effort: "medium" });
+      store.addRunUsage(run.id, { inputTokens: 1000, cachedInputTokens: 0, outputTokens: 0 });
+      repo.finishTaskRun(run.id, "completed", 0, {});
+      repo.createArtifact({ taskId: task.id, runId: run.id, kind: "evidence_bundle", title: "e", payload: { checks: [{ ok: true }], audit: null } });
+      return task.id;
+    };
+    judgedRun({ mode: "pinned", primary: { accountId: "one", model: "gpt-6-luna", reasoningEffort: "high" }, fallback: null });
+    const auto = judgedRun({ mode: "auto" });
+    const since = "2000-01-01T00:00:00.000Z";
+    expect(store.listRunFacts(since).map((fact) => fact.taskId)).toEqual([auto]);
+    expect(store.listUsageTotals(since)).toEqual([{ membershipId: "one", runs: 2, units: 2 }]);
   });
 
   /** Tasks with one completed run each, for the cases below. */

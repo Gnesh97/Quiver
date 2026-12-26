@@ -30,12 +30,14 @@ function fixture() {
   db.pragma("user_version = 13");
   const repo = new DaemonRepository(db);
   const ws = repo.createWorkspace({ name: "project", rootPath: root });
-  const chat = repo.createChatSession({ workspaceId: ws.id, membershipId: "one", model: primary.model });
-  repo.updateChatSession(chat.id, { externalSessionId: "existing" });
-  const task = repo.createTask({ workspaceId: ws.id, prompt: "check", chatSessionId: chat.id });
-  repo.skills.saveTaskSkills(task.id, [skill]);
+  const now = "2026-12-26T01:00:00.000Z";
+  db.prepare(`INSERT INTO chat_sessions (id, workspace_id, title, membership_id, model, external_session_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run("chat-old", ws.id, "Chat", "one", primary.model, "existing", now, now);
+  db.prepare(`INSERT INTO tasks (id, workspace_id, prompt, status, chat_session_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run("task-old", ws.id, "check", "queued", "chat-old", now, now);
+  repo.skills.saveTaskSkills("task-old", [skill]);
   runMigrations(db);
-  return { db, repo, task, chat, root, reopen() {
+  return { db, repo, task: repo.getTask("task-old")!, chat: repo.getChatSession("chat-old")!, root, reopen() {
     db.close();
     db = openDatabase(file);
     runMigrations(db);
@@ -46,12 +48,77 @@ function fixture() {
 it("upgrades 013 twice without inferring a pin", () => {
   const { db, repo, task, chat } = fixture();
   runMigrations(db);
-  expect(db.pragma("user_version", { simple: true })).toBe(14);
+  expect(db.pragma("user_version", { simple: true })).toBe(15);
   expect(db.pragma("foreign_key_check")).toEqual([]);
   expect(repo.models.readTask(task.id).selection).toEqual({ mode: "auto" });
   expect(repo.models.readChat(chat.id).lead.selection).toEqual({ mode: "auto" });
   expect(repo.getChatSession(chat.id)).toMatchObject({ membershipId: "one", externalSessionId: "existing" });
   expect(repo.skills.listTaskSkills(task.id)).toEqual([skill]);
+  expect(repo.models.queuedStart(task.id)).toBeNull();
+});
+
+it("keys dispatched tasks by chat and turn without leaking a duplicate row", () => {
+  const { repo, chat, reopen } = fixture();
+  const input = { workspaceId: chat.workspaceId, prompt: "first", chatSessionId: chat.id,
+    selection, dispatchTurnId: "turn-one", dispatchKey: "dispatch" };
+  const first = repo.createTask(input);
+  expect(first.selectionState).toEqual({ selection, activeSlot: null, nextSelection: null, revision: 0 });
+  expect(() => repo.createTask(input)).toThrow(/UNIQUE/);
+  const second = repo.createTask({ ...input, prompt: "second", dispatchKey: "other" });
+  repo.createTask({ ...input, dispatchTurnId: "turn-two" });
+  const other = repo.createChatSession({ workspaceId: chat.workspaceId });
+  repo.createTask({ ...input, chatSessionId: other.id });
+
+  const next = reopen();
+  expect(next.models.findDispatch(chat.id, "turn-one", "dispatch")).toBe(first.id);
+  expect(next.models.findDispatch(chat.id, "turn-one", "missing")).toBeNull();
+  expect(next.models.dispatchedTaskIds(chat.id, "turn-one")).toEqual([first.id, second.id]);
+  expect(next.getTask(first.id)).toEqual(first);
+  expect(next.listTasks()).toHaveLength(5);
+});
+
+it("restores queued launch options without storing skill contents", () => {
+  const { repo, chat, reopen } = fixture();
+  const options = { profile: "deep_debug", skipVerification: true, membershipId: "one",
+    provider: "codex-cli", override: { tier: "balanced", effort: "low" }, issueNumber: 42,
+    fromCheckpoint: { id: "checkpoint", commitSha: "base" } } as const;
+  const task = repo.createTask({ workspaceId: chat.workspaceId, prompt: "queued", queuedStart: options });
+  const next = reopen();
+  expect(next.models.queuedStart(task.id)).toEqual(options);
+  const unexpected = { ...options, skipVerification: false, pinnedSkills: [skill], content: "skill text" };
+  next.models.setQueuedStart(task.id, unexpected);
+  expect(next.models.queuedStart(task.id)).toEqual({ ...options, skipVerification: false });
+  next.models.setQueuedStart(task.id, null);
+  expect(next.models.queuedStart(task.id)).toBeNull();
+});
+
+it.each([
+  "not JSON", "[]", '{"skipVerification":"true"}', '{"skills":["secret"]}',
+  '{"fromCheckpoint":{"id":"checkpoint","commitSha":"base","prompt":"secret"}}'
+])("rejects malformed queued launch data: %s", (json) => {
+  const { db, repo, task } = fixture();
+  db.prepare("UPDATE tasks SET queued_start_json = ? WHERE id = ?").run(json, task.id);
+  expect(repo.models.queuedStart(task.id)).toBeNull();
+});
+
+it("creates a chat with separate lead and worker choices", () => {
+  const { repo, chat, reopen } = fixture();
+  const worker = { mode: "auto" } as const;
+  const created = repo.createChatSession({ workspaceId: chat.workspaceId, leadSelection: selection, workerSelection: worker });
+  expect(created).toMatchObject({
+    leadState: { selection, activeSlot: null, nextSelection: null, revision: 0 }, workerSelection: worker
+  });
+  expect(reopen().getChatSession(created.id)).toEqual(created);
+});
+
+it("exposes only the pause id while a chat awaits a model", () => {
+  const { repo, task, chat } = fixture();
+  repo.models.setPendingTurn(chat.id, { pauseId: "pause", messageId: "msg", reportTaskId: null, dispatchedTaskIds: [task.id], skills: [skill] });
+  expect(repo.getChatSession(chat.id)).not.toHaveProperty("pauseId");
+  expect(repo.updateChatSession(chat.id, { status: "awaiting_model" })).toEqual({
+    ...chat, updatedAt: expect.any(String), status: "awaiting_model", pauseId: "pause"
+  });
+  expect(repo.updateChatSession(chat.id, { status: "running" })).not.toHaveProperty("pauseId");
 });
 
 it("restores choices, pending turns and muted windows after reopen", () => {

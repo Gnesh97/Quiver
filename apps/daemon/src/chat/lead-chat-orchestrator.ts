@@ -8,6 +8,7 @@ import type {
   ChatMessageRole,
   ChatSession,
   CreateChatSessionInput,
+  EffortLevel,
   ProviderMembershipConfig,
   SkillRef,
   Task,
@@ -15,9 +16,10 @@ import type {
   Workspace,
   WsServerMessage
 } from "@acp/shared";
-import { promptCost, SKILL_BUDGET_LIMIT } from "@acp/shared";
+import { initialSelectionState, promptCost, SKILL_BUDGET_LIMIT } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
+  changeSelection,
   childEnv,
   killProcessTree,
   loadAcpConfig,
@@ -28,6 +30,7 @@ import {
   type RoutingConfigLoader
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+import { activated, pickModel } from "../orchestrator/model-choice.js";
 import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
@@ -61,6 +64,7 @@ export interface LeadTurnResult {
 interface ActiveTurn {
   pid: number | null;
   stopRequested: boolean;
+  selectionEdited: boolean;
   /** A worker report turn, which must not start or steer tasks. */
   report: boolean;
   /** Chosen for the message that is being answered; the tasks started in this turn get them too. */
@@ -69,6 +73,7 @@ interface ActiveTurn {
 }
 
 interface Attempt {
+  launched: boolean;
   code: number | null;
   text: string;
   errorText: string;
@@ -100,11 +105,19 @@ export class LeadChatOrchestrator {
   }
 
   createSession(workspace: Workspace, input: CreateChatSessionInput): ChatSession {
+    const { leadSelection, workerSelection } = input;
+    if (input.membershipId && (leadSelection || workerSelection)) {
+      throw chatError("BAD_REQUEST", "Choose either model selections or a legacy account.");
+    }
+    if (leadSelection?.mode === "pinned") this.deps.providerPool.validateSelection(leadSelection);
+    if (workerSelection?.mode === "pinned") this.deps.providerPool.validateSelection(workerSelection);
     const membership = input.membershipId ? this.requireMembership(input.membershipId) : null;
     const session = this.deps.repo.createChatSession({
       workspaceId: workspace.id,
       title: scrub(input.title),
       autoWake: input.autoWake,
+      leadSelection,
+      workerSelection,
       membershipId: membership?.id ?? null,
       adapter: membership?.adapter ?? null,
       model: membership ? this.defaultModel(membership.adapter) : null
@@ -114,9 +127,41 @@ export class LeadChatOrchestrator {
   }
 
   updateSession(sessionId: string, patch: UpdateChatSessionInput): ChatSession {
+    const { repo, providerPool: pool } = this.deps;
     const current = this.requireSession(sessionId);
+    const state = current.leadState ?? initialSelectionState();
+    const { leadSelection, workerSelection } = patch;
+    if (leadSelection || workerSelection) {
+      if (patch.membershipId || patch.revision === undefined) throw chatError("BAD_REQUEST", "Provide the model selection and current revision.");
+      if (patch.revision !== state.revision) throw chatError("CONFLICT", "The model selection has changed.");
+      if (leadSelection?.mode === "pinned") pool.validateSelection(leadSelection);
+      if (workerSelection?.mode === "pinned") pool.validateSelection(workerSelection);
+      const running = this.isBusy(current);
+      const next = leadSelection
+        ? changeSelection(state, leadSelection, running)
+        : { ...state, revision: state.revision + 1 };
+      const returningToAuto = !running && leadSelection?.mode === "auto" && state.selection.mode === "pinned";
+      const autoModel = returningToAuto && current.adapter ? this.defaultModel(current.adapter) : null;
+      const session = repo.runInTransaction(() => {
+        if (!repo.models.saveChat(sessionId, next, workerSelection ?? current.workerSelection ?? { mode: "auto" }, state.revision)) {
+          throw chatError("CONFLICT", "The model selection has changed.");
+        }
+        return repo.updateChatSession(sessionId, {
+          title: patch.title,
+          autoWake: patch.autoWake,
+          ...(returningToAuto && { model: autoModel, effort: null,
+            externalSessionId: current.model === autoModel ? current.externalSessionId : null })
+        })!;
+      });
+      const active = this.activeBySession.get(sessionId);
+      if (leadSelection && active) active.selectionEdited = true;
+      this.broadcast({ kind: "chat.session.updated", session });
+      return session;
+    }
+    if (patch.membershipId && (state.selection.mode === "pinned" || state.nextSelection?.mode === "pinned")) {
+      throw chatError("CONFLICT", "Change the Lead model selection to choose a different account.");
+    }
     const membership = patch.membershipId ? this.requireMembership(patch.membershipId) : null;
-    // A running turn writes its own membership back when it finishes, which would undo the change.
     if (membership && this.isBusy(current)) throw chatError("CONFLICT", "Chat session is running");
     return this.saveSession(sessionId, {
       title: patch.title,
@@ -237,6 +282,7 @@ export class LeadChatOrchestrator {
     const active: ActiveTurn = {
       pid: null,
       stopRequested: false,
+      selectionEdited: false,
       report: false,
       skills: [],
       closed: new Promise<void>((resolve) => {
@@ -295,28 +341,75 @@ export class LeadChatOrchestrator {
       return { session: this.saveSession(sessionId, { status }), message };
     };
 
+    if (active.stopRequested) return finish("system", "Lead turn stopped.", null, "idle");
+    const state = this.requireSession(sessionId).leadState ?? initialSelectionState();
+    active.selectionEdited = false;
+    const pick = pickModel(pool, state, "lead");
+    if (pick.kind === "wait" || pick.kind === "pause") {
+      return finish("system", "Lead turn failed: the chosen account is busy or has reached a limit.", null, "failed");
+    }
+    const next = activated(state, pick);
+    const pinned = pick.kind === "ready" ? pick : null;
+    const returningToAuto = state.nextSelection?.mode === "auto";
+    let selectionApplied = false;
+
     for (;;) {
       const session = this.requireSession(sessionId);
       const workspace = repo.getWorkspace(session.workspaceId);
       if (!workspace) throw chatError("NOT_FOUND", "Workspace not found");
       if (active.stopRequested) return finish("system", "Lead turn stopped.", null, "idle");
-      const membership = this.pickMembership(session.membershipId, tried);
+      const membership = pinned?.membership ?? this.pickMembership(session.membershipId, tried);
       if (!membership) return finish("system", "Lead turn failed: no eligible provider membership is available.", null, "failed");
 
       const adapter = this.resolveAdapter(membership.adapter);
-      const sameMembership = session.membershipId === membership.id;
-      const resumeId = sameMembership && adapter.capabilities.supportsSessionResume ? session.externalSessionId : null;
-      const model = (sameMembership ? session.model : null) ?? this.defaultModel(adapter.id);
-      this.saveSession(sessionId, { membershipId: membership.id, adapter: adapter.id, model, externalSessionId: resumeId });
-      pool.recordWindowUsage(membership.id);
+      const sameMembership = session.membershipId === membership.id && session.adapter === adapter.id;
+      const model = pinned?.target.model ?? (sameMembership && !returningToAuto ? session.model : null) ?? this.defaultModel(adapter.id);
+      const effort = pinned?.target.reasoningEffort ?? (returningToAuto ? null : session.effort);
+      const quotaIdentity = pool.quotaIdentity(membership.id);
+      // Synchronizing the account's home can clear an external session from the previous credentials.
+      const resumeId = sameMembership && session.model === model && adapter.capabilities.supportsSessionResume
+        ? this.requireSession(sessionId).externalSessionId : null;
       // Again for another account: its CLI may load other skills by itself.
       const catalog = await this.catalogFor(workspace, membership, active.skills);
       const chosen = selectedBlock(active.skills);
       const skills = { chosen, catalog: catalog?.block };
 
       const attempt = await this.spawnTurn({
-        session, workspace, membership, adapter, model, resumeId, active,
+        session, workspace, membership, adapter, model, effort, resumeId, active,
         skillDirs: skillDirs(active.skills, catalog?.skills ?? []),
+        beforeLaunch: () => {
+          if (pool.quotaIdentity(membership.id) !== quotaIdentity) {
+            throw chatError("CONFLICT", "The account changed before this turn could start.");
+          }
+          if (pinned) {
+            pool.validateSelection(next.selection);
+            const current = pool.getMembership(membership.id);
+            if (current?.adapter !== membership.adapter || current.binary !== membership.binary || pool.checkTarget(pinned.target, "lead") !== "ready") {
+              throw chatError("CONFLICT", "The chosen account cannot start this turn.");
+            }
+          }
+        },
+        onLaunch: () => {
+          const execution = { membershipId: membership.id, adapter: adapter.id, model, effort, externalSessionId: resumeId };
+          if (next !== state && !selectionApplied) {
+            const session = repo.runInTransaction(() => {
+              const current = this.requireSession(sessionId);
+              const latest = current.leadState ?? initialSelectionState();
+              // A next-turn edit during asynchronous preparation still belongs to the next turn.
+              const nextSelection = active.selectionEdited ? latest.nextSelection : null;
+              const activeState = { ...next, nextSelection, revision: latest.revision + 1 };
+              if (!repo.models.saveChat(sessionId, activeState, current.workerSelection ?? { mode: "auto" }, latest.revision)) {
+                throw chatError("CONFLICT", "The model selection has changed.");
+              }
+              return repo.updateChatSession(sessionId, execution)!;
+            });
+            selectionApplied = true;
+            this.broadcast({ kind: "chat.session.updated", session });
+          } else {
+            this.saveSession(sessionId, execution);
+          }
+          pool.recordWindowUsage(membership.id);
+        },
         prompt: (mcpAvailable, prefix) => {
           if (resumeId) return prefix + (chosen ? `${turnText}\n\n${chosen}` : turnText);
           if (prior.length === 0 && handoffs === 0) return buildLeadInitialPrompt(turnText, mcpAvailable, skills, prefix);
@@ -332,9 +425,11 @@ export class LeadChatOrchestrator {
         }
       });
 
+      if (!attempt) return finish("system", "Lead turn stopped.", null, "idle");
+      const sameAccount = pool.quotaIdentity(membership.id) === quotaIdentity;
       const succeeded = !attempt.spawnError && attempt.code === 0;
       if (active.stopRequested || succeeded) {
-        this.saveSession(sessionId, { externalSessionId: attempt.externalSessionId ?? resumeId });
+        if (attempt.launched) this.saveSession(sessionId, { externalSessionId: sameAccount ? attempt.externalSessionId ?? resumeId : null });
         if (attempt.text) return finish("assistant", attempt.text, membership.id, "idle");
         return active.stopRequested
           ? finish("system", "Lead turn stopped.", membership.id, "idle")
@@ -342,15 +437,18 @@ export class LeadChatOrchestrator {
       }
 
       // A failed resume id is discarded so the next turn rebuilds context from SQLite.
-      this.saveSession(sessionId, { externalSessionId: null });
+      if (attempt.launched) this.saveSession(sessionId, { externalSessionId: null });
       const classified = adapter.classifyError(attempt.errorText, pool.getErrorRules());
       const missingBinary = attempt.spawnError?.code === "ENOENT" && fs.existsSync(workspace.rootPath);
-      if (missingBinary) pool.markUnavailable(membership.id, attempt.errorText);
-      else if (classified.errorClass === "rate_limit" && !classified.modelScoped) {
-        pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
+      if (sameAccount) {
+        if (missingBinary && pool.getMembership(membership.id)?.binary === membership.binary) {
+          pool.markUnavailable(membership.id, attempt.errorText);
+        } else if (classified.errorClass === "rate_limit" && !classified.modelScoped) {
+          pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
+        }
       }
       tried.add(membership.id);
-      const canRetry = (missingBinary || classified.errorClass === "rate_limit") && handoffs < pool.getMaxHandoffs();
+      const canRetry = !pinned && (missingBinary || classified.errorClass === "rate_limit") && handoffs < pool.getMaxHandoffs();
       if (!canRetry || !this.pickMembership(null, tried)) {
         const summary = scrub(classified.summary) || `exit code ${attempt.code}`;
         return finish("system", `Lead turn failed: ${summary}`, membership.id, "failed");
@@ -359,7 +457,7 @@ export class LeadChatOrchestrator {
       reason = `${missingBinary ? "CLI unavailable" : "Rate limit"} on ${membership.id}`;
       const dispatched = repo.listTasksByChatSession(sessionId).map((t) => t.id).filter((id) => !before.has(id));
       if (dispatched.length > 0) reason += `. Already dispatched for this request, do not dispatch again: ${dispatched.join(", ")}`;
-      this.saveSession(sessionId, { membershipId: null, model: null });
+      this.saveSession(sessionId, { membershipId: null, model: null, externalSessionId: null });
     }
   }
 
@@ -387,11 +485,14 @@ export class LeadChatOrchestrator {
     membership: ProviderMembershipConfig;
     adapter: AdapterContract;
     model: string | null;
+    effort: EffortLevel | null;
     resumeId: string | null;
     active: ActiveTurn;
     skillDirs: string[];
+    beforeLaunch: () => void;
+    onLaunch: () => void;
     prompt: (mcpAvailable: boolean, prefix: string) => string;
-  }): Promise<Attempt> {
+  }): Promise<Attempt | null> {
     const { session, workspace, membership, adapter, active } = turn;
     const tempFiles: string[] = [];
     const writeTemp = (suffix: "mcp" | "settings", data: unknown): string => {
@@ -429,18 +530,32 @@ export class LeadChatOrchestrator {
         mcpConfigFile,
         mcpBridge,
         model: turn.model ?? undefined,
-        effort: session.effort ?? undefined
+        effort: turn.effort ?? undefined
       };
+      if (active.stopRequested) return null;
+      turn.beforeLaunch();
       const cmd = turn.resumeId
         ? adapter.buildResumeCommand({ ...input, sessionId: turn.resumeId })
         : adapter.buildCommand(input);
       const env = childEnv({ ...mcpBridge?.env, ...codexEnv(membership) });
       delete env.CLAUDECODE;
       const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
-      return await this.collect(session.id, adapter, spawnProcess(command, cmd.args, { cwd: cmd.cwd, env }), active);
+      const child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
+      const result = this.collect(session.id, adapter, child, active);
+      if (child.pid !== undefined) {
+        try {
+          turn.onLaunch();
+        } catch (err: unknown) {
+          await killProcessTree(child.pid, 600);
+          await result;
+          throw err;
+        }
+      }
+      return await result;
     } catch (err: unknown) {
+      if ((err as { code?: string } | null)?.code === "CONFLICT") throw err;
       const error = err instanceof Error ? (err as NodeJS.ErrnoException) : new Error(String(err));
-      return { code: null, text: "", errorText: error.message, externalSessionId: null, spawnError: error };
+      return { launched: false, code: null, text: "", errorText: error.message, externalSessionId: null, spawnError: error };
     } finally {
       for (const file of tempFiles) fs.rmSync(file, { force: true });
     }
@@ -493,6 +608,7 @@ export class LeadChatOrchestrator {
       child.once("close", (code) => {
         active.pid = null;
         resolve({
+          launched: child.pid !== undefined,
           code,
           text: result ?? (blocks.join("\n\n") || plain.join("\n").trim()),
           errorText: spawnError?.message ?? errors.join("\n"),

@@ -84,6 +84,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const ptyManager = new PtyTerminalManager();
     const routingLoader = new RoutingConfigLoader(path.join(configDir, "routing.yaml"));
     routingConfigLoader = routingLoader;
+    providerPool.setModelEfforts(routingLoader.getConfig().modelEfforts ?? {});
     const verificationGate = new VerificationGate({ providerPool });
     let mcpBaseUrl: string | null = null;
     const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: path.join(defaultsDir, "skills"), home: os.homedir() });
@@ -151,7 +152,11 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
       scheduler.tickAll();
     });
-    routingLoader.startWatching();
+    routingLoader.startWatching((config) => {
+      providerPool.setModelEfforts(config.modelEfforts ?? {});
+      broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
+      scheduler.tickAll();
+    });
 
     server = serve({
       fetch: app.fetch,

@@ -3,11 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, ProviderMembershipConfig, Workspace, WsServerMessage } from "@acp/shared";
-import { isProcessAlive, type ProvidersConfigLoader } from "@acp/core";
+import { isProcessAlive, WorktreeManager, type ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
+import { DagScheduler } from "../orchestrator/dag-scheduler.js";
+import { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { SpecEngine } from "./spec-engine.js";
 
 const SECRET = "sk-1234567890abcdef123456";
@@ -78,6 +80,54 @@ afterEach(async () => {
 });
 
 describe("SpecEngine", () => {
+  it("pins both passes and snapshots child choices", async () => {
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }, { ...member("m2", 2), adapter: "codex-cli" }]);
+    const worker = { mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "xhigh" },
+      fallback: { accountId: "m1", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const lead = { mode: "pinned", primary: worker.fallback, fallback: null } as const;
+    const chat = repo.createChatSession({ workspaceId: workspace.id, leadSelection: lead, workerSelection: worker });
+    const spec = engine.start(workspace, { request: "add export", chatSessionId: chat.id });
+    expect(spec.payload.selectionState).toMatchObject({ selection: worker });
+    repo.models.saveChat(chat.id, { ...chat.leadState!, revision: 1 }, { mode: "auto" }, 0);
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "awaiting_approval", architectMembershipId: "m2", skepticMembershipId: "m2" });
+    expect(calls.map(({ model, effort, readOnly }) => [model, effort, readOnly])).toEqual([
+      ["gpt-6.2-sol", "xhigh", true], ["gpt-6.2-sol", "xhigh", true]
+    ]);
+    expect(slots()).toEqual([0, 0]);
+    const approved = engine.approve(spec.id, { resolutions: { a1: "CSV only" } });
+    const worktreeManager = new WorktreeManager();
+    const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: dir });
+    const dag = new DagScheduler({ repo, worktreeManager, orchestrator });
+    const tasks = dag.materialize(approved);
+    expect(tasks).toHaveLength(2);
+    expect(tasks.map((t) => repo.models.readTask(t.id).selection)).toEqual([worker, worker]);
+  });
+
+  it("checks the pinned spec slot before starting and keeps a busy account untouched", async () => {
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }, { ...member("m2", 2), adapter: "codex-cli" }]);
+    pool.acquireSlot("m2");
+    const selection = { mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "xhigh" }, fallback: null } as const;
+    const spec = engine.start(workspace, { request: "add export", selection });
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", draft: null });
+    expect(calls).toHaveLength(0);
+    expect(pool.getState("m2")).toMatchObject({ activeRuns: 1, windowCount: 1 });
+    pool.releaseSlot("m2");
+  });
+
+  it("keeps the draft and stops before review when the first pass consumes the pinned account's last slot in the window", async () => {
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }, { ...member("m2", 2), adapter: "codex-cli", windowLimit: 1 }]);
+    const selection = { mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "xhigh" },
+      fallback: { accountId: "m1", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const spec = engine.start(workspace, { request: "add export", selection });
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", draft: { summary: "export" }, review: null });
+    expect(calls).toHaveLength(1);
+    expect(pool.getState("m1")?.windowCount).toBe(0);
+    expect(pool.getState("m2")).toMatchObject({ activeRuns: 0, windowCount: 1 });
+  });
+
   it("locks approval until every red flag is resolved", async () => {
     const engine = engineWith([member("m1", 1), member("m2", 2)]);
     const { spec, payload } = await run(engine);

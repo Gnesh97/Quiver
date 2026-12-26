@@ -371,7 +371,7 @@ export type IssuePreviewInput = z.input<typeof IssuePreviewInputSchema>;
 export const CreateSpecInputSchema = z.object({
   selection: ModelSelectionInputSchema.optional(),
   request: z.string().trim().min(1).max(8000),
-  chatSessionId: z.string().optional(),
+  chatSessionId: z.string().trim().min(1).optional(),
   /** `request` is then what the user asks for; the issue text is added to it. */
   issue: IssueSelectionSchema.optional()
 });
@@ -752,6 +752,22 @@ export const QuotaWindowSchema = z.object({
 });
 export type QuotaWindow = z.infer<typeof QuotaWindowSchema>;
 
+export const QuotaNoticeSchema = z.strictObject({
+  accountId: ProviderMembershipConfigSchema.shape.id,
+  window: z.enum(["local", "five_hour", "weekly"]),
+  endsAt: z.string().datetime(),
+  firstObservedAt: z.string().datetime(),
+  dismissedAt: z.string().datetime().nullable(),
+  revision: z.number().int().nonnegative()
+});
+export type QuotaNotice = z.infer<typeof QuotaNoticeSchema>;
+
+export const QuotaNoticeViewSchema = QuotaNoticeSchema.omit({ firstObservedAt: true, dismissedAt: true }).extend({
+  id: z.string().min(1),
+  status: z.enum(["warning", "dismissed", "cleared"])
+});
+export type QuotaNoticeView = z.infer<typeof QuotaNoticeViewSchema>;
+
 export const TokenUsageSchema = z.object({
   /** Without the cached tokens. */
   inputTokens: z.number().int().nonnegative(),
@@ -851,6 +867,7 @@ export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
 export const ChatSessionSchema = z.object({
   leadState: SelectionStateSchema.optional(),
   workerSelection: ModelSelectionSchema.optional(),
+  pauseId: z.string().min(1).optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   title: z.string().min(1),
@@ -890,14 +907,28 @@ export const CreateChatSessionInputSchema = z.object({
   "Choose either model selections or a legacy account.");
 export type CreateChatSessionInput = z.infer<typeof CreateChatSessionInputSchema>;
 
+export const UpdateSelectionInputSchema = z.object({
+  selection: ModelSelectionInputSchema,
+  revision: z.number().int().nonnegative()
+});
+export type UpdateSelectionInput = z.infer<typeof UpdateSelectionInputSchema>;
+
+export const ContinueModelInputSchema = UpdateSelectionInputSchema.extend({
+  pauseId: z.string().trim().min(1)
+});
+export type ContinueModelInput = z.infer<typeof ContinueModelInputSchema>;
+
 export const UpdateChatSessionInputSchema = z.object({
   leadSelection: ModelSelectionInputSchema.optional(),
   workerSelection: ModelSelectionInputSchema.optional(),
+  revision: UpdateSelectionInputSchema.shape.revision.optional(),
   title: z.string().trim().min(1).max(120).optional(),
   autoWake: z.boolean().optional(),
   membershipId: z.string().trim().min(1).optional()
 }).refine((input) => !input.membershipId || !(input.leadSelection || input.workerSelection),
-  "Choose either model selections or a legacy account.");
+  "Choose either model selections or a legacy account.")
+  .refine(({ leadSelection, workerSelection, revision }) => !(leadSelection || workerSelection) || revision !== undefined,
+    { message: "Provide the current revision to change model selections.", path: ["revision"] });
 export type UpdateChatSessionInput = z.infer<typeof UpdateChatSessionInputSchema>;
 
 export const SendChatMessageInputSchema = z.object({
@@ -960,6 +991,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
   z.object({ kind: z.literal("provider.updated"), provider: ProviderStateSchema }),
   z.object({ kind: z.literal("providers.synced"), providers: z.array(ProviderStateSchema) }),
+  QuotaNoticeViewSchema.extend({ kind: z.literal("quota.notice.updated") }),
   z.object({
     kind: z.literal("run.chunk"),
     taskId: z.string(),
@@ -1007,13 +1039,3 @@ export const TaskContinuationSchema = z.strictObject({
   instructions: z.array(z.string())
 });
 export type TaskContinuation = z.infer<typeof TaskContinuationSchema>;
-
-export const QuotaNoticeSchema = z.strictObject({
-  accountId: ProviderMembershipConfigSchema.shape.id,
-  window: z.enum(["local", "five_hour", "weekly"]),
-  endsAt: z.string().datetime(),
-  firstObservedAt: z.string().datetime(),
-  dismissedAt: z.string().datetime().nullable(),
-  revision: z.number().int().nonnegative()
-});
-export type QuotaNotice = z.infer<typeof QuotaNoticeSchema>;
