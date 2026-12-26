@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -68,6 +68,9 @@ const GONE = "This skill was removed or renamed since you opened it. Copy your t
 
 export const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) =>
   Object.assign(new Error(scrubSecretsAndPii(message).text), { code });
+
+/** Names the exact text of one `SKILL.md`, also of a broken skill. */
+const versionOf = (file: Buffer): string => createHash("sha256").update(file).digest("hex");
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -296,10 +299,10 @@ export class SkillService {
     return { skills, cli: [...cli, ...(await this.movedSkills(shown))], warning: manyWarning(on.size) };
   }
 
-  /** The `SKILL.md` text of a listed skill, with secrets masked, and the hash of the whole skill it was read from. */
+  /** The `SKILL.md` text of a listed skill, with secrets masked, the hash of the whole skill it was read from, and the `version` that `save` checks. */
   async readSkillMd(
     ref: { scope: SkillScope; name: string }, workspaceId: string | null, folder?: string
-  ): Promise<{ skillMd: string; hash: string }> {
+  ): Promise<{ skillMd: string; hash: string; version: string }> {
     const workspace = workspaceId ? this.workspace(workspaceId) : null;
     const listed = await this.scan(workspace, ref.scope === "cli" ? await locateCliSkills(this.roots()) : []);
     const found = listed.find(
@@ -315,8 +318,8 @@ export class SkillService {
     if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
     // From the same bytes, so that an approval names what was read. A broken skill has no hash and cannot be approved.
     const loaded = await loadSkillDir(found.dir).catch(() => null);
-    const text = loaded ? loaded.contents.get("SKILL.md")!.toString("utf8") : await fs.promises.readFile(file, "utf8");
-    return { skillMd: scrubSecretsAndPii(text).text, hash: loaded?.pkg.hash ?? "" };
+    const text = loaded?.contents.get("SKILL.md") ?? (await fs.promises.readFile(file));
+    return { skillMd: scrubSecretsAndPii(text.toString("utf8")).text, hash: loaded?.pkg.hash ?? "", version: versionOf(text) };
   }
 
   setEnabled(ref: SkillRef, workspaceId: string | null, enabled: boolean): void {
@@ -325,7 +328,10 @@ export class SkillService {
   }
 
   /** Writes the `SKILL.md` of a project or global skill, creating the skill if it is new. */
-  save(ref: SkillRef, workspaceId: string | null, skillMd: string, { folder }: { folder?: string | undefined } = {}): Promise<void> {
+  save(
+    ref: SkillRef, workspaceId: string | null, skillMd: string,
+    { folder, version }: { folder?: string | undefined; version?: string | undefined } = {}
+  ): Promise<void> {
     return this.exclusive(async () => {
       const { root, workspace } = this.writableRoot(ref, workspaceId);
       if (Buffer.byteLength(skillMd) > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
@@ -338,15 +344,18 @@ export class SkillService {
       if (parsed.name !== ref.name) throw codedError("BAD_REQUEST", `The name in SKILL.md must stay ${ref.name}.`);
 
       const existing = pickOwn(await this.scan(workspace, []), ref, folder);
-      if (!existing && folder !== undefined) throw codedError("CONFLICT", GONE);
+      if (!existing && (folder ?? version) !== undefined) throw codedError("CONFLICT", GONE);
       const dir = existing?.dir ?? path.join(root, ref.name);
       if (!existing && lstat(dir)) throw codedError("CONFLICT", `The folder ${ref.name} already holds another skill.`);
       const file = path.join(dir, "SKILL.md");
       if (isLink(dir) || isLink(file)) throw codedError("BAD_REQUEST", "This skill is a link to another place. Edit it there.");
 
       // The text shown in the app has secrets masked; saving it must not replace the real ones.
-      const before = existing && lstat(file) ? await fs.promises.readFile(file, "utf8") : "";
-      if (!keepsHidden(before, skillMd)) {
+      const before = existing && lstat(file) ? await fs.promises.readFile(file) : Buffer.alloc(0);
+      if (version !== undefined && versionOf(before) !== version) {
+        throw codedError("CONFLICT", "This skill changed on disk since you opened it. Copy your text, then close this window and open the skill again.");
+      }
+      if (!keepsHidden(before.toString("utf8"), skillMd)) {
         throw codedError("BAD_REQUEST", "This SKILL.md holds hidden values. Edit the file itself to keep them.");
       }
 

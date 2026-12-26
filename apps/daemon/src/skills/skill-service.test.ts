@@ -636,6 +636,41 @@ describe("SkillService", () => {
     expect(fs.existsSync(path.join(f.root, "outside/SKILL.md"))).toBe(true);
   });
 
+  it("does not overwrite a SKILL.md that changed since it was read", async () => {
+    const f = setup();
+    const dir = skill(path.join(f.dataDir, "skills/mine"));
+    const file = path.join(dir, "SKILL.md");
+    const target = ref("global", "mine");
+    const save = (text: string, version: string) => f.service.save(target, null, text, { folder: "mine", version });
+    const read = async () => (await f.service.readSkillMd(target, null, "mine")).version;
+
+    const first = await read();
+    fs.writeFileSync(file, md("mine", "changed elsewhere"));
+    await expect(save(md("mine", "draft"), first)).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringContaining("changed on disk") });
+    expect(fs.readFileSync(file, "utf8")).toBe(md("mine", "changed elsewhere"));
+
+    // Another file of the skill is not what is being saved.
+    const second = await read();
+    fs.writeFileSync(path.join(dir, "notes.md"), "n");
+    await save(md("mine", "draft"), second);
+    expect(fs.readFileSync(file, "utf8")).toBe(md("mine", "draft"));
+
+    // A broken skill can be repaired here, and has a version too.
+    fs.writeFileSync(file, "broken 1");
+    const broken = await read();
+    fs.writeFileSync(file, "broken 2");
+    await expect(save(md("mine"), broken)).rejects.toMatchObject({ code: "CONFLICT" });
+    await save(md("mine"), await read());
+
+    // One that is gone is not made again.
+    const last = await read();
+    fs.rmSync(file);
+    await expect(save(md("mine"), last)).rejects.toMatchObject({ code: "CONFLICT" });
+    fs.rmSync(dir, { recursive: true });
+    await expect(save(md("mine"), last)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
   it("editing a project skill keeps its approval but never gives one", async () => {
     const f = setup();
     const dir = skill(path.join(f.project, "demo"));

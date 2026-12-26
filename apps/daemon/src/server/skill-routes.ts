@@ -126,8 +126,8 @@ export function registerSkillRoutes(app: Hono, skills: SkillService, installer: 
 
   change("enabled", SetSkillEnabledInputSchema, ({ scope, name, workspaceId, enabled }) =>
     skills.setEnabled({ scope, name }, workspaceId, enabled));
-  change("save", SaveSkillInputSchema, ({ scope, name, workspaceId, skillMd, folder }) =>
-    skills.save({ scope, name }, workspaceId, skillMd, { folder }));
+  change("save", SaveSkillInputSchema, ({ scope, name, workspaceId, skillMd, folder, version }) =>
+    skills.save({ scope, name }, workspaceId, skillMd, { folder, version }));
   change("delete", SkillTargetInputSchema, ({ scope, name, workspaceId, folder }) => skills.remove({ scope, name }, workspaceId, folder));
   change("import", ImportSkillInputSchema, async (input) => ({
     skill: await skills.importPath(input.path, input.scope, input.workspaceId)

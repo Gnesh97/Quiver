@@ -212,10 +212,10 @@ export const daemonApi = {
   listSkills: (c: DaemonConnection, workspaceId: string | null) =>
     req<SkillList>(c, `/api/skills${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
   readSkill: (c: DaemonConnection, { scope, name, workspaceId, folder }: SkillFolderTarget) =>
-    req<{ skillMd: string; hash: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}?${new URLSearchParams({ folder, ...(workspaceId && { workspaceId }) })}`),
+    req<{ skillMd: string; hash: string; version: string }>(c, `/api/skills/${scope}/${encodeURIComponent(name)}?${new URLSearchParams({ folder, ...(workspaceId && { workspaceId }) })}`),
   setSkillEnabled: (c: DaemonConnection, body: SkillTarget & { enabled: boolean }) =>
     req<{ ok: true }>(c, "/api/skills/enabled", { method: "POST", body: JSON.stringify(body) }),
-  saveSkill: (c: DaemonConnection, body: SkillFolderTarget & { skillMd: string }) =>
+  saveSkill: (c: DaemonConnection, body: SkillFolderTarget & { skillMd: string; version: string }) =>
     req<{ ok: true }>(c, "/api/skills/save", { method: "POST", body: JSON.stringify(body) }),
   deleteSkill: (c: DaemonConnection, body: SkillFolderTarget) =>
     req<{ ok: true }>(c, "/api/skills/delete", { method: "POST", body: JSON.stringify(body) }),

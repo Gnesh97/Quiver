@@ -170,8 +170,8 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
     return null;
   }
 
-  async function save(skill: SkillSummary, skillMd: string) {
-    const problem = await change(() => daemonApi.saveSkill(conn!, { scope: skill.scope, name: skill.name, workspaceId, folder: folderName(skill.dir), skillMd }));
+  async function save(skill: SkillSummary, skillMd: string, version: string) {
+    const problem = await change(() => daemonApi.saveSkill(conn!, { scope: skill.scope, name: skill.name, workspaceId, folder: folderName(skill.dir), skillMd, version }));
     if (!problem) setNote(skill.scope === "project" ? COMMIT_NOTE : null);
     return problem;
   }
@@ -295,7 +295,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
             onSeen((prev) => markRead(prev, open.skill, hash));
             if (hash !== open.skill.hash) onRefresh();
           }}
-          onSave={open.editable ? (skillMd) => save(open.skill, skillMd) : undefined} onClose={() => setOpen(null)} />
+          onSave={open.editable ? (skillMd, version) => save(open.skill, skillMd, version) : undefined} onClose={() => setOpen(null)} />
       )}
     </div>
   );

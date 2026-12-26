@@ -15,13 +15,14 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
   skill: SkillSummary;
   /** The text is on the screen; `hash` names the version of the skill that it is from. */
   onRead?: (hash: string) => void;
-  /** Resolves to what the service found wrong, or null once it is saved. */
-  onSave?: (skillMd: string) => Promise<string | null>;
+  /** `version` is the one that was read. Resolves to what the service found wrong, or null once it is saved. */
+  onSave?: (skillMd: string, version: string) => Promise<string | null>;
   onClose: () => void;
 }) {
   const { scope, name } = skill;
   const folder = folderName(skill.dir);
   const [original, setOriginal] = useState<string | null>(null);
+  const [version, setVersion] = useState("");
   const [text, setText] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -33,9 +34,10 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
   useEffect(() => {
     let cancelled = false;
     daemonApi.readSkill(conn, { scope, name, workspaceId, folder })
-      .then(({ skillMd, hash }) => {
+      .then(({ skillMd, hash, version: read }) => {
         if (cancelled) return;
         setOriginal(skillMd);
+        setVersion(read);
         setText(skillMd);
         readRef.current?.(hash);
       })
@@ -56,7 +58,7 @@ export function SkillEditor({ conn, workspaceId, skill, onRead, onSave, onClose 
     if (!onSave || original === null) return;
     setSaving(true);
     setFailure(null);
-    const problem = await onSave(keepLineEnds(original, text));
+    const problem = await onSave(keepLineEnds(original, text), version);
     setSaving(false);
     if (problem) setFailure(problem);
     else onClose();

@@ -446,7 +446,8 @@ const SkillSwitchTargetSchema = SkillRefSchema.extend({ workspaceId: SkillWorksp
 /** `folder` tells apart the skills that share a name. It is only compared with the folders the daemon lists. */
 export const SkillTargetInputSchema = SkillSwitchTargetSchema.extend({ folder: z.string().min(1).max(255).optional() });
 export const SetSkillEnabledInputSchema = SkillSwitchTargetSchema.extend({ enabled: z.boolean() });
-export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string() });
+/** `version` is the one of the text that was read; a file that is another by now is not overwritten. */
+export const SaveSkillInputSchema = SkillTargetInputSchema.extend({ skillMd: z.string(), version: z.string().min(1).optional() });
 export const ImportSkillInputSchema = z.object({
   path: z.string().min(1),
   scope: z.enum(["project", "global"]),
