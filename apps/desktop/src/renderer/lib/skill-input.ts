@@ -30,6 +30,15 @@ export function matchSkills(skills: SkillSummary[], query: string): SkillSummary
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
+/**
+ * The match that Enter takes, or -1: then Enter is not for the menu. Only a name that starts with the query is taken
+ * by itself, as the word may just be text. `moved` is where the arrow keys went.
+ */
+export function activeSkill(matches: SkillSummary[], query: string, moved: number | null): number {
+  if (moved !== null) return Math.min(moved, matches.length - 1);
+  return matches[0]?.name.startsWith(query.toLowerCase()) ? 0 : -1;
+}
+
 /** What the chosen skills are now; `gone` names the ones that were turned off, deleted or changed since. */
 export function chosenSkills(refs: SkillRef[], skills: SkillSummary[] | null): { usable: SkillSummary[]; gone: string[] } {
   if (!skills) return { usable: [], gone: [] };

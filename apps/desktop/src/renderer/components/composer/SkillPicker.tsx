@@ -4,7 +4,7 @@ import { skillKey, type SkillRef, type SkillSummary, type skillBudget } from "@a
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { skillScopeLabel, skillsSize } from "@/lib/copy";
-import { matchSkills, slashQuery, takeSlash } from "@/lib/skill-input";
+import { activeSkill, matchSkills, slashQuery, takeSlash } from "@/lib/skill-input";
 
 const LIST_ID = "skill-menu";
 const optionId = (index: number) => `${LIST_ID}-${index}`;
@@ -21,15 +21,17 @@ export function useSkillMenu({ box, value, skills, onPick }: {
   const [caret, setCaret] = useState<number | null>(null);
   /** The slash whose menu was closed with Escape. */
   const [dismissed, setDismissed] = useState<number | null>(null);
-  const [active, setActive] = useState({ query: "", index: 0 });
+  /** Where the arrow keys went in the matches of `query`. */
+  const [moved, setMoved] = useState<{ query: string; index: number } | null>(null);
 
   const slash = caret === null ? null : slashQuery(value, caret);
   if (dismissed !== null && slash?.start !== dismissed) setDismissed(null);
   const matches = slash && slash.start !== dismissed ? matchSkills(skills, slash.query) : [];
   const open = matches.length > 0;
   // Another query starts at its best match again.
-  const index = slash && active.query === slash.query ? Math.min(active.index, matches.length - 1) : 0;
-  const highlight = (to: number) => setActive({ query: slash?.query ?? "", index: to });
+  if (moved && (!open || moved.query !== slash?.query)) setMoved(null);
+  const index = slash ? activeSkill(matches, slash.query, moved?.query === slash.query ? moved.index : null) : -1;
+  const highlight = (to: number) => setMoved({ query: slash?.query ?? "", index: to });
 
   const readCaret = () => {
     const el = box.current;
@@ -43,8 +45,11 @@ export function useSkillMenu({ box, value, skills, onPick }: {
   function onKeyDown(event: KeyboardEvent): boolean {
     if (!open || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
     if (event.key === "ArrowDown") highlight((index + 1) % matches.length);
-    else if (event.key === "ArrowUp") highlight((index - 1 + matches.length) % matches.length);
-    else if (event.key === "Enter") pick(matches[index]!);
+    else if (event.key === "ArrowUp") highlight(index > 0 ? index - 1 : matches.length - 1);
+    else if (event.key === "Enter") {
+      if (index < 0) return false;
+      pick(matches[index]!);
+    }
     else if (event.key === "Escape") setDismissed(slash!.start);
     else if (event.key === " ") {
       // A name typed in full is a choice; any other word stays text.
@@ -57,14 +62,14 @@ export function useSkillMenu({ box, value, skills, onPick }: {
   }
 
   return {
-    open, matches, index, highlight, pick, onKeyDown,
+    open, matches, index, pick, onKeyDown,
     boxProps: {
       onSelect: readCaret,
       onFocus: readCaret,
       onBlur: () => setCaret(null),
       "aria-autocomplete": "list" as const,
       // A plain text box while there is nothing to choose from.
-      ...(open && { role: "combobox", "aria-expanded": true, "aria-haspopup": "listbox" as const, "aria-controls": LIST_ID, "aria-activedescendant": optionId(index) })
+      ...(open && { role: "combobox", "aria-expanded": true, "aria-haspopup": "listbox" as const, "aria-controls": LIST_ID, "aria-activedescendant": index < 0 ? undefined : optionId(index) })
     }
   };
 }
@@ -89,9 +94,8 @@ export function SkillMenu({ menu, anchor }: { menu: ReturnType<typeof useSkillMe
         onMouseDown={(event) => event.preventDefault()}>
         {menu.matches.map((skill, index) => (
           <div key={skill.name} id={optionId(index)} role="option" aria-selected={index === menu.index}
-            onMouseMove={() => { if (index !== menu.index) menu.highlight(index); }}
             onClick={() => menu.pick(skill)}
-            className="flex cursor-pointer items-baseline gap-3 rounded-md px-2.5 py-1.5 text-[13px] aria-selected:bg-accent">
+            className="flex cursor-pointer items-baseline gap-3 rounded-md px-2.5 py-1.5 text-[13px] hover:bg-accent/50 aria-selected:bg-accent">
             <span className="max-w-1/2 shrink-0 truncate font-medium">{skill.name}</span>
             <span className="min-w-0 flex-1 truncate text-muted-foreground">{skill.description}</span>
             <span className="shrink-0 text-xs text-subtle-foreground">{skillScopeLabel(skill.scope)}</span>

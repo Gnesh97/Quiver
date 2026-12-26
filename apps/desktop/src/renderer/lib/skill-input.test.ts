@@ -1,6 +1,7 @@
+import fs from "node:fs";
 import { SKILL_BUDGET_LIMIT, skillBudget, type SkillSummary } from "@acp/shared";
 import { describe, expect, it } from "vitest";
-import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills, slashQuery, takeSlash } from "./skill-input";
+import { activeSkill, addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills, slashQuery, takeSlash } from "./skill-input";
 
 const skill = (name: string, over: Partial<SkillSummary> = {}): SkillSummary => ({
   scope: "global", name, description: "", dir: name, hash: "h", enabled: true, trusted: true,
@@ -46,6 +47,37 @@ describe("matchSkills", () => {
     const list = [skill("x", { scope: "builtin" }), skill("x", { scope: "cli" }), skill("x", { scope: "project" }), skill("x"),
       skill("y", { scope: "project", enabled: false }), skill("y", { scope: "cli" })];
     expect(names(matchSkills(list, ""))).toEqual(["project:x", "cli:y"]);
+  });
+});
+
+describe("activeSkill", () => {
+  const folder = new URL("../../../../../config/skills/", import.meta.url);
+  const builtin = fs.readdirSync(folder).map((name) =>
+    skill(name, { description: /^description: (.+)$/m.exec(fs.readFileSync(new URL(`${name}/SKILL.md`, folder), "utf8"))![1]! }));
+  const active = (query: string, moved: number | null = null) => {
+    const matches = matchSkills(builtin, query);
+    return matches[activeSkill(matches, query, moved)]?.name ?? null;
+  };
+
+  it("takes no skill by itself that only has the word in its description", () => {
+    // "Add pagination to /user" is a task about a path.
+    expect(matchSkills(builtin, "user").map((s) => s.name)).toEqual(["bug-fix"]);
+    expect(active("user")).toBeNull();
+    expect(active("fix")).toBeNull();
+  });
+
+  it("takes the first one whose name starts with the word", () => {
+    expect(active("")).toBe("bug-fix");
+    expect(active("BUG")).toBe("bug-fix");
+    expect(active("se")).toBe("security-pass");
+  });
+
+  it("takes the one the arrow keys went to", () => {
+    expect(active("user", 0)).toBe("bug-fix");
+    expect(active("", 1)).toBe("safe-refactor");
+    // The list can get shorter meanwhile.
+    expect(active("user", 3)).toBe("bug-fix");
+    expect(activeSkill([], "zzz", 0)).toBe(-1);
   });
 });
 
