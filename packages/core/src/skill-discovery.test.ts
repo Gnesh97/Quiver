@@ -78,7 +78,9 @@ describe("CLI skill discovery", () => {
     expect(shared[0]!.nativeAdapters.sort()).toEqual(["antigravity-cli", "claude-code", "codex-cli"]);
     expect(shared[0]!.roots).toHaveLength(2);
     expect(shared[0]!.entries).toHaveLength(2);
-    expect(found.find((s) => s.name === "dangling")?.error).toBeTruthy();
+    expect(found.find((s) => s.name === "dangling")?.error).toBe(
+      "This skill folder was not found. If it is a link, the folder it points to was moved or deleted."
+    );
     expect(found.find((s) => s.name === "empty")?.error).toBeTruthy();
   });
 
