@@ -363,6 +363,46 @@ export function verificationCommandsApproved(workspace: Workspace, liveConfig: A
     JSON.stringify(liveConfig?.verify) === JSON.stringify(workspace.acpConfig?.verify);
 }
 
+const MAX_TEST_COMMAND_CHARS = 200;
+
+// Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
+const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
+
+function hasNpmTestScript(rootPath: string): boolean {
+  try {
+    return Boolean(JSON.parse(fs.readFileSync(path.join(rootPath, "package.json"), "utf8")).scripts?.test);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The test commands the agent may run without asking, as it has to type them: those of .acp.yaml that the user approved.
+ * A project without that file gets `npm test` if it has such a script, with no approval: the user chose this,
+ * knowing that the script runs code the agent may have written.
+ */
+function approvedTestCommands(workspace: Workspace): string[] {
+  let config: AcpProjectConfig | null;
+  try {
+    // The file as it is now, not as the task started with it: a command the user took out must not be allowed again.
+    config = loadAcpConfig(workspace.rootPath);
+  } catch {
+    return [];
+  }
+  // Looked up in the user's checkout, so an agent cannot turn a project into one that has tests.
+  if (!config) return hasNpmTestScript(workspace.rootPath) ? ["npm test"] : [];
+  if (!verificationCommandsApproved(workspace, config)) return [];
+  return config.verify.test
+    .map(({ command, args }) => [command, ...args])
+    .filter((words) => words.every((word) => PLAIN_WORD.test(word)))
+    .map((words) => words.join(" "))
+    // The hint has to fit on the command line next to the prompt.
+    .filter((line) => line.length <= MAX_TEST_COMMAND_CHARS);
+}
+
+const testHint = (commands: string[]): string =>
+  `# Tests\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
+
 const conflict = (message: string): Error => Object.assign(new Error(message), { code: "CONFLICT" });
 
 function inboxConflict(): Error {
@@ -1559,8 +1599,14 @@ export class RunOrchestrator {
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
       const readOnly = context.profile === "cross_review";
+      // Read again: the user may have turned the approval off since the task started.
+      const testCommands = readOnly || adapter.id === "codex-cli" ? []
+        : approvedTestCommands(this.deps.repo.getWorkspace(workspace.id) ?? workspace);
       const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths);
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands);
+      // A long prompt is cut at its end, so the room for the hint is taken off first.
+      const hint = testCommands.length ? `\n\n${testHint(testCommands)}` : "";
+      const hintCost = [...hint].reduce((sum, character) => sum + promptCost(character), 0);
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         writePrivateJson(settingsFile, settings);
@@ -1572,7 +1618,7 @@ export class RunOrchestrator {
       }
       const input = {
         mcpConfigFile, mcpBridge,
-        cwd: worktreePath, prompt: clampCliPrompt(request.promptText), settingsFile,
+        cwd: worktreePath, prompt: clampCliPrompt(request.promptText, MAX_PROMPT_CHARS - hintCost) + hint, settingsFile,
         addDirs: this.deps.skills && skillDirs(context.skills, offered),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         readOnly
