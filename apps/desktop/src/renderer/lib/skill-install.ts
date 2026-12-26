@@ -60,6 +60,15 @@ export function openInstalls(list: SkillInstallRequest[], results: Record<string
   return list.filter((request) => request.status === "pending" || (request.status === "installed" && results[request.id]));
 }
 
+export type FileText = { text: string } | { notText: true } | { failure: string };
+
+/** Whether every file was read, so that the user can know what an approval lets in. */
+export function filesRead(files: { path: string }[], texts: Record<string, FileText>): "reading" | "failed" | "read" {
+  const results = files.map(({ path }) => texts[path]);
+  if (results.some((result) => result && "failure" in result)) return "failed";
+  return results.every(Boolean) ? "read" : "reading";
+}
+
 /** Said beside the approval, because nobody can check these files here. */
 export function unreadableNote(paths: string[]): string | null {
   if (paths.length === 0) return null;

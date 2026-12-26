@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillInstallRequest } from "@acp/shared";
-import { existsText, fileSize, importFailure, installedText, mergePending, NOT_TEXT, openInstalls, scopeChoices, scriptsNote, unreadableNote, upsertInstall } from "./skill-install";
+import { existsText, fileSize, filesRead, importFailure, installedText, mergePending, NOT_TEXT, openInstalls, scopeChoices, scriptsNote, unreadableNote, upsertInstall } from "./skill-install";
 
 const request = (patch: Partial<SkillInstallRequest> = {}): SkillInstallRequest => ({
   id: "a", workspaceId: "w1", chatSessionId: null, sourceUrl: "https://github.com/acme/app", commit: "c".repeat(40), status: "pending",
@@ -50,6 +50,15 @@ describe("skill installs", () => {
     expect(unreadableNote([])).toBeNull();
     expect(unreadableNote(["logo.png"])).toBe("You cannot read logo.png here, because it is not text.");
     expect(unreadableNote(["a.png", "b.bin"])).toBe("You cannot read a.png and b.bin here, because they are not text.");
+  });
+
+  it("knows when every file was read", () => {
+    const files = [{ path: "SKILL.md", bytes: 1 }, { path: "a.png", bytes: 1 }, { path: "b.md", bytes: 1 }];
+    const [text, notText, failure] = [{ text: "" }, { notText: true } as const, { failure: "Not connected" }];
+    expect(filesRead(files, { "SKILL.md": text })).toBe("reading");
+    expect(filesRead(files, { "SKILL.md": text, "a.png": notText })).toBe("reading");
+    expect(filesRead(files, { "SKILL.md": text, "a.png": failure, "b.md": failure })).toBe("failed");
+    expect(filesRead(files, { "SKILL.md": text, "a.png": notText, "b.md": text })).toBe("read");
   });
 
   it("says what to do when a picked skill has a name that is taken", () => {

@@ -4,22 +4,22 @@ import type { SkillInstallRequest, Workspace } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
 import { SkeletonLines } from "@/components/ui/skeleton";
-import { existsText, fileSize, installedText, NOT_TEXT, scopeChoices, scriptsNote, unreadableNote, type InstallScope } from "@/lib/skill-install";
+import { existsText, fileSize, filesRead, installedText, NOT_TEXT, scopeChoices, scriptsNote, unreadableNote, type FileText, type InstallScope } from "@/lib/skill-install";
 import { skillFailure } from "@/lib/skills";
 import { cn } from "@/lib/utils";
 import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { ScopePicker } from "./ScopePicker";
 
-type FileText = { text: string } | { notText: true } | { failure: string };
-
 /** The text of every file, read one after the other, so that a file that cannot be shown is known before the approval. */
-function useFileTexts(conn: DaemonConnection, request: SkillInstallRequest): Record<string, FileText> {
+function useFileTexts(conn: DaemonConnection, request: SkillInstallRequest): { texts: Record<string, FileText>; retry: () => void } {
   const [texts, setTexts] = useState<Record<string, FileText>>({});
   // A request never changes what it holds.
   const { id } = request;
   const requestRef = useRef(request);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    setTexts({});
     void (async () => {
       const { files } = requestRef.current;
       for (const { path } of files) {
@@ -39,8 +39,8 @@ function useFileTexts(conn: DaemonConnection, request: SkillInstallRequest): Rec
       }
     })();
     return () => { cancelled = true; };
-  }, [conn, id]);
-  return { ...texts, "SKILL.md": { text: request.preview } };
+  }, [conn, id, attempt]);
+  return { texts: { ...texts, "SKILL.md": { text: request.preview } }, retry: () => setAttempt((count) => count + 1) };
 }
 
 function FileBrowser({ request, texts }: { request: SkillInstallRequest; texts: Record<string, FileText> }) {
@@ -114,7 +114,7 @@ function InstalledCard({ result, onClose }: { result: SkillInstalls["results"][s
 }
 
 function PendingCard({ conn, request, installs, workspaces, openWorkspaceId, onGone }: Parameters<typeof InstallCard>[0]) {
-  const texts = useFileTexts(conn, request);
+  const { texts, retry } = useFileTexts(conn, request);
   const [scope, setScope] = useState<InstallScope>("global");
   const [busy, setBusy] = useState<"install" | "dismiss" | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -148,15 +148,17 @@ function PendingCard({ conn, request, installs, workspaces, openWorkspaceId, onG
     setBusy(null);
   }
 
+  const reading = filesRead(request.files, texts);
   const scripts = scriptsNote(request);
   const unreadable = unreadableNote(request.files.filter(({ path }) => texts[path] && "notText" in texts[path]).map(({ path }) => path));
   const choices = scopeChoices(request.workspaceId, workspaces, openWorkspaceId);
   const titleId = `install-${request.id}`;
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-3 rounded-lg border border-attention/40 bg-card p-3">
       <div className="flex flex-col gap-1">
-        <h3 id={titleId} tabIndex={-1} className="text-[13px] leading-5 font-semibold outline-none [overflow-wrap:anywhere]">Install {request.name}?</h3>
+        <h3 ref={titleRef} id={titleId} tabIndex={-1} className="text-[13px] leading-5 font-semibold outline-none [overflow-wrap:anywhere]">Install {request.name}?</h3>
         <p className="text-xs leading-5 text-pretty text-muted-foreground [overflow-wrap:anywhere]">{request.description}</p>
       </div>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-xs leading-5">
@@ -171,6 +173,14 @@ function PendingCard({ conn, request, installs, workspaces, openWorkspaceId, onG
         </div>
       )}
       <FileBrowser request={request} texts={texts} />
+      {reading === "failed" && (
+        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-failed">
+          <p>Some files could not be read, so the skill cannot be installed yet.</p>
+          <Button type="button" size="xs" variant="outline" className="text-foreground" disabled={busy !== null}
+            // The button goes away while the files are read again.
+            onClick={() => { retry(); titleRef.current?.focus(); }}>Try again</Button>
+        </div>
+      )}
       <ScopePicker name={titleId} choices={choices} value={scope} disabled={busy !== null}
         onChange={(value) => { setScope(value); setExists(false); setFailure(null); }} />
       {failure && <p role="alert" className="text-xs leading-5 text-failed [overflow-wrap:anywhere]">{failure}</p>}
@@ -181,12 +191,14 @@ function PendingCard({ conn, request, installs, workspaces, openWorkspaceId, onG
         // The second click of a double click is not a decision.
         onClickCapture={(event) => { if (event.detail > 1) event.stopPropagation(); }}>
         {exists ? (<>
-          <Button type="button" size="sm" variant="destructive" disabled={busy !== null} onClick={() => void install(true)}>
-            {busy === "install" ? "Replacing..." : "Replace skill"}
+          <Button type="button" size="sm" variant="destructive" disabled={busy !== null || reading !== "read"} onClick={() => void install(true)}>
+            {reading === "reading" ? "Checking files..." : busy === "install" ? "Replacing..." : "Replace skill"}
           </Button>
           <Button type="button" size="sm" variant="outline" data-safe disabled={busy !== null} onClick={() => setExists(false)}>Keep the old one</Button>
         </>) : (<>
-          <Button type="button" size="sm" disabled={busy !== null} onClick={() => void install(false)}>{busy === "install" ? "Installing..." : "Install"}</Button>
+          <Button type="button" size="sm" disabled={busy !== null || reading !== "read"} onClick={() => void install(false)}>
+            {reading === "reading" ? "Checking files..." : busy === "install" ? "Installing..." : "Install"}
+          </Button>
           <Button type="button" size="sm" variant="ghost" data-safe disabled={busy !== null} onClick={() => void dismiss()}>
             {busy === "dismiss" ? "Dismissing..." : "Dismiss"}
           </Button>
