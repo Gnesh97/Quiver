@@ -22,6 +22,10 @@ describe("release configuration", () => {
     expect(JSON.parse(read("package.json")).scripts.dist).toContain("electron-builder --publish never");
   });
 
+  it("keeps the packaged app of CI away from the real releases", () => {
+    expect(read("scripts/smoke-appimage.sh")).toMatch(/^export ACP_UPDATE_FEED_URL=http:\/\/127\.0\.0\.1:\d+$/m);
+  });
+
   it("ships the updater with the app", () => {
     expect(JSON.parse(read("apps/desktop/package.json")).dependencies).toHaveProperty("electron-updater");
   });
