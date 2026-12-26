@@ -86,7 +86,7 @@ What is sent to GitHub, only after you confirm: the task's branch (every commit 
 A skill is a folder with a `SKILL.md` file: instructions that an agent opens when a task calls for them. **Skills** in the sidebar lists the ones that come with Quiver, yours for all projects, and the ones in the project's `.quiver/skills` folder.
 
 - **Use one.** Agents see a short list of the skills that are turned on and open what fits. To send one along yourself, type `/` in the message box and choose it. The task shows which skills were added and used.
-- **Skills of a project.** They stay off until you choose **Trust this project's skills**. When one changes later, for example after a `git pull`, Quiver asks again. After you add or edit one, commit it before you start a new task.
+- **Skills of a project.** They stay off until you open each one with **Read** and choose **Trust this project's skills**. Only the ones you have read are allowed. When one changes later, for example after a `git pull`, Quiver asks again. After you add or edit one, commit it before you start a new task.
 - **Skills your AI tools already have.** Quiver finds them and leaves them alone until you choose: **Move to Quiver** (the original goes to a backup folder, and you can undo it), **Keep where it is** or **Ignore**.
 - **Install from GitHub.** **Add skill > Add from GitHub** takes a link to the skill's folder or its `SKILL.md`. You can read every text file first, and nothing is installed until you choose **Install**. A download that holds what looks like a secret, or characters that cannot be seen, is refused.
 

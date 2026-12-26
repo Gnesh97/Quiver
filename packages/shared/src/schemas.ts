@@ -453,7 +453,7 @@ export const ImportSkillInputSchema = z.object({
   scope: z.enum(["project", "global"]),
   workspaceId: SkillWorkspaceIdSchema
 });
-/** The project skills the user was shown; nothing else is approved. */
+/** The project skills the user has read; nothing else is approved. */
 export const TrustSkillsInputSchema = z.object({
   workspaceId: z.string().min(1),
   skills: z.array(z.object({ name: z.string(), hash: z.string().min(1) }))

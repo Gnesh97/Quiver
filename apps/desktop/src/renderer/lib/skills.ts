@@ -91,27 +91,22 @@ export function untrustedSkills(list: SkillSummary[]): SkillSummary[] {
   return list.filter(isUntrusted);
 }
 
-/** The version of each project skill that the user was shown, by its folder. */
+/** The version of each project skill that the user has opened, by its folder. */
 export type SeenSkills = Record<string, string>;
-
-/** Notes what is on the screen for the first time. A version that comes later was not shown yet, only listed. */
-export function markShown(seen: SeenSkills, skills: SkillSummary[]): SeenSkills {
-  const fresh = skills.filter((skill) => seen[skill.dir] === undefined);
-  return fresh.length ? { ...seen, ...Object.fromEntries(fresh.map((skill) => [skill.dir, skill.hash])) } : seen;
-}
 
 export function markRead(seen: SeenSkills, skill: SkillSummary, hash: string): SeenSkills {
   return { ...seen, [skill.dir]: hash };
 }
 
-/** The skills that are no longer what the user was shown. */
-export function changedSkills(seen: SeenSkills, skills: SkillSummary[]): SkillSummary[] {
-  return skills.filter((skill) => seen[skill.dir] !== undefined && seen[skill.dir] !== skill.hash);
+/** "changed" is one that was read, but is another version now. */
+export function readState(seen: SeenSkills, skill: SkillSummary): "unread" | "read" | "changed" {
+  const hash = seen[skill.dir];
+  return hash === undefined ? "unread" : hash === skill.hash ? "read" : "changed";
 }
 
-/** What an approval may name. The service allows a skill only while it still is that version. */
-export function shownVersions(seen: SeenSkills, skills: SkillSummary[]): { name: string; hash: string }[] {
-  return skills.flatMap(({ name, dir }) => seen[dir] === undefined ? [] : [{ name, hash: seen[dir] }]);
+/** What an approval may name: only what was read. The service allows a skill only while it still is that version. */
+export function readVersions(seen: SeenSkills, skills: SkillSummary[]): { name: string; hash: string }[] {
+  return skills.filter((skill) => readState(seen, skill) === "read").map(({ name, hash }) => ({ name, hash }));
 }
 
 const TOOLS: Record<string, string> = { "claude-code": "Claude Code", "codex-cli": "Codex", "antigravity-cli": "Antigravity" };

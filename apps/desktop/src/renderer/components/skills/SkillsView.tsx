@@ -6,8 +6,9 @@ import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { changedSkills, COMMIT_NOTE, folderName, groupSkills, markRead, markShown, shownVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
+import { COMMIT_NOTE, folderName, groupSkills, markRead, readState, readVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
 import { importFailure, openInstalls, SCRIPTS_NOTE, type InstallScope } from "@/lib/skill-install";
+import { cn } from "@/lib/utils";
 import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { useSkills } from "@/state/useSkills";
 import { CliSkillRow } from "./CliSkillRow";
@@ -38,16 +39,16 @@ function Group({ title, note, detail, empty, children }: {
   );
 }
 
-/** Asks once for all the skills a repository brought, and shows what is in them. */
-function TrustNotice({ skills, changed, onRead, onTrust }: {
+/** Asks for the skills a repository brought, and shows what is in them. Only the ones that were read are allowed. */
+function TrustNotice({ skills, seen, onRead, onTrust }: {
   skills: SkillSummary[];
-  /** The ones that are no longer what the user was shown. Allowing leaves them out until they are read again. */
-  changed: SkillSummary[];
+  seen: SeenSkills;
   onRead: (skill: SkillSummary) => void;
   onTrust: () => Promise<string | null>;
 }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const read = readVersions(seen, skills).length;
 
   async function openFolder(dir: string) {
     try {
@@ -66,7 +67,9 @@ function TrustNotice({ skills, changed, onRead, onTrust }: {
           <li key={skill.dir} className="flex flex-wrap items-start gap-x-4 gap-y-1">
             <div className="min-w-0 flex-1 basis-56">
               <p className="text-[13px] leading-6 [overflow-wrap:anywhere]">{skill.name}</p>
-              {changed.includes(skill) && <p role="status" className="text-xs leading-5 text-attention">Changed since you last saw it. Read it and its files again.</p>}
+              <p role="status" className={cn("text-xs leading-5", readState(seen, skill) === "changed" ? "text-attention" : "text-muted-foreground")}>
+                {{ unread: "Not read yet", read: "You have read it", changed: "Changed since you read it. Read it and its files again." }[readState(seen, skill)]}
+              </p>
               {skill.hasScripts && (
                 <p className="flex items-start gap-1.5 text-xs leading-5 text-attention"><TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{SCRIPTS_NOTE}</p>
               )}
@@ -87,16 +90,17 @@ function TrustNotice({ skills, changed, onRead, onTrust }: {
         ))}
       </ul>
       {failure && <p role="alert" className="text-xs leading-5 text-failed [overflow-wrap:anywhere]">{failure}</p>}
-      <Button type="button" size="sm" className="self-start" disabled={busy || changed.length === skills.length}
+      {read < skills.length && <p className="text-xs leading-5 text-pretty text-muted-foreground">Only skills you have opened with Read are allowed. The others stay off.</p>}
+      <Button type="button" size="sm" className="self-start" disabled={busy || read === 0}
         onClick={() => {
           setBusy(true);
-          // A skill that is still here afterwards is not what was shown, and says so itself.
+          // A skill that is still here afterwards was not read in this version, and says so itself.
           void onTrust().then((problem) => {
             setFailure(problem);
             setBusy(false);
           });
         }}>
-        {busy ? "Saving..." : "Trust this project's skills"}
+        {busy ? "Saving..." : read === 0 || read === skills.length ? "Trust this project's skills" : `Trust the ${read === 1 ? "skill" : `${read} skills`} you read`}
       </Button>
     </section>
   );
@@ -124,7 +128,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   /** Changes `revision`, so that the composer reads the skills again too. */
   onRefresh: () => void;
   installs: SkillInstalls;
-  /** Kept while the app is open: a skill that changes while another view is open was not read either. */
+  /** What was read. Kept while the app is open, so that leaving this view does not ask for it again. */
   seen: SeenSkills;
   onSeen: (update: (seen: SeenSkills) => SeenSkills) => void;
 }) {
@@ -156,7 +160,6 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   const [own, shared, builtin, found] = groupSkills(list?.skills ?? [], list?.cli ?? []);
   const untrusted = untrustedSkills(list?.skills ?? []);
   const waiting = waitingCount(list?.cli ?? []);
-  useEffect(() => { if (list) onSeen((prev) => markShown(prev, untrustedSkills(list.skills))); }, [list, onSeen]);
 
   function toggle(skill: SkillSummary, enabled: boolean) {
     return change(() => daemonApi.setSkillEnabled(conn!, { scope: skill.scope, name: skill.name, workspaceId, enabled }));
@@ -251,9 +254,9 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
       {!list ? !failure && <LoadingRows /> : (<>
         {list.warning && <p role="status" className="px-1 text-xs leading-5 text-attention">{list.warning}</p>}
         {project && untrusted.length > 0 && (
-          <TrustNotice skills={untrusted} changed={changedSkills(seen, untrusted)} onRead={(skill) => setOpen({ skill, editable: false })}
+          <TrustNotice skills={untrusted} seen={seen} onRead={(skill) => setOpen({ skill, editable: false })}
             onTrust={async () => {
-              const problem = await change(() => daemonApi.trustSkills(conn!, project.id, shownVersions(seen, untrusted)));
+              const problem = await change(() => daemonApi.trustSkills(conn!, project.id, readVersions(seen, untrusted)));
               if (!problem) setRefocus((count) => count + 1);
               return problem;
             }} />
