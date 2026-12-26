@@ -1,5 +1,5 @@
-import { ModelEffortsSchema } from "./model-catalog.js";
 import { z } from "zod";
+import { ModelEffortsSchema, ModelSelectionInputSchema } from "./model-catalog.js";
 import { EffortLevelSchema, ModelSelectionSchema, SelectionStateSchema } from "./model-selection.js";
 export { EffortLevelSchema, type EffortLevel } from "./model-selection.js";
 
@@ -163,7 +163,7 @@ export const InboxItemSchema = z.object({
 export type InboxItem = z.infer<typeof InboxItemSchema>;
 
 export const ResolveInboxInputSchema = z.object({
-  selection: ModelSelectionSchema.optional(),
+  selection: ModelSelectionInputSchema.optional(),
   decision: z.enum(["approved", "rejected", "dismissed"]),
   note: z.string().optional()
 });
@@ -369,7 +369,7 @@ export const IssuePreviewInputSchema = z.object({
 export type IssuePreviewInput = z.input<typeof IssuePreviewInputSchema>;
 
 export const CreateSpecInputSchema = z.object({
-  selection: ModelSelectionSchema.optional(),
+  selection: ModelSelectionInputSchema.optional(),
   request: z.string().trim().min(1).max(8000),
   chatSessionId: z.string().optional(),
   /** `request` is then what the user asks for; the issue text is added to it. */
@@ -562,7 +562,7 @@ export const TaskSchema = z.object({
 export type Task = z.infer<typeof TaskSchema>;
 
 export const CreateTaskInputSchema = z.object({
-  selection: ModelSelectionSchema.optional(),
+  selection: ModelSelectionInputSchema.optional(),
   workspaceId: z.string().min(1),
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.default("quick_fix"),
@@ -579,7 +579,7 @@ export const CreateTaskInputSchema = z.object({
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 
 export const SteerTaskInputSchema = z.object({
-  selection: ModelSelectionSchema.optional(),
+  selection: ModelSelectionInputSchema.optional(),
   instruction: z.string().trim().min(1).max(4000),
   skills: ChosenSkillsSchema
 });
@@ -881,8 +881,8 @@ export const ChatMessageSchema = z.object({
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 
 export const CreateChatSessionInputSchema = z.object({
-  leadSelection: ModelSelectionSchema.optional(),
-  workerSelection: ModelSelectionSchema.optional(),
+  leadSelection: ModelSelectionInputSchema.optional(),
+  workerSelection: ModelSelectionInputSchema.optional(),
   title: z.string().trim().min(1).max(120).default("New Chat"),
   membershipId: z.string().trim().min(1).optional(),
   autoWake: z.boolean().default(false)
@@ -891,8 +891,8 @@ export const CreateChatSessionInputSchema = z.object({
 export type CreateChatSessionInput = z.infer<typeof CreateChatSessionInputSchema>;
 
 export const UpdateChatSessionInputSchema = z.object({
-  leadSelection: ModelSelectionSchema.optional(),
-  workerSelection: ModelSelectionSchema.optional(),
+  leadSelection: ModelSelectionInputSchema.optional(),
+  workerSelection: ModelSelectionInputSchema.optional(),
   title: z.string().trim().min(1).max(120).optional(),
   autoWake: z.boolean().optional(),
   membershipId: z.string().trim().min(1).optional()
@@ -922,7 +922,7 @@ export const CheckpointSchema = z.object({
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 
 export const RewindInputSchema = z.object({
-  selection: ModelSelectionSchema.optional(),
+  selection: ModelSelectionInputSchema.optional(),
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.optional(),
   membershipId: z.string().trim().min(1).optional()
@@ -1003,7 +1003,8 @@ export const TaskContinuationSchema = z.strictObject({
   runId: z.string().min(1).nullable(),
   checkpointId: z.string().min(1).nullable(),
   commentId: z.string().min(1).nullable(),
-  instructions: z.array(z.string().max(4000))
+  // The 4000-character limit applies before storage. Redaction can expand a short secret.
+  instructions: z.array(z.string())
 });
 export type TaskContinuation = z.infer<typeof TaskContinuationSchema>;
 

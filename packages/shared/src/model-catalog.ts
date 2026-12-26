@@ -8,6 +8,7 @@ interface CatalogModel {
 
 const all = EffortLevelSchema.options;
 const throughXhigh = all.slice(0, -1);
+const luna = "gpt-6-luna";
 
 // Intersection of Quiver's effort levels with the offline CLI catalogs.
 // Codex 0.172.0-alpha.2: "debug models --bundled" (visible entries).
@@ -18,7 +19,7 @@ export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = 
     ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
       "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
-    { model: "gpt-6-luna", efforts: throughXhigh },
+    { model: luna, efforts: throughXhigh },
     { model: "gpt-5.5", efforts: throughXhigh }
   ],
   "claude-code": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
@@ -31,9 +32,20 @@ export function manualModels(adapter: string): readonly CatalogModel[] {
 
 /** Preserve the previous Auto behavior for routing.yaml entries outside the manual catalog. */
 export function codexEfforts(model: string | null | undefined): readonly EffortLevel[] {
-  if (model === "gpt-6.3-astra") return throughXhigh;
-  return manualModels("codex-cli").find((entry) => entry.model === model)?.efforts ?? all;
+  return model === luna || model === "gpt-6.3-astra" ? throughXhigh : all;
 }
+
+// New requests must use a known model/effort pair. Stored choices stay readable even if a model retires.
+export const ModelSelectionInputSchema = ModelSelectionSchema.superRefine((pick, ctx) => {
+  if (pick.mode === "auto") return;
+  for (const slot of ["primary", "fallback"] as const) {
+    const target = pick[slot];
+    if (target && !Object.values(MANUAL_MODELS).some((models) => models.some((entry) =>
+      entry.model === target.model && entry.efforts.includes(target.reasoningEffort)))) {
+      ctx.addIssue({ code: "custom", path: [slot], message: "Unsupported model or effort." });
+    }
+  }
+});
 
 export const ModelEffortsSchema = z.record(z.string(), z.record(z.string(), z.array(EffortLevelSchema).nonempty()))
   .superRefine((config, ctx) => {

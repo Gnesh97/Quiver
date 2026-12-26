@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { initialSelectionState, ModelEffortsSchema, selectionSchema, type ModelSelection } from "@acp/shared";
-import { buildModelCatalog, changeSelection, decideTarget, resolveSelection } from "./model-selection.js";
+import { buildModelCatalog, changeSelection, decideTarget, exhaustedAccounts, resolveSelection } from "./model-selection.js";
 
 const primary = { accountId: "one", model: "gpt-6-luna", reasoningEffort: "xhigh" } as const;
 const fallback = { accountId: "two", model: "claude-haiku-5-5", reasoningEffort: "max" } as const;
@@ -68,10 +68,10 @@ describe("selection lifecycle", () => {
     const state = initialSelectionState({ ...pin, primary: { ...primary, model: "gpt-6.2-sol" } });
     const changed = changeSelection(state, pin, true);
     expect(decideTarget(changed, ready)).toBe("primary");
-    expect(decideTarget(changed, ready, "one")).toBe("fallback");
-    expect(decideTarget(changed, () => "limited", "one")).toBe("pause");
-    expect(decideTarget(changeSelection(state, { ...pin, fallback: null }, true), ready, "one")).toBe("pause");
-    expect(decideTarget(changeSelection(state, { ...pin, primary: fallback, fallback: null }, true), ready, "one")).toBe("primary");
+    expect(decideTarget(changed, ready, exhaustedAccounts(accounts, "one"))).toBe("fallback");
+    expect(decideTarget(changed, () => "limited", exhaustedAccounts(accounts, "one"))).toBe("pause");
+    expect(decideTarget(changeSelection(state, { ...pin, fallback: null }, true), ready, exhaustedAccounts(accounts, "one"))).toBe("pause");
+    expect(decideTarget(changeSelection(state, { ...pin, primary: fallback, fallback: null }, true), ready, exhaustedAccounts(accounts, "one"))).toBe("primary");
   });
 
   it("never tries a third account or silently goes back to primary", () => {
@@ -80,6 +80,22 @@ describe("selection lifecycle", () => {
     expect(decideTarget(state, () => "unavailable")).toBe("invalid");
     expect(decideTarget(state, (t) => t === primary ? "limited" : "busy")).toBe("pause");
     expect(decideTarget({ ...state, activeSlot: "fallback" }, ready)).toBe("fallback");
-    expect(decideTarget({ ...state, activeSlot: "fallback" }, ready, "two")).toBe("pause");
+    expect(decideTarget({ ...state, activeSlot: "fallback" }, ready, exhaustedAccounts(accounts, "two"))).toBe("pause");
   });
+});
+
+it("requires distinct known quota pools for two Codex accounts", () => {
+  const codex = { adapter: "codex-cli", enabled: true };
+  const catalog = buildModelCatalog([{ ...codex, id: "a" }, { ...codex, id: "b" }, { ...codex, id: "c", quotaKey: "c" }]);
+  expect(catalog.map((a) => a.backupAccountIds)).toEqual([[], [], []]);
+});
+
+it("applies a hard limit to a pending alias even before its next snapshot", () => {
+  const next = { ...pin, primary: { ...primary, accountId: "alias" } };
+  const changed = changeSelection(initialSelectionState(pin), next, true);
+  const blocked = exhaustedAccounts(accounts, "one");
+  expect(decideTarget(changed, ready, blocked)).toBe("fallback");
+  expect(decideTarget({ ...changed, nextSelection: { ...next, fallback: null } }, ready, blocked)).toBe("pause");
+  expect(decideTarget({ ...changed, nextSelection: { ...next, primary: { ...primary, accountId: "other" } } },
+    ready, blocked)).toBe("primary");
 });

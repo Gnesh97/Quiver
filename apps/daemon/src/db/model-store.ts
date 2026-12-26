@@ -60,8 +60,9 @@ export class ModelStore {
   }
 
   setContinuation(taskId: string, value: TaskContinuation | null): void {
-    const data = value && TaskContinuationSchema.parse(value);
-    if (data) data.instructions = data.instructions.map((line) => scrubSecretsAndPii(line).text);
+    const data = value && TaskContinuationSchema.parse({
+      ...value, instructions: value.instructions.map((line) => scrubSecretsAndPii(line).text)
+    });
     this.db.prepare("UPDATE tasks SET continuation_json = ? WHERE id = ?").run(data && JSON.stringify(data), taskId);
   }
 

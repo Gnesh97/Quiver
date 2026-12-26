@@ -118,3 +118,12 @@ it("round trips a 013 project through catalog, storage and CLI arguments", async
   const args = JSON.parse(fs.readFileSync(path.join(root, "calls"), "utf8")) as string[];
   expect(args.slice(args.indexOf("-m"), args.indexOf("-m") + 4)).toEqual(["-m", primary.model, "-c", 'model_reasoning_effort="high"']);
 });
+
+it("restores a full-size note even when masking makes it longer", () => {
+  const { repo, task, reopen } = fixture();
+  const prefix = "x".repeat(3992);
+  repo.models.setContinuation(task.id, {
+    pauseId: "p", runId: null, commentId: null, checkpointId: null, instructions: [prefix + " token=a"]
+  });
+  expect(reopen().models.continuation(task.id)?.instructions).toEqual([prefix + " token=[REDACTED_SECRET]"]);
+});

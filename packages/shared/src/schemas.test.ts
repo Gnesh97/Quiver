@@ -628,3 +628,11 @@ describe("model selections", () => {
     expect(SteerTaskInputSchema.parse({ instruction: "go", selection: choice })).toHaveProperty("selection", choice);
   });
 });
+
+it("rejects unsupported model efforts on new requests before account lookup", () => {
+  const target = { accountId: "one", model: "gpt-5.5", reasoningEffort: "max" };
+  const selection = { mode: "pinned", primary: target, fallback: null };
+  expect(CreateTaskInputSchema.safeParse({ workspaceId: "ws", prompt: "check", selection }).success).toBe(false);
+  expect(UpdateChatSessionInputSchema.safeParse({ leadSelection: selection }).success).toBe(false);
+  expect(SteerTaskInputSchema.safeParse({ instruction: "check", selection }).success).toBe(false);
+});
