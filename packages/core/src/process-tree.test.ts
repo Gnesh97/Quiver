@@ -145,6 +145,25 @@ describe("ProcessTreeManager", () => {
     await closed;
   });
 
+  // A helper that another user owns refuses both signals, and its leader may be gone already.
+  it.runIf(process.platform !== "win32")("reports a group that refuses to be killed after its leader has exited", async () => {
+    const leader = spawnProcess(process.execPath, ["-e",
+      'require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).unref()'],
+    { cwd: os.tmpdir() });
+    await once(leader, "close");
+    const kill = process.kill.bind(process);
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (signal !== 0) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      return kill(pid, signal);
+    });
+    try {
+      await expect(killProcessTree(leader.pid!)).rejects.toThrow("did not exit");
+    } finally {
+      spy.mockRestore();
+      kill(-leader.pid!, "SIGKILL");
+    }
+  });
+
   it("resolves Windows .exe directly and unwraps npm/pnpm .cmd shims shell-free", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-shim-"));
     tmpDirs.push(dir);
