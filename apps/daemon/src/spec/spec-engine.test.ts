@@ -227,6 +227,19 @@ describe("SpecEngine", () => {
     expect(slots()).toEqual([0, 0, 0]);
   });
 
+  it("keeps Auto continuation pending when no spec account has quota", async () => {
+    const engine = engineWith([claudeMember("primary", 1)]);
+    pool.observeQuota("primary", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+      usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary) });
+    await engine.whenSettled(spec.id);
+    const paused = repo.getArtifact(spec.id)!.payload as SpecPayload;
+    await expect(engine.continueSpec(spec.id, { pauseId: paused.pauseId!, revision: paused.selectionState!.revision,
+      selection: { mode: "auto" } })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(repo.getArtifact(spec.id)!.payload.pauseId).toBe(paused.pauseId);
+    expect(calls).toHaveLength(0);
+  });
+
   it("resumes only the interrupted review pass", async () => {
     const claude = getAdapter("claude-code");
     const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2), claudeMember("reserve", 3)], {

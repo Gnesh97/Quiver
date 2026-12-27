@@ -505,7 +505,7 @@ export class LeadChatOrchestrator {
         handoff = { source: targetExecution(selection.primary), reason: "Account limit" };
       }
       if (pinned && !repo.models.pendingTurn(sessionId)) repo.models.setPendingTurn(sessionId, pending);
-      const membership = pinned?.membership ?? this.pickMembership(handoff ? null : session.membershipId, tried);
+      const membership = pinned?.membership ?? this.pickMembership(handoff ? null : session.membershipId, tried, Boolean(continuation || exhaustedId));
       if (!membership) {
         if (continuation && !launched) throw chatError("CONFLICT", "No account is available to continue.");
         return exhaustedId ? pause(exhaustedId) : failed("no eligible provider membership is available.");
@@ -666,16 +666,16 @@ export class LeadChatOrchestrator {
   }
 
   /** Lead turns bypass worker slots, so a task dispatched from inside a turn can always start. */
-  private pickMembership(preferredId: string | null, tried: Set<string>): ProviderMembershipConfig | null {
+  private pickMembership(preferredId: string | null, tried: Set<string>, quotaContinuation = false): ProviderMembershipConfig | null {
     const pool = this.deps.providerPool;
     if (preferredId && !tried.has(preferredId)) {
-      const preferred = pool.selectMembership({ preferredId, excludeIds: tried, ignoreConcurrency: true });
+      const preferred = pool.selectMembership({ preferredId, excludeIds: tried, ignoreConcurrency: true, quotaContinuation });
       if (preferred?.id === preferredId) return preferred;
     }
     const skipped = new Set(tried);
     let fallback: ProviderMembershipConfig | null = null;
     for (;;) {
-      const next = pool.selectMembership({ excludeIds: skipped, ignoreConcurrency: true });
+      const next = pool.selectMembership({ excludeIds: skipped, ignoreConcurrency: true, quotaContinuation });
       if (!next) return fallback;
       if (this.resolveAdapter(next.adapter).capabilities.supportsMcpInjection) return next;
       fallback ??= next;

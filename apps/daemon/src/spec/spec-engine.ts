@@ -141,7 +141,10 @@ export class SpecEngine {
         throw codedError("CONFLICT", "The previous spec process may still be running.");
       }
       const pick = pickModel(pool, requested, "spec");
-      if (pick.kind === "wait" || pick.kind === "pause") throw codedError("CONFLICT", "Choose an available account to continue.");
+      if (pick.kind === "wait" || pick.kind === "pause" ||
+          (pick.kind === "auto" && !pool.selectMembership({ quotaContinuation: true }))) {
+        throw codedError("CONFLICT", "Choose an available account to continue.");
+      }
       return { ...clearAttempt(payload), status: "running" };
     });
     const running = this.runPasses(specId, workspace, pass, requested)
@@ -269,13 +272,14 @@ export class SpecEngine {
       const exhausted = exhaustedId ? new Set(pool.exhaustedAccounts(exhaustedId)) : undefined;
       const excluded = new Set(exhausted);
       if (architectId) excluded.add(architectId);
-      const autoMembership = () => pool.selectMembership({ excludeIds: excluded }) ??
+      const quotaContinuation = Boolean(exhaustedId || this.specPayload(specId).pauseId);
+      const autoMembership = () => pool.selectMembership({ excludeIds: excluded, quotaContinuation }) ??
         (architectId && !exhausted?.has(architectId)
-          ? pool.selectMembership({ preferredId: architectId, excludeIds: exhausted })
+          ? pool.selectMembership({ preferredId: architectId, excludeIds: exhausted, quotaContinuation })
           : null);
       const membership = pick.kind === "ready" ? pick.membership : autoMembership();
       if (!membership) {
-        if (switching) throw new PauseSpec(limitMessage);
+        if (switching || quotaContinuation) throw new PauseSpec(limitMessage);
         throw new Error(`No eligible provider membership for the ${pass} pass`);
       }
       const identity = pool.quotaIdentity(membership.id);

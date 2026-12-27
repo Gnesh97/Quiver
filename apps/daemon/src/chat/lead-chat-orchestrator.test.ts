@@ -416,6 +416,18 @@ describe("LeadChatOrchestrator", () => {
     expect(repo.getChatSession(session.id)?.pauseId).toBe(paused.pauseId);
   });
 
+  it("keeps Auto continuation pending when the other account reports exhausted quota", async () => {
+    const session = pinnedChat(null);
+    scripts.push(rateLimited);
+    const { session: paused } = await lead.sendMessage(session.id, "pause for quota");
+    pool.observeQuota("claude-a", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+      usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+    await expect(lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "auto" } })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(repo.getChatSession(session.id)?.pauseId).toBe(paused.pauseId);
+    expect(calls).toHaveLength(1);
+  });
+
   it("continues a paused report without adding a user message or running queued reports early", async () => {
     const session = pinnedChat(null, true);
     const task = settledTask(session.id);
