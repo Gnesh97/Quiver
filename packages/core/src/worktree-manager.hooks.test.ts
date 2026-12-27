@@ -11,9 +11,10 @@ afterEach(cleanup);
 describe("WorktreeManager hooks and locks", () => {
   it("kills a hanging hook of a commit or merge in the worktree", async () => {
     const { repo, wt } = await repoWithWorktree();
-    const impatient = new WorktreeManager(1000);
+    // The limit also bounds the reset that undoes the killed merge, which can take more than a second on a busy Windows runner.
+    const impatient = new WorktreeManager(5000);
     const survived = `${repo}-wt/survived`;
-    const hang = `sleep 2.5; touch "${survived.replace(/\\/g, "/")}"`;
+    const hang = `sleep 7; touch "${survived.replace(/\\/g, "/")}"`;
     write(wt, "a.txt", "x\n");
     hook(repo, "pre-commit", hang);
     await expect(impatient.commitAll(wt, "task", () => false)).rejects.toThrow(/timed out/);
@@ -25,7 +26,7 @@ describe("WorktreeManager hooks and locks", () => {
     await expect(impatient.mergeBase(wt, "main")).rejects.toThrow(/timed out/);
     // Main's changes must not stay staged: the next commit would take them for the task's own.
     expect(git(wt, "status", "--porcelain")).toBe("");
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await new Promise((resolve) => setTimeout(resolve, 2500));
     expect(fs.existsSync(survived)).toBe(false);
   // About 22 s on a Windows runner, and twice that when the other test files keep it busy.
   }, 120_000);
