@@ -6,7 +6,7 @@ import { hasSecret, scrubSecretsAndPii } from "./context-compiler.js";
 import { runGh } from "./github.js";
 import { hiddenText, quoteName } from "./hidden-text.js";
 import { ProcessError } from "./process-tree.js";
-import { fileMode, readSkillDir, resolveInside, SKILL_LIMITS, type SkillPackage } from "./skill-package.js";
+import { fileMode, limitText, readSkillDir, resolveInside, SKILL_LIMITS, type SkillPackage } from "./skill-package.js";
 
 /**
  * Downloads one skill package from a github.com link. Everything GitHub answers is untrusted: the whole package is
@@ -17,13 +17,14 @@ export type SkillUrl = { owner: string; repo: string; refAndPath: string[]; kind
 
 const PART = /^[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
-const MAX_RESPONSE = 4 * 1024 * 1024;
+/** The largest file as base64 in its JSON answer fits. */
+const MAX_RESPONSE = 8 * 1024 * 1024;
 /** How many places a branch name with slashes may end. */
 const MAX_REF_PARTS = 8;
 /** Files and folders listed for one package. */
-const MAX_ENTRIES = 100;
+const MAX_ENTRIES = 1000;
 /** For everything one link may ask of GitHub. */
-const DEADLINE_MS = 2 * 60_000;
+const DEADLINE_MS = 10 * 60_000;
 const SIGN_IN = "For a private repository, or a higher limit, sign in with `gh auth login`.";
 
 export function parseSkillUrl(url: string): SkillUrl {
@@ -228,10 +229,10 @@ async function listFiles(get: Get, repo: string, link: SkillUrl, top: TreeEntry[
       const limit = rel === "SKILL.md" ? SKILL_LIMITS.skillMd : SKILL_LIMITS.file;
       const size = entry.size;
       if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > limit) {
-        throw new Error(`${shown} is larger than ${limit / 1024} KB`);
+        throw new Error(`${shown} is larger than ${limitText(limit)}`);
       }
       total += size;
-      if (total > SKILL_LIMITS.total) throw new Error("A skill can be at most 1 MB");
+      if (total > SKILL_LIMITS.total) throw new Error(`A skill can be at most ${limitText(SKILL_LIMITS.total)}`);
       files.push({ path: rel, sha: entry.sha, size, executable: entry.mode === "100755" });
     }
   }

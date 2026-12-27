@@ -123,9 +123,10 @@ describe("skills of a run: selection and permissions", () => {
 
   it("refuses to start when the chosen skills do not fit", async () => {
     const f = setup();
-    write(path.join(f.global, "big"), "x".repeat(SKILL_BUDGET_LIMIT));
+    // Each fits alone; together they do not.
+    for (const name of ["big", "big2"]) write(path.join(f.global, name), "x".repeat(SKILL_BUDGET_LIMIT / 2));
     const message = "The chosen skills do not fit. Remove one or shorten the task.";
-    const options = { skills: [ref("big")] };
+    const options = { skills: [ref("big"), ref("big2")] };
 
     await expect(f.orchestrator.startTask(f.ws, "do it", options)).rejects.toMatchObject({ code: "BAD_REQUEST", message });
     await expect(f.orchestrator.startTask(f.ws, "do it", { skills: [ref("gone")] })).rejects.toMatchObject({ code: "BAD_REQUEST" });

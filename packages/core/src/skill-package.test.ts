@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parseSkillMd, readSkillDir, resolveInside, snapshotSkill } from "./skill-package.js";
+import { parseSkillMd, readSkillDir, resolveInside, SKILL_LIMITS, snapshotSkill } from "./skill-package.js";
 
 const md = (name = "demo") => `---\nname: ${name}\ndescription: Does a thing\n---\n# Body\n\ntext\n`;
 const link = process.platform === "win32" ? "junction" : "dir";
@@ -103,15 +103,23 @@ describe("skill package", () => {
   });
 
   it("refuses too many or too large files", async () => {
-    const many = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`f${i}.txt`, "x"]));
-    await expect(readSkillDir(write("many", { "SKILL.md": md(), ...many }))).rejects.toThrow(/50 files/);
-    await expect(readSkillDir(write("md", { "SKILL.md": md() + "x".repeat(64 * 1024) }))).rejects.toThrow(/SKILL\.md/);
-    await expect(readSkillDir(write("big", { "SKILL.md": md(), "a.bin": Buffer.alloc(256 * 1024 + 1) })))
-      .rejects.toThrow(/a\.bin/);
-    const full = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`f${i}.bin`, Buffer.alloc(256 * 1024)]));
-    await expect(readSkillDir(write("total", { "SKILL.md": md(), ...full }))).rejects.toThrow(/1 MB/);
-    await expect(readSkillDir(write("deep", { "SKILL.md": md(), "a/b/c/d/e.txt": "x" }))).rejects.toThrow(/deep/);
-    expect((await readSkillDir(write("ok", { "SKILL.md": md(), "a/b/c/d.txt": "x" }))).files).toHaveLength(2);
+    const many = Object.fromEntries(Array.from({ length: SKILL_LIMITS.files }, (_, i) => [`f${i}.txt`, "x"]));
+    await expect(readSkillDir(write("many", { "SKILL.md": md(), ...many }))).rejects.toThrow(/500 files/);
+    await expect(readSkillDir(write("md", { "SKILL.md": md() + "x".repeat(SKILL_LIMITS.skillMd) }))).rejects.toThrow(/SKILL\.md.*256 KB/);
+    await expect(readSkillDir(write("big", { "SKILL.md": md(), "a.bin": Buffer.alloc(SKILL_LIMITS.file + 1) })))
+      .rejects.toThrow(/a\.bin.*5 MB/);
+    const full = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`f${i}.bin`, Buffer.alloc(SKILL_LIMITS.file)]));
+    await expect(readSkillDir(write("total", { "SKILL.md": md(), ...full }))).rejects.toThrow(/20 MB/);
+    await expect(readSkillDir(write("deep", { "SKILL.md": md(), "a/b/c/d/e/f/g/h/i/j/k.txt": "x" }))).rejects.toThrow(/deep/);
+    expect((await readSkillDir(write("ok", { "SKILL.md": md(), "a/b/c/d/e/f/g/h/i/j.txt": "x" }))).files).toHaveLength(2);
+  });
+
+  it("reads a large skill whole", async () => {
+    const big = Buffer.alloc(3 * 1024 * 1024, "a");
+    const files = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`ref/f${i}.md`, "x"]));
+    const pkg = await readSkillDir(write("large", { "SKILL.md": md() + "x".repeat(100 * 1024), "data.bin": big, ...files }));
+    expect(pkg.files).toHaveLength(82);
+    expect(pkg.files.find((file) => file.path === "data.bin")?.bytes).toBe(big.length);
   });
 
   it("gives the same hash on both line-ending-preserving copies", async () => {
@@ -168,8 +176,8 @@ describe("skill package", () => {
   it("limits the bytes actually read, not the size seen before", async () => {
     const dir = write("s", { "SKILL.md": md(), "a.bin": "a" });
     const file = path.join(dir, "a.bin");
-    afterLstat(file, () => fs.appendFileSync(file, Buffer.alloc(256 * 1024)));
-    await expect(readSkillDir(dir)).rejects.toThrow(/a\.bin.*256 KB/);
+    afterLstat(file, () => fs.appendFileSync(file, Buffer.alloc(SKILL_LIMITS.file)));
+    await expect(readSkillDir(dir)).rejects.toThrow(/a\.bin.*5 MB/);
   });
 
   it("replaces a snapshot folder that does not hold its hash", async () => {
@@ -247,12 +255,12 @@ describe("skill package", () => {
     }
   });
 
-  it("refuses more than 200 files and folders", async () => {
+  it("refuses more than 1000 files and folders", async () => {
     const dir = write("s", { "SKILL.md": md() });
-    for (let i = 0; i < 199; i++) fs.mkdirSync(path.join(dir, `d${i}`));
+    for (let i = 0; i < 999; i++) fs.mkdirSync(path.join(dir, `d${i}`));
     expect((await readSkillDir(dir)).files).toHaveLength(1);
     fs.mkdirSync(path.join(dir, "one-more"));
-    await expect(readSkillDir(dir)).rejects.toThrow(/200/);
+    await expect(readSkillDir(dir)).rejects.toThrow(/1000/);
   });
 
   it("quotes file names in errors", () => {

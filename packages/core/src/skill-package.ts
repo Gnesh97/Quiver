@@ -22,8 +22,8 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RESERVED = /^(con|nul|aux|prn|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 const MAX_DESCRIPTION = 1024;
 /** Sizes in bytes; `depth` counts path segments. */
-export const SKILL_LIMITS = { skillMd: 64 * 1024, file: 256 * 1024, files: 50, total: 1024 * 1024, depth: 4 } as const;
-const MAX_ENTRIES = 200;
+export const SKILL_LIMITS = { skillMd: 256 * 1024, file: 5 * 1024 * 1024, files: 500, total: 20 * 1024 * 1024, depth: 10 } as const;
+const MAX_ENTRIES = 1000;
 const SCRIPT = /\.(sh|bash|zsh|ps1|psm1|bat|cmd|exe|com|dll|msi|msc|scr|lnk|reg|vbs|vbe|jse|wsf|wsh|hta|py|pyw|rb|pl|php|js|mjs|cjs|jsx|ts|mts|cts|tsx|jar)$/i;
 const SHEBANG = Buffer.from("#!");
 
@@ -50,6 +50,9 @@ export function parseSkillMd(text: string): { name: string; description: string;
   if (normalized.includes("\0") || about.includes("\0")) throw new Error("SKILL.md cannot contain a NUL character");
   return { name, description: about, body: normalized.slice(match[0].length).trim() };
 }
+
+/** A limit as a message names it. */
+export const limitText = (bytes: number): string => (bytes < 1024 * 1024 ? `${bytes / 1024} KB` : `${bytes / (1024 * 1024)} MB`);
 
 /** A file or folder name that means the same thing on Windows as anywhere else. */
 function isSafeSegment(segment: string): boolean {
@@ -89,14 +92,17 @@ async function readChecked(full: string, real: string, rel: string, seen: fs.Big
     const stat = await handle.stat({ bigint: true });
     if (!stat.isFile() || !sameId(deviceId(stat.dev), deviceId(seen.dev)) || !sameId(stat.ino, seen.ino)) throw changed();
     if ((await fs.promises.realpath(full)) !== real) throw changed();
-    const buffer = Buffer.alloc(limit + 1);
+    // Read in pieces: the limit is far above what most files hold, and the file can grow.
+    const chunks: Buffer[] = [];
     let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+    while (length <= limit) {
+      const chunk = Buffer.alloc(Math.min(limit + 1 - length, 64 * 1024));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (!bytesRead) break;
+      chunks.push(chunk.subarray(0, bytesRead));
       length += bytesRead;
     }
-    return Buffer.from(buffer.subarray(0, length));
+    return Buffer.concat(chunks, length);
   } finally {
     await handle.close();
   }
@@ -143,9 +149,9 @@ async function loadFiles(root: string): Promise<LoadedFile[]> {
       if (files.length >= SKILL_LIMITS.files) throw new Error(`A skill can have at most ${SKILL_LIMITS.files} files`);
       const limit = rel === "SKILL.md" ? SKILL_LIMITS.skillMd : SKILL_LIMITS.file;
       const content = await readChecked(full, path.join(realRoot, ...at), rel, stat, limit);
-      if (content.length > limit) throw new Error(`${shown} is larger than ${limit / 1024} KB`);
+      if (content.length > limit) throw new Error(`${shown} is larger than ${limitText(limit)}`);
       total += content.length;
-      if (total > SKILL_LIMITS.total) throw new Error("A skill can be at most 1 MB");
+      if (total > SKILL_LIMITS.total) throw new Error(`A skill can be at most ${limitText(SKILL_LIMITS.total)}`);
       files.push({ path: rel, content, executable: (stat.mode & 0o111n) !== 0n });
     }
   }

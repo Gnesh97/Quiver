@@ -20,8 +20,10 @@ import {
   listSkills,
   loadSkillDir,
   locateCliSkills,
+  limitText,
   parseSkillMd,
   readSkillDir,
+  SKILL_LIMITS,
   renameRetry,
   resolveCatalog,
   resolveCliHome,
@@ -63,7 +65,7 @@ export interface SkillCatalog {
 }
 
 const MAX_ENABLED = 20;
-const MAX_SKILL_MD = 64 * 1024;
+const MAX_SKILL_MD = SKILL_LIMITS.skillMd;
 const GONE = "This skill was removed or renamed since you opened it. Copy your text before you close this window.";
 
 export const codedError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string) =>
@@ -315,7 +317,7 @@ export class SkillService {
     if (isLink(found.dir) || !stat.isFile()) {
       throw codedError("BAD_REQUEST", "This skill is a link to another place. Open it there.");
     }
-    if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
+    if (stat.size > MAX_SKILL_MD) throw codedError("BAD_REQUEST", `SKILL.md is larger than ${limitText(MAX_SKILL_MD)}.`);
     // From the same bytes, so that an approval names what was read. A broken skill has no hash and cannot be approved.
     const loaded = await loadSkillDir(found.dir).catch(() => null);
     const text = loaded?.contents.get("SKILL.md") ?? (await fs.promises.readFile(file));
@@ -334,7 +336,7 @@ export class SkillService {
   ): Promise<void> {
     return this.exclusive(async () => {
       const { root, workspace } = this.writableRoot(ref, workspaceId);
-      if (Buffer.byteLength(skillMd) > MAX_SKILL_MD) throw codedError("BAD_REQUEST", "SKILL.md is larger than 64 KB.");
+      if (Buffer.byteLength(skillMd) > MAX_SKILL_MD) throw codedError("BAD_REQUEST", `SKILL.md is larger than ${limitText(MAX_SKILL_MD)}.`);
       let parsed: { name: string };
       try {
         parsed = parseSkillMd(skillMd);
@@ -392,7 +394,7 @@ export class SkillService {
       try {
         const stat = await fs.promises.stat(source);
         if (stat.isFile()) {
-          if (stat.size > MAX_SKILL_MD) throw new Error("SKILL.md is larger than 64 KB");
+          if (stat.size > MAX_SKILL_MD) throw new Error(`SKILL.md is larger than ${limitText(MAX_SKILL_MD)}`);
           single = await fs.promises.mkdtemp(path.join(this.dataDir, "skill-import-"));
           await fs.promises.copyFile(source, path.join(single, "SKILL.md"));
         }

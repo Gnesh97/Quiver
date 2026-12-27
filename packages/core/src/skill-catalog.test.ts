@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promptCost, type CliSkill, type SkillSummary } from "@acp/shared";
+import { SKILL_BUDGET_LIMIT, promptCost, type CliSkill, type SkillSummary } from "@acp/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { catalogBlock, listSkills, resolveCatalog, selectedBlock } from "./skill-catalog.js";
+import { catalogBlock, listSkills, resolveCatalog, selectedBlock, skillCost } from "./skill-catalog.js";
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-cat-")); });
@@ -174,6 +174,23 @@ describe("skill catalog", () => {
     expect(text).toContain("- ok.md");
     expect(text).not.toContain(secret);
     expect(selectedBlock([{ name: "s", body: "Body", dir: "/snap/h", files: ["SKILL.md", secret] }])).not.toContain("get_skill_file");
+  });
+
+  it("points at instructions that are too long for the prompt, and at files past the first 30", () => {
+    const files = ["SKILL.md", ...Array.from({ length: 80 }, (_, i) => `ref/f${i}.md`)];
+    const text = selectedBlock([{ name: "big", body: "word ".repeat(10_000), dir: "/snap/h", files }]);
+    expect(text).toContain('get_skill("big")');
+    expect(text).toContain("read /snap/h/SKILL.md");
+    expect(text).not.toContain("word word");
+    expect(text).toContain("- ref/f29.md\n(50 more;");
+    expect(text).not.toContain("- ref/f30.md");
+    expect(promptCost(text)).toBeLessThan(2_000);
+  });
+
+  it("never costs more than the budget for one skill, whatever its body length", () => {
+    for (let length = SKILL_BUDGET_LIMIT - 800; length <= SKILL_BUDGET_LIMIT + 100; length += 7) {
+      expect(skillCost("big", "x".repeat(length), ["SKILL.md", "a.md"])).toBeLessThanOrEqual(SKILL_BUDGET_LIMIT);
+    }
   });
 
   it("drops the lowest priority skills first when the catalog is cut", () => {
