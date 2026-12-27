@@ -109,7 +109,7 @@ export class DagScheduler {
       try {
         await orchestrator.startTask(workspace, task.prompt, {
           ...options, taskId: task.id, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined
-        });
+        }, true);
       } catch (err: unknown) {
         const { code } = err as { code?: string };
         if (!["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] queued task ${task.id} failed to start:`, err);

@@ -140,7 +140,8 @@ export function runProcess(
     timeoutMs: number;
     signal?: AbortSignal;
     maxOutputChars?: number;
-    onSpawn?: () => void;
+    onPidAssigned?: (pid: number) => void;
+    onSpawn?: (pid: number) => void;
     onLine?: (line: string, stream: "stdout" | "stderr") => void;
   }
 ): Promise<{ stdout: string; stderr: string }> {
@@ -195,11 +196,16 @@ export function runProcess(
       }
     }
     if (opts.onSpawn) child.once("spawn", () => {
-      try { opts.onSpawn!(); } catch { kill("spawn observer failed"); }
+      if (killing) return;
+      try { opts.onSpawn!(child.pid!); } catch { kill("spawn observer failed"); }
     });
     child.on("error", (err: NodeJS.ErrnoException) => { failure ??= err.code ?? err.message; });
     // While a kill is under way it settles the promise, once the whole tree is gone.
     child.once("close", (code) => { if (!killing) settle(code); });
+    // Persist the PID before yielding, then let the spawn event confirm the launch.
+    if (child.pid !== undefined && opts.onPidAssigned) {
+      try { opts.onPidAssigned(child.pid); } catch { kill("PID observer failed"); }
+    }
   });
 }
 

@@ -2,20 +2,30 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { classifyError } from "@acp/adapters";
-import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
-import { TASK_PROFILES, type AdapterContract, type WsServerMessage } from "@acp/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { classifyError, getAdapter } from "@acp/adapters";
+import { isProcessAlive, ProvidersConfigLoader, spawnProcess, WorktreeManager } from "@acp/core";
+import { TASK_PROFILES, type AdapterContract, type ModelSelection, type WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
+import { DagScheduler } from "./dag-scheduler.js";
 import { ProviderPool } from "./provider-pool.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
+
+vi.mock("@acp/core", async (original) => {
+  const core = await original<typeof import("@acp/core")>();
+  return { ...core, spawnProcess: vi.fn(core.spawnProcess) };
+});
+
+const realSpawn = vi.mocked(spawnProcess).getMockImplementation()!;
 
 const tmpDirs: string[] = [];
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (cleanups.length > 0) await cleanups.pop()!();
   while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
 });
@@ -136,7 +146,7 @@ function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extra
     loader.close();
   });
   const failedUpdates = () => messages.filter((m) => m.kind === "task.updated" && m.task.status === "failed");
-  return { repo, pool, orchestrator, ws, messages, failedUpdates, worktrees, skillsFile };
+  return { repo, pool, orchestrator, ws, messages, failedUpdates, worktrees, skillsFile, loader };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -148,6 +158,402 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 const newCalls = (): Calls => ({ build: [], resume: [] });
+
+const PRIMARY = { accountId: "m1", model: "gpt-6-luna", reasoningEffort: "high" } as const;
+const BACKUP = { accountId: "m2", model: "claude-haiku-5-5", reasoningEffort: "xhigh" } as const;
+const PINNED = { mode: "pinned", primary: PRIMARY, fallback: BACKUP } as const satisfies ModelSelection;
+const BACKUP_ONLY = { mode: "pinned", primary: BACKUP, fallback: null } as const satisfies ModelSelection;
+
+describe("Worker quota pauses", () => {
+  it.each(["claude-code", "codex-cli"] as const)("pauses on an exhausted %s account without error text", async (id) => {
+    const thread = "11111111-1111-1111-1111-111111111111";
+    const event = id === "claude-code"
+      ? { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } }
+      : { type: "thread.started", thread_id: thread };
+    const real = getAdapter(id);
+    const adapter = mockAdapter(id, `console.log(${JSON.stringify(JSON.stringify(event))}); process.exitCode = 1;`, newCalls());
+    adapter.parseLine = real.parseLine.bind(real);
+    adapter.readQuota = real.readQuota?.bind(real);
+    const h = setup({ [id]: adapter });
+    if (id === "codex-cli") {
+      const home = tmpDir("acp-fs-codex-");
+      vi.stubEnv("CODEX_HOME", home);
+      const now = new Date();
+      const dir = path.join(home, "sessions", String(now.getFullYear()),
+        String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0"));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `rollout-${thread}.jsonl`), JSON.stringify({
+        timestamp: now.toISOString(), payload: { type: "token_count", rate_limits: {
+          primary: { used_percent: 100, window_minutes: 300, resets_in_seconds: 600 }
+        } }
+      }) + "\n");
+    }
+    const selection = id === "claude-code" ? BACKUP_ONLY : { ...PINNED, fallback: null };
+
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it", { selection });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+
+    expect(h.pool.getState(run.membershipId!)?.quota).toMatchObject([{ status: "exhausted" }]);
+    expect(h.repo.getTaskRun(run.id)).toMatchObject({ status: "failed", errorClass: "rate_limit" });
+    expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: run.id }]);
+  });
+
+  it.each(["auto", "auth"] as const)("leaves failures classified as before when the run has an account limit and mode %s", async (kind) => {
+    const claude = getAdapter("claude-code");
+    const signal = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });
+    const adapter = mockAdapter("claude-code", `console.log(${JSON.stringify(signal)});
+      ${kind === "auth" ? "console.error('401 unauthorized');" : ""} process.exitCode = 1;`, newCalls());
+    adapter.parseLine = claude.parseLine.bind(claude);
+    adapter.readQuota = claude.readQuota?.bind(claude);
+    const h = setup({ "claude-code": adapter });
+
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it", kind === "auth" ? { selection: BACKUP_ONLY } : { provider: "claude-code" });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+
+    expect(h.repo.getTaskRun(run.id)?.errorClass).toBe(kind === "auth" ? "auth" : "unknown");
+    expect(h.repo.getTask(task.id)?.status).toBe("failed");
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toEqual([]);
+  });
+
+  it("skips exhausted account aliases throughout a handoff to scheduled Auto", async () => {
+    vi.stubEnv("CODEX_HOME", tmpDir("acp-fs-codex-"));
+    const release = path.join(tmpDir("acp-fs-stop-"), "release");
+    const delayedLimit = `const timer = setInterval(() => {
+      if (!require('fs').existsSync(${JSON.stringify(release)})) return;
+      clearInterval(timer);
+      ${RATE_LIMITED}
+    }, 25);`;
+    const codex = newCalls();
+    const missing: string[] = [];
+    const final = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", delayedLimit, codex),
+      "claude-code": missingBinaryAdapter("claude-code", missing),
+      "antigravity-cli": mockAdapter("antigravity-cli", SUCCEEDS, final)
+    }, 2, "  - { id: m3, adapter: codex-cli, label: Alias, binary: codex, priority: 3 }\n" +
+      "  - { id: m4, adapter: antigravity-cli, label: M4, binary: agy, priority: 4 }\n");
+
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it", { selection: PINNED });
+    h.orchestrator.updateSelection(task.id, { selection: { mode: "auto" }, revision: task.selectionState!.revision });
+    fs.writeFileSync(release, "");
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+
+    expect(codex.build).toHaveLength(1);
+    expect(missing).toHaveLength(1);
+    expect(final.build).toHaveLength(1);
+    expect(h.repo.listTaskRuns(task.id)).toMatchObject([{ membershipId: "m1" }, { membershipId: "m2" }, { membershipId: "m4" }]);
+    expect(h.repo.getTask(task.id)?.selectionState).toMatchObject({ selection: { mode: "auto" }, nextSelection: null });
+  });
+
+  it("uses exactly the configured backup once", async () => {
+    const third = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", RATE_LIMITED, newCalls()),
+      "antigravity-cli": mockAdapter("antigravity-cli", SUCCEEDS, third)
+    }, 2, "  - { id: m3, adapter: antigravity-cli, label: M3, binary: agy, priority: 3 }\n");
+
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it", { selection: PINNED });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+
+    const runs = h.repo.listTaskRuns(task.id);
+    expect(runs).toMatchObject([
+      { id: run.id, membershipId: "m1", status: "failed", errorClass: "rate_limit" },
+      { membershipId: "m2", model: BACKUP.model, effort: BACKUP.reasoningEffort,
+        status: "failed", errorClass: "rate_limit", handoffFromRunId: run.id }
+    ]);
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    expect(item).toMatchObject({ kind: "quota_reached", runId: runs[1]!.id });
+    expect(h.repo.models.continuation(task.id)).toMatchObject({ pauseId: item!.id, runId: runs[1]!.id });
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "needs_approval", selectionState: { selection: PINNED, activeSlot: "fallback" } });
+    expect(third.build).toEqual([]);
+    expect(h.repo.listEventsByTask(task.id).filter((event) => event.type === "run.handoff").map((event) => event.payload)).toMatchObject([
+      { fromMembershipId: "m1", fromModel: PRIMARY.model, fromEffort: PRIMARY.reasoningEffort,
+        toMembershipId: "m2", toModel: BACKUP.model, toEffort: BACKUP.reasoningEffort, reason: "rate_limit" }
+    ]);
+    expect(h.pool.listStates().map((state) => state.activeRuns)).toEqual([0, 0, 0]);
+  });
+
+  it.each(["ready", "queued", "limited"] as const)("checks the dispatch owner before creating a %s task", async (availability) => {
+    const first = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, first),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    if (availability === "queued") {
+      const limit = h.pool.getMembership("m1")!.concurrencyLimit;
+      for (let i = 0; i < limit; i++) h.pool.acquireSlot("m1");
+    } else if (availability === "limited") {
+      h.pool.markCooldown("m1", 60, "429");
+    }
+
+    const options = {
+      selection: { ...PINNED, fallback: null },
+      assertCanDispatch: () => { throw new Error("Dispatch owner changed"); }
+    };
+    await expect(h.orchestrator.startOrQueue(h.ws, "fix it", options)).rejects.toThrow("Dispatch owner changed");
+    expect(h.repo.listTasks()).toEqual([]);
+    expect(h.repo.listInboxItems()).toEqual([]);
+    expect(first.build).toEqual([]);
+  });
+
+  it("pauses before first spawn when both targets are full", async () => {
+    const first = newCalls();
+    const second = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, first),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, second)
+    });
+    h.pool.markCooldown("m1", 60, "429");
+    h.pool.markCooldown("m2", 60, "429");
+
+    const { task, run } = await h.orchestrator.startOrQueue(h.ws, "original", { selection: PINNED, skipVerification: true });
+    expect(run).toBeNull();
+    expect(task).toMatchObject({ status: "needs_approval", worktreePath: null });
+    expect(first.build).toEqual([]);
+    expect(second.build).toEqual([]);
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    expect(item).toMatchObject({ kind: "quota_reached", runId: null });
+    expect(h.repo.models.continuation(task.id)).toMatchObject({ pauseId: item!.id, runId: null });
+    expect(h.repo.models.queuedStart(task.id)).toMatchObject({ skipVerification: true });
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved")).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "dismissed", undefined, BACKUP_ONLY)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, PINNED)).rejects.toMatchObject({ code: "CONFLICT" });
+
+    h.pool.resetCooldown("m2");
+    const resumed = h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, BACKUP_ONLY);
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, BACKUP_ONLY)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await resumed).toMatchObject({ task: { id: task.id }, item: { id: item!.id, status: "approved" } });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+
+    expect(h.repo.listTasks().map((t) => t.id)).toEqual([task.id]);
+    expect(h.repo.listTaskRuns(task.id)).toMatchObject([{ membershipId: "m2", model: BACKUP.model, effort: BACKUP.reasoningEffort, status: "completed" }]);
+    expect(h.repo.models.continuation(task.id)).toBeNull();
+    expect(h.repo.models.queuedStart(task.id)).toBeNull();
+    expect(first.build).toEqual([]);
+    expect(second.build).toHaveLength(1);
+  });
+
+  it("pauses the existing queued DAG node and holds its dependents", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const spec = h.repo.createArtifact({ workspaceId: h.ws.id, taskId: null, kind: "spec", title: "Spec", payload: {} });
+    const first = h.repo.createTask({ workspaceId: h.ws.id, prompt: "first", selection: PINNED, specArtifactId: spec.id });
+    const second = h.repo.createTask({ workspaceId: h.ws.id, prompt: "second", specArtifactId: spec.id });
+    h.repo.updateTaskDependsOn(second.id, [first.id]);
+    h.pool.markCooldown("m1", 60, "429");
+    h.pool.markCooldown("m2", 60, "429");
+    const scheduler = new DagScheduler({ repo: h.repo, orchestrator: h.orchestrator, worktreeManager: h.worktrees });
+
+    await scheduler.tick(h.ws.id);
+    await scheduler.tick(h.ws.id);
+    expect(h.repo.getTask(first.id)?.status).toBe("needs_approval");
+    expect(h.repo.getTask(second.id)?.status).toBe("queued");
+    expect(h.repo.listInboxItems({ taskId: first.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: null }]);
+    expect(h.repo.listTaskRuns(first.id)).toEqual([]);
+    expect(h.repo.listTaskRuns(second.id)).toEqual([]);
+    await scheduler.stop();
+  });
+
+  it("pauses when its chosen backup becomes unavailable before spawn", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const getDiff = h.worktrees.getDiff.bind(h.worktrees);
+    h.worktrees.getDiff = (...args) => {
+      h.pool.markUnavailable("m2", "missing binary");
+      return getDiff(...args);
+    };
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it", { selection: PINNED });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "needs_approval", handoffCount: 0 });
+    expect(h.repo.listTaskRuns(task.id)).toMatchObject([{ id: run.id, status: "failed" }]);
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: run.id }]);
+    expect(h.pool.getState("m2")?.activeRuns).toBe(0);
+  });
+
+  it("pauses before any spawn if its pre-start backup loses availability", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    h.pool.markCooldown("m1", 60, "429");
+
+    const { task, run } = await h.orchestrator.startOrQueue(h.ws, "fix it", {
+      selection: PINNED,
+      onCreated: () => h.pool.markUnavailable("m2", "missing binary")
+    });
+
+    expect(run).toBeNull();
+    expect(task.status).toBe("needs_approval");
+    expect(h.repo.listTaskRuns(task.id)).toEqual([]);
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: null }]);
+  });
+
+  it("pauses an already queued task if its primary is limited and its backup was removed", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const limit = h.pool.getMembership("m1")!.concurrencyLimit;
+    for (let i = 0; i < limit; i++) h.pool.acquireSlot("m1");
+    const { task } = await h.orchestrator.startOrQueue(h.ws, "fix it", { selection: PINNED });
+    expect(task.status).toBe("queued");
+
+    for (let i = 0; i < limit; i++) h.pool.releaseSlot("m1");
+    h.pool.markCooldown("m1", 60, "429");
+    const { filePath } = h.loader;
+    fs.writeFileSync(filePath, fs.readFileSync(filePath, "utf8").replace(/^.*id: m2,.*\n/m, ""));
+    expect(h.loader.reload()).toBe(true);
+    await expect(h.orchestrator.startOrQueue(h.ws, "new task with stale choice", { selection: PINNED })).rejects.toMatchObject({ code: "CONFLICT" });
+
+    await expect(h.orchestrator.startOrQueue(h.ws, task.prompt, { taskId: task.id }))
+      .resolves.toMatchObject({ task: { id: task.id, status: "needs_approval" }, run: null });
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: null }]);
+    expect(h.repo.listTaskRuns(task.id)).toEqual([]);
+  });
+
+  it("uses a pending Auto choice when the pinned account fills while preparing the checkout", async () => {
+    const first = newCalls();
+    const second = newCalls();
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, first),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, second)
+    });
+    await expect(h.orchestrator.startOrQueue(h.ws, "fix it", {
+      selection: { ...PINNED, fallback: null },
+      skipVerification: true,
+      onCreated: (task) => {
+        h.orchestrator.updateSelection(task.id, { selection: { mode: "auto" }, revision: task.selectionState!.revision });
+        h.pool.markCooldown("m1", 60, "429");
+      }
+    })).resolves.toMatchObject({ task: { selectionState: { selection: { mode: "auto" }, nextSelection: null } }, run: { membershipId: "m2" } });
+    expect(first.build).toHaveLength(0);
+    expect(second.build).toHaveLength(1);
+    expect(h.repo.listInboxItems({ status: "pending" })).toEqual([]);
+  });
+
+  it("pauses if the backup is removed and the primary fills during checkout preparation", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", SUCCEEDS, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const { task, run } = await h.orchestrator.startOrQueue(h.ws, "fix it", {
+      selection: PINNED,
+      onCreated: () => {
+        h.pool.markCooldown("m1", 60, "429");
+        const { filePath } = h.loader;
+        fs.writeFileSync(filePath, fs.readFileSync(filePath, "utf8").replace(/^.*id: m2,.*\n/m, ""));
+        expect(h.loader.reload()).toBe(true);
+      }
+    });
+    expect(run).toBeNull();
+    expect(task.status).toBe("needs_approval");
+    expect(h.repo.listTaskRuns(task.id)).toEqual([]);
+    expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: null }]);
+  });
+
+  it("keeps the quota action pending if the candidate process fails to spawn", async () => {
+    const candidates: string[] = [];
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": missingBinaryAdapter("claude-code", candidates)
+    });
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it", {
+      selection: { ...PINNED, fallback: null }
+    });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, BACKUP_ONLY)).rejects.toMatchObject({ code: "CONFLICT" });
+
+    expect(candidates).toEqual([task.worktreePath]);
+    expect(fs.existsSync(path.join(task.worktreePath!, "partial.txt"))).toBe(true);
+    expect(h.repo.listTaskRuns(task.id)).toMatchObject([{ id: run.id, status: "failed" }, { membershipId: "m2", pid: null, status: "failed" }]);
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "needs_approval", selectionState: task.selectionState, handoffCount: 0 });
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
+    expect(h.repo.models.continuation(task.id)).toMatchObject({ pauseId: item!.id, runId: run.id });
+    expect(h.repo.listEventsByTask(task.id).filter((event) => event.type === "run.handoff")).toEqual([]);
+  });
+
+  it("records the candidate PID before spawn confirmation while leaving the quota action pending", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it", { selection: { ...PINNED, fallback: null } });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    let pid: number | undefined;
+    let atSpawn: { recordedPid: number | null; taskStatus?: string; approvalStatus?: string; started: boolean } | undefined;
+    vi.mocked(spawnProcess).mockImplementationOnce((...args) => {
+      const child = realSpawn(...args);
+      pid = child.pid;
+      child.once("spawn", () => {
+        const candidate = h.repo.listTaskRuns(task.id).at(-1)!;
+        atSpawn = {
+          recordedPid: candidate.pid,
+          taskStatus: h.repo.getTask(task.id)?.status,
+          approvalStatus: h.repo.getInboxItem(item!.id)?.status,
+          started: h.repo.listEventsByTask(task.id).some((event) => event.runId === candidate.id && event.type === "run.started")
+        };
+      });
+      return child;
+    });
+
+    await h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, BACKUP_ONLY);
+    expect(pid).toBeTypeOf("number");
+    expect(atSpawn).toEqual({ recordedPid: pid, taskStatus: "needs_approval", approvalStatus: "pending", started: false });
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("approved");
+  });
+
+  it("stops the candidate if its PID cannot be recorded and keeps the quota action pending", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", HANGS, newCalls())
+    });
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it", { selection: { ...PINNED, fallback: null } });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    let pid: number | undefined;
+    vi.mocked(spawnProcess).mockImplementationOnce((...args) => {
+      const child = realSpawn(...args);
+      pid = child.pid;
+      cleanups.push(async () => { if (pid && isProcessAlive(pid)) child.kill(); });
+      return child;
+    });
+    vi.spyOn(h.repo, "updateTaskRunPid").mockImplementationOnce(() => { throw new Error("Cannot persist candidate PID"); });
+
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, BACKUP_ONLY)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(pid).toBeTypeOf("number");
+    expect(isProcessAlive(pid!)).toBe(false);
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
+    expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(h.pool.getState("m2")?.activeRuns).toBe(0);
+  });
+
+  it("does not continue a quota pause after an unverified prior PID", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const { task, run } = await h.orchestrator.startTask(h.ws, "fix it", {
+      selection: { ...PINNED, fallback: null }
+    });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    const stale = h.repo.createTaskRun({ taskId: task.id, provider: "claude-code", pid: process.pid, logPath: run.logPath });
+    h.repo.finishTaskRun(stale.id, "reconciled", null);
+
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, BACKUP_ONLY)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
+    expect(h.repo.listTaskRuns(task.id)).toHaveLength(2);
+  });
+});
 
 describe("RunOrchestrator failover and steering", () => {
   it("hands off to the next membership on rate_limit without failing the task", async () => {

@@ -28,6 +28,7 @@ import {
   EvidenceBundlePayloadSchema,
   EventTypeSchema,
   InboxItemSchema,
+  PendingTurnSchema,
   QuotaNoticeViewSchema,
   ResolveInboxInputSchema,
   RoutingDecisionSchema,
@@ -671,6 +672,13 @@ describe("model selection updates and quota pauses", () => {
     ]) {
       expect(ContinueModelInputSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it("round trips the process ID of an interrupted chat attempt", () => {
+    const turn = { pauseId: "pause_1", messageId: "msg_1", reportTaskId: null, dispatchedTaskIds: [], skills: [] };
+    expect(PendingTurnSchema.parse(turn)).toEqual(turn);
+    expect(PendingTurnSchema.parse({ ...turn, attemptPid: 123 })).toEqual({ ...turn, attemptPid: 123 });
+    expect(PendingTurnSchema.safeParse({ ...turn, attemptPid: 0 }).success).toBe(false);
   });
 
   it("validates notice views and broadcasts them as flat WebSocket messages", () => {

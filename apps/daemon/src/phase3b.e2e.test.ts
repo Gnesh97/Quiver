@@ -1,25 +1,35 @@
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 import { isProcessAlive } from "@acp/core";
-import type { AdapterContract, AdapterRunInput, Artifact, SpecPayload, Task } from "@acp/shared";
+import { ClaudeCodeAdapter, CodexCliAdapter } from "@acp/adapters";
+import type {
+  AdapterCommand, AdapterContract, AdapterRunInput, Artifact, ChatMessage, ChatSession,
+  InboxItem, ModelSelection, QuotaNoticeView, ResolveInboxInput, SpecPayload, Task, TaskRun, WsServerMessage
+} from "@acp/shared";
 import { startDaemon } from "./index.js";
 
 /**
  * Phase 3B definition of done, on the daemon exactly as `startDaemon` wires it and over its real HTTP port.
  * Only the adapters are fake: every "CLI" is a node script, so no LLM is ever called.
  */
-const fake = vi.hoisted(() => ({ adapter: undefined as unknown }));
+const fake = vi.hoisted(() => ({ resolveAdapter: undefined as ((id: string) => AdapterContract) | undefined }));
 vi.mock("@acp/adapters", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@acp/adapters")>()),
-  getAdapter: () => fake.adapter
+  getAdapter: (id: string) => fake.resolveAdapter!(id)
 }));
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
+  fake.resolveAdapter = undefined;
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -66,7 +76,7 @@ fs.appendFileSync(${JSON.stringify(verifyLog)}, files.join(",") + "\\n");
     fs.renameSync(${JSON.stringify(`${pidFile(name)}.tmp`)}, ${JSON.stringify(pidFile(name))});
     setTimeout(() => process.exit(1), 120_000);
     setInterval(() => fs.existsSync(${JSON.stringify(releaseFile)}) && process.exit(0), 20);`, cwd);
-  fake.adapter = {
+  const adapter = {
     healthCheck: async () => ({ ok: true, version: null, error: null }),
     id: "codex-cli", binary: "fake-cli",
     capabilities: { supportsJsonStream: false, supportsMidFlightSteering: false, supportsSessionResume: false,
@@ -82,6 +92,7 @@ fs.appendFileSync(${JSON.stringify(verifyLog)}, files.join(",") + "\\n");
     classifyError: (text: string) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary: text }),
     parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
   } as unknown as AdapterContract;
+  fake.resolveAdapter = () => adapter;
 
   const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
   const signals = ["SIGINT", "SIGTERM"] as const;
@@ -173,5 +184,263 @@ describe("Phase 3B definition of done", () => {
     expect(git("status", "--porcelain")).toBe("");
     expect(git("symbolic-ref", "--short", "HEAD")).toBe("main");
     execFileSync(process.execPath, ["verify.cjs"], { cwd: root });
+  });
+});
+
+const LEAD_PICK = {
+  mode: "pinned", primary: { accountId: "lead", model: "gpt-6.2-sol", reasoningEffort: "medium" }, fallback: null
+} as const satisfies ModelSelection;
+const WORKER_PICK = {
+  mode: "pinned",
+  primary: { accountId: "primary", model: "claude-haiku-5-5", reasoningEffort: "high" },
+  fallback: { accountId: "backup", model: "gpt-6-luna", reasoningEffort: "xhigh" }
+} as const satisfies ModelSelection;
+const RESUME_PICK = {
+  mode: "pinned", primary: { accountId: "resume", model: "claude-opus-5-6", reasoningEffort: "max" }, fallback: null
+} as const satisfies ModelSelection;
+
+type Launch = {
+  stage: "lead" | "primary" | "backup" | "resume";
+  pid: number;
+  modelArgs: string[];
+  resumedSession: boolean;
+  codexHome: string | null;
+};
+type TaskDetail = { task: Task; runs: TaskRun[]; diff: string };
+type ChatDetail = { session: ChatSession; messages: ChatMessage[]; tasks: Task[] };
+type QuotaApi = <T>(method: "GET" | "POST", url: string, body?: unknown) => Promise<{ status: number; body: T }>;
+const waitForPhase = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 20_000, interval: 50 });
+
+function quotaFixture(scenario: "pinned" | "auto") {
+  vi.setSystemTime(new Date("2040-01-01T00:00:00Z"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "iş kota e2e-"));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const root = path.join(dir, "repo");
+  const dataDir = path.join(dir, "data");
+  const configDir = path.join(dir, "config");
+  const controlDir = path.join(dir, "control");
+  const leadHome = path.join(dir, "lead-home");
+  const backupHome = path.join(dir, "backup-home");
+  for (const folder of [root, configDir, controlDir, leadHome, backupHome]) fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(root, "README.md"), "Fixture repository\n");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  git("init", "-b", "main");
+  git("config", "core.autocrlf", "false");
+  git("add", "README.md");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "init");
+
+  vi.stubEnv("ACP_CONFIG_DIR", configDir);
+  fs.writeFileSync(path.join(configDir, "providers.yaml"), JSON.stringify({
+    version: 1,
+    errorRules: { rate_limit: ["rate limit"], auth: ["unauthorized"], transient: ["overloaded"] },
+    memberships: [
+      { id: "primary", label: "Primary", adapter: "claude-code", binary: "claude", priority: 1 },
+      { id: "backup", label: "Backup", adapter: "codex-cli", binary: "codex", priority: 2, codexHome: backupHome },
+      { id: "resume", label: "Resume", adapter: "claude-code", binary: "claude", priority: 3 },
+      { id: "lead", label: "Lead", adapter: "codex-cli", binary: "codex", priority: 4, codexHome: leadHome }
+    ]
+  }));
+  const script = fileURLToPath(new URL("./phase3b-quota-cli.fixture.cjs", import.meta.url));
+  const adapters = [new ClaudeCodeAdapter(), new CodexCliAdapter()].map((adapter) => {
+    const build = adapter.buildCommand.bind(adapter);
+    const resume = adapter.buildResumeCommand.bind(adapter);
+    const fakeCli = (command: AdapterCommand): AdapterCommand => ({
+      ...command, command: process.execPath, args: [script, controlDir, scenario, adapter.id, ...command.args]
+    });
+    return Object.assign(adapter, {
+      healthCheck: async () => ({ ok: true, version: "test", error: null }),
+      buildCommand: (input: AdapterRunInput) => fakeCli(build(input)),
+      buildResumeCommand: (input: Parameters<AdapterContract["buildResumeCommand"]>[0]) => fakeCli(resume(input))
+    });
+  });
+  fake.resolveAdapter = (id) => adapters.find((adapter) => adapter.id === id)!;
+
+  const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+  const boot = async () => {
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    const daemon = await startDaemon({ dataDir, port: 0 });
+    const base = `127.0.0.1:${daemon.port}`;
+    const api = async <T>(method: "GET" | "POST", url: string, body?: unknown) => {
+      const response = await fetch(`http://${base}${url}`, {
+        method,
+        headers: { authorization: `Bearer ${daemon.token}`, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000)
+      });
+      return { status: response.status, body: await response.json() as T };
+    };
+    const stop = async () => {
+      if (!daemon.db.open) return;
+      const calls = exit.mock.calls.length;
+      try {
+        expect((await api("POST", "/api/shutdown")).status).toBe(200);
+        await waitForPhase(() => expect(exit).toHaveBeenCalledTimes(calls + 1));
+      } finally {
+        signals.forEach((signal, i) => {
+          for (const listener of process.listeners(signal)) {
+            if (!before[i]!.includes(listener)) process.removeListener(signal, listener);
+          }
+        });
+      }
+    };
+    cleanups.push(stop);
+    const subscribe = async () => {
+      const socket = new WebSocket(`ws://${base}/ws?token=${daemon.token}`, { handshakeTimeout: 20_000 });
+      cleanups.push(() => socket.terminate());
+      const messages: WsServerMessage[] = [];
+      socket.on("message", (message) => messages.push(JSON.parse(message.toString()) as WsServerMessage));
+      await once(socket, "open");
+      return { messages, disconnect: () => socket.terminate() };
+    };
+    return { api, stop, subscribe };
+  };
+  const launches = (): Launch[] => fs.readdirSync(controlDir)
+    .filter((file) => file.startsWith("launch-") && file.endsWith(".json"))
+    .map((file) => JSON.parse(fs.readFileSync(path.join(controlDir, file), "utf8")) as Launch);
+  const release = (stage: Launch["stage"]) => {
+    // Separate attempts in the persisted timeline without depending on wall clock delays.
+    vi.setSystemTime(new Date(Date.now() + 1000));
+    fs.writeFileSync(path.join(controlDir, `release-${stage}`), "");
+  };
+  return { root, boot, launches, release };
+}
+
+async function dispatchFromLead(
+  { api }: { api: QuotaApi },
+  root: string,
+  workerSelection: ModelSelection
+) {
+  const workspace = await api<{ id: string }>("POST", "/api/workspaces", { name: "Quota fixture", rootPath: root });
+  expect(workspace.status).toBe(201);
+  const chat = await api<{ session: ChatSession }>("POST", `/api/workspaces/${workspace.body.id}/chats`, {
+    leadSelection: LEAD_PICK, workerSelection, autoWake: false
+  });
+  expect(chat.status, JSON.stringify(chat.body)).toBe(201);
+  const url = `/api/chats/${chat.body.session.id}`;
+  const turn = await api<{ message: ChatMessage }>("POST", `${url}/messages`, { content: "Ask a Worker to add a greeting." });
+  expect(turn.status, JSON.stringify(turn.body)).toBe(200);
+  const { body } = await api<ChatDetail>("GET", url);
+  expect(body.session).toMatchObject({ status: "idle", membershipId: "lead", model: "gpt-6.2-sol", effort: "medium" });
+  expect(body.tasks).toHaveLength(1);
+  expect(turn.body.message.linkedTaskIds).toEqual([body.tasks[0]!.id]);
+  return body.tasks[0]!;
+}
+
+describe("Model selection and quota recovery over HTTP, MCP and WebSocket", () => {
+  it("dispatches with the worker choice and resumes once after a quota pause", { timeout: 90_000 }, async () => {
+    const { root, boot, launches, release } = quotaFixture("pinned");
+    const first = await boot();
+    const { messages, disconnect } = await first.subscribe();
+    const task = await dispatchFromLead(first, root, WORKER_PICK);
+    expect(task.selectionState?.selection).toEqual(WORKER_PICK);
+    const taskUrl = `/api/tasks/${task.id}`;
+    const pendingUrl = "/api/inbox?status=pending";
+
+    const warning = await waitForPhase(() => {
+      const message = messages.find((message) => message.kind === "quota.notice.updated" && message.status === "warning");
+      expect(message).toMatchObject({
+        kind: "quota.notice.updated", accountId: "primary", window: "five_hour", endsAt: "2040-01-01T02:00:00.000Z"
+      });
+      return message as Extract<WsServerMessage, { kind: "quota.notice.updated" }>;
+    });
+    expect(launches()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: "lead", modelArgs: ["-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"'], codexHome: "lead-home" }),
+      expect.objectContaining({ stage: "primary", modelArgs: ["--model", "claude-haiku-5-5", "--effort", "high"] })
+    ]));
+    const running = (await first.api<TaskDetail>("GET", taskUrl)).body;
+    const primaryPid = launches().find((launch) => launch.stage === "primary")!.pid;
+    expect(running.runs).toMatchObject([{ status: "running", membershipId: "primary", pid: primaryPid }]);
+    const dismissed = await first.api<{ notice: QuotaNoticeView }>("POST", `/api/quota-notices/${warning.id}/dismiss`);
+    expect(dismissed.status).toBe(200);
+    expect(dismissed.body.notice).toMatchObject({ id: warning.id, status: "dismissed", revision: warning.revision + 1 });
+    await waitForPhase(() => expect(messages).toContainEqual({ kind: "quota.notice.updated", ...dismissed.body.notice }));
+    expect((await first.api<TaskDetail>("GET", taskUrl)).body.runs).toEqual(running.runs);
+    expect(isProcessAlive(primaryPid)).toBe(true);
+
+    release("primary");
+    await waitForPhase(() => {
+      expect(launches()).toHaveLength(3);
+      expect(launches().find((launch) => launch.stage === "backup")).toMatchObject({
+        codexHome: "backup-home", modelArgs: ["-m", "gpt-6-luna", "-c", 'model_reasoning_effort="xhigh"'], resumedSession: false
+      });
+    });
+    release("backup");
+    const paused = await waitForPhase(async () => {
+      const { body } = await first.api<TaskDetail>("GET", taskUrl);
+      expect(body.task.status).toBe("needs_approval");
+      return body;
+    });
+    expect(paused.runs).toMatchObject([
+      { membershipId: "primary", status: "failed", errorClass: "rate_limit" },
+      { membershipId: "backup", status: "failed", errorClass: "rate_limit", handoffFromRunId: running.runs[0]!.id }
+    ]);
+    expect(paused.diff).toContain("+hello from primary");
+    expect(launches()).toHaveLength(3);
+    const { body: pending } = await first.api<{ items: InboxItem[] }>("GET", pendingUrl);
+    expect(pending.items).toMatchObject([{ kind: "quota_reached", taskId: task.id, runId: paused.runs[1]!.id }]);
+
+    disconnect();
+    await first.stop();
+    const restarted = await boot();
+    expect((await restarted.api<{ items: InboxItem[] }>("GET", pendingUrl)).body).toEqual(pending);
+    const resolveUrl = `/api/inbox/${pending.items[0]!.id}/resolve`;
+    const choice = { decision: "approved", selection: RESUME_PICK } satisfies ResolveInboxInput;
+    const resolutions = await Promise.all([
+      restarted.api("POST", resolveUrl, choice),
+      restarted.api("POST", resolveUrl, choice)
+    ]);
+    expect(resolutions.map(({ status }) => status).sort((a, b) => a - b), JSON.stringify(resolutions)).toEqual([200, 409]);
+    const resumed = await waitForPhase(() => {
+      expect(launches()).toHaveLength(4);
+      return launches().find((launch) => launch.stage === "resume");
+    });
+    expect(resumed).toMatchObject({
+      modelArgs: ["--model", "claude-opus-5-6", "--effort", "max"], resumedSession: false
+    });
+    const continuing = (await restarted.api<TaskDetail>("GET", taskUrl)).body;
+    expect(continuing.runs).toMatchObject([
+      { id: paused.runs[0]!.id, status: "failed" },
+      { id: paused.runs[1]!.id, status: "failed" },
+      { membershipId: "resume", pid: resumed!.pid, status: "running", handoffFromRunId: paused.runs[1]!.id }
+    ]);
+    release("resume");
+    const completed = await waitForPhase(async () => {
+      const { body } = await restarted.api<TaskDetail>("GET", taskUrl);
+      expect(body.task.status).toBe("ready_to_merge");
+      return body;
+    });
+    expect(completed.diff).toContain("+hello from primary\n+hello from resume");
+    expect(completed.runs.map((run) => run.status)).toEqual(["failed", "failed", "completed"]);
+    expect((await restarted.api<{ items: InboxItem[] }>("GET", pendingUrl)).body.items).toEqual([]);
+    expect((await restarted.api<{ tasks: Task[] }>("GET", "/api/tasks")).body.tasks.map((task) => task.id)).toEqual([task.id]);
+    expect(launches()).toHaveLength(4);
+  });
+
+  it("keeps the existing account order and failover for an Auto worker", { timeout: 90_000 }, async () => {
+    const { root, boot, launches, release } = quotaFixture("auto");
+    const daemon = await boot();
+    const { messages } = await daemon.subscribe();
+    const task = await dispatchFromLead(daemon, root, { mode: "auto" });
+    expect(task.selectionState?.selection).toEqual({ mode: "auto" });
+    await waitForPhase(() => expect(launches().find((launch) => launch.stage === "primary")).toBeDefined());
+    release("primary");
+    await waitForPhase(() => expect(launches().find((launch) => launch.stage === "backup")).toBeDefined());
+    release("backup");
+    const completed = await waitForPhase(async () => {
+      const { body } = await daemon.api<TaskDetail>("GET", `/api/tasks/${task.id}`);
+      expect(body.task.status).toBe("ready_to_merge");
+      return body;
+    });
+    expect(completed.runs).toMatchObject([
+      { membershipId: "primary", status: "failed", errorClass: "rate_limit" },
+      { membershipId: "backup", status: "completed" }
+    ]);
+    expect(completed.diff).toContain("+hello from primary\n+hello from backup");
+    expect(messages).not.toContainEqual(expect.objectContaining({
+      kind: "inbox.updated", item: expect.objectContaining({ kind: "quota_reached" })
+    }));
+    expect((await daemon.api<{ items: InboxItem[] }>("GET", "/api/inbox?status=pending")).body.items).toEqual([]);
+    expect(launches()).toHaveLength(3);
   });
 });

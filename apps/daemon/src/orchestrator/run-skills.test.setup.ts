@@ -14,6 +14,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { SkillService } from "../skills/skill-service.js";
 import { Checkpoints } from "./checkpoints.js";
 import { ProviderPool } from "./provider-pool.js";
+import { reconcileOnStartup } from "./reconcile.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 import { VerificationGate } from "./verification-gate.js";
 
@@ -73,38 +74,50 @@ export function setup(adapterId = "claude-code", { withSkills = true, script = "
   const accounts = [adapterId, ...(second ? [second] : [])]
     .map((id, i) => `  - { id: m${i + 1}, adapter: ${id}, label: M${i + 1}, binary: x, priority: ${i + 1}, maxConcurrent: 1 }\n`).join("");
   fs.writeFileSync(config, `version: 1\nmemberships:\n${accounts}errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }\n`);
-  const db = openDatabase(path.join(dataDir, "acp.sqlite"));
-  runMigrations(db);
-  const repo = new DaemonRepository(db);
-  const loader = new ProvidersConfigLoader(config);
-  const providerPool = new ProviderPool(repo, loader);
   const launches: Launch[] = [];
   const agent: Agent = { script, scripts };
   const resolveAdapter = (id: string) => recorder(id, launches, agent);
   const skillsFile = path.join(base, "skills.yaml");
   fs.writeFileSync(skillsFile, "version: 1\nskills:\n  - { id: house, profiles: [quick_fix], keywords: [], instructions: House rules }\nmcpTools: {}\n");
-  const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: builtin, home });
-  const store = new CheckpointStore(db);
-  const newOrchestrator = () => new RunOrchestrator({
-    repo, providerPool, dataDir, resolveAdapter, skillsFile,
-    checkpoints: new Checkpoints({ store }),
-    getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
-    worktreeManager: new WorktreeManager(),
-    verificationGate: gate ? new VerificationGate({ providerPool, resolveAdapter }) : undefined,
-    skills: withSkills ? skills : undefined
-  });
-  const orchestrator = newOrchestrator();
-  const ws = repo.createWorkspace({ name: "demo", rootPath: root, mainBranch: "main" });
+  const openRuntime = () => {
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const loader = new ProvidersConfigLoader(config);
+    const providerPool = new ProviderPool(repo, loader);
+    const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: builtin, home });
+    const store = new CheckpointStore(db);
+    const newOrchestrator = () => new RunOrchestrator({
+      repo, providerPool, dataDir, resolveAdapter, skillsFile,
+      checkpoints: new Checkpoints({ store }),
+      getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
+      worktreeManager: new WorktreeManager(),
+      verificationGate: gate ? new VerificationGate({ providerPool, resolveAdapter }) : undefined,
+      skills: withSkills ? skills : undefined
+    });
+    const orchestrator = newOrchestrator();
+    const settled = (taskId: string) =>
+      vi.waitFor(() => expect(["queued", "running", "verifying"]).not.toContain(repo.getTask(taskId)!.status), { timeout: 20_000 });
+    const close = async () => {
+      await orchestrator.stopAll();
+      db.close();
+      loader.close();
+    };
+    return { repo, providerPool, skills, store, newOrchestrator, orchestrator, settled, close };
+  };
+  let runtime = openRuntime();
+  const ws = runtime.repo.createWorkspace({ name: "demo", rootPath: root, mainBranch: "main" });
   cleanups.push(async () => {
-    await orchestrator.stopAll();
-    db.close();
-    loader.close();
+    await runtime.close();
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   });
-  const settled = (taskId: string) =>
-    vi.waitFor(() => expect(["queued", "running", "verifying"]).not.toContain(repo.getTask(taskId)!.status), { timeout: 20_000 });
-  return { home, dataDir, builtin, repo, providerPool, skills, orchestrator, ws, launches, resolveAdapter, settled, agent, store, newOrchestrator,
-    global: path.join(dataDir, "skills") };
+  const restart = async () => {
+    await runtime.close();
+    runtime = openRuntime();
+    await reconcileOnStartup(runtime.repo, new WorktreeManager(), dataDir);
+    return runtime;
+  };
+  return { ...runtime, home, dataDir, builtin, ws, launches, resolveAdapter, agent, global: path.join(dataDir, "skills"), restart };
 }
 
 export const ref = (name: string, scope: SkillScope = "global") => ({ scope, name });

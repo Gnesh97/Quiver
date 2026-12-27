@@ -68,8 +68,11 @@ function post(scope: Scope, query: Record<string, string>, method: string, param
   return handleMcpHttpRequest(scope, request, deps);
 }
 
-const queryFor = (scope: Scope, workspaceId: string): Record<string, string> =>
-  scope === "lead" ? { workspaceId, chatSessionId: chatA } : { workspaceId };
+const queryFor = (scope: Scope, workspaceId: string): Record<string, string> => {
+  if (scope === "worker") return { workspaceId };
+  const runId = deps.attemptId?.(chatA);
+  return { workspaceId, chatSessionId: chatA, ...(runId && { runId }) };
+};
 
 async function listTools(scope: Scope) {
   const response = await post(scope, queryFor(scope, wsA), "tools/list");
@@ -205,7 +208,10 @@ describe("MCP HTTP server", () => {
     const foreign = repo.createChatSession({ workspaceId: wsB }).id;
     orchestrator.previewDryRun.mockResolvedValue({ branchName: "acp/x" });
     orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" }, run: null });
-    const input = { prompt: "fix it", chatSessionId: foreign };
+    const input = { prompt: "fix it" };
+
+    expect((await call("lead", "acp_preview_task", { ...input, chatSessionId: foreign })).isError).toBe(true);
+    expect((await call("lead", "acp_dispatch_task", { ...input, chatSessionId: foreign })).isError).toBe(true);
 
     expect((await call("lead", "acp_preview_task", input)).isError).toBe(false);
     expect((await call("lead", "acp_dispatch_task", input)).data).toEqual({ taskId: "task_1", status: "queued" });
@@ -263,6 +269,72 @@ describe("MCP HTTP server", () => {
     named.mockRejectedValue(new Error("The skill gone is not available."));
     expect(await call("lead", "acp_dispatch_task", { prompt: "p", skills: ["gone"] })).toMatchObject({ isError: true, text: "The skill gone is not available." });
     expect(orchestrator.startOrQueue).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses the atomically recorded task on a racing dispatch and a new attempt of the same turn", async () => {
+    let turnId = "turn-a";
+    let attemptId = "attempt-a";
+    deps.attemptId = () => attemptId;
+    deps.turnId = () => turnId;
+    const named = vi.fn().mockResolvedValue([]);
+    deps.skills = { named };
+    let ready = 0;
+    let releaseAll!: () => void;
+    const released = new Promise<void>((resolve) => { releaseAll = resolve; });
+    orchestrator.startOrQueue.mockImplementation(async (workspace, prompt, options) => {
+      if (++ready === 2) releaseAll();
+      if (turnId === "turn-a") await released;
+      const task = repo.createTask({
+        workspaceId: workspace.id, prompt, chatSessionId: options.chatSessionId, selection: options.selection,
+        dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey
+      });
+      options.onCreated(task);
+      // This never settles on the racing winner.
+      return new Promise(() => {});
+    });
+    const send = (input: Record<string, unknown>) => call("lead", "acp_dispatch_task", input);
+    const a = { prompt: "  build it  ", skills: ["mine", "extra", "mine"] };
+    const b = { skills: ["extra", "mine"], skipVerification: false, profile: "quick_fix", prompt: "build it" };
+
+    const [first, second] = await Promise.all([send(a), send(b)]);
+    expect(first.isError).toBe(false);
+    expect(second.data).toEqual(first.data);
+    expect(repo.listTasksByChatSession(chatA)).toHaveLength(1);
+    expect(named).toHaveBeenCalledWith(["mine", "extra"], expect.objectContaining({ id: wsA }));
+
+    attemptId = "attempt-b";
+    expect((await send(a)).data).toEqual(first.data);
+    expect(orchestrator.startOrQueue).toHaveBeenCalledTimes(2);
+
+    turnId = "turn-b";
+    expect((await send(a)).data.taskId).not.toBe(first.data.taskId);
+    expect(repo.listTasksByChatSession(chatA)).toHaveLength(2);
+  }, 2_000);
+
+  it("rejects stale attempts, including one that becomes stale while resolving skills", async () => {
+    let attemptId = "write-attempt";
+    deps.attemptId = () => attemptId;
+    deps.turnId = () => "turn-a";
+    deps.isReportTurn = () => attemptId === "report-attempt";
+    let finishSkills!: () => void;
+    const named = vi.fn().mockImplementation(() => new Promise<[]>((resolve) => {
+      finishSkills = () => resolve([]);
+    }));
+    deps.skills = { named };
+    orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" }, run: null });
+
+    const oldQuery = queryFor("lead", wsA);
+    const dispatched = call("lead", "acp_dispatch_task", { prompt: "build it", skills: ["extra"] });
+    await vi.waitFor(() => expect(named).toHaveBeenCalled());
+    attemptId = "report-attempt";
+    finishSkills();
+    expect((await dispatched).isError).toBe(true);
+    expect(orchestrator.startOrQueue).not.toHaveBeenCalled();
+    expect((await post("lead", oldQuery, "tools/list")).status).toBe(401);
+    expect((await post("lead", { workspaceId: wsA, chatSessionId: chatA }, "tools/list")).status).toBe(401);
+    expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
+      "acp_get_evidence", "acp_list_inbox", "acp_preview_task", "memory_search"
+    ]);
   });
 
   it("only offers read-only tools during a worker report turn", async () => {

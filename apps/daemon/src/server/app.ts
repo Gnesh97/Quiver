@@ -3,6 +3,7 @@ import path from "node:path";
 import { Hono, type Context } from "hono";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
+  ContinueModelInputSchema,
   CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
   ApproveSpecInputSchema,
@@ -299,7 +300,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   });
 
   app.post("/api/inbox/:id/resolve", async (c) => {
-    const parsed = ResolveInboxInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    const parsed = ResolveInboxInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const item = deps.repo.getInboxItem(c.req.param("id"));
     if (!item) return c.json({ error: "Inbox item not found" }, 404);
@@ -307,13 +308,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ error: "Inbox item is already resolved" }, 409);
     }
     try {
-      const result = await deps.orchestrator.resolveInboxItem(item.id, parsed.data.decision, parsed.data.note);
+      const { decision, note, selection } = parsed.data;
+      const result = await deps.orchestrator.resolveInboxItem(item.id, decision, note, selection);
       return c.json(result);
     } catch (err: unknown) {
-      if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "CONFLICT") {
-        return c.json({ error: err instanceof Error ? err.message : "Inbox item is already resolved" }, 409);
-      }
-      return c.json({ error: err instanceof Error ? err.message : "Failed to resolve inbox item" }, 400);
+      return codedError(c, err, 400);
     }
   });
 
@@ -688,6 +687,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
     });
 
+    app.post("/api/chats/:id/continue", async (c) => {
+      const parsed = ContinueModelInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ session: await leadChat.continueTurn(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
     app.post("/api/chats/:id/stop", async (c) => {
       const stopped = await leadChat.stopSession(c.req.param("id"));
       if (!stopped) return c.json({ error: "No active turn for chat session" }, 404);
@@ -742,6 +751,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
     });
 
+    app.post("/api/specs/:id/continue", async (c) => {
+      const parsed = ContinueModelInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ spec: await specEngine.continueSpec(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
     app.post("/api/specs/:id/approve", async (c) => {
       const parsed = ApproveSpecInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
@@ -768,6 +787,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   void installer?.removeOrphans();
   const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
+    attemptId: (id: string) => leadChat?.attemptId(id),
+    turnId: (id: string) => leadChat?.turnId(id),
     turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills, installer };
   if (deps.skills && installer) registerSkillRoutes(app, deps.skills, installer, broadcast);
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));

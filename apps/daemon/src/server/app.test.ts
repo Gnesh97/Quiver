@@ -278,6 +278,73 @@ describe("broadcastWithBackpressure", () => {
 });
 
 describe("Daemon Phase 1A routes", () => {
+  it("forwards quota inbox continuation choices and returns the updated item and task", async () => {
+    const f = createFixture();
+    try {
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+      const item = f.repo.createInboxItem({ taskId: task.id, kind: "quota_reached", title: "Quota reached", detail: "" });
+      const orchestrator = new RunOrchestrator(f);
+      const { app } = createDaemonApp({ ...f, orchestrator });
+      const send = (input: unknown) => app.request(`http://127.0.0.1:4000/api/inbox/${item.id}/resolve`, {
+        method: "POST", headers: f.headers, body: JSON.stringify(input)
+      });
+      expect((await send({ decision: "approved" })).status).toBe(400);
+      expect(f.repo.getInboxItem(item.id)?.status).toBe("pending");
+
+      const choice = { mode: "auto" };
+      const resume = vi.spyOn(orchestrator, "resolveInboxItem").mockImplementation(async () => ({
+        item: f.repo.resolveInboxItem(item.id, "approved")!, task
+      }));
+      const response = await send({ decision: "approved", selection: choice, note: "resume" });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ item: { id: item.id, status: "approved" }, task: { id: task.id } });
+      expect(resume).toHaveBeenCalledWith(item.id, "approved", "resume", choice);
+      expect((await send({ decision: "approved", selection: choice })).status).toBe(409);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("requires a complete continuation request and returns the updated chat or spec", async () => {
+    const f = createFixture();
+    try {
+      const orchestrator = new RunOrchestrator(f);
+      const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
+      const spec = f.repo.createArtifact({ workspaceId: f.workspace.id, taskId: null, kind: "spec", title: "Spec",
+        payload: { status: "running", request: "p" } });
+      const continueTurn = vi.fn().mockResolvedValueOnce(session);
+      const continueSpec = vi.fn().mockResolvedValueOnce(spec);
+      const { app } = createDaemonApp({
+        ...f, orchestrator,
+        leadChat: { continueTurn } as unknown as LeadChatOrchestrator,
+        specEngine: { continueSpec } as unknown as SpecEngine
+      });
+      const input = { pauseId: "pause-1", revision: 1, selection: pinnedWorker };
+      for (const { url, id, body, resume } of [
+        { url: "chats", id: session.id, body: { session }, resume: continueTurn },
+        { url: "specs", id: spec.id, body: { spec }, resume: continueSpec }
+      ]) {
+        const send = (value: unknown, resourceId = id) => app.request(`http://127.0.0.1:4000/api/${url}/${resourceId}/continue`, {
+          method: "POST", headers: f.headers, body: JSON.stringify(value)
+        });
+        expect((await send({ pauseId: "pause-1", revision: 1 })).status).toBe(400);
+        expect((await send({ ...input, workspaceId: "unrecognized" })).status).toBe(400);
+        expect(resume).not.toHaveBeenCalled();
+        const continued = await send(input);
+        expect(continued.status).toBe(200);
+        expect(await continued.json()).toEqual(body);
+        expect(resume).toHaveBeenCalledWith(id, input);
+        resume.mockRejectedValueOnce(Object.assign(new Error("Already continued"), { code: "CONFLICT" }));
+        expect((await send(input)).status).toBe(409);
+        resume.mockRejectedValueOnce(Object.assign(new Error("Missing"), { code: "NOT_FOUND" }));
+        expect((await send(input, "missing")).status).toBe(404);
+      }
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("applies versioned task and spec selection patches and rejects missing revisions and stale writes", async () => {
     const f = createFixture();
     const configPath = path.join(f.dataDir, "providers.yaml");
@@ -909,19 +976,23 @@ describe("Daemon Phase 3A routes", () => {
   });
 
   it("round-trips the stdio MCP bridge to /mcp/lead", async () => {
-    const f = createLeadFixture(() => "");
+    const f = createLeadFixture(() => "setInterval(() => {}, 50)");
     const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
     const server = serve({ fetch: f.app.fetch, hostname: "127.0.0.1", port: 0 });
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
-    const bridge = buildMcpBridge(
-      { baseUrl: `http://127.0.0.1:${port}`, token: "l".repeat(48) }, "lead", f.workspace.id, session.id
-    );
-    const child = spawn(bridge.command, bridge.args, { env: { ...process.env, ...bridge.env } });
+    const turn = f.leadChat.sendMessage(session.id, "Keep the attempt open");
+    let child: ReturnType<typeof spawn> | undefined;
     try {
-      const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      await vi.waitFor(() => expect(f.leadChat.attemptId(session.id)).toBeDefined());
+      const bridge = buildMcpBridge(
+        { baseUrl: `http://127.0.0.1:${port}`, token: "l".repeat(48) }, "lead", f.workspace.id, session.id,
+        undefined, f.leadChat.attemptId(session.id)
+      );
+      const running = child = spawn(bridge.command, bridge.args, { env: { ...process.env, ...bridge.env } });
+      const lines = readline.createInterface({ input: running.stdout })[Symbol.asyncIterator]();
       const rpc = async (id: number, method: string, params: unknown) => {
-        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+        running.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
         return JSON.parse((await lines.next()).value as string) as { id: number; result: Record<string, unknown> };
       };
       const init = await rpc(1, "initialize", {
@@ -932,8 +1003,25 @@ describe("Daemon Phase 3A routes", () => {
       expect((listed.result.tools as unknown[]).length).toBe(8);
       await rpc(3, "tools/call", { name: "memory_add", arguments: { kind: "note", title: "via bridge", content: "c" } });
       expect(f.repo.listMemoryItems(f.workspace.id).map((i) => i.title)).toEqual(["via bridge"]);
+      const rawList = (url: URL) => f.app.request(url, {
+        method: "POST",
+        headers: {
+          ...f.headers, Authorization: `Bearer ${bridge.env.ACP_MCP_TOKEN}`, Accept: "application/json, text/event-stream"
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} })
+      });
+      const endpoint = new URL(bridge.env.ACP_MCP_URL!);
+      const forged = new URL(endpoint);
+      forged.searchParams.set("runId", "different-attempt");
+      expect((await rawList(forged)).status).toBe(401);
+      const stopped = f.leadChat.stopSession(session.id);
+      expect(f.leadChat.attemptId(session.id)).toBeUndefined();
+      await stopped;
+      expect((await rawList(endpoint)).status).toBe(401);
     } finally {
-      child.kill();
+      child?.kill();
+      await f.leadChat.stopSession(session.id);
+      await turn;
       server.close();
       f.db.close();
     }

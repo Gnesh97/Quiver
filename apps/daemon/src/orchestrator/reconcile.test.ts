@@ -23,11 +23,12 @@ afterEach(() => {
 
 describe("reconcileOnStartup", () => {
   it.each([
-    ["kills the process of an orphaned run", 0, false],
-    ["does not kill a process that is older than the run", -3_600_000, true],
-    ["does not kill a process that took over the PID later", 3_600_000, true],
-    ["does not kill a process of unknown age, and says so", NaN, true]
-  ] as const)("%s, marks the run reconciled and the task failed", async (_name, ageOffset, survives) => {
+    ["kills the process of an orphaned run", 0, false, false, true],
+    ["does not kill a process that is older than the run", -3_600_000, true, false, true],
+    ["does not kill a process that took over the PID later", 3_600_000, true, false, true],
+    ["does not kill a process of unknown age, and says so", NaN, true, false, true],
+    ["keeps the quota card and provisional PID when spawn was unconfirmed", NaN, true, true, false]
+  ] as const)("%s", async (_name, ageOffset, survives, paused, confirmed) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
     tmpDirs.push(dir);
     const db = openDatabase(path.join(dir, "acp.sqlite"));
@@ -40,20 +41,25 @@ describe("reconcileOnStartup", () => {
     const run = repo.createTaskRun({
       taskId: task.id, provider: "codex-cli", pid: null, logPath: path.join(dir, "runs", "orphan.jsonl")
     });
+    const item = paused ? repo.createInboxItem({ taskId: task.id, kind: "quota_reached", title: "limit", detail: "choose a model" }) : null;
+    if (item) repo.models.setContinuation(task.id, { pauseId: item.id, runId: null, checkpointId: null, commentId: null, instructions: [] });
     const orphan = spawnProcess(process.execPath, ["-e", "setTimeout(() => process.exit(0), 50000)"], { cwd: dir });
     const closed = once(orphan, "close");
     try {
       repo.updateTaskRunPid(run.id, orphan.pid!);
-      repo.appendEvent({ taskId: task.id, runId: run.id, type: "run.started", payload: {}, logOffset: 0 });
-      if (ageOffset !== 0) vi.mocked(processStartTime).mockResolvedValueOnce(Number.isNaN(ageOffset) ? null : Date.now() + ageOffset);
+      if (confirmed) {
+        repo.appendEvent({ taskId: task.id, runId: run.id, type: "run.started", payload: {}, logOffset: 0 });
+        if (ageOffset !== 0) vi.mocked(processStartTime).mockResolvedValueOnce(Number.isNaN(ageOffset) ? null : Date.now() + ageOffset);
+      }
 
       const count = await reconcileOnStartup(repo, new WorktreeManager());
       expect(count).toBe(1);
       expect(isProcessAlive(orphan.pid!)).toBe(survives);
       const warnings = repo.listEventsByTask(task.id).filter((e) => e.type === "task.warning").map((e) => e.payload.summary);
       expect(warnings).toEqual(Number.isNaN(ageOffset) ? [expect.stringContaining(`process ${orphan.pid}`)] : []);
-      expect(repo.getTaskRun(run.id)?.status).toBe("reconciled");
-      expect(repo.getTask(task.id)?.status).toBe("failed");
+      expect(repo.getTaskRun(run.id)).toMatchObject({ status: "reconciled", pid: orphan.pid });
+      expect(repo.getTask(task.id)?.status).toBe(paused ? "needs_approval" : "failed");
+      if (item) expect(repo.listInboxItems({ taskId: task.id, status: "pending" })).toEqual([item]);
     } finally {
       try {
         if (orphan.pid && isProcessAlive(orphan.pid)) orphan.kill();
@@ -61,6 +67,36 @@ describe("reconcileOnStartup", () => {
       } finally {
         db.close();
       }
+    }
+  });
+
+  it.each([false, true])("keeps a pending quota action after restart (prepared run: %s)", async (prepared) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const task = repo.createTask({ workspaceId: ws.id, prompt: "quota pause", queuedStart: { skipVerification: true } });
+      const item = repo.createInboxItem({ taskId: task.id, kind: "quota_reached", title: "limit", detail: "choose a model" });
+      const continuation = { pauseId: item.id, runId: null, checkpointId: null, commentId: null, instructions: ["Keep partial work"] };
+      repo.models.setContinuation(task.id, continuation);
+      repo.updateTaskStatus(task.id, prepared ? "needs_approval" : "running");
+      const run = prepared ? repo.createTaskRun({
+        taskId: task.id, provider: "claude-code", pid: null, logPath: path.join(dir, "resume.jsonl")
+      }) : null;
+
+      const manager = new WorktreeManager();
+      expect(await reconcileOnStartup(repo, manager)).toBe(1);
+      if (run) expect(repo.getTaskRun(run.id)).toMatchObject({ status: "reconciled", pid: null });
+      expect(repo.getTask(task.id)?.status).toBe("needs_approval");
+      expect(repo.models.queuedStart(task.id)).toEqual({ skipVerification: true });
+      expect(repo.models.continuation(task.id)).toEqual(continuation);
+      expect(await reconcileOnStartup(repo, manager)).toBe(0);
+      expect(repo.listInboxItems({ taskId: task.id, status: "pending" })).toEqual([item]);
+    } finally {
+      db.close();
     }
   });
 
@@ -148,6 +184,36 @@ describe("reconcileOnStartup", () => {
     }
   });
 
+  it("restores a running Lead turn as awaiting a model, with its saved input and PID", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const session = repo.createChatSession({ workspaceId: ws.id });
+      const message = repo.createChatMessage({ chatSessionId: session.id, role: "user", content: "Write tests" });
+      const turn = {
+        pauseId: "paused-lead",
+        messageId: message.id,
+        reportTaskId: null,
+        attemptPid: process.pid,
+        dispatchedTaskIds: ["task_dispatched"],
+        skills: [{ scope: "global" as const, name: "tests", hash: "skill-hash" }]
+      };
+      repo.models.setPendingTurn(session.id, turn);
+      repo.updateChatSession(session.id, { status: "running" });
+
+      await reconcileOnStartup(repo, new WorktreeManager());
+      expect(repo.getChatSession(session.id)).toMatchObject({ status: "awaiting_model", pauseId: turn.pauseId });
+      expect(repo.models.pendingTurn(session.id)).toEqual(turn);
+      expect(repo.listChatMessages(session.id)).toEqual([message]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("fails tasks left verifying without an active run after a crash", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
     tmpDirs.push(dir);
@@ -208,12 +274,16 @@ describe("reconcileOnStartup specs", () => {
         repo.createArtifact({ taskId: null, workspaceId: ws.id, kind: "spec", title: "s", payload: { status } }).id;
       const running = make("running");
       const waiting = make("awaiting_approval");
+      const draft = { summary: "export", design: "Use JSON", acceptanceCriteria: ["Valid JSON"], affectedModules: ["export"] };
+      const interruptedReview = { status: "running", draft, pauseId: "paused-review", pausedPass: "skeptic", attemptPid: process.pid };
+      const interrupted = repo.createArtifact({ taskId: null, workspaceId: ws.id, kind: "spec", title: "s", payload: interruptedReview });
       const worktreeManager = new WorktreeManager();
       vi.spyOn(worktreeManager, "pruneWorktrees").mockResolvedValue(undefined);
 
       await reconcileOnStartup(repo, worktreeManager);
       expect(repo.getArtifact(running)!.payload).toEqual({ status: "failed", error: "daemon restarted" });
       expect(repo.getArtifact(waiting)!.payload).toEqual({ status: "awaiting_approval" });
+      expect(repo.getArtifact(interrupted.id)!.payload).toEqual({ ...interruptedReview, status: "awaiting_model" });
     } finally {
       db.close();
     }

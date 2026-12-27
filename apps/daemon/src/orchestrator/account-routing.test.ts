@@ -404,9 +404,41 @@ describe("account routing", () => {
     const t = setup([fakeAdapter("codex-cli"), limited]);
     const { task } = await t.orchestrator.startTask(t.ws, "p", { selection: { mode: "pinned", primary: PINNED.primary, fallback: null } });
     await t.finished(task.id);
-    expect(t.repo.getTask(task.id)?.status).toBe("failed");
+    expect(t.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(t.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached" }]);
     expect(t.repo.listTaskRuns(task.id)).toMatchObject([{ membershipId: "m2", status: "failed", errorClass: "rate_limit" }]);
   });
+  it.each([false, true])("skips a lighter pending model on the exhausted account (unavailable backup: %s)", async (unavailable) => {
+    const release = path.join(tmp(), "release");
+    const claude = fakeAdapter("claude-code");
+    const build = vi.spyOn(claude, "buildCommand").mockImplementationOnce(({ cwd }) => ({
+      command: process.execPath, cwd, args: ["-e", `const fs = require("node:fs");
+        const timer = setInterval(() => {
+          if (fs.existsSync(process.argv[1])) { clearInterval(timer); process.exitCode = 1; }
+        }, 25);`, release]
+    }));
+    claude.classifyError = () => ({ errorClass: "rate_limit", retryAfterSec: 600, matchedRule: "quota", summary: "account limit" });
+    const t = setup([fakeAdapter("codex-cli"), claude]);
+    const { task } = await t.orchestrator.startTask(t.ws, "p", { selection: NEXT_PIN });
+    t.orchestrator.updateSelection(task.id, { selection: PINNED, revision: task.selectionState!.revision });
+    if (unavailable) t.pool.markUnavailable("m1", "missing binary");
+    fs.writeFileSync(release, "");
+    await t.finished(task.id);
+
+    expect(build).toHaveBeenCalledTimes(1);
+    const runs = t.repo.listTaskRuns(task.id);
+    if (unavailable) {
+      expect(runs).toHaveLength(1);
+      expect(t.repo.getTask(task.id)?.status).toBe("needs_approval");
+      expect(t.repo.models.readTask(task.id).nextSelection).toEqual(PINNED);
+    } else {
+      expect(runs).toMatchObject([{ membershipId: "m2", status: "failed" }, {
+        membershipId: "m1", status: "completed", model: PINNED.fallback.model, effort: PINNED.fallback.reasoningEffort
+      }]);
+      expect(t.repo.models.readTask(task.id)).toMatchObject({ selection: PINNED, activeSlot: "fallback", nextSelection: null });
+    }
+  });
+
   it("starts a routine task on the other account before the limit is hit", async () => {
     const t = setup([fakeAdapter("codex-cli", { utilization: 0.9 }), fakeAdapter("claude-code")]);
     const first = await t.orchestrator.startTask(t.ws, "p");

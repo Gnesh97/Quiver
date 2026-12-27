@@ -772,6 +772,10 @@ export class DaemonRepository {
     this.db.prepare("UPDATE task_runs SET pid = ? WHERE id = ?").run(pid, runId);
   }
 
+  setTaskRunHandoff(runId: string, fromRunId: string): void {
+    this.db.prepare("UPDATE task_runs SET handoff_from_run_id = ? WHERE id = ?").run(fromRunId, runId);
+  }
+
   updateTaskRunSession(runId: string, externalSessionId: string): void {
     this.db.prepare("UPDATE task_runs SET external_session_id = ? WHERE id = ?").run(externalSessionId, runId);
   }

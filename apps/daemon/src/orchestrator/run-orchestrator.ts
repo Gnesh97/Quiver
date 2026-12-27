@@ -36,6 +36,7 @@ import {
   type SkillRef,
   type SkillRegistry,
   type Task,
+  type TaskContinuation,
   type TaskProfileId,
   type TaskRun,
   type UpdateSelectionInput,
@@ -51,6 +52,7 @@ import {
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
+  isProcessAlive,
   killLeftovers,
   killProcessTree,
   loadAcpConfig,
@@ -252,6 +254,8 @@ export interface StartTaskOptions {
   chatSessionId?: string;
   dispatchTurnId?: string;
   dispatchKey?: string;
+  /** Recheck the caller's live dispatch authority at the point where the task is created. */
+  assertCanDispatch?: () => void;
   /** The new task starts with the files of this restore point. */
   fromCheckpoint?: { id: string; commitSha: string };
   /** The GitHub issue the task comes from. */
@@ -268,6 +272,20 @@ export interface StartTaskOptions {
 
 type WorkerPick = ReturnType<typeof pickModel>;
 type ReadyWorkerPick = Extract<WorkerPick, { kind: "auto" | "ready" }>;
+
+interface QuotaClaim {
+  inboxId: string;
+  revision: number;
+  note?: string;
+}
+
+class WorkerQuotaReached extends Error {
+  readonly code = "CONFLICT";
+
+  constructor() {
+    super("The selected accounts are at their limits. Choose an available account.");
+  }
+}
 
 interface WorkerReservation {
   accountIdentity: string | null;
@@ -304,6 +322,8 @@ interface RunContext {
 }
 
 interface LaunchRequest {
+  quotaClaim?: QuotaClaim;
+  quotaHandoff?: { from: TaskRun; reason: "rate_limit" | "quota_resume" };
   promptText: string;
   resumeSessionId?: string | null;
   reservation?: WorkerReservation;
@@ -357,6 +377,9 @@ const BACKGROUND_ROOM = 2_000;
 
 const lostSkills = (names: string[]): string =>
   `The saved copy of these skills is missing or was changed, so the task goes on without them: ${names.join(", ")}.`;
+
+const unavailableQuotaSkills = (names: string[]): Error =>
+  conflict(`Cannot continue until the saved copies of these skills are available: ${names.join(", ")}.`);
 
 const noMembership = (message: string): Error => Object.assign(new Error(message), { code: "NO_MEMBERSHIP" });
 
@@ -534,6 +557,15 @@ export class RunOrchestrator {
     return skills;
   }
 
+  private async quotaSkills({ taskId, workspace }: Pick<RunContext, "taskId" | "workspace">): Promise<FrozenSkill[]> {
+    const pins = this.deps.repo.skills.listTaskSkills(taskId);
+    if (!pins.length) return [];
+    if (!this.deps.skills) throw unavailableQuotaSkills(pins.map(({ name }) => name));
+    const { skills, lost } = await this.deps.skills.pinned(pins, workspace);
+    if (lost.length) throw unavailableQuotaSkills(lost);
+    return skills;
+  }
+
   /** What a resumed session was offered: its prompt still names those copies. For the record and the folder access. */
   private async resumedCatalog({ workspace, skills: chosen }: RunContext, runId: string | undefined): Promise<SkillCatalog | null> {
     if (!this.deps.skills || !runId) return null;
@@ -616,7 +648,7 @@ export class RunOrchestrator {
 
   private workerPick(state: SelectionState): Exclude<WorkerPick, { kind: "pause" }> {
     const pick = pickModel(this.deps.providerPool, state, "worker");
-    if (pick.kind === "pause") throw conflict("The selected accounts are at their limits. Choose an available account.");
+    if (pick.kind === "pause") throw new WorkerQuotaReached();
     return pick;
   }
 
@@ -738,8 +770,9 @@ export class RunOrchestrator {
     };
   }
 
-  private createStartTask(workspace: Workspace, prompt: string, options: StartTaskOptions, skills: FrozenSkill[], queued = false): Task {
+  private createStartTask(workspace: Workspace, prompt: string, options: StartTaskOptions, skills: SkillPin[], queued = false): Task {
     return this.deps.repo.runInTransaction(() => {
+      options.assertCanDispatch?.();
       const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile,
         chatSessionId: options.chatSessionId, parentCheckpointId: options.fromCheckpoint?.id, issueNumber: options.issueNumber,
         selection: options.selection, dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey,
@@ -751,7 +784,7 @@ export class RunOrchestrator {
 
   /** As startTask, but when every usable account is only busy, the task waits for one instead of being refused. */
   async startOrQueue(workspace: Workspace, prompt: string, options: StartTaskOptions): Promise<{ task: Task; run: TaskRun | null }> {
-    if (options.taskId) return this.startTask(workspace, prompt, options);
+    if (options.taskId) return this.startTask(workspace, prompt, options, true);
     const state = this.newWorkerSelection(workspace, options);
     options = { ...options, selection: state.selection };
     // Before the first attempt, which also refuses a bad choice now rather than when its turn comes. An await between
@@ -763,14 +796,18 @@ export class RunOrchestrator {
       return await this.startTask(workspace, prompt, { ...options, skills: [], pinnedSkills, onCreated: (task) => {
         created = true;
         options.onCreated?.(task);
-      } });
+      } }, true);
     } catch (err: unknown) {
       if (created || (err as { code?: string }).code !== "NO_MEMBERSHIP") throw err;
-      if (this.workerPick(state).kind === "auto") {
+      // The account may have hit its limit while this busy start was being refused.
+      if (pickModel(this.deps.providerPool, state, "worker").kind === "pause") {
+        return this.pauseStart(workspace, prompt, options, pinnedSkills);
+      }
+      if (state.selection.mode === "auto") {
         const usable = this.deps.providerPool?.selectMembership({ preferredId: options.membershipId, adapterFilter: options.provider, ignoreConcurrency: true });
         if (!usable || (options.membershipId && usable.id !== options.membershipId)) throw err;
       }
-      const task = this.createStartTask(workspace, prompt, options, skills, true);
+      const task = this.createStartTask(workspace, prompt, options, pinnedSkills, true);
       this.broadcast({ kind: "task.updated", task });
       options.onCreated?.(task);
       this.emitEvent(task.id, null, "task.warning", { summary: "Every account that can run this task is busy. It starts by itself when one is free." });
@@ -786,20 +823,25 @@ export class RunOrchestrator {
     });
   }
 
+  async startTask(workspace: Workspace, prompt: string, opts: StartTaskOptions, pauseAtQuota: true): Promise<{ task: Task; run: TaskRun | null }>;
+  async startTask(workspace: Workspace, prompt: string, opts?: string | StartTaskOptions): Promise<{ task: Task; run: TaskRun }>;
   async startTask(
     workspace: Workspace,
     prompt: string,
-    opts?: string | StartTaskOptions
-  ): Promise<{ task: Task; run: TaskRun }> {
+    opts?: string | StartTaskOptions,
+    pauseAtQuota = false
+  ): Promise<{ task: Task; run: TaskRun | null }> {
     const options: StartTaskOptions = typeof opts === "string" ? { provider: opts } : (opts ?? {});
     const { taskId } = options;
     if (!taskId) {
       // Registered as a transition once the row exists, so stopTask and stopAll also reach a start that is still bootstrapping.
-      const start: Promise<{ task: Task; run: TaskRun }> = this.startRun(workspace, prompt, { ...options, onCreated: (task) => {
-        this.withTransition(task.id, () => start).catch(() => {});
-        this.broadcast({ kind: "task.updated", task });
+      const start = this.startRun(workspace, prompt, { ...options, onCreated: (task) => {
+        if (task.status !== "needs_approval") {
+          this.withTransition(task.id, () => start).catch(() => {});
+          this.broadcast({ kind: "task.updated", task });
+        }
         options.onCreated?.(task);
-      } });
+      } }, pauseAtQuota);
       return start;
     }
     // Checked and registered without an await in between, so a queued row is only ever started once.
@@ -812,7 +854,7 @@ export class RunOrchestrator {
     // Registered as a transition so stopTask and stopAll also reach a task that is still bootstrapping.
     return this.withTransition(taskId, () => this.startRun(workspace, task.prompt, {
       ...options, ...queuedOptions, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined, issueNumber: task.issueNumber ?? undefined
-    }).catch((err: unknown) => {
+    }, pauseAtQuota).catch((err: unknown) => {
       const { code } = err as { code?: string };
       // A stop by the user always fails the row. Otherwise these codes leave it queued for a later attempt.
       const stopped = this.stopRequested.has(taskId) && !this.stoppingAll;
@@ -829,11 +871,15 @@ export class RunOrchestrator {
   private async startRun(
     workspace: Workspace,
     prompt: string,
-    options: StartTaskOptions
-  ): Promise<{ task: Task; run: TaskRun }> {
+    options: StartTaskOptions,
+    pauseAtQuota: boolean,
+    quota?: { state: SelectionState; claim: QuotaClaim }
+  ): Promise<{ task: Task; run: TaskRun | null }> {
     const profile = options.profile ?? "quick_fix";
     const pool = this.deps.providerPool;
-    const state = options.taskId ? this.deps.repo.models.readTask(options.taskId) : this.newWorkerSelection(workspace, options);
+    const { repo } = this.deps;
+    const readState = () => quota?.state ?? (options.taskId ? repo.models.readTask(options.taskId) : this.newWorkerSelection(workspace, options));
+    let state = readState();
     // Stored tasks keep their choice even if the linked chat or caller's defaults change.
     options = { ...options, selection: state.selection };
 
@@ -847,24 +893,63 @@ export class RunOrchestrator {
       }
       return selected;
     };
+    const ready = () => {
+      try {
+        return this.readyWorker(state);
+      } catch (err: unknown) {
+        const choice = state.nextSelection ?? state.selection;
+        if (pauseAtQuota && options.taskId && (err as { code?: string }).code === "CONFLICT" &&
+            choice.mode === "pinned" && choice.fallback && (state.nextSelection || state.activeSlot !== "fallback") &&
+            pool?.checkTarget(choice.primary, "worker") === "limited") {
+          // A stored choice may have lost its backup while waiting. New choices still require a valid backup.
+          throw new WorkerQuotaReached();
+        }
+        throw err;
+      }
+    };
     // Refused before the repository is read: a waiting task is tried again and again.
-    select(this.readyWorker(state));
+    try {
+      select(ready());
+    } catch (err) {
+      if (!pauseAtQuota || !(err instanceof WorkerQuotaReached)) throw err;
+    }
     // Before the worktree exists, so an invalid skills file fails with nothing to roll back.
     const skills = this.skillsText(profile, prompt);
     const { skills: chosen, lost } = await this.chooseSkills(workspace, prompt, options);
+    if (quota) {
+      const unavailable = !this.deps.skills && options.taskId
+        ? repo.skills.listTaskSkills(options.taskId).map(({ name }) => name)
+        : lost;
+      if (unavailable.length) throw unavailableQuotaSkills(unavailable);
+    }
+    const pins = [...(options.pinnedSkills ?? []).filter((pin) => lost.includes(pin.name)), ...chosen];
+    const checked = () => {
+      state = readState();
+      if (options.taskId && this.stopRequested.has(options.taskId)) throw stoppedError(options.taskId);
+      try {
+        return ready();
+      } catch (err) {
+        if (!pauseAtQuota || !(err instanceof WorkerQuotaReached)) throw err;
+        return null;
+      }
+    };
+    if (!checked()) return this.pauseStart(workspace, prompt, options, pins);
     const scored = await this.scoreTask(workspace, prompt, profile, options.override);
     // No await from here until the slot is taken, so concurrent starts cannot exceed the limit.
-    const pick = this.readyWorker(state);
+    const initialPick = checked();
+    if (!initialPick) return this.pauseStart(workspace, prompt, options, pins);
+    let pick: ReadyWorkerPick = initialPick;
     const { membership, reason: accountReason } = select(pick, scored?.tier);
     const adapter = this.resolveAdapter(membership?.adapter ?? options.provider ?? DEFAULT_ADAPTER_ID);
     // Before the slot is taken: nothing may throw between that and the try that releases it.
     const autoRouting = scored?.route(adapter.id);
-    const routing = pick.kind === "ready" ? this.pinnedRouting(pick.target, autoRouting, { ...options, prompt }) : autoRouting;
-    const reservation = this.reserveWorker(membership);
+    let routing = pick.kind === "ready" ? this.pinnedRouting(pick.target, autoRouting, { ...options, prompt }) : autoRouting;
+    if (!options.taskId) options.assertCanDispatch?.();
+    let reservation = this.reserveWorker(membership);
 
     let context: RunContext;
     try {
-      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options, chosen);
+      context = await this.prepareWorktree(workspace, prompt, profile, adapter, membership, options, chosen, quota?.claim);
       context = { ...context, model: routing?.model ?? null, effort: routing?.effort ?? null,
         tier: routing?.tier ?? "balanced", score: routing?.score ?? null, skipVerification: options.skipVerification ?? false,
         modelChoice: { state, pick } };
@@ -896,7 +981,8 @@ export class RunOrchestrator {
             scored?.compiledText && `# Repository Context\n${scored.compiledText}`
           ].filter(Boolean).join("\n\n"),
           catalog,
-          reservation: context.membership?.id === membership?.id ? reservation : undefined,
+          reservation,
+          quotaClaim: quota?.claim,
           addedSkills: chosen,
           isInitial: true,
           // A fallback for a missing CLI is another account than the reason names.
@@ -906,15 +992,71 @@ export class RunOrchestrator {
         });
         return { task: this.deps.repo.getTask(context.taskId)!, run };
       } catch (err: unknown) {
-        const next = this.nextAfterMissingBinary(context, err, options.provider);
+        if (pauseAtQuota && pick.kind === "ready" && (err instanceof WorkerQuotaReached ||
+          (pick.slot === "fallback" && isMissingBinary(err, context.worktreePath)))) {
+          // The selected account can fill up while the checkout is being prepared. Apply a pending choice or its backup.
+          const latest = repo.models.readTask(context.taskId);
+          const changed = latest.revision !== state.revision;
+          state = latest;
+          const alternate = pick.slot === "primary" || changed ? this.workerAfterQuota(state, pick.membership.id) : null;
+          const excluded = state.nextSelection?.mode === "auto" && pool
+            ? new Set([...context.triedMemberships, ...pool.exhaustedAccounts(pick.membership.id)])
+            : undefined;
+          const auto = excluded ? pool!.selectMembership({
+            excludeIds: excluded, ...this.accountOptions(scored?.tier)
+          }) : null;
+          const destination = alternate?.membership ?? auto;
+          if (destination) {
+            pick = alternate ?? { kind: "auto" };
+            const adapter = this.resolveAdapter(destination.adapter);
+            routing = scored?.route(adapter.id);
+            if (alternate) routing = this.pinnedRouting(alternate.target, routing, { ...options, prompt });
+            context = this.withWorkerModel({ ...context, adapter, membership: destination,
+              model: routing?.model ?? null, effort: routing?.effort ?? null,
+              triedMemberships: new Set([...(excluded ?? context.triedMemberships), destination.id]) }, state, pick);
+            reservation = this.reserveWorker(destination);
+            continue;
+          }
+          await this.rollbackWorktree(context.taskId, context);
+          if (this.stopRequested.has(context.taskId)) {
+            if (!options.taskId) this.setTaskStatus(context.taskId, "failed");
+            throw stoppedError(context.taskId);
+          }
+          return this.pauseStart(workspace, prompt, { ...options, taskId: context.taskId, onCreated: undefined }, pins);
+        }
+        const next = quota ? null : this.nextAfterMissingBinary(context, err, options.provider);
         if (!next) {
           // As above: startTask decides about a queued row that was stopped before its run existed.
-          if (!options.taskId || (err as { code?: string }).code !== "STOPPED") this.setTaskStatus(context.taskId, "failed");
+          if (!quota && (!options.taskId || (err as { code?: string }).code !== "STOPPED")) this.setTaskStatus(context.taskId, "failed");
+          this.assertNoUncertainRun(context.taskId);
           await this.rollbackWorktree(context.taskId, context);
           throw err;
         }
+        reservation = undefined;
         context = next;
       }
+    }
+  }
+
+  private pauseStart(workspace: Workspace, prompt: string, options: StartTaskOptions, pins: SkillPin[]): { task: Task; run: null } {
+    const { repo } = this.deps;
+    const result = repo.runInTransaction(() => {
+      const task = options.taskId ? repo.getTask(options.taskId)! : this.createStartTask(workspace, prompt, options, pins, true);
+      if (options.taskId) repo.models.setQueuedStart(task.id, options);
+      return this.storeQuotaPause(task.id, { runId: null, checkpointId: null, commentId: null, instructions: [] });
+    });
+    options.onCreated?.(result.task);
+    this.publishInbox(result);
+    return { task: result.task, run: null };
+  }
+
+  private workerAfterQuota(state: SelectionState, accountId: string): Extract<WorkerPick, { kind: "ready" }> | null {
+    try {
+      const pick = pickModel(this.deps.providerPool, state, "worker", accountId);
+      return pick.kind === "ready" ? pick : null;
+    } catch (err) {
+      if ((err as { code?: string }).code !== "CONFLICT") throw err;
+      return null;
     }
   }
 
@@ -1244,7 +1386,8 @@ export class RunOrchestrator {
     adapter: AdapterContract,
     membership: ProviderMembershipConfig | null,
     options: StartTaskOptions = {},
-    skills: FrozenSkill[] = []
+    skills: FrozenSkill[] = [],
+    quotaClaim?: QuotaClaim
   ): Promise<RunContext> {
     const { onCreated, taskId, fromCheckpoint } = options;
     const task = taskId
@@ -1315,7 +1458,7 @@ export class RunOrchestrator {
       if (stopped) {
         // As in startRun.
         if (!taskId) this.setTaskStatus(task.id, "failed");
-      } else if (!(taskId && ["REPO_DIRTY", "UNLANDED"].includes((err as { code?: string }).code ?? ""))) {
+      } else if (!quotaClaim && !(taskId && ["REPO_DIRTY", "UNLANDED"].includes((err as { code?: string }).code ?? ""))) {
         // A queued DAG row waits out a dirty repo or a leftover branch instead of failing.
         this.emitEvent(task.id, null, "run.error", { message: error.message, code: "WORKTREE_ERROR" });
         this.setTaskStatus(task.id, "failed");
@@ -1404,6 +1547,7 @@ export class RunOrchestrator {
       throw conflict("The task is still working. Stop it first.");
     }
     if (task.mergeQueuedAt) throw conflict("The task is waiting to be merged. Stop it first.");
+    if (this.deps.repo.models.continuation(taskId)) this.assertNoUncertainRun(taskId);
     if (!task.worktreePath) throw conflict("The task has no files to delete.");
     return { ...task, worktreePath: task.worktreePath };
   }
@@ -1427,11 +1571,14 @@ export class RunOrchestrator {
       branchName: task.branchName ?? "", acpConfig }, true, confirmedHead);
     this.pausedByTask.delete(taskId);
     // Also after a failure: part of the folder may be gone, so nothing may merge or continue it.
-    for (const item of this.deps.repo.listInboxItems({ taskId, status: "pending" })) {
-      const closed = this.deps.repo.resolveInboxItem(item.id, "rejected", "Task changes deleted")!;
-      this.emitEvent(taskId, item.runId, "inbox.resolved", { inboxId: item.id, decision: "rejected", kind: item.kind });
-      this.broadcast({ kind: "inbox.updated", item: closed });
-    }
+    const { repo } = this.deps;
+    const closed = repo.runInTransaction(() => {
+      repo.models.setContinuation(taskId, null);
+      repo.models.setQueuedStart(taskId, null);
+      return repo.listInboxItems({ taskId, status: "pending" })
+        .map((item) => repo.resolveInboxItem(item.id, "rejected", "Task changes deleted")!);
+    });
+    for (const item of closed) this.publishInboxResolved(item);
     // Not setTaskStatus: its listeners would wake the lead, which could start the deleted work again.
     const current = this.deps.repo.getTask(taskId)!;
     const updated = task.status === "done" ? current : this.deps.repo.updateTaskStatus(taskId, "failed")!;
@@ -1664,13 +1811,25 @@ export class RunOrchestrator {
       readOnlyPaths = await this.deps.skills?.readOnlyPaths();
       // No await from here until the process is spawned, so a stop cannot be missed in between.
       if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
+      if (request.quotaClaim) this.assertQuotaClaim(taskId, request.quotaClaim);
       if (membership) launchIdentity = this.deps.providerPool!.quotaIdentity(membership.id);
       if (request.resumeSessionId && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
         throw conflict("The selected account has changed. Try again.");
       }
       if (modelChoice?.pick.kind === "ready" && choice) {
         const pool = this.deps.providerPool!;
-        pool.validateSelection(choice);
+        const initial = request.isInitial && !request.quotaClaim;
+        const initialBackup = initial && modelChoice.pick.slot === "fallback";
+        const heldSlot = { reserved: true, reservedWindowStartedAt: request.reservation?.windowStartedAt };
+        try {
+          pool.validateSelection(choice);
+        } catch (err) {
+          if (initial && (err as { code?: string }).code === "CONFLICT" &&
+              (initialBackup || pool.checkTarget(modelChoice.pick.target, "worker", heldSlot) === "limited")) {
+            throw new WorkerQuotaReached();
+          }
+          throw err;
+        }
         const current = membership && pool.getMembership(membership.id);
         if (!membership || !current || !request.reservation || current.adapter !== membership.adapter || current.binary !== membership.binary ||
             launchIdentity !== request.reservation.accountIdentity ||
@@ -1678,9 +1837,11 @@ export class RunOrchestrator {
             (context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort) !== context.effort)) {
           throw conflict("The selected account, model or effort changed. Choose again.");
         }
-        if (pool.checkTarget(modelChoice.pick.target, "worker", {
-          reserved: true, reservedWindowStartedAt: request.reservation.windowStartedAt
-        }) !== "ready") throw conflict("The selected account can no longer start this task.");
+        const availability = pool.checkTarget(modelChoice.pick.target, "worker", heldSlot);
+        if (availability !== "ready") {
+          if (availability === "limited" || initialBackup) throw new WorkerQuotaReached();
+          throw conflict("The selected account can no longer start this task.");
+        }
       }
     } catch (err) {
       releaseSlot();
@@ -1697,7 +1858,7 @@ export class RunOrchestrator {
         selection: choice,
         logPath: path.join(this.deps.dataDir, "runs", `${taskId}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.jsonl`),
         membershipId: membership?.id ?? null,
-        handoffFromRunId: request.handoffFromRunId ?? null,
+        handoffFromRunId: request.quotaHandoff ? null : request.handoffFromRunId ?? null,
         model: context.model,
         // What really runs. The context keeps what was asked for, which a later adapter may be able to honour.
         effort: context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort)
@@ -1711,9 +1872,6 @@ export class RunOrchestrator {
           ...offered.map((skill) => ({ ...skill, selected: false }))
         ]);
       }
-      this.deps.repo.setMergeQueuedAt(taskId, null);
-      if (request.isInitial) this.deps.repo.models.setQueuedStart(taskId, null);
-      this.deps.repo.updateTaskStatus(taskId, "running");
       return r;
     });
     let created: ReturnType<typeof createRun>;
@@ -1724,11 +1882,6 @@ export class RunOrchestrator {
       throw err;
     }
     const tempRun = created;
-
-    if (context.diffCommentId) {
-      const comment = this.deps.repo.setDiffCommentRun(context.diffCommentId, tempRun.id);
-      if (comment) this.broadcast({ kind: "diff.comment.updated", comment });
-    }
 
     let settingsFile: string | undefined;
     let mcpConfigFile: string | undefined;
@@ -1757,7 +1910,8 @@ export class RunOrchestrator {
       resolveClosed = resolve;
     });
 
-    const failRun = async (err: Error) => {
+    const { repo } = this.deps;
+    const failRun = async (err: Error, remainingPid?: number) => {
       if (settled) return;
       settled = true;
       this.activeByTask.delete(taskId);
@@ -1772,9 +1926,17 @@ export class RunOrchestrator {
       if (membership && this.deps.providerPool && isMissingBinary(err, worktreePath)) {
         this.deps.providerPool.markUnavailable(membership.id, err.message);
       }
-      this.deps.repo.finishTaskRun(tempRun.id, "failed", null);
+      repo.runInTransaction(() => {
+        if (remainingPid !== undefined) repo.updateTaskRunPid(tempRun.id, remainingPid);
+        repo.finishTaskRun(tempRun.id, remainingPid === undefined ? "failed" : "reconciled", null);
+      });
       this.emitEvent(taskId, tempRun.id, "run.error", { message: err.message, code });
       resolveClosed();
+    };
+    const abortSpawned = async (pid: number, err: unknown) => {
+      await killProcessTree(pid, 600).catch(() => {});
+      // If it could not be stopped, retain the PID and prevent a second writer in the checkout.
+      await failRun(toError(err), isProcessAlive(pid) ? pid : undefined);
     };
 
     let cmd;
@@ -1833,7 +1995,7 @@ export class RunOrchestrator {
     // Keep the error listener installed across the spawn handshake.
     let spawnError: Error | null = null;
     let ready = false;
-    const spawned = await new Promise<boolean>((resolve) => {
+    const spawned = new Promise<boolean>((resolve) => {
       child.on("error", (err: Error) => {
         spawnError = err;
         if (!ready) {
@@ -1853,31 +2015,62 @@ export class RunOrchestrator {
       child.once("spawn", () => resolve(true));
     });
 
-    if (!spawned || spawnError || !child.pid) {
+    // Node can return a live PID before emitting `spawn`. Persist it while the approval is still pending.
+    if (request.quotaClaim && child.pid) {
+      try {
+        repo.updateTaskRunPid(tempRun.id, child.pid);
+      } catch (err: unknown) {
+        await abortSpawned(child.pid, err);
+        throw err;
+      }
+    }
+    const didSpawn = await spawned;
+    if (!didSpawn || spawnError || !child.pid) {
       const error = spawnError ?? new Error(`Failed to spawn adapter binary: ${cmd.command}`);
-      await failRun(error);
+      if (child.pid) await abortSpawned(child.pid, error);
+      else await failRun(error);
       throw error;
     }
 
-    ready = true;
-
-    const updatedTask = this.deps.repo.runInTransaction(() => {
-      this.deps.repo.updateTaskRunPid(tempRun.id, child.pid!);
-      if (modelChoice) {
-        const { state, pick } = modelChoice;
-        const next = activated(state, pick);
-        if (next !== state) {
-          const current = this.deps.repo.models.readTask(taskId);
-          // Edits made while preparing or spawning this run apply to the following run.
-          const applied = current.revision === state.revision ? next : {
-            ...next, nextSelection: current.nextSelection, revision: current.revision + 1
-          };
-          this.deps.repo.models.saveTask(taskId, applied, current.revision);
+    let committed;
+    try {
+      committed = repo.runInTransaction(() => {
+        const claim = request.quotaClaim;
+        if (claim) {
+          if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
+          this.assertQuotaClaim(taskId, claim);
         }
-      }
-      return this.deps.repo.getTask(taskId)!;
-    });
-    const run: TaskRun = { ...tempRun, pid: child.pid };
+        repo.updateTaskRunPid(tempRun.id, child.pid!);
+        if (request.quotaHandoff) repo.setTaskRunHandoff(tempRun.id, request.quotaHandoff.from.id);
+        if (modelChoice) {
+          const { state, pick } = modelChoice;
+          const next = activated(state, pick);
+          if (next !== state) {
+            const current = repo.models.readTask(taskId);
+            // Edits made while preparing this run apply to the following run.
+            const applied = current.revision === state.revision ? next : {
+              ...next, nextSelection: current.nextSelection, revision: current.revision + 1
+            };
+            if (!repo.models.saveTask(taskId, applied, current.revision)) throw inboxConflict();
+          }
+        }
+        const item = claim ? repo.resolveInboxItem(claim.inboxId, "approved", claim.note)! : undefined;
+        if (claim) repo.models.setContinuation(taskId, null);
+        repo.setMergeQueuedAt(taskId, null);
+        if (request.isInitial) repo.models.setQueuedStart(taskId, null);
+        const comment = context.diffCommentId ? repo.setDiffCommentRun(context.diffCommentId, tempRun.id) : undefined;
+        const task = repo.updateTaskStatus(taskId, "running")!;
+        const started = repo.appendEvent({ taskId, runId: tempRun.id, type: "run.started", logOffset: 0,
+          payload: { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification } });
+        return { item, comment, task, started };
+      });
+    } catch (err: unknown) {
+      // A process without its committed launch is never allowed to continue using this checkout.
+      await abortSpawned(child.pid, err);
+      throw err;
+    }
+    ready = true;
+    const run: TaskRun = { ...tempRun, pid: child.pid, handoffFromRunId: request.quotaHandoff?.from.id ?? tempRun.handoffFromRunId };
     const active: ActiveRun = {
       runId: run.id,
       pid: child.pid,
@@ -1891,8 +2084,11 @@ export class RunOrchestrator {
     };
     this.activeByTask.set(taskId, active);
 
-    this.broadcast({ kind: "task.updated", task: updatedTask });
-    this.emitEvent(taskId, run.id, "run.started", { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification }, 0);
+    if (committed.comment) this.broadcast({ kind: "diff.comment.updated", comment: committed.comment });
+    this.broadcast({ kind: "task.updated", task: committed.task });
+    this.broadcast({ kind: "event", event: committed.started });
+    if (committed.item) this.publishInboxResolved(committed.item);
+    if (request.quotaHandoff) this.publishQuotaHandoff(request.quotaHandoff.from, run, request.quotaHandoff.reason);
     if (request.routing) this.emitEvent(taskId, run.id, "routing.selected", request.routing);
     for (const { name } of request.addedSkills ?? []) this.emitEvent(taskId, run.id, "skill.selected", { name });
     if (catalog?.warning) this.warnOnce(taskId, catalog.warning);
@@ -1955,11 +2151,14 @@ export class RunOrchestrator {
         // Ignore double close
       }
       const finish = () => {
-        this.activeByTask.delete(taskId);
         try {
-          // Not before the files are saved: a freed slot starts the next task before a cooldown can be set.
-          releaseSlot();
-          this.handleClose(active, code);
+          this.handleClose(active, code, launchIdentity, () => {
+            try {
+              releaseSlot();
+            } finally {
+              this.activeByTask.delete(taskId);
+            }
+          });
         } finally {
           resolveClosed();
         }
@@ -2003,18 +2202,22 @@ export class RunOrchestrator {
     }
   }
 
-  private handleClose(active: ActiveRun, code: number | null): void {
-    const { runId, context, stopMode } = active;
+  private handleClose(active: ActiveRun, code: number | null, launchIdentity: string | null, releaseSlot: () => void): void {
+    const { runId, context } = active;
     const { taskId, membership } = context;
 
-    if (stopMode !== "none") {
+    const stopped = () => {
+      const { stopMode } = active;
+      if (stopMode === "none") return false;
       this.deps.repo.finishTaskRun(runId, "stopped", code);
       this.emitEvent(taskId, runId, "run.stopped", { exitCode: code, by: stopMode });
       if (stopMode === "user") this.setTaskStatus(taskId, "failed");
-      return;
-    }
+      return true;
+    };
 
-    if (code === 0) {
+    if (active.stopMode !== "none" || code === 0) {
+      releaseSlot();
+      if (stopped()) return;
       this.deps.repo.finishTaskRun(runId, "completed", code);
       this.emitEvent(taskId, runId, "run.exited", { exitCode: code });
       this.markCommentAddressed(context.diffCommentId ?? this.deps.repo.findDiffCommentByRunId(runId)?.id);
@@ -2029,31 +2232,126 @@ export class RunOrchestrator {
       return;
     }
 
-    const pool = this.deps.providerPool;
-    let next: ProviderMembershipConfig | null = null;
+    const { providerPool: pool, repo } = this.deps;
     let failure: { errorClass: TaskRun["errorClass"]; summary: string } | undefined;
-    if (pool && membership) {
-      const rules = this.deps.getErrorRules?.() ?? pool.getErrorRules();
-      const classified = context.adapter.classifyError(active.recentErrorLines.join("\n"), rules);
-      failure = { errorClass: classified.errorClass, summary: classified.summary };
-      if (classified.errorClass === "rate_limit") {
-        if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, classified.summary);
-        if (context.modelChoice?.pick.kind !== "ready" && context.attemptHandoffs < (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) {
-          next = pool.selectMembership({ excludeIds: context.triedMemberships, ...this.accountOptions(context.tier) });
+    let accountLimited = false;
+    const launchedPinned = context.modelChoice?.pick.kind === "ready";
+    try {
+      if (pool && membership) {
+        const rules = this.deps.getErrorRules?.() ?? pool.getErrorRules();
+        const classified = context.adapter.classifyError(active.recentErrorLines.join("\n"), rules);
+        const state = repo.models.readTask(taskId);
+        const manual = launchedPinned || (state.nextSelection ?? state.selection).mode === "pinned";
+        const sameAccount = launchIdentity !== null && pool.quotaIdentity(membership.id) === launchIdentity;
+        const textLimit = classified.errorClass === "rate_limit" && !classified.modelScoped;
+        const structuredLimit = manual && sameAccount && classified.errorClass === "unknown" && !classified.modelScoped &&
+          pool.quotaSignalsFor(membership.id).some((signal) => signal.source === "cli" && signal.status === "exhausted");
+        const summary = scrubSecretsAndPii(classified.summary).text;
+        failure = structuredLimit ? { errorClass: "rate_limit", summary: summary || "The account reached its limit." }
+          : { errorClass: classified.errorClass, summary };
+        accountLimited = sameAccount && (textLimit || structuredLimit);
+        // A changed Codex binding must not inherit limits from its predecessor.
+        if (sameAccount && textLimit) {
+          pool.markCooldown(membership.id, classified.retryAfterSec, failure.summary);
         }
       }
+    } finally {
+      // Cooldown and final quota observations arrive before freeing the slot for queued work.
+      releaseSlot();
     }
 
-    this.deps.repo.finishTaskRun(runId, "failed", code, failure);
+    if (stopped()) return;
+    repo.finishTaskRun(runId, "failed", code, failure);
     this.emitEvent(taskId, runId, "run.exited", { exitCode: code });
-    if (!next) {
+    if (pool && membership && failure?.errorClass === "rate_limit") {
+      const state = repo.models.readTask(taskId);
+      const choice = state.nextSelection ?? state.selection;
+      if (choice.mode === "pinned" && accountLimited) {
+        void this.withTransition(taskId, () => this.handoffAtQuota(active, state, membership.id)).catch((err: unknown) => {
+          console.error("[acp-daemon] quota handoff failed:", err);
+        });
+        return;
+      }
+      const exhausted = launchedPinned && accountLimited && state.nextSelection?.mode === "auto"
+        ? pool.exhaustedAccounts(membership.id)
+        : undefined;
+      if (choice.mode === "auto" && context.attemptHandoffs < (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) {
+        const excludeIds = exhausted ? new Set([...context.triedMemberships, ...exhausted]) : context.triedMemberships;
+        const next = pool.selectMembership({ excludeIds, ...this.accountOptions(context.tier) });
+        if (next) {
+          pool.acquireSlot(next.id);
+          void this.withTransition(taskId, () => this.handoff(active, next, state, exhausted)).catch((err: unknown) => {
+            console.error("[acp-daemon] clean handoff failed:", err);
+          });
+          return;
+        }
+      }
+      if (exhausted) {
+        this.pauseAfterQuota(active);
+        return;
+      }
+    }
+    this.setTaskStatus(taskId, "failed");
+  }
+
+  private async handoffAtQuota(from: ActiveRun, state: SelectionState, accountId: string): Promise<void> {
+    await null;
+    const { repo, providerPool: pool } = this.deps;
+    const { taskId } = from.context;
+    const previous = repo.getTaskRun(from.runId)!;
+    if (this.stopRequested.has(taskId)) {
       this.setTaskStatus(taskId, "failed");
       return;
     }
+    const pick = this.workerAfterQuota(state, accountId);
+    let slotOwnedHere = false;
+    try {
+      if (pick) {
+        const reservation = this.reserveWorker(pick.membership);
+        slotOwnedHere = true;
+        const context = this.withWorkerModel({
+          ...from.context,
+          membership: pick.membership,
+          adapter: this.resolveAdapter(pick.membership.adapter),
+          skills: await this.quotaSkills(from.context)
+        }, state, pick);
+        const prompt = await this.handoffPrompt(context, from.recentLines, "The previous account reached its limit");
+        slotOwnedHere = false;
+        await this.launchRun(context, {
+          ...prompt, reservation, quotaHandoff: { from: previous, reason: "rate_limit" }
+        });
+        if (this.stopRequested.has(taskId)) await this.killActive(taskId);
+        return;
+      }
+    } catch (err) {
+      if (slotOwnedHere) pool!.releaseSlot(pick!.membership.id);
+      if (!this.stopRequested.has(taskId)) this.warnOnce(taskId, "The selected account could not continue the task.");
+    }
 
-    pool!.acquireSlot(next.id);
-    void this.withTransition(taskId, () => this.handoff(active, next)).catch((err: unknown) => {
-      console.error("[acp-daemon] clean handoff failed:", err);
+    if (this.stopRequested.has(taskId)) {
+      this.setTaskStatus(taskId, "failed");
+      return;
+    }
+    this.pauseAfterQuota(from);
+  }
+
+  private pauseAfterQuota(from: ActiveRun): void {
+    const { repo } = this.deps;
+    const { taskId } = from.context;
+    const result = repo.runInTransaction(() => this.storeQuotaPause(taskId, {
+      runId: from.runId,
+      checkpointId: this.deps.checkpoints?.list(taskId).at(-1)?.id ?? null,
+      commentId: from.context.diffCommentId ?? repo.findDiffCommentByRunId(from.runId)?.id ?? null,
+      instructions: from.context.steering
+    }));
+    this.publishInbox(result);
+  }
+
+  private publishQuotaHandoff(from: TaskRun, to: TaskRun, reason: "rate_limit" | "quota_resume"): void {
+    this.emitEvent(from.taskId, from.id, "run.handoff", {
+      summary: `Account limit: ${from.model ?? from.provider} to ${to.model ?? to.provider}`,
+      fromMembershipId: from.membershipId, fromModel: from.model, fromEffort: from.effort,
+      toMembershipId: to.membershipId, toModel: to.model, toEffort: to.effort, reason
     });
   }
 
@@ -2091,23 +2389,108 @@ export class RunOrchestrator {
   }
 
   openInbox(taskId: string, runId: string | null, kind: InboxItem["kind"], title: string, detail: string, payload: Record<string, unknown>): InboxItem {
-    const { item, task } = this.deps.repo.runInTransaction(() => ({
+    const result = this.deps.repo.runInTransaction(() => ({
       item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: scrubSecretsAndPii(detail).text.slice(0, 4000), payload }),
       task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
     }));
+    this.publishInbox(result);
+    return result.item;
+  }
+
+  /** Called inside the same transaction that parks the task and its continuation. */
+  private storeQuotaPause(taskId: string, continuation: Omit<TaskContinuation, "pauseId">): { item: InboxItem; task: Task } {
+    const { repo } = this.deps;
+    const pending = repo.models.continuation(taskId);
+    const existing = pending && repo.getInboxItem(pending.pauseId);
+    if (existing?.status === "pending") return { item: existing, task: repo.getTask(taskId)! };
+    const item = repo.createInboxItem({
+      taskId, runId: continuation.runId, kind: "quota_reached", title: "Account limit reached",
+      detail: "Choose an available account, model and effort to continue this task.",
+      payload: { checkpointId: continuation.checkpointId, commentId: continuation.commentId }
+    });
+    repo.models.setContinuation(taskId, { ...continuation, pauseId: item.id });
+    repo.setMergeQueuedAt(taskId, null);
+    return { item, task: repo.updateTaskStatus(taskId, "needs_approval")! };
+  }
+
+  private publishInbox({ item, task }: { item: InboxItem; task: Task }): void {
+    const { taskId, runId, kind, payload } = item;
     if (kind === "doom_loop") this.emitEvent(taskId, runId, "circuit.tripped", { ...payload, summary: item.detail });
     this.emitEvent(taskId, runId, "inbox.created", { inboxId: item.id, kind, summary: item.detail });
     this.broadcast({ kind: "task.updated", task });
     this.broadcast({ kind: "inbox.updated", item });
     this.notifySettled(task);
-    return item;
   }
 
-  async resolveInboxItem(inboxId: string, decision: ResolveInboxInput["decision"], note?: string): Promise<{ item: InboxItem; task: Task }> {
+  private publishInboxResolved(item: InboxItem): void {
+    this.emitEvent(item.taskId, item.runId, "inbox.resolved", { inboxId: item.id, decision: item.status, kind: item.kind });
+    this.broadcast({ kind: "inbox.updated", item });
+  }
+
+  private assertQuotaClaim(taskId: string, claim: QuotaClaim): TaskContinuation {
+    const { repo } = this.deps;
+    const continuation = repo.models.continuation(taskId);
+    const item = repo.getInboxItem(claim.inboxId);
+    if (continuation?.pauseId !== claim.inboxId || item?.status !== "pending" || item.kind !== "quota_reached" ||
+        repo.getTask(taskId)?.status !== "needs_approval" || repo.models.readTask(taskId).revision !== claim.revision) {
+      throw inboxConflict();
+    }
+    return continuation;
+  }
+
+  private assertNoUncertainRun(taskId: string): void {
+    if (this.deps.repo.listTaskRuns(taskId).some((run) => run.status === "running" ||
+        (run.status === "reconciled" && run.pid !== null && isProcessAlive(run.pid)))) {
+      throw conflict("An earlier run may still be active. Verify that it has ended before continuing the task.");
+    }
+  }
+
+  private async resolveQuotaInbox(item: InboxItem, selection: ModelSelection, note?: string): Promise<{ item: InboxItem; task: Task }> {
+    const { repo } = this.deps;
+    const { taskId } = item;
+    if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) throw inboxConflict();
+    const stored = repo.models.readTask(taskId);
+    const claim = { inboxId: item.id, revision: stored.revision, note };
+    const continuation = this.assertQuotaClaim(taskId, claim);
+    this.assertNoUncertainRun(taskId);
+    const state = { ...stored, nextSelection: selection };
+    const task = repo.getTask(taskId)!;
+    const workspace = repo.getWorkspace(task.workspaceId);
+    if (!workspace) throw conflict("The task's project is unavailable.");
+
+    // The transition claims the pause before the first await. The durable card remains pending until spawn.
+    return this.withTransition(taskId, async () => {
+      try {
+        if (continuation.runId === null) {
+          const start = repo.models.queuedStart(taskId);
+          await this.startRun(workspace, task.prompt, { ...start, taskId, profile: task.profile }, false, { state, claim });
+        } else {
+          await this.continueInboxRun(item, { state, claim, continuation });
+        }
+      } catch (err) {
+        if ((err as { code?: string }).code === "CONFLICT") throw err;
+        throw conflict("The task could not start with that choice. Check the account and project, then try again.");
+      }
+      return { item: repo.getInboxItem(item.id)!, task: repo.getTask(taskId)! };
+    });
+  }
+
+  async resolveInboxItem(
+    inboxId: string, decision: ResolveInboxInput["decision"], note?: string, selection?: ModelSelection
+  ): Promise<{ item: InboxItem; task: Task }> {
     const repo = this.deps.repo;
     const initial = repo.getInboxItem(inboxId);
     if (!initial) throw new Error(`Inbox item ${inboxId} not found`);
     if (initial.status !== "pending") throw inboxConflict();
+    if (initial.kind === "quota_reached") {
+      if (decision !== "approved" || !selection) {
+        throw Object.assign(new Error("Choose a model to continue this task."), { code: "BAD_REQUEST" });
+      }
+      return this.resolveQuotaInbox(initial, selection, note);
+    }
+    if (repo.models.continuation(initial.taskId)) {
+      throw conflict("Choose a model from the task's quota approval.");
+    }
     const taskId = initial.taskId;
     // The user fixed the cause in their own checkout; no agent may be started for that.
     const backToMerge = initial.kind === "verification_failed" || (initial.kind === "merge_conflict" && initial.payload.retry === true);
@@ -2125,11 +2508,10 @@ export class RunOrchestrator {
       }
     }
     const item = repo.runInTransaction(() => {
-      if (repo.getInboxItem(inboxId)?.status !== "pending") throw inboxConflict();
+      if (repo.getInboxItem(inboxId)?.status !== "pending" || repo.models.continuation(taskId)) throw inboxConflict();
       return repo.resolveInboxItem(inboxId, decision, note)!;
     });
-    this.emitEvent(taskId, item.runId, "inbox.resolved", { inboxId, decision, kind: item.kind });
-    this.broadcast({ kind: "inbox.updated", item });
+    this.publishInboxResolved(item);
 
     if (decision !== "approved") {
       this.pausedByTask.delete(taskId);
@@ -2156,18 +2538,23 @@ export class RunOrchestrator {
     }
   }
 
-  private async continueInboxRun(item: InboxItem): Promise<void> {
+  private async continueInboxRun(
+    item: InboxItem, quota?: { state: SelectionState; claim: QuotaClaim; continuation: TaskContinuation }
+  ): Promise<void> {
     const { taskId } = item;
     const paused = this.pausedByTask.get(taskId);
     this.pausedByTask.delete(taskId);
     const task = this.deps.repo.getTask(taskId)!;
-    const previous = this.deps.repo.listTaskRuns(taskId).find((run) => run.id === item.runId);
+    const previous = item.runId ? this.deps.repo.getTaskRun(item.runId) ?? undefined : undefined;
+    if (quota && (!previous || previous.id !== quota.continuation.runId || previous.taskId !== taskId)) {
+      throw conflict("The interrupted run is unavailable.");
+    }
     const workspace = this.deps.repo.getWorkspace(task.workspaceId);
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     if (this.activeByTask.has(taskId)) throw new Error(`Task ${taskId} is busy`);
     const pool = this.deps.providerPool;
     const routed = previous ? this.deps.repo.insights.runRouting(previous.id) : null;
-    const state = this.deps.repo.models.readTask(taskId);
+    const state = quota?.state ?? this.deps.repo.models.readTask(taskId);
     const autoRouting = previous?.selection?.mode === "pinned" && (state.nextSelection ?? state.selection).mode === "auto"
       ? await this.scoreTask(workspace, task.prompt, task.profile) : null;
     const pick = this.readyWorker(state);
@@ -2177,13 +2564,15 @@ export class RunOrchestrator {
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);
     const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
-    const comment = previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
+    const comment = quota?.continuation.commentId ? this.deps.repo.getDiffComment(quota.continuation.commentId) :
+      previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
     const storedTier = started?.payload.tier;
     let context: RunContext = {
-      taskId, profile: task.profile, workspace, worktreePath: task.worktreePath,
+      taskId, profile: comment && quota ? "quick_fix" : task.profile, workspace, worktreePath: task.worktreePath,
       // After a restart as well, the fix of a comment needs the comment. Resolving a conflict is not that fix.
       rawPrompt: comment && item.kind !== "merge_conflict" ? buildDiffCommentPrompt(comment, task.prompt) : task.prompt,
-      branchName: task.branchName ?? "", attemptHandoffs: 0, triedMemberships: new Set(), steering: [],
+      branchName: task.branchName ?? "", attemptHandoffs: 0,
+      triedMemberships: new Set(membership ? [membership.id] : []), steering: quota?.continuation.instructions ?? [],
       diffCommentId: comment?.id ?? null,
       tier: storedTier === "fast" || storedTier === "frontier" ? storedTier : "balanced",
       skipVerification: started?.payload.skipVerification === true,
@@ -2217,9 +2606,15 @@ export class RunOrchestrator {
         }
       }
       const continuation = await this.prepareInboxContinuation(context, item, previous, paused?.recentLines ?? []);
-      if (this.stopRequested.has(taskId)) throw new Error(`Task ${taskId} was stopped during continuation`);
+      if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
       slotOwnedHere = false;
-      await this.launchRun(continuation.context, { ...continuation.request, reservation });
+      await this.launchRun(continuation.context, {
+        ...continuation.request, reservation,
+        ...(quota && previous && {
+          quotaClaim: quota.claim,
+          quotaHandoff: { from: previous, reason: "quota_resume" }
+        })
+      });
       if (this.stopRequested.has(taskId)) await this.killActive(taskId);
     } catch (err) {
       if (slotOwnedHere) pool!.releaseSlot(membership!.id);
@@ -2234,6 +2629,10 @@ export class RunOrchestrator {
     recentLines: string[]
   ): Promise<{ context: RunContext; request: LaunchRequest }> {
     const { adapter, acpConfig } = context;
+    if (item.kind === "quota_reached") {
+      context = { ...context, skills: await this.quotaSkills(context) };
+      return { context, request: await this.handoffPrompt(context, [], "The previous account reached its limit") };
+    }
     context = await this.withTaskSkills(context);
     let resumeSessionId: string | null = null;
     let prompt: Pick<LaunchRequest, "promptText" | "catalog">;
@@ -2358,6 +2757,7 @@ export class RunOrchestrator {
     const task = this.deps.repo.getTask(taskId);
     if (!task) throw new Error(`Task ${taskId} not found`);
     if (this.activeByTask.has(taskId) || this.transitioning.has(taskId) || task.status === "queued" || task.status === "running" || task.status === "verifying") throw new Error(`Task ${taskId} is busy`);
+    if (this.deps.repo.models.continuation(taskId)) throw conflict("Choose a model from the task's quota approval.");
     const workspace = this.deps.repo.getWorkspace(task.workspaceId);
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     return this.withTransition(taskId, async () => {
@@ -2368,7 +2768,7 @@ export class RunOrchestrator {
     });
   }
 
-  private async handoff(from: ActiveRun, next: ProviderMembershipConfig): Promise<void> {
+  private async handoff(from: ActiveRun, next: ProviderMembershipConfig, state: SelectionState, exhausted?: ReadonlySet<string>): Promise<void> {
     // Yield so the transition is fully registered before listeners can react to run.handoff.
     await null;
     const { taskId, membership } = from.context;
@@ -2380,8 +2780,17 @@ export class RunOrchestrator {
       });
     let reservedId: string | null = next.id;
     try {
-      announce(next.id);
-      let context = this.switchMembership(await this.withTaskSkills(from.context), next);
+      const previous = exhausted ? this.deps.repo.getTaskRun(from.runId)! : undefined;
+      if (!previous) announce(next.id);
+      const source = exhausted ? { ...from.context, skills: await this.quotaSkills(from.context),
+        triedMemberships: new Set([...from.context.triedMemberships, ...exhausted]) } : await this.withTaskSkills(from.context);
+      let context = this.withWorkerModel(this.switchMembership(source, next), state, { kind: "auto" });
+      if (from.context.modelChoice?.pick.kind === "ready") {
+        const scored = await this.scoreTask(context.workspace, context.rawPrompt, context.profile);
+        const routed = scored?.route(context.adapter.id);
+        context = { ...context, model: routed?.model ?? null, effort: routed?.effort ?? null,
+          tier: routed?.tier ?? "balanced", score: routed?.score ?? null };
+      }
       for (;;) {
         const prompt = await this.handoffPrompt(context, from.recentLines, `Rate limit on ${membership!.id}`);
         if (this.stopRequested.has(taskId)) {
@@ -2391,19 +2800,24 @@ export class RunOrchestrator {
         }
         reservedId = null;
         try {
-          await this.launchRun(context, { ...prompt, handoffFromRunId: from.runId });
+          await this.launchRun(context, { ...prompt, handoffFromRunId: from.runId,
+            ...(previous && { quotaHandoff: { from: previous, reason: "rate_limit" } }) });
           break;
         } catch (err: unknown) {
           const fallback = this.nextAfterMissingBinary(context, err);
           if (!fallback) throw err;
           context = fallback;
           reservedId = fallback.membership!.id;
-          announce(reservedId);
+          if (!previous) announce(reservedId);
         }
       }
       if (this.stopRequested.has(taskId)) await this.killActive(taskId);
     } catch (err: unknown) {
       if (reservedId) this.deps.providerPool!.releaseSlot(reservedId);
+      if (exhausted && !this.stopRequested.has(taskId)) {
+        this.pauseAfterQuota(from);
+        return;
+      }
       this.setTaskStatus(taskId, "failed");
       throw err;
     }

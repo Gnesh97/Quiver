@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { WsServerMessageSchema, type AdapterContract, type AdapterRunInput, type ProviderMembershipConfig, type SkillInstallRequest, type WsServerMessage } from "@acp/shared";
+import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -524,8 +525,13 @@ errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }
     fs.mkdirSync(f.staging("cut-off"), { recursive: true });
     const token = "t".repeat(64);
     const mcpTokens = { worker: "w".repeat(64), lead: "l".repeat(64) };
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const leadChat = {
+      attemptId: (id: string) => id === chat.id ? "active-attempt" : undefined,
+      isReportTurn: () => false
+    } as unknown as LeadChatOrchestrator;
     const { app } = createDaemonApp({
-      repo: f.repo, orchestrator, worktreeManager: new WorktreeManager(), token, mcpTokens, dataDir: f.dataDir, skills: f.service
+      repo: f.repo, orchestrator, worktreeManager: new WorktreeManager(), token, mcpTokens, dataDir: f.dataDir, skills: f.service, leadChat
     });
     await vi.waitFor(() => expect(fs.existsSync(f.staging("cut-off"))).toBe(false));
     const send = async (route: string, bearer: string, body: unknown) => {
@@ -535,8 +541,7 @@ errorRules: { rate_limit: ["429"], auth: ["401"], transient: ["503"] }
       });
       return { status: res.status, body: (await res.json()) as any };
     };
-    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
-    const query = new URLSearchParams({ workspaceId: f.workspace.id, chatSessionId: chat.id });
+    const query = new URLSearchParams({ workspaceId: f.workspace.id, chatSessionId: chat.id, runId: "active-attempt" });
     const leadToken = scopeMcpToken(mcpTokens.lead, query);
 
     const proposed = await send(`/mcp/lead?${query}`, leadToken, {

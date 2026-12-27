@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdapterRunInput, CreateSpecInput, SkillScope } from "@acp/shared";
+import type { AdapterRunInput, CreateSpecInput, ModelSelection, SkillScope } from "@acp/shared";
 import type { FrozenSkill } from "../skills/skill-service.js";
 import { SpecEngine } from "../spec/spec-engine.js";
 import { skillDirs } from "./run-orchestrator.js";
@@ -95,6 +95,84 @@ describe("skills of a run", () => {
 });
 
 describe("skills of a continued task: failover and rewind", () => {
+  const sourceChoice = {
+    mode: "pinned", primary: { accountId: "m1", model: "claude-sonnet-5-6", reasoningEffort: "medium" }, fallback: null
+  } satisfies ModelSelection;
+  const destinationChoice = {
+    mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null
+  } satisfies ModelSelection;
+
+  it("quota handoff after restart keeps chosen hashes and rebuilds the destination catalog", async () => {
+    const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
+    const chosenBody = `${"Chosen instructions. ".repeat(300)} END OF CHOSEN SKILL`;
+    const chosen = write(path.join(f.global, "chosen"), chosenBody);
+    write(path.join(f.global, "notes"), "Keep the exact notes");
+    const sourceOffer = write(path.join(f.home, ".codex", "skills", "source-offer"));
+    await f.skills.choose(sourceOffer, "keep");
+    const { task, run } = await f.orchestrator.startTask(f.ws, "do it", {
+      selection: sourceChoice, skills: [ref("chosen"), ref("notes")]
+    });
+    await f.settled(task.id);
+    const [card] = f.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    expect(card).toMatchObject({ kind: "quota_reached", runId: run.id });
+    expect(f.launches).toHaveLength(1);
+    expect(f.launches[0]!.input.prompt).toContain("- source-offer:");
+    const pins = f.repo.skills.listTaskSkills(task.id);
+    expect(pins.map(({ name }) => name)).toEqual(["chosen", "notes"]);
+    edit(chosen);
+    const prepared = f.repo.createTaskRun({
+      taskId: task.id, provider: "codex-cli", pid: null, logPath: path.join(f.dataDir, "interrupted.jsonl")
+    });
+
+    const restarted = await f.restart();
+    expect(restarted.repo.getTaskRun(prepared.id)?.status).toBe("reconciled");
+    const destinationOffer = write(path.join(f.home, ".claude", "skills", "destination-offer"));
+    await restarted.skills.choose(destinationOffer, "keep");
+    await restarted.orchestrator.resolveInboxItem(card!.id, "approved", undefined, destinationChoice);
+    await restarted.settled(task.id);
+
+    expect(f.launches).toHaveLength(2);
+    const { input, resumed } = f.launches[1]!;
+    expect(resumed).toBe(false);
+    expect(input).toMatchObject({ model: "gpt-6.2-sol", effort: "high" });
+    expect(input.prompt).toContain(chosenBody);
+    expect(input.prompt).toContain("Keep the exact notes");
+    expect(input.prompt).toContain("- destination-offer:");
+    expect(input.prompt).toContain("partial.txt");
+    expect(input.prompt).not.toContain("EDITED BODY");
+    expect(input.prompt).not.toContain("- source-offer:");
+    const handoff = restarted.repo.listTaskRuns(task.id).find((attempt) => attempt.handoffFromRunId === run.id)!;
+    const saved = restarted.repo.skills.listRunSkills(handoff.id);
+    expect(saved.filter((skill) => skill.selected)).toMatchObject(pins);
+    expect(saved.filter((skill) => !skill.selected)).toMatchObject([{ name: "destination-offer", scope: "cli" }]);
+    expect(restarted.repo.skills.listTaskSkills(task.id)).toEqual(pins);
+    expect(restarted.repo.getInboxItem(card!.id)?.status).toBe("approved");
+  });
+
+  it("leaves the quota action pending when it cannot recover a chosen skill hash", async () => {
+    const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
+    const chosen = write(path.join(f.global, "chosen"));
+    const { task } = await f.orchestrator.startTask(f.ws, "do it", { selection: sourceChoice, skills: [ref("chosen")] });
+    await f.settled(task.id);
+    const [card] = f.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    expect(card?.kind).toBe("quota_reached");
+    const [pin] = f.repo.skills.listTaskSkills(task.id);
+    edit(chosen);
+    drop(path.join(f.dataDir, "skill-snapshots", pin!.hash));
+
+    const restarted = await f.restart();
+    const selection = restarted.repo.models.readTask(task.id);
+    await expect(restarted.orchestrator.resolveInboxItem(card!.id, "approved", undefined, destinationChoice))
+      .rejects.toMatchObject({ code: "CONFLICT", message: expect.stringContaining("Cannot continue until") });
+    expect(restarted.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(restarted.repo.models.readTask(task.id)).toEqual(selection);
+    expect(restarted.repo.listInboxItems({ taskId: task.id, status: "pending" })).toEqual([card]);
+    expect(restarted.repo.skills.listTaskSkills(task.id)).toEqual([pin]);
+    expect(restarted.repo.listTaskRuns(task.id)).toHaveLength(1);
+    expect(f.launches).toHaveLength(1);
+    expect(restarted.providerPool.getState("m2")?.activeRuns).toBe(0);
+  });
+
   it("passes chosen skills on to the new CLI of a failover", async () => {
     const f = setup("claude-code", { second: "codex-cli", scripts: [RATE_LIMITED] });
     write(path.join(f.global, "mine"));

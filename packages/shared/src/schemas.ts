@@ -336,6 +336,7 @@ export const SpecPayloadSchema = z.object({
   selectionState: SelectionStateSchema.optional(),
   pausedPass: z.enum(["architect", "skeptic"]).optional(),
   pauseId: z.string().min(1).optional(),
+  attemptPid: z.number().int().positive().optional(),
   status: z.enum(["running", "awaiting_model", "awaiting_approval", "approved", "failed"]),
   request: z.string(),
   chatSessionId: z.string().nullable(),
@@ -1023,6 +1024,7 @@ export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
 /** Resume by reference to stored messages and checked skill copies, never by replaying raw CLI output. */
 export const PendingTurnSchema = z.strictObject({
   pauseId: z.string().min(1),
+  attemptPid: z.number().int().positive().optional(),
   messageId: z.string().min(1).nullable(),
   reportTaskId: z.string().min(1).nullable(),
   dispatchedTaskIds: z.array(z.string().min(1)),
