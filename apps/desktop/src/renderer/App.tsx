@@ -103,7 +103,7 @@ export function App() {
   }
 
   function showCreatedSpec(spec: Artifact) {
-    if (spec.workspaceId) selectSpec(spec.id, spec.workspaceId);
+    selectSpec(spec.id, spec.workspaceId);
     setView("specs");
   }
 
