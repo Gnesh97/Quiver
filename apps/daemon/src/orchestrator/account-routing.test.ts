@@ -44,6 +44,7 @@ const PINNED = {
   primary: { accountId: "m2", model: "claude-haiku-5-5", reasoningEffort: "low" },
   fallback: { accountId: "m1", model: "gpt-6-luna", reasoningEffort: "xhigh" }
 } as const satisfies ModelSelection;
+const NEXT_PIN = { ...PINNED, primary: { ...PINNED.primary, model: "claude-sonnet-5-6" } } as const;
 
 /** Prints one JSON line; `utilization` in it is what the account reports. */
 function fakeAdapter(id: string, report: Record<string, unknown> = {}, sleepMs = 0): AdapterContract {
@@ -120,6 +121,74 @@ function setup(adapters: AdapterContract[], { codexHome, limit = 2 }: { codexHom
 }
 
 describe("account routing", () => {
+  it("updates an idle task's model with revision and catalog checks", () => {
+    const { orchestrator, repo, ws } = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "p" });
+    const update = { selection: PINNED, revision: 0 };
+
+    expect(orchestrator.updateSelection(task.id, update).selectionState).toEqual({
+      selection: PINNED, activeSlot: null, nextSelection: null, revision: 1
+    });
+    expect(() => orchestrator.updateSelection(task.id, { ...update, selection: NEXT_PIN })).toThrowError(expect.objectContaining({ code: "CONFLICT" }));
+    const invalid = { ...PINNED, primary: { ...PINNED.primary, model: "invalid-model" } };
+    expect(() => orchestrator.updateSelection(task.id, { selection: invalid, revision: 1 })).toThrowError(expect.objectContaining({ code: "CONFLICT" }));
+    expect(repo.models.readTask(task.id).selection).toEqual(PINNED);
+  });
+
+  it("requires quota continuation to apply a model change to a paused task", () => {
+    const { orchestrator, repo, ws } = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "p", selection: PINNED });
+    const item = orchestrator.openInbox(task.id, null, "quota_reached", "Account limit", "Choose an available account", {});
+
+    expect(() => orchestrator.updateSelection(task.id, { selection: NEXT_PIN, revision: 0 })).toThrowError(expect.objectContaining({ code: "CONFLICT" }));
+    expect(repo.getInboxItem(item.id)?.status).toBe("pending");
+    expect(repo.models.readTask(task.id)).toMatchObject({ selection: PINNED, nextSelection: null, revision: 0 });
+  });
+
+  it("keeps the active process and applies a pending model once on the next successful launch", async () => {
+    const release = path.join(tmp(), "release");
+    const claude = fakeAdapter("claude-code");
+    const command = vi.spyOn(claude, "buildCommand").mockImplementationOnce(({ cwd }) => ({
+      command: process.execPath, cwd, args: ["-e", `const fs = require("node:fs");
+        const timer = setInterval(() => fs.existsSync(process.argv[1]) && clearInterval(timer), 25);`, release]
+    }));
+    const t = setup([fakeAdapter("codex-cli"), claude]);
+    const { task, run } = await t.orchestrator.startTask(t.ws, "p", { selection: PINNED });
+    const revision = task.selectionState!.revision;
+
+    expect(t.orchestrator.updateSelection(task.id, { selection: NEXT_PIN, revision }).selectionState).toEqual({
+      selection: PINNED, activeSlot: "primary", nextSelection: NEXT_PIN, revision: revision + 1
+    });
+    expect(t.repo.listTaskRuns(task.id)).toMatchObject([{ id: run.id, pid: run.pid, status: "running" }]);
+    fs.writeFileSync(release, "");
+    await t.finished(task.id);
+    expect(t.repo.getTask(task.id)?.status).toBe("done");
+    expect(t.repo.models.readTask(task.id)).toMatchObject({ selection: PINNED, nextSelection: NEXT_PIN, revision: revision + 1 });
+
+    const comment = t.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "fix it" });
+    command.mockImplementationOnce(() => { throw new Error("failed to build command"); });
+    await expect(t.orchestrator.runDiffCommentFix(task.id, comment.id)).rejects.toThrow("failed to build command");
+    expect(t.repo.models.readTask(task.id)).toMatchObject({ selection: PINNED, nextSelection: NEXT_PIN, revision: revision + 1 });
+
+    const fix = await t.orchestrator.runDiffCommentFix(task.id, comment.id);
+    expect(fix.run).toMatchObject({ model: NEXT_PIN.primary.model, selection: NEXT_PIN });
+    expect(t.repo.models.readTask(task.id)).toMatchObject({ selection: NEXT_PIN, nextSelection: null, revision: revision + 2 });
+    await t.finished(task.id);
+    await t.orchestrator.runDiffCommentFix(task.id, comment.id);
+    expect(t.repo.models.readTask(task.id).revision).toBe(revision + 2);
+  });
+
+  it("stages a choice edited during preparation while recording the model that launched", async () => {
+    const t = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
+    const { task, run } = await t.orchestrator.startTask(t.ws, "p", {
+      selection: PINNED,
+      onCreated: ({ id }) => { t.orchestrator.updateSelection(id, { selection: NEXT_PIN, revision: 0 }); }
+    });
+
+    expect(run.selection).toEqual(PINNED);
+    expect(task.selectionState).toMatchObject({ selection: PINNED, activeSlot: "primary", nextSelection: NEXT_PIN });
+  });
+
   it("previews and launches the exact Worker target, with explicit Auto taking precedence", async () => {
     const claude = fakeAdapter("claude-code");
     const command = vi.spyOn(claude, "buildCommand");
@@ -286,10 +355,10 @@ describe("account routing", () => {
     expect(t.pool.getState("m1")?.activeRuns).toBe(0);
   });
 
-  it("discards an external session ID reported by a run on the previous Codex account", async () => {
+  it("discards live quota and a session ID reported by the previous Codex account", async () => {
     const release = path.join(tmp(), "release");
     const script = `const fs = require("node:fs"); const timer = setInterval(() => {
-      if (fs.existsSync(process.argv[1])) { console.log(JSON.stringify({ thread: process.argv[2] })); clearInterval(timer); }
+      if (fs.existsSync(process.argv[1])) { console.log(JSON.stringify({ thread: process.argv[2], utilization: 0.9 })); clearInterval(timer); }
     }, 25);`;
     const codex = fakeAdapter("codex-cli");
     codex.buildCommand = ({ cwd }) => ({ command: process.execPath, args: ["-e", script, release, THREAD], cwd });
@@ -305,6 +374,7 @@ describe("account routing", () => {
 
     expect(t.repo.getTask(task.id)?.status).toBe("done");
     expect(t.repo.getTaskRun(run.id)?.externalSessionId).toBeNull();
+    expect(t.pool.getState("m1")!.quota).toEqual([]);
   });
 
   it("starts a comment fix with a changed pin from a clean context", async () => {
@@ -397,6 +467,31 @@ describe("account routing", () => {
     await t.finished(task.id);
     expect(JSON.parse(readRunLogs(run.logPath)[0]!.line)).toMatchObject({ home: codexHome });
     expect(t.pool.getState("m1")!.quota).toMatchObject([{ window: "five_hour", usedRatio: 0.4 }]);
+  });
+
+  it("discards a closing Codex rollout after the account binding changes", async () => {
+    const { home, retarget } = linkedCodexHome();
+    const release = path.join(tmp(), "release");
+    const codex = fakeAdapter("codex-cli");
+    codex.buildCommand = ({ cwd }) => ({ command: process.execPath, cwd, args: ["-e", `
+      console.log(JSON.stringify({ thread: process.argv[2] }));
+      const fs = require("node:fs"); const timer = setInterval(() => fs.existsSync(process.argv[1]) && clearInterval(timer), 25);`, release, THREAD] });
+    const t = setup([codex, fakeAdapter("claude-code")], { codexHome: home });
+    const { task, run } = await t.orchestrator.startTask(t.ws, "p");
+    await vi.waitFor(() => expect(t.repo.getTaskRun(run.id)?.externalSessionId).toBe(THREAD));
+    retarget();
+    t.pool.syncConfig();
+    const now = new Date();
+    const day = path.join(home, "sessions", String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0"));
+    fs.mkdirSync(day, { recursive: true });
+    fs.writeFileSync(path.join(day, `rollout-x-${THREAD}.jsonl`), JSON.stringify({ timestamp: now.toISOString(), type: "event_msg",
+      payload: { type: "token_count", rate_limits: { primary: { used_percent: 90, window_minutes: 300, resets_in_seconds: 600 } } } }) + "\n");
+
+    fs.writeFileSync(release, "");
+    await t.finished(task.id);
+    expect(t.repo.getTask(task.id)?.status).toBe("done");
+    expect(t.pool.getState("m1")!.quota).toEqual([]);
   });
 
   it("forgets the reported limits on a manual reset, not when a cooldown expires", async () => {

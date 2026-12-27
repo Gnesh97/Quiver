@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, WsServerMessage } from "@acp/shared";
+import { getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -138,7 +139,45 @@ afterEach(async () => {
 });
 
 describe("LeadChatOrchestrator", () => {
-  it("runs the exact Lead choice and keeps a running turn's next choice after completion", async () => {
+  it("collects a live Lead warning and the Codex rollout without stopping either turn", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const real = getAdapter(id);
+      return { ...fakeAdapter(id), parseLine: real.parseLine.bind(real), readQuota: real.readQuota?.bind(real) };
+    });
+    const home = path.join(dir, "codex-home");
+    const threadId = "00000000-0000-7000-8000-000000000001";
+    const now = new Date();
+    const sessions = path.join(home, "sessions", `${now.getFullYear()}`, `${now.getMonth() + 1}`.padStart(2, "0"), `${now.getDate()}`.padStart(2, "0"));
+    fs.mkdirSync(sessions, { recursive: true });
+    const config = fs.readFileSync(providerConfig.filePath, "utf8");
+    fs.writeFileSync(providerConfig.filePath, config.replace("id: codex-b,", `id: codex-b, codexHome: ${JSON.stringify(home)},`));
+    expect(providerConfig.reload()).toBe(true);
+    pool.syncConfig();
+    const gate = path.join(dir, "finish-warning-turn");
+    scripts.push(`console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed_warning",rateLimitType:"five_hour",utilization:0.1}}));`
+      + afterGate(gate, `console.log(JSON.stringify({type:"result",result:"still running"}));`));
+    const claude = lead.createSession(workspace, { title: "Claude chat", autoWake: false,
+      leadSelection: { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } });
+    const turn = lead.sendMessage(claude.id, "Claude question");
+    await vi.waitFor(() => expect(pool.getState("claude-a")?.quota).toMatchObject([{ window: "five_hour", status: "warning", usedRatio: 0.1 }]));
+    expect(repo.getChatSession(claude.id)?.status).toBe("running");
+    expect(calls).toHaveLength(1);
+    fs.writeFileSync(gate, "");
+    expect((await turn).message.content).toBe("still running");
+
+    fs.writeFileSync(path.join(sessions, `rollout-test-${threadId}.jsonl`), JSON.stringify({ timestamp: now.toISOString(),
+      payload: { type: "token_count", rate_limits: { primary: { used_percent: 95, window_minutes: 300, resets_in_seconds: 1800 } } } }) + "\n");
+    scripts.push(`console.log(JSON.stringify({type:"thread.started",thread_id:${JSON.stringify(threadId)}}));`
+      + `console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"codex answer"}}));`);
+    const codex = lead.createSession(workspace, { title: "Codex chat", autoWake: false,
+      leadSelection: { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } });
+    const result = await lead.sendMessage(codex.id, "Codex question");
+    expect(result.session).toMatchObject({ status: "idle", externalSessionId: threadId });
+    expect(result.message.content).toBe("codex answer");
+    expect(pool.getState("codex-b")?.quota).toMatchObject([{ window: "five_hour", usedRatio: 0.95 }]);
+  });
+
+  it("runs the exact Lead choice and a late turn cannot overwrite the next model", async () => {
     const initial = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
     const worker = { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } as const;
     const next = { ...initial, primary: { ...initial.primary, model: "gpt-6-luna", reasoningEffort: "xhigh" } } as const;

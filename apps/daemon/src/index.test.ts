@@ -5,8 +5,11 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import type { ModelCatalog, WsServerMessage } from "@acp/shared";
+import { ProvidersConfigLoader } from "@acp/core";
+import type { ModelCatalog, QuotaNoticeView, WsServerMessage } from "@acp/shared";
 import { readApiToken, startDaemon } from "./index.js";
+import { openDatabase } from "./db/connection.js";
+import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
@@ -29,6 +32,69 @@ describe("readApiToken", () => {
 });
 
 describe("startDaemon", () => {
+  it("restores quota warnings at startup and broadcasts quota changes over the authenticated socket", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-quota-api-"));
+    const configDir = path.join(dataDir, "config");
+    vi.stubEnv("ACP_CONFIG_DIR", configDir);
+    vi.spyOn(ProviderPool.prototype, "runHealthChecks").mockResolvedValue([]);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    runMigrations(db);
+    const providersFile = path.join(resolveDefaultsDir(process.env), "providers.yaml");
+    const pool = new ProviderPool(new DaemonRepository(db), new ProvidersConfigLoader(providersFile));
+    const endsAt = new Date(Date.now() + 3_600_000).toISOString();
+    pool.observeQuota("claude-primary", [{ window: "weekly", resetsAt: endsAt, observedAt: new Date().toISOString(),
+      usedRatio: 0.3, status: "warning" }]);
+    db.close();
+
+    const token = "f".repeat(64);
+    const { port } = await startDaemon({ dataDir, port: 0, token });
+    const base = `127.0.0.1:${port}`;
+    const headers = { authorization: `Bearer ${token}` };
+    const socket = new WebSocket(`ws://${base}/ws?token=${token}`);
+    const received: WsServerMessage[] = [];
+    socket.on("message", (message) => received.push(JSON.parse(message.toString()) as WsServerMessage));
+    const request = (url: string, method = "GET") => fetch(`http://${base}/api/${url}`, { method, headers });
+    const getNotices = async () => {
+      const response = await request("quota-notices");
+      expect(response.status).toBe(200);
+      return (await response.json() as { notices: QuotaNoticeView[] }).notices;
+    };
+
+    try {
+      await once(socket, "open");
+      expect((await fetch(`http://${base}/api/quota-notices`)).status).toBe(401);
+      const [notice] = await getNotices();
+      expect(notice).toMatchObject({ accountId: "claude-primary", window: "weekly", endsAt, status: "warning" });
+      const dismissPath = `quota-notices/${notice!.id}/dismiss`;
+      const response = await request(dismissPath, "POST");
+      expect(response.status).toBe(200);
+      const dismissed = { ...notice!, status: "dismissed", revision: notice!.revision + 1 };
+      expect(await response.json()).toEqual({ notice: dismissed });
+      await vi.waitFor(() => expect(received).toContainEqual({ kind: "quota.notice.updated", ...dismissed }));
+      expect(await getNotices()).toEqual([dismissed]);
+
+      expect((await request("providers/claude-primary/reset-cooldown", "POST")).status).toBe(200);
+      await vi.waitFor(() => expect(received).toContainEqual({ kind: "quota.notice.updated", ...dismissed,
+        status: "cleared", revision: dismissed.revision + 1 }));
+      expect(await getNotices()).toEqual([]);
+      expect((await request(dismissPath, "POST")).status).toBe(404);
+    } finally {
+      socket.terminate();
+      await request("shutdown", "POST");
+      await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+      signals.forEach((signal, i) => {
+        for (const listener of process.listeners(signal)) {
+          if (!before[i]!.includes(listener)) process.removeListener(signal, listener);
+        }
+      });
+      vi.unstubAllEnvs();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("serves configured model efforts and announces a routing reload", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-catalog-"));
     const configDir = path.join(dataDir, "config");

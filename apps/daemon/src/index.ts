@@ -24,6 +24,7 @@ import { Playbooks } from "./orchestrator/playbooks.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { VerificationGate } from "./orchestrator/verification-gate.js";
 import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
+import { NoticeService } from "./quota/notice-service.js";
 import { acquireDaemonLock, cleanupDaemonFiles, writeRuntimeInfo } from "./runtime/lock.js";
 import { createDaemonApp } from "./server/app.js";
 import { SkillService } from "./skills/skill-service.js";
@@ -63,6 +64,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
   let server: ReturnType<typeof serve> | undefined;
   let configLoader: ProvidersConfigLoader | undefined;
   let routingConfigLoader: RoutingConfigLoader | undefined;
+  let noticeService: NoticeService | undefined;
   try {
     db = openDatabase(path.join(dataDir, "acp.sqlite"));
     runMigrations(db);
@@ -121,6 +123,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, playbooks });
     const rebaseWatcher = new RebaseWatcher({ repo, orchestrator, worktreeManager, checkpoints, onBroadcast: (msg) => broadcast(msg) });
     const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
+    const quotaNotices = new NoticeService(repo, providerPool, (msg) => broadcast(msg));
+    noticeService = quotaNotices;
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
       orchestrator,
@@ -129,6 +133,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       mcpTokens,
       dataDir,
       providerPool,
+      quotaNotices,
       routingConfigLoader: routingLoader,
       ptyManager,
       leadChat,
@@ -144,19 +149,24 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     });
     leadChat.setOnBroadcast(broadcast);
     providerPool.setOnUpdated((state) => {
+      quotaNotices.refresh(state.membershipId);
       broadcast({ kind: "provider.updated", provider: state });
       scheduler.tickAll();
     });
-    loader.startWatching(() => {
-      providerPool.syncConfig();
+    const announceProviders = () => {
+      quotaNotices.refreshAll();
       broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
       scheduler.tickAll();
+    };
+    loader.startWatching(() => {
+      providerPool.syncConfig();
+      announceProviders();
     });
     routingLoader.startWatching((config) => {
       providerPool.setModelEfforts(config.modelEfforts ?? {});
-      broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
-      scheduler.tickAll();
+      announceProviders();
     });
+    quotaNotices.refreshAll();
 
     server = serve({
       fetch: app.fetch,
@@ -181,6 +191,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       shuttingDown = true;
       clearInterval(wake);
       clearInterval(expiry);
+      quotaNotices.close();
       loader.close();
       routingLoader.close();
       ptyManager.killAll();
@@ -210,6 +221,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       // A repo turning clean or a cooldown expiring emits no event.
       void rebaseWatcher.tick();
       wake = setInterval(() => {
+        quotaNotices.refreshAll();
         scheduler.tickAll();
         void rebaseWatcher.tick();
       }, 30_000);
@@ -222,6 +234,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
 
     return { server, port: address.port, token, dataDir, db };
   } catch (err) {
+    noticeService?.close();
     configLoader?.close();
     routingConfigLoader?.close();
     server?.close();

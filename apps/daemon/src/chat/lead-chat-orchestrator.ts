@@ -34,6 +34,7 @@ import { activated, pickModel } from "../orchestrator/model-choice.js";
 import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
+import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 
@@ -131,6 +132,9 @@ export class LeadChatOrchestrator {
     const current = this.requireSession(sessionId);
     const state = current.leadState ?? initialSelectionState();
     const { leadSelection, workerSelection } = patch;
+    if (current.status === "awaiting_model" && (leadSelection || workerSelection || patch.membershipId)) {
+      throw chatError("CONFLICT", "Continue the paused chat with a model selection.");
+    }
     if (leadSelection || workerSelection) {
       if (patch.membershipId || patch.revision === undefined) throw chatError("BAD_REQUEST", "Provide the model selection and current revision.");
       if (patch.revision !== state.revision) throw chatError("CONFLICT", "The model selection has changed.");
@@ -376,6 +380,7 @@ export class LeadChatOrchestrator {
 
       const attempt = await this.spawnTurn({
         session, workspace, membership, adapter, model, effort, resumeId, active,
+        quotaIdentity,
         skillDirs: skillDirs(active.skills, catalog?.skills ?? []),
         beforeLaunch: () => {
           if (pool.quotaIdentity(membership.id) !== quotaIdentity) {
@@ -487,6 +492,7 @@ export class LeadChatOrchestrator {
     model: string | null;
     effort: EffortLevel | null;
     resumeId: string | null;
+    quotaIdentity: string | null;
     active: ActiveTurn;
     skillDirs: string[];
     beforeLaunch: () => void;
@@ -540,8 +546,9 @@ export class LeadChatOrchestrator {
       const env = childEnv({ ...mcpBridge?.env, ...codexEnv(membership) });
       delete env.CLAUDECODE;
       const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
+      const quota = quotaObserver(this.deps.providerPool, membership, adapter, turn.quotaIdentity);
       const child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
-      const result = this.collect(session.id, adapter, child, active);
+      const result = this.collect(session.id, adapter, child, active, quota.line);
       if (child.pid !== undefined) {
         try {
           turn.onLaunch();
@@ -551,7 +558,9 @@ export class LeadChatOrchestrator {
           throw err;
         }
       }
-      return await result;
+      const attempt = await result;
+      if (attempt.launched) await quota.close(attempt.externalSessionId ?? turn.resumeId);
+      return attempt;
     } catch (err: unknown) {
       if ((err as { code?: string } | null)?.code === "CONFLICT") throw err;
       const error = err instanceof Error ? (err as NodeJS.ErrnoException) : new Error(String(err));
@@ -565,7 +574,8 @@ export class LeadChatOrchestrator {
     sessionId: string,
     adapter: AdapterContract,
     child: ReturnType<typeof spawnProcess>,
-    active: ActiveTurn
+    active: ActiveTurn,
+    observeQuota: (data: Record<string, unknown>) => void
   ): Promise<Attempt> {
     const blocks: string[] = [];
     const plain: string[] = [];
@@ -579,6 +589,7 @@ export class LeadChatOrchestrator {
       readline.createInterface({ input: readable }).on("line", (line) => {
         const parsed = adapter.parseLine(line, source);
         externalSessionId ??= parsed.externalSessionId ?? null;
+        observeQuota(parsed.data);
         if (parsed.type === "run.error" || source === "stderr") {
           errors.push(parsed.type === "run.error" ? parsed.summary : line);
           if (errors.length > MAX_ERROR_LINES) errors.shift();

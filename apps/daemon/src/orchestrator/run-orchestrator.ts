@@ -38,10 +38,11 @@ import {
   type Task,
   type TaskProfileId,
   type TaskRun,
+  type UpdateSelectionInput,
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
-import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter, readCodexRollout } from "@acp/adapters";
+import { buildCliSettingsPayload, EFFORT_ORDER, getAdapter } from "@acp/adapters";
 import {
   allocatePortBlock,
   buildTaskEnv,
@@ -72,6 +73,7 @@ import type { DaemonRepository } from "../db/repository.js";
 import type { SkillPin } from "../db/skill-db.js";
 import { recordSkillUse, skillsReadByEvent } from "../mcp/skill-tools.js";
 import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
+import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
@@ -590,6 +592,26 @@ export class RunOrchestrator {
       throw Object.assign(new Error("Choose the account, model and effort together."), { code: "BAD_REQUEST" });
     }
     return initialSelectionState(selection);
+  }
+
+  updateSelection(taskId: string, { selection, revision }: UpdateSelectionInput): Task {
+    const { repo, providerPool } = this.deps;
+    if (!repo.getTask(taskId)) throw Object.assign(new Error("Task not found."), { code: "NOT_FOUND" });
+    const current = repo.models.readTask(taskId);
+    const stale = () => conflict("The task's model choice has changed. Refresh and try again.");
+    if (current.revision !== revision) throw stale();
+    if (repo.listInboxItems({ taskId, status: "pending" }).some((item) => item.kind === "quota_reached")) {
+      throw conflict("Choose a model from the task's quota approval.");
+    }
+    if (selection.mode === "pinned" && !providerPool) throw conflict("Choose an available account, model and effort.");
+    providerPool?.validateSelection(selection);
+    const next = this.isBusy(taskId)
+      ? { ...current, nextSelection: selection, revision: revision + 1 }
+      : { ...initialSelectionState(selection), revision: revision + 1 };
+    if (!repo.models.saveTask(taskId, next, revision)) throw stale();
+    const task = repo.getTask(taskId)!;
+    this.broadcast({ kind: "task.updated", task });
+    return task;
   }
 
   private workerPick(state: SelectionState): Exclude<WorkerPick, { kind: "pause" }> {
@@ -1653,7 +1675,6 @@ export class RunOrchestrator {
         if (!membership || !current || !request.reservation || current.adapter !== membership.adapter || current.binary !== membership.binary ||
             launchIdentity !== request.reservation.accountIdentity ||
             (membership.adapter === "codex-cli" && codexHomeOf(current) !== codexHomeOf(membership)) ||
-            this.deps.repo.models.readTask(taskId).revision !== modelChoice.state.revision ||
             (context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort) !== context.effort)) {
           throw conflict("The selected account, model or effort changed. Choose again.");
         }
@@ -1665,6 +1686,7 @@ export class RunOrchestrator {
       releaseSlot();
       throw err;
     }
+    const quota = membership && quotaObserver(this.deps.providerPool!, membership, adapter, launchIdentity);
     const offered = catalog?.skills ?? [];
 
     const createRun = () => this.deps.repo.runInTransaction(() => {
@@ -1844,7 +1866,14 @@ export class RunOrchestrator {
       if (modelChoice) {
         const { state, pick } = modelChoice;
         const next = activated(state, pick);
-        if (next !== state) this.deps.repo.models.saveTask(taskId, next, state.revision);
+        if (next !== state) {
+          const current = this.deps.repo.models.readTask(taskId);
+          // Edits made while preparing or spawning this run apply to the following run.
+          const applied = current.revision === state.revision ? next : {
+            ...next, nextSelection: current.nextSelection, revision: current.revision + 1
+          };
+          this.deps.repo.models.saveTask(taskId, applied, current.revision);
+        }
       }
       return this.deps.repo.getTask(taskId)!;
     });
@@ -1890,10 +1919,10 @@ export class RunOrchestrator {
         try {
           const usage = adapter.readUsage?.(parsed.data);
           if (usage) this.deps.repo.insights.addRunUsage(run.id, usage);
-          if (membership) this.deps.providerPool!.observeQuota(membership.id, adapter.readQuota?.(parsed.data, new Date()) ?? []);
         } catch (err: unknown) {
           console.error("[acp-daemon] usage could not be read:", err);
         }
+        quota?.line(parsed.data);
         pushBounded(active.recentLines, line, MAX_RECENT_LINES);
         if (parsed.type === "run.error") {
           pushBounded(active.recentErrorLines, parsed.summary, MAX_RECENT_ERROR_LINES);
@@ -1939,26 +1968,17 @@ export class RunOrchestrator {
       removeSettingsFile();
       const saves = this.deps.checkpoints && context.profile !== "cross_review";
       // Codex writes its limits to a file only; they are read before the next account is picked.
-      const limitsOf = adapter.id === "codex-cli" && active.externalSessionId ? membership : null;
+      const limitsOf = adapter.id === "codex-cli" && active.externalSessionId ? quota : null;
       if (!saves && !limitsOf) return finish();
       // The task stays active until the files are saved, so stop, steer, discard and shutdown wait for it.
       void (async () => {
-        if (limitsOf) await this.readCodexLimits(limitsOf, active.externalSessionId!);
+        if (limitsOf) await limitsOf.close(active.externalSessionId);
         if (saves) await this.saveCheckpoint(active);
         finish();
       })().catch((err: unknown) => console.error("[acp-daemon] run end failed:", err));
     });
 
     return run;
-  }
-
-  /** Never rejects: limits are optional. */
-  private async readCodexLimits(membership: ProviderMembershipConfig, threadId: string): Promise<void> {
-    try {
-      this.deps.providerPool!.observeQuota(membership.id, await readCodexRollout(threadId, codexHomeOf(membership)));
-    } catch (err: unknown) {
-      console.error("[acp-daemon] codex limits could not be read:", err);
-    }
   }
 
   /** Never rejects: a restore point that cannot be saved must not change how the run ends. */

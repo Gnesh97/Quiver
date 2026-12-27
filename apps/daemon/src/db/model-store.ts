@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { scrubSecretsAndPii } from "@acp/core";
 import {
   CheckpointSchema, CreateTaskInputSchema, initialSelectionState, IssueSelectionSchema, ModelSelectionSchema,
   PendingTurnSchema, QuotaNoticeSchema, RoutingOverrideSchema, SelectionStateSchema, TaskContinuationSchema,
-  TaskProfileIdSchema, type ModelSelection, type PendingTurn, type QuotaNotice, type RoutingOverride,
+  TaskProfileIdSchema, type ModelSelection, type PendingTurn, type QuotaNotice, type QuotaNoticeView, type RoutingOverride,
   type SelectionState, type TaskContinuation, type TaskProfileId
 } from "@acp/shared";
 
@@ -16,6 +17,12 @@ export interface QueuedStart {
   skipVerification?: boolean;
   issueNumber?: number;
   fromCheckpoint?: { id: string; commitSha: string };
+}
+
+export interface StoredNotice extends QuotaNotice {
+  id: string;
+  resetReported: boolean;
+  status: QuotaNoticeView["status"];
 }
 
 export function readState(json: string | null): SelectionState {
@@ -142,16 +149,40 @@ export class ModelStore {
   }
 
   saveNotice(notice: QuotaNotice): void {
-    this.db.prepare(`INSERT INTO quota_notices (account_id, window, ends_at, first_observed_at, dismissed_at, revision)
-      VALUES (@accountId, @window, @endsAt, @firstObservedAt, @dismissedAt, @revision)
+    this.db.prepare(`INSERT INTO quota_notices (id, account_id, window, ends_at, first_observed_at, dismissed_at, revision)
+      VALUES (@id, @accountId, @window, @endsAt, @firstObservedAt, @dismissedAt, @revision)
       ON CONFLICT(account_id, window, ends_at) DO UPDATE SET
         dismissed_at = COALESCE(quota_notices.dismissed_at, excluded.dismissed_at), revision = excluded.revision
-      WHERE excluded.revision > quota_notices.revision`).run(QuotaNoticeSchema.parse(notice));
+      WHERE excluded.revision > quota_notices.revision`).run({ ...QuotaNoticeSchema.parse(notice), id: `qn_${randomUUID()}` });
   }
 
   listNotices(): QuotaNotice[] {
     return this.db.prepare(`SELECT account_id AS accountId, window, ends_at AS endsAt, first_observed_at AS firstObservedAt,
       dismissed_at AS dismissedAt, revision FROM quota_notices ORDER BY ends_at, account_id, window`)
       .all().map((row) => QuotaNoticeSchema.parse(row));
+  }
+
+  noticeRecords(accountId: string): StoredNotice[] {
+    const rows = this.db.prepare(`SELECT id, account_id AS accountId, window, ends_at AS endsAt,
+      first_observed_at AS firstObservedAt, dismissed_at AS dismissedAt, revision,
+      reset_reported AS resetReported, view_status AS status
+      FROM quota_notices WHERE account_id = ? ORDER BY ends_at DESC`).all(accountId) as
+      (Omit<StoredNotice, "resetReported"> & { resetReported: number })[];
+    return rows.map(({ id, resetReported, status, ...notice }) =>
+      ({ ...QuotaNoticeSchema.parse(notice), id, resetReported: resetReported === 1, status }));
+  }
+
+  saveNoticeRecord({ id, resetReported, status, ...notice }: StoredNotice): void {
+    this.db.prepare(`INSERT INTO quota_notices (
+        id, account_id, window, ends_at, first_observed_at, dismissed_at, revision, reset_reported, view_status)
+      VALUES (@id, @accountId, @window, @endsAt, @firstObservedAt, @dismissedAt, @revision, @resetReported, @status)
+      ON CONFLICT(id) DO UPDATE SET ends_at = excluded.ends_at, dismissed_at = excluded.dismissed_at,
+        revision = excluded.revision, reset_reported = excluded.reset_reported, view_status = excluded.view_status
+      WHERE excluded.revision > quota_notices.revision`)
+      .run({ ...QuotaNoticeSchema.parse(notice), id, resetReported: Number(resetReported), status });
+  }
+
+  deleteNotice(id: string): void {
+    this.db.prepare("DELETE FROM quota_notices WHERE id = ?").run(id);
   }
 }

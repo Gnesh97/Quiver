@@ -12,17 +12,20 @@ import {
   type CreateSpecInput,
   type ModelTarget,
   type ProviderMembershipConfig,
+  type SelectionState,
   type SpecPayload,
+  type UpdateSelectionInput,
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { childEnv, loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
+import { changeSelection, childEnv, loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel, workerChoice } from "../orchestrator/model-choice.js";
 import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
+import { quotaObserver } from "../quota/observer.js";
 
 export interface SpecEngineDeps {
   repo: DaemonRepository;
@@ -114,22 +117,47 @@ export class SpecEngine {
   }
 
   approve(specId: string, input: ApproveSpecInput): Artifact {
-    const artifact = this.deps.repo.getArtifact(specId);
-    if (!artifact || artifact.kind !== "spec") throw codedError("NOT_FOUND", "Spec not found");
-    const payload = artifact.payload as SpecPayload;
-    if (payload.status !== "awaiting_approval") throw codedError("CONFLICT", "Spec is not awaiting approval");
-    const assumptions = payload.review?.assumptions ?? [];
-    const ids = new Set(assumptions.map((a) => a.id));
-    if (Object.keys(input.resolutions).some((id) => !ids.has(id))) throw codedError("CONFLICT", "Resolutions name an unknown assumption");
-    const open = assumptions.filter((a) => a.redFlag && !input.resolutions[a.id]?.trim());
-    if (open.length) throw codedError("CONFLICT", `Unresolved red flag assumptions: ${open.map((a) => a.id).join(", ")}`);
-    return this.save(specId, { ...payload, status: "approved", resolutions: scrubDeep(input.resolutions) });
+    return this.save(specId, (payload) => {
+      if (payload.status !== "awaiting_approval") throw codedError("CONFLICT", "Spec is not awaiting approval");
+      const assumptions = payload.review?.assumptions ?? [];
+      const ids = new Set(assumptions.map((a) => a.id));
+      if (Object.keys(input.resolutions).some((id) => !ids.has(id))) throw codedError("CONFLICT", "Resolutions name an unknown assumption");
+      const open = assumptions.filter((a) => a.redFlag && !input.resolutions[a.id]?.trim());
+      if (open.length) throw codedError("CONFLICT", `Unresolved red flag assumptions: ${open.map((a) => a.id).join(", ")}`);
+      return { ...payload, status: "approved", resolutions: scrubDeep(input.resolutions) };
+    });
   }
 
-  private save(specId: string, payload: SpecPayload): Artifact {
-    const artifact = this.deps.repo.updateArtifactPayload(specId, payload)!;
+  updateSelection(specId: string, input: UpdateSelectionInput): Artifact {
+    return this.save(specId, (payload) => {
+      if (payload.status === "awaiting_model") throw codedError("CONFLICT", "Continue the paused spec with a model selection.");
+      const state = payload.selectionState ?? initialSelectionState();
+      if (state.revision !== input.revision) throw codedError("CONFLICT", "The model selection has changed.");
+      if (input.selection.mode === "pinned") this.deps.providerPool.validateSelection(input.selection);
+      return { ...payload, selectionState: changeSelection(state, input.selection, payload.status === "running") };
+    });
+  }
+
+  private specPayload(specId: string): SpecPayload {
+    const artifact = this.deps.repo.getArtifact(specId);
+    if (!artifact || artifact.kind !== "spec") throw codedError("NOT_FOUND", "Spec not found");
+    return artifact.payload as SpecPayload;
+  }
+
+  private save(specId: string, update: (payload: SpecPayload) => SpecPayload): Artifact {
+    const { repo } = this.deps;
+    const artifact = repo.runInTransaction(() => repo.updateArtifactPayload(specId, update(this.specPayload(specId)))!);
     this.deps.onBroadcast?.({ kind: "artifact.updated", artifact });
     return artifact;
+  }
+
+  private applySelection(specId: string, state: SelectionState, next: SelectionState): void {
+    if (next === state) return;
+    this.save(specId, (payload) => {
+      const latest = payload.selectionState ?? initialSelectionState();
+      return { ...payload, selectionState: { ...next, revision: latest.revision + 1,
+        nextSelection: latest.revision === state.revision ? null : latest.nextSelection } };
+    });
   }
 
   // Mutates `payload` as it goes, so a failure keeps whatever the earlier pass produced.
@@ -144,22 +172,23 @@ export class SpecEngine {
       if (!architect) throw new Error("No eligible provider membership for the architect pass");
       payload.architectMembershipId = architect.id;
       const quotaIdentity = pinned ? pool.quotaIdentity(architect.id) : null;
-      const next = activated(state, pick);
-      if (next !== state) {
-        payload.selectionState = next;
-        this.save(specId, payload);
-      }
       payload.draft = await this.runPass(architect, workspace.rootPath,
-        [DRAFT_PROMPT, "Request:", payload.request].join("\n"), SpecDraftSchema, pinned?.target);
+        [DRAFT_PROMPT, "Request:", payload.request].join("\n"), SpecDraftSchema,
+        () => this.applySelection(specId, state, activated(state, pick)), pinned?.target);
 
-      let skeptic = pinned ? pool.getMembership(pinned.target.accountId) : pool.selectMembership({ excludeIds: new Set([architect.id]) });
-      if (pinned) {
-        pool.validateSelection(next.selection);
+      const reviewState = this.specPayload(specId).selectionState ?? initialSelectionState();
+      const reviewPick = reviewState.nextSelection ? pickModel(pool, reviewState, "spec") : pick;
+      if (reviewPick.kind === "wait" || reviewPick.kind === "pause") throw new Error("The chosen account is busy or has reached a limit.");
+      const reviewTarget = reviewPick.kind === "ready" ? reviewPick.target : undefined;
+      let skeptic = reviewTarget ? pool.getMembership(reviewTarget.accountId) : pool.selectMembership({ excludeIds: new Set([architect.id]) });
+      if (!reviewState.nextSelection && pinned) {
+        pool.validateSelection(reviewState.selection);
         if (!skeptic || skeptic.adapter !== architect.adapter || pool.quotaIdentity(skeptic.id) !== quotaIdentity) {
           throw new Error("The chosen account has changed since the architect pass.");
         }
       }
       if (!skeptic) {
+        if (reviewTarget) throw new Error("The chosen account cannot start this pass.");
         const fallback = pool.selectMembership({ preferredId: architect.id });
         if (fallback?.id !== architect.id) throw new Error("No eligible provider membership for the review pass");
         skeptic = fallback;
@@ -167,17 +196,18 @@ export class SpecEngine {
       }
       payload.skepticMembershipId = skeptic.id;
       const review = await this.runPass(skeptic, workspace.rootPath,
-        [REVIEW_PROMPT, "Request:", payload.request, "Draft:", JSON.stringify(payload.draft)].join("\n"), SpecReviewSchema, pinned?.target);
+        [REVIEW_PROMPT, "Request:", payload.request, "Draft:", JSON.stringify(payload.draft)].join("\n"), SpecReviewSchema,
+        () => this.applySelection(specId, reviewState, activated(reviewState, reviewPick)), reviewTarget);
       // One resolution must not unlock two red flags.
       if (new Set(review.assumptions.map((a) => a.id)).size !== review.assumptions.length) {
         throw new Error("Review has duplicate assumption ids");
       }
       payload.review = review;
       payload.plan = planDag(review.tasks);
-      this.save(specId, { ...payload, status: "awaiting_approval" });
+      this.save(specId, (latest) => ({ ...payload, status: "awaiting_approval", selectionState: latest.selectionState }));
     } catch (err: unknown) {
       const message = scrub(err instanceof Error ? err.message : String(err)).slice(-2_000);
-      this.save(specId, { ...payload, status: "failed", plan: null, error: message || "Spec run failed" });
+      this.save(specId, (latest) => ({ ...payload, status: "failed", plan: null, error: message || "Spec run failed", selectionState: latest.selectionState }));
     }
   }
 
@@ -186,6 +216,7 @@ export class SpecEngine {
     cwd: string,
     prompt: string,
     schema: JsonSchemaLike<T>,
+    onSpawn: () => void,
     target?: ModelTarget
   ): Promise<T> {
     // Cutting it would hide the end of the draft from the reviewer.
@@ -193,6 +224,7 @@ export class SpecEngine {
     const adapter = this.resolveAdapter(membership.adapter);
     const pool = this.deps.providerPool;
     if (target && pool.checkTarget(target, "spec") !== "ready") throw new Error("The chosen account cannot start this pass.");
+    const identity = pool.quotaIdentity(membership.id);
     pool.acquireSlot(membership.id);
     let settingsFile: string | undefined;
     try {
@@ -206,9 +238,16 @@ export class SpecEngine {
       const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile, model: target?.model, effort: target?.reasoningEffort });
       const env = childEnv(codexEnv(membership));
       delete env.CLAUDECODE;
+      const quota = quotaObserver(pool, membership, adapter, identity);
+      let threadId: string | null = null;
       const { stdout, stderr } = await runProcess(command.command === adapter.binary ? membership.binary : command.command, command.args, {
-        cwd: command.cwd, env, timeoutMs: this.deps.timeoutMs ?? 300_000, signal: this.shutdown.signal
-      }).catch((err: unknown) => {
+        cwd: command.cwd, env, timeoutMs: this.deps.timeoutMs ?? 300_000, signal: this.shutdown.signal, onSpawn,
+        onLine: adapter.readQuota || membership.adapter === "codex-cli" ? (line, stream) => {
+          const parsed = adapter.parseLine(line, stream);
+          threadId ??= parsed.externalSessionId ?? null;
+          quota.line(parsed.data);
+        } : undefined
+      }).finally(() => quota.close(threadId)).catch((err: unknown) => {
         if (!(err instanceof ProcessError)) throw err;
         // CLIs report errors on either stream. Scrub before slicing, or a secret cut in half would no longer match.
         const tails = [err.stdout, err.stderr].map((text) => scrub(text).trim().slice(-500)).filter(Boolean);

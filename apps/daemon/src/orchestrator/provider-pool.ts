@@ -108,6 +108,15 @@ export class ProviderPool {
     return exhaustedAccounts(this.quotaAccounts(), membershipId);
   }
 
+  quotaAliases(membershipId: string): string[] {
+    const membership = this.getMembership(membershipId);
+    const home = membership && resolvedCodexHome(membership);
+    if (!home) return [membershipId];
+    return this.configLoader.getConfig().memberships
+      .filter((candidate) => candidate.id === membershipId || resolvedCodexHome(candidate) === home)
+      .map((candidate) => candidate.id);
+  }
+
   validateSelection(selection: ModelSelection): void {
     const catalog = selection.mode === "auto" ? [] : this.modelCatalog();
     const result = selectionSchema(catalog).safeParse(selection);
@@ -252,7 +261,8 @@ export class ProviderPool {
   /** Keeps what a CLI reported about its account limits. */
   observeQuota(membershipId: string, windows: QuotaWindow[], expectedIdentity?: string | null): void {
     if (windows.length === 0 || expectedIdentity === null) return;
-    if (expectedIdentity !== undefined && expectedIdentity !== this.quotaIdentity(membershipId)) return;
+    const identity = this.quotaIdentity(membershipId);
+    if (!identity || (expectedIdentity !== undefined && expectedIdentity !== identity)) return;
     this.repo.runInTransaction(() => {
       for (const window of windows) this.repo.insights.saveQuota(membershipId, window);
     });

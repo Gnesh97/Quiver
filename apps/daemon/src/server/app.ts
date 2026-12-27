@@ -22,6 +22,7 @@ import {
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
+  UpdateSelectionInputSchema,
   type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
@@ -39,6 +40,7 @@ import { SPEC_ISSUE_CHARS, type GithubFlow } from "../orchestrator/github-flow.j
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
+import type { NoticeService } from "../quota/notice-service.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
@@ -112,6 +114,7 @@ export interface DaemonAppDeps {
   mcpTokens?: ScopedMcpTokens;
   dataDir: string;
   providerPool?: ProviderPool;
+  quotaNotices?: NoticeService;
   routingConfigLoader?: RoutingConfigLoader;
   ptyManager?: PtyTerminalManager;
   leadChat?: LeadChatOrchestrator;
@@ -231,6 +234,17 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   app.get("/api/providers", (c) => c.json({ providers: deps.providerPool?.listStates() ?? [] }));
 
   app.get("/api/model-catalog", (c) => c.json(deps.providerPool?.modelCatalog() ?? []));
+
+  app.get("/api/quota-notices", (c) => c.json({ notices: deps.quotaNotices?.list() ?? [] }));
+
+  app.post("/api/quota-notices/:id/dismiss", (c) => {
+    if (!deps.quotaNotices) return c.json({ error: "Quota notice is no longer active" }, 404);
+    try {
+      return c.json({ notice: deps.quotaNotices.dismiss(c.req.param("id")) });
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
+  });
 
   app.post("/api/providers/health-check", async (c) =>
     c.json({ providers: (await deps.providerPool?.runHealthChecks()) ?? [] })
@@ -419,6 +433,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       checkpoints: deps.checkpoints?.list(task.id) ?? [],
       mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
+  });
+
+  app.patch("/api/tasks/:id/selection", async (c) => {
+    const parsed = UpdateSelectionInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json({ task: deps.orchestrator.updateSelection(c.req.param("id"), parsed.data) });
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
   });
 
   app.post("/api/checkpoints/:id/rewind", async (c) => {
@@ -703,6 +727,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
           request = await deps.githubFlow.issuePrompt(workspace, issue, request, SPEC_ISSUE_CHARS);
         }
         return c.json({ spec: specEngine.start(workspace, { request, chatSessionId, issue, selection }) }, 202);
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.patch("/api/specs/:id/selection", async (c) => {
+      const parsed = UpdateSelectionInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ spec: specEngine.updateSelection(c.req.param("id"), parsed.data) });
       } catch (err: unknown) {
         return codedError(c, err);
       }

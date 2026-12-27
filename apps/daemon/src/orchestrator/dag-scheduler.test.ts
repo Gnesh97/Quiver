@@ -119,6 +119,17 @@ describe("DagScheduler", () => {
     expect(scheduler.materialize(spec).map((task) => repo.getTask(task.id)!.issueNumber)).toEqual([12, 12, 12]);
   });
 
+  it("materializes children with the choice saved during spec review", async () => {
+    const { repo, scheduler, spec } = await setup();
+    const nextSelection = { mode: "pinned", primary: { accountId: "m1", model: "gpt-6-luna", reasoningEffort: "high" }, fallback: null } as const;
+    repo.updateArtifactPayload(spec.id, { ...(spec.payload as SpecPayload),
+      selectionState: { selection: { mode: "auto" }, activeSlot: null, nextSelection, revision: 1 } });
+
+    expect(scheduler.materialize(spec).map(({ id }) => repo.models.readTask(id))).toEqual(Array.from({ length: 3 }, () => ({
+      selection: nextSelection, activeSlot: null, nextSelection: null, revision: 0
+    })));
+  });
+
   it("starts independent nodes in parallel and holds the dependent one", async () => {
     const { repo, scheduler, workspace, spec } = await setup();
     const [a, b, c] = scheduler.materialize(spec);

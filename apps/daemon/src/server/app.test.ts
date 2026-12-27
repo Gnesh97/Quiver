@@ -13,7 +13,7 @@ import type { AdapterContract, ModelSelection } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
-import type { SpecEngine } from "../spec/spec-engine.js";
+import { SpecEngine } from "../spec/spec-engine.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -278,6 +278,40 @@ describe("broadcastWithBackpressure", () => {
 });
 
 describe("Daemon Phase 1A routes", () => {
+  it("applies versioned task and spec selection patches and rejects missing revisions and stale writes", async () => {
+    const f = createFixture();
+    const configPath = path.join(f.dataDir, "providers.yaml");
+    fs.writeFileSync(configPath, `version: 1
+memberships:
+  - { id: claude-b, adapter: claude-code, label: Claude, binary: claude, priority: 1 }
+errorRules: {}
+`);
+    const providerPool = new ProviderPool(f.repo, new ProvidersConfigLoader(configPath));
+    const orchestrator = new RunOrchestrator({ ...f, providerPool });
+    const specEngine = new SpecEngine({ ...f, providerPool });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const spec = f.repo.createArtifact({ workspaceId: f.workspace.id, taskId: null, kind: "spec", title: "Design",
+      payload: { status: "awaiting_approval", request: "design" } });
+    const { app } = createDaemonApp({ ...f, providerPool, orchestrator, specEngine });
+    const patch = (resource: string, id: string, input: unknown) => app.request(
+      `http://127.0.0.1:4000/api/${resource}/${id}/selection`,
+      { method: "PATCH", headers: f.headers, body: JSON.stringify(input) });
+    try {
+      for (const [resource, id, key] of [["tasks", task.id, "task"], ["specs", spec.id, "spec"]] as const) {
+        expect((await patch(resource, id, { selection: pinnedWorker })).status).toBe(400);
+        expect((await patch(resource, "missing", { selection: pinnedWorker, revision: 0 })).status).toBe(404);
+        const response = await patch(resource, id, { selection: pinnedWorker, revision: 0 });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ [key]: { id } });
+        expect((await patch(resource, id, { selection: { mode: "auto" }, revision: 0 })).status).toBe(409);
+      }
+      expect(f.repo.models.readTask(task.id)).toMatchObject({ selection: pinnedWorker, revision: 1 });
+      expect(f.repo.getArtifact(spec.id)?.payload.selectionState).toMatchObject({ selection: pinnedWorker, revision: 1 });
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("creates, lists and approves specs, rejecting a foreign chat session", async () => {
     const f = createFixture();
     const other = f.repo.createWorkspace({ name: "o", rootPath: path.join(f.dataDir, "other") });
