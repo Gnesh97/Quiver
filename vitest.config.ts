@@ -11,7 +11,8 @@ export default defineConfig({
     environment: "node",
     include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts", "scripts/*.test.mjs"],
     // Many tests start several git and node processes, which takes many times longer on a busy machine.
-    testTimeout: 60_000,
+    // Windows CI runners differ by about 2x in speed: the slowest publish tests took 63 s on a slow one.
+    testTimeout: 180_000,
     hookTimeout: 60_000,
     // The developer's global hooks, signing and identity must not decide whether a test passes. Git for Windows knows this path too.
     env: { GIT_CONFIG_GLOBAL: "/dev/null" }
