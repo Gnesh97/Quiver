@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promptCost, type CliSkill, type SkillSummary } from "@acp/shared";
+import { SKILL_BUDGET_LIMIT, promptCost, type CliSkill, type SkillSummary } from "@acp/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { catalogBlock, listSkills, resolveCatalog, selectedBlock } from "./skill-catalog.js";
+import { catalogBlock, listSkills, resolveCatalog, selectedBlock, skillCost } from "./skill-catalog.js";
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-skill-cat-")); });
@@ -185,6 +185,12 @@ describe("skill catalog", () => {
     expect(text).toContain("- ref/f29.md\n(50 more;");
     expect(text).not.toContain("- ref/f30.md");
     expect(promptCost(text)).toBeLessThan(2_000);
+  });
+
+  it("never costs more than the budget for one skill, whatever its body length", () => {
+    for (let length = SKILL_BUDGET_LIMIT - 800; length <= SKILL_BUDGET_LIMIT + 100; length += 7) {
+      expect(skillCost("big", "x".repeat(length), ["SKILL.md", "a.md"])).toBeLessThanOrEqual(SKILL_BUDGET_LIMIT);
+    }
   });
 
   it("drops the lowest priority skills first when the catalog is cut", () => {

@@ -71,11 +71,11 @@ describe("skills of a continued task: steering and recovery", () => {
 
   it("refuses a note whose skills do not fit, and the run goes on", async () => {
     const f = setup("claude-code", { scripts: [HANGS] });
-    write(path.join(f.global, "big"), "x".repeat(SKILL_BUDGET_LIMIT));
+    for (const name of ["big", "big2"]) write(path.join(f.global, name), "x".repeat(SKILL_BUDGET_LIMIT / 2));
     const { task } = await f.orchestrator.startTask(f.ws, "do it");
     await hasSession(f, task.id);
-    for (const name of ["big", "gone"]) {
-      await expect(f.orchestrator.steerTask(task.id, "go", [ref(name)])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    for (const names of [["big", "big2"], ["gone"]]) {
+      await expect(f.orchestrator.steerTask(task.id, "go", names.map((name) => ref(name)))).rejects.toMatchObject({ code: "BAD_REQUEST" });
     }
     expect(f.launches).toHaveLength(1);
     expect(f.repo.getTask(task.id)!.status).toBe("running");

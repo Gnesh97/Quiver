@@ -156,26 +156,32 @@ export function catalogBlock(
   return { text: render(shown), omitted: lines.length - shown };
 }
 
+const SELECTED_HEADER = "# Selected skills\nThe user chose these skills for this task. Follow them.";
+
 /** The full text of the skills the user chose. `files` are paths inside `dir`, with `/`. */
 export function selectedBlock(skills: { name: string; body: string; dir: string; files: string[] }[]): string {
   if (!skills.length) return "";
   const blocks = skills.map(({ name, body, dir, files }) => {
+    const extra = files.filter((file) => file !== "SKILL.md" && !hasSecret(file));
+    const render = (instructions: string, at: string): string => [
+      `## ${name}`,
+      instructions,
+      ...(extra.length
+        ? [
+            "",
+            "Files in this skill:",
+            ...extra.slice(0, MAX_LISTED_FILES).map((file) => `- ${file}`),
+            ...(extra.length > MAX_LISTED_FILES ? [`(${extra.length - MAX_LISTED_FILES} more; get_skill("${name}") lists them all.)`] : []),
+            `Read one with get_skill_file("${name}", "<path>"), or read ${at}/<path> (read only).`
+          ]
+        : [])
+    ].join("\n");
     // Only the skill's own words are scrubbed: a masked file or folder path could not be read.
     const text = scrub(body);
-    // Instructions that could never be sent, even alone, are read by the agent itself.
-    const instructions = promptCost(text) <= SKILL_BUDGET_LIMIT ? text
-      : `These instructions are too long to put here. Read all of them before you start: call get_skill("${name}"). If that tool is missing or fails, read ${dir}/SKILL.md (read only).`;
-    const extra = files.filter((file) => file !== "SKILL.md" && !hasSecret(file));
-    const hint = extra.length
-      ? [
-          "",
-          "Files in this skill:",
-          ...extra.slice(0, MAX_LISTED_FILES).map((file) => `- ${file}`),
-          ...(extra.length > MAX_LISTED_FILES ? [`(${extra.length - MAX_LISTED_FILES} more; get_skill("${name}") lists them all.)`] : []),
-          `Read one with get_skill_file("${name}", "<path>"), or read ${dir}/<path> (read only).`
-        ]
-      : [];
-    return [`## ${name}`, instructions, ...hint].join("\n");
+    // Instructions that could never be sent, even alone, are read by the agent itself. Measured with the
+    // longest folder, as `skillCost` is, so that the cost and the prompt agree.
+    if (promptCost(`${SELECTED_HEADER}\n\n${render(text, WORST_DIR)}`) <= SKILL_BUDGET_LIMIT) return render(text, dir);
+    return render(`These instructions are too long to put here. Read all of them before you start: call get_skill("${name}"). If that tool is missing or fails, read ${dir}/SKILL.md (read only).`, dir);
   });
-  return ["# Selected skills\nThe user chose these skills for this task. Follow them.", ...blocks].join("\n\n");
+  return [SELECTED_HEADER, ...blocks].join("\n\n");
 }
