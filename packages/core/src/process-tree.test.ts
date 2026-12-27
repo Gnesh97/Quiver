@@ -126,6 +126,25 @@ describe("ProcessTreeManager", () => {
     }
   }, 40_000);
 
+  // macOS answers EPERM, not ESRCH, for a group whose last processes have exited but are not yet collected.
+  it.runIf(process.platform !== "win32")("takes EPERM for a group that is just ending as ended", async () => {
+    const child = spawnProcess(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: os.tmpdir() });
+    const closed = once(child, "close");
+    const kill = process.kill.bind(process);
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      kill(pid, signal);
+      if (signal === "SIGTERM") throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      return true;
+    });
+    try {
+      await killProcessTree(child.pid!);
+    } finally {
+      spy.mockRestore();
+      child.kill("SIGKILL");
+    }
+    await closed;
+  });
+
   it("resolves Windows .exe directly and unwraps npm/pnpm .cmd shims shell-free", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-shim-"));
     tmpDirs.push(dir);

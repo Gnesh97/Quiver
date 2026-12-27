@@ -48,4 +48,5 @@ mac:
   icon: installer/icon.icns
 linux:
   target: AppImage
+  artifactName: ${productName}.${ext}
   icon: installer/icon.png

@@ -15,6 +15,11 @@ describe("release configuration", () => {
     expect(builder).toMatch(/^ {2}artifactName: \$\{productName\}-Setup-\$\{version\}\.\$\{ext\}$/m);
   });
 
+  // An update keeps the name of an AppImage without a version in it, so shortcuts to it stay good.
+  it("leaves the version out of the AppImage name", () => {
+    expect(builder).toMatch(/^linux:\n {2}target: AppImage\n {2}artifactName: \$\{productName\}\.\$\{ext\}$/m);
+  });
+
   it("uploads the update files to the draft release, and nothing publishes by itself", () => {
     const release = read(".github/workflows/release.yml");
     for (const pattern of ["build/release/latest*.yml", "build/release/*.blockmap"]) expect(release).toContain(`            ${pattern}\n`);
