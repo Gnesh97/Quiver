@@ -130,7 +130,7 @@ describe("skill tools", () => {
     expect(refused).toMatchObject({ isError: true });
     expect(refused.text).toContain("[REDACTED_SECRET]");
     expect(refused.text).not.toContain(SECRET);
-    expect((await call("get_skill_file", { name: "bug-fix", relativePath: "a".repeat(2_000) })).text).not.toContain("No such file");
+    expect((await call("get_skill_file", { name: "bug-fix", relativePath: "a".repeat(3_000) })).text).not.toContain("No such file");
   });
 
   it("serves the bytes that were checked, not what is in the file afterwards", async () => {
