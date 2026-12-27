@@ -48,6 +48,8 @@ function quotaHomeOf(m: ProviderMembershipConfig): string {
 }
 
 export interface SelectOptions {
+  /** An explicit resume must not consume the pending request on an exhausted account. */
+  quotaContinuation?: boolean;
   preferredId?: string;
   adapterFilter?: string;
   excludeIds?: Set<string>;
@@ -148,6 +150,13 @@ export class ProviderPool {
     if (!membership || !selectionSchema(buildModelCatalog([membership], this.modelEfforts))
       .safeParse({ mode: "pinned", primary: target, fallback: null }).success) return "invalid";
 
+    return this.availability(membership, role, reserved, reservedWindowStartedAt);
+  }
+
+  private availability(
+    membership: ProviderMembershipConfig, role: "lead" | "worker" | "spec",
+    reserved?: boolean, reservedWindowStartedAt?: string | null
+  ): Availability {
     const identity = this.quotaIdentity(membership.id);
     const state = this.getState(membership.id);
     if (!state || state.healthStatus === "unavailable") return "unavailable";
@@ -214,6 +223,7 @@ export class ProviderPool {
     const used = new Map<string, number>();
 
     const isAvailable = (m: ProviderMembershipConfig) => {
+      if (opts?.quotaContinuation && this.availability(m, opts.ignoreConcurrency ? "lead" : "worker") !== "ready") return false;
       const state = this.getState(m.id);
       if (!state) return true;
       if (state.cooldownUntil && Date.parse(state.cooldownUntil) > now) return false;

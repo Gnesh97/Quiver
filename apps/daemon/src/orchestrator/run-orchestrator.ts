@@ -886,7 +886,7 @@ export class RunOrchestrator {
     const select = (pick: ReadyWorkerPick, tier?: ModelTier) => {
       if (pick.kind === "ready") return { membership: pick.membership, reason: undefined };
       if (!pool) return { membership: null, reason: undefined };
-      const selected = pool.select({ preferredId: options.membershipId, adapterFilter: options.provider, ...this.accountOptions(tier) });
+      const selected = pool.select({ quotaContinuation: Boolean(quota), preferredId: options.membershipId, adapterFilter: options.provider, ...this.accountOptions(tier) });
       if (!selected.membership) throw noMembership("No eligible provider membership is available");
       if (options.membershipId && selected.membership.id !== options.membershipId) {
         throw noMembership(`Requested membership ${options.membershipId} is unavailable`);
@@ -2559,7 +2559,7 @@ export class RunOrchestrator {
       ? await this.scoreTask(workspace, task.prompt, task.profile) : null;
     const pick = this.readyWorker(state);
     const membership = pick.kind === "ready" ? pick.membership
-      : pool?.selectMembership({ preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(autoRouting?.tier ?? routed?.tier) }) ?? null;
+      : pool?.selectMembership({ quotaContinuation: Boolean(quota), preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(autoRouting?.tier ?? routed?.tier) }) ?? null;
     if (pool && !membership) throw new Error("No eligible provider membership is available");
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);

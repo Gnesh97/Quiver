@@ -243,6 +243,7 @@ describe("ProviderPool", () => {
     pool.observeQuota("alias", [{ ...limit, observedAt: "2026-09-10T12:09:00.000Z" }]);
     expect(pool.quotaSignalsFor("alias")).toMatchObject([{ status: "exhausted", endsAt: "2026-09-10T12:10:00.000Z" }]);
     expect(pool.selectMembership({ preferredId: "alias" })?.id).toBe("alias");
+    expect(["m1", "alias"]).not.toContain(pool.selectMembership({ preferredId: "m1", quotaContinuation: true })?.id);
     close();
 
     vi.setSystemTime(new Date("2026-09-10T12:10:00.000Z"));
