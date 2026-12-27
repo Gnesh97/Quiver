@@ -66,7 +66,12 @@ export const it = test.extend<{ device: Device }>({
       await device.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1280, 840));
     }
     async function stop() {
+      const electronProcess = device.app?.process();
       await device.app?.evaluate(({ app }) => app.exit()).catch(() => {});
+      // Reopening the same profile before the previous instance exits can lose the new window.
+      if (electronProcess) await vi.waitFor(() => {
+        expect(electronProcess.exitCode !== null || electronProcess.signalCode !== null).toBe(true);
+      }, { timeout: 10000 });
       const runtime = path.join(data, "runtime.json");
       if (!fs.existsSync(runtime)) return;
       const { pid } = JSON.parse(fs.readFileSync(runtime, "utf8"));
@@ -82,6 +87,7 @@ export const it = test.extend<{ device: Device }>({
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await use(device);
     } finally {
+      fs.writeFileSync(path.join(dir, "release"), "");
       await stop();
       await vi.waitFor(() => fs.rmSync(dir, { recursive: true, force: true }), { timeout: 20000, interval: 250 });
     }
