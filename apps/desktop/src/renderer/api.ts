@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -102,6 +102,7 @@ function errorText(status: number, body: string): string {
 }
 
 type ChatTurn = { session: ChatSession; message: ChatMessage };
+type TaskStart = { task: Task; run: TaskRun | null };
 
 export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
@@ -122,6 +123,7 @@ export const daemonApi = {
     req<IssuePreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/issues/preview`, { method: "POST", body: JSON.stringify(body) }),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),
+  getModelCatalog: (c: DaemonConnection) => req<ModelCatalog>(c, "/api/model-catalog"),
   runHealthCheck: (c: DaemonConnection) =>
     req<{ providers: ProviderState[] }>(c, "/api/providers/health-check", { method: "POST" }),
   resetCooldown: (c: DaemonConnection, id: string) =>
@@ -133,11 +135,11 @@ export const daemonApi = {
   previewDryRun: (c: DaemonConnection, body: CreateTaskInput) =>
     req<DryRunPreview>(c, "/api/tasks/dry-run", { method: "POST", body: JSON.stringify(body) }),
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
-    req<{ task: Task; run: TaskRun | null }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
+    req<TaskStart>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[]; checkpoints: Checkpoint[]; mergeBlocker: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
   rewind: (c: DaemonConnection, checkpointId: string, body: RewindInput) =>
-    req<{ task: Task; run: TaskRun }>(c, `/api/checkpoints/${encodeURIComponent(checkpointId)}/rewind`, { method: "POST", body: JSON.stringify(body) }),
+    req<TaskStart>(c, `/api/checkpoints/${encodeURIComponent(checkpointId)}/rewind`, { method: "POST", body: JSON.stringify(body) }),
   getRebaseStatus: (c: DaemonConnection) => req<{ items: Record<string, BranchRebaseStatus> }>(c, "/api/rebase-status"),
   updateFromMain: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; result: "updated" | "conflict" }>(c, `/api/tasks/${encodeURIComponent(taskId)}/update-from-main`, { method: "POST" }),
@@ -166,10 +168,10 @@ export const daemonApi = {
     req<{ ok: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST" }),
   discardTask: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/discard`, { method: "POST" }),
-  steerTask: (c: DaemonConnection, taskId: string, instruction: string, skills?: SkillRef[]) =>
+  steerTask: (c: DaemonConnection, taskId: string, instruction: string, skills?: SkillRef[], selection?: ModelSelection) =>
     req<{ ok: true; runId: string }>(c, `/api/tasks/${encodeURIComponent(taskId)}/steer`, {
       method: "POST",
-      body: JSON.stringify({ instruction, skills })
+      body: JSON.stringify({ instruction, skills, selection })
     }),
   getRunLogs: (c: DaemonConnection, runId: string, offset = 0) =>
     req<{ runId: string; entries: LogLine[]; nextOffset: number }>(c, `/api/runs/${encodeURIComponent(runId)}/logs?offset=${offset}`),

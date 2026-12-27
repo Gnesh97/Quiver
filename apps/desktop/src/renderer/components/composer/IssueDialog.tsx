@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { IssueSelection } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -7,10 +7,13 @@ import { daemonApi, type DaemonConnection, type IssuePreview } from "@/api";
 const FIELD = "w-full rounded-md border bg-card p-2 text-sm focus-visible:outline-2 focus-visible:outline-ring";
 
 /** Shows exactly what an agent would get from a GitHub issue before anything starts. */
-export function IssueDialog({ conn, workspaceId, initialInstructions, busy, error, onStartTask, onWriteSpec, onClose }: {
+export function IssueDialog({ conn, workspaceId, initialInstructions, modelPicker, modelAvailable, pinnedModel, busy, error, onStartTask, onWriteSpec, onClose }: {
   conn: DaemonConnection;
   workspaceId: string;
   initialInstructions: string;
+  modelPicker: ReactNode;
+  modelAvailable: boolean;
+  pinnedModel?: boolean;
   busy: boolean;
   /** Why starting failed. */
   error: string | null;
@@ -54,7 +57,7 @@ export function IssueDialog({ conn, workspaceId, initialInstructions, busy, erro
   }
 
   async function start(action: typeof onStartTask) {
-    if (!seen || starting) return;
+    if (!seen || !modelAvailable || starting || busy) return;
     setStarting(true);
     const started = await action(instructions.trim() || "Resolve this issue.", { number: seen.number, includeOutsiders, hash: seen.hash });
     setStarting(false);
@@ -80,6 +83,10 @@ export function IssueDialog({ conn, workspaceId, initialInstructions, busy, erro
         </div>
         <textarea aria-label="Instructions" placeholder="Resolve this issue." rows={2} maxLength={4000} value={instructions}
           onChange={(event) => { setInstructions(event.target.value); forget(); }} className={`${FIELD} resize-y`} />
+        <div className="flex flex-wrap items-center gap-2">
+          {modelPicker}
+          {pinnedModel && <p className="text-xs text-muted-foreground">A spec uses this model for drafting, review, and running its tasks.</p>}
+        </div>
         {seen && (<>
           {seen.state !== "OPEN" && <p className="text-xs text-muted-foreground">This issue is closed.</p>}
           <pre aria-label="Text the agent gets" tabIndex={0}
@@ -97,8 +104,8 @@ export function IssueDialog({ conn, workspaceId, initialInstructions, busy, erro
         {(failure ?? error) && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{failure ?? error}</p>}
         <DialogFooter>
           <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
-          <Button type="button" variant="outline" disabled={!seen || starting || busy} onClick={() => void start(onWriteSpec)}>Write a spec</Button>
-          <Button type="button" disabled={!seen || starting || busy} onClick={() => void start(onStartTask)}>
+          <Button type="button" variant="outline" disabled={!seen || !modelAvailable || starting || busy} onClick={() => void start(onWriteSpec)}>Write a spec</Button>
+          <Button type="button" disabled={!seen || !modelAvailable || starting || busy} onClick={() => void start(onStartTask)}>
             {starting ? "Starting..." : "Start task"}
           </Button>
         </DialogFooter>

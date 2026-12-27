@@ -1,4 +1,4 @@
-import type { ChatMessage, DiffComment, InboxItem, ProviderState } from "@acp/shared";
+import type { ChatMessage, ChatSession, DiffComment, InboxItem, ProviderState } from "@acp/shared";
 import type { daemonApi } from "../api";
 
 export type TaskDetail = Awaited<ReturnType<typeof daemonApi.getTaskDetail>>;
@@ -32,6 +32,12 @@ export function upsertInboxItem(items: InboxItem[], item: InboxItem): InboxItem[
 // A slow HTTP response must not overwrite a newer WebSocket update.
 export function upsertNewest<T extends { id: string; updatedAt: string }>(items: T[], item: T): T[] {
   return items.some((entry) => entry.id === item.id && entry.updatedAt > item.updatedAt) ? items : upsertById(items, item);
+}
+
+export function upsertChatSession(sessions: ChatSession[], session: ChatSession): ChatSession[] {
+  const current = sessions.find((entry) => entry.id === session.id);
+  if (current && (current.leadState?.revision ?? 0) > (session.leadState?.revision ?? 0)) return sessions;
+  return upsertNewest(sessions, session);
 }
 
 export function mergeMessages(byChat: Record<string, ChatMessage[]>, chatId: string, incoming: ChatMessage[]): Record<string, ChatMessage[]> {

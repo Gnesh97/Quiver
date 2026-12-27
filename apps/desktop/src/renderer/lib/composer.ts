@@ -42,3 +42,7 @@ export function boxSwapped(before: BoxState, after: BoxState): boolean {
 }
 
 type BoxState = { taskId: string | null; mode: ComposerMode; value: string };
+
+export function modelDraftKey(workspaceId: string, kind: "lead" | "worker" | "task" | "note" | "spec" | "rewind" | "issue", id?: string | null): string {
+  return JSON.stringify([workspaceId, kind, id]);
+}

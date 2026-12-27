@@ -1,0 +1,93 @@
+.model-picker-trigger {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 19rem);
+  min-block-size: 1.75rem;
+  block-size: auto;
+  flex-shrink: 1;
+  padding-block: .25rem;
+  text-align: start;
+}
+
+.model-picker-trigger-content {
+  display: grid;
+  min-inline-size: 0;
+  gap: .15rem;
+}
+
+.model-picker-trigger-main {
+  display: flex;
+  align-items: baseline;
+  min-inline-size: 0;
+  gap: .4rem;
+}
+
+.model-picker-value {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+}
+
+.model-picker-warning,
+.model-picker-next {
+  font-size: .6875rem;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.model-picker-warning {
+  color: var(--attention);
+}
+
+.model-picker-next {
+  color: var(--muted-foreground);
+}
+
+.model-picker-editor {
+  display: grid;
+  inline-size: min(20rem, calc(100vw - 1rem));
+  max-inline-size: var(--radix-popover-content-available-width);
+  gap: .75rem;
+  overscroll-behavior: contain;
+}
+
+.model-picker-fields,
+.model-picker-fields > label {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.model-picker-fields {
+  gap: .5rem;
+  color: var(--muted-foreground);
+  font-size: .75rem;
+}
+
+.model-picker-fields > label {
+  gap: .25rem;
+}
+
+.model-picker-fields > .model-picker-backup-toggle {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .5rem;
+  color: var(--foreground);
+}
+
+.model-picker-backup {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: .5rem;
+}
+
+.model-picker-backup > legend {
+  padding-inline: .25rem;
+  color: var(--foreground);
+}
+
+.model-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .5rem;
+}

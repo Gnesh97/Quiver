@@ -1,38 +1,95 @@
 import { describe, expect, it } from "vitest";
-import { accountProblem, pillLabel, taskInput } from "./plan";
+import type { DryRunPreview, ModelCatalog } from "@acp/shared";
+import { plannedInput, taskInput } from "./plan";
+import { chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice } from "./model-picker";
 
-describe("taskInput", () => {
-  it("leaves the account and the override out when the pill says Auto", () => {
-    expect(taskInput("  Fix it  ", "quick_fix", {})).toStrictEqual({ prompt: "Fix it", profile: "quick_fix" });
-  });
+it("omits inherited choice but sends explicit Auto", () => {
+  const base = { prompt: "Fix it", profile: "quick_fix" };
+  expect(taskInput(" Fix it ", "quick_fix")).toStrictEqual(base);
+  const input = { workspaceId: "w", ...taskInput("Fix it", "quick_fix", { mode: "auto" }) };
+  expect(input.selection).toEqual({ mode: "auto" });
+  const preview = { selectedMembershipId: "a", waits: false } as DryRunPreview;
+  expect(plannedInput(input, preview)).toStrictEqual(input);
+  const inherited = { workspaceId: "w", chatSessionId: "chat", ...taskInput("Fix it", "quick_fix") };
+  expect(plannedInput(inherited, preview)).toStrictEqual(inherited);
+});
 
-  it("sends the effort alone when only the effort is picked", () => {
-    expect(taskInput("Fix it", "quick_fix", { effort: "high" })).toStrictEqual({ prompt: "Fix it", profile: "quick_fix", override: { effort: "high" } });
-  });
+const pickerCatalog: ModelCatalog = [
+  {
+    accountId: "codex", adapter: "codex-cli", backupAccountIds: ["other"],
+    models: [
+      { model: "gpt-6.2-sol", efforts: ["high", "max"] },
+      { model: "gpt-6-luna", efforts: ["high", "xhigh"] }
+    ]
+  },
+  {
+    accountId: "alias", adapter: "codex-cli", backupAccountIds: ["other"],
+    models: [{ model: "gpt-6.2-sol", efforts: ["max"] }]
+  },
+  {
+    accountId: "other", adapter: "claude-code", backupAccountIds: ["codex", "alias"],
+    models: [{ model: "claude-sonnet-5-6", efforts: ["high"] }]
+  }
+];
+const pinnedChoice = {
+  mode: "pinned", primary: { accountId: "codex", model: "gpt-6.2-sol", reasoningEffort: "max" }, fallback: null
+} as const;
 
-  it("sends every pick", () => {
-    expect(taskInput("Fix it", "deep_debug", { membershipId: "codex", tier: "frontier", effort: "max" })).toStrictEqual({
-      prompt: "Fix it", profile: "deep_debug", membershipId: "codex", override: { tier: "frontier", effort: "max" }
+describe("model picker", () => {
+  it("changing model clears incompatible effort", () => {
+    const primary = chooseModelTarget(pickerCatalog, pinnedChoice.primary, { model: "gpt-6-luna" });
+
+    expect(primary).toEqual({ accountId: "codex", model: "gpt-6-luna", reasoningEffort: "" });
+    expect(completeModelDraft(pickerCatalog, { ...pinnedChoice, primary })).toBeNull();
+    expect(completeModelDraft(pickerCatalog, {
+      ...pinnedChoice, primary: chooseModelTarget(pickerCatalog, primary, { reasoningEffort: "xhigh" })
+    })).toEqual({
+      mode: "pinned", primary: { accountId: "codex", model: "gpt-6-luna", reasoningEffort: "xhigh" }, fallback: null
     });
   });
-});
 
-describe("accountProblem", () => {
-  const providers = [{ membershipId: "codex", label: "Codex" }, { membershipId: "claude", label: "Claude" }];
-  it("says that Run will not start when the picked account cannot take the task", () => {
-    expect(accountProblem("codex", "claude", providers)).toBe("Codex cannot take a task right now, so Run will not start. Pick another account or Auto.");
-    expect(accountProblem("codex", null, providers)).toBe("Codex cannot take a task right now, so Run will not start. Pick another account or Auto.");
+  it("preserves effort supported by the replacement model", () => {
+    expect(chooseModelTarget(pickerCatalog, { ...pinnedChoice.primary, reasoningEffort: "high" }, { model: "gpt-6-luna" }))
+      .toEqual({ accountId: "codex", model: "gpt-6-luna", reasoningEffort: "high" });
   });
-  it("says when no account at all can take it", () => expect(accountProblem(undefined, null, providers)).toBe("No AI account is ready, so Run will not start."));
-  it("is silent when the account is fine", () => {
-    expect(accountProblem("codex", "codex", providers)).toBeNull();
-    expect(accountProblem(undefined, "claude", providers)).toBeNull();
-  });
-});
 
-describe("pillLabel", () => {
-  it("says Auto until something is picked", () => expect(pillLabel({}, [])).toBe("Auto"));
-  it("names what is picked", () => {
-    expect(pillLabel({ membershipId: "codex", tier: "fast", effort: "low" }, [{ membershipId: "codex", label: "Codex" }])).toBe("Codex, fast, low effort");
+  it("a removed account stays visible as unavailable", () => {
+    expect(describeModelChoice(pickerCatalog.slice(1), pinnedChoice, { codex: "Codex Primary" }))
+      .toEqual({ text: "Codex Primary · gpt-6.2-sol · Max", unavailable: true });
+  });
+
+  it("a removed model stays visible as unavailable", () => {
+    const retired = { ...pinnedChoice, primary: { ...pinnedChoice.primary, model: "retired-model" } };
+    expect(describeModelChoice(pickerCatalog, retired, {}))
+      .toEqual({ text: "codex · retired-model · Max", unavailable: true });
+  });
+
+  it("requires a new backup when the primary shares its limit", () => {
+    const draft = {
+      ...pinnedChoice,
+      fallback: { accountId: "alias", model: "gpt-6.2-sol", reasoningEffort: "max" }
+    } as const;
+    const updated = choosePrimaryTarget(pickerCatalog, {
+      ...draft, primary: { accountId: "other", model: "claude-sonnet-5-6", reasoningEffort: "high" }
+    }, { accountId: "codex" });
+
+    expect(updated.fallback).toEqual({ accountId: "", model: "", reasoningEffort: "" });
+    expect(completeModelDraft(pickerCatalog, updated)).toBeNull();
+  });
+
+  it("keeps a backup that can still be used with the replacement primary", () => {
+    const draft = {
+      ...pinnedChoice,
+      fallback: { accountId: "other", model: "claude-sonnet-5-6", reasoningEffort: "high" }
+    } as const;
+    expect(completeModelDraft(pickerCatalog, choosePrimaryTarget(pickerCatalog, draft, { accountId: "alias" })))
+      .toEqual({ ...draft, primary: { ...draft.primary, accountId: "alias" } });
+  });
+
+  it("rejects a backup that shares the primary account's limit", () => {
+    expect(completeModelDraft(pickerCatalog, {
+      ...pinnedChoice,
+      fallback: { accountId: "alias", model: "gpt-6.2-sol", reasoningEffort: "max" }
+    })).toBeNull();
   });
 });

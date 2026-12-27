@@ -1,0 +1,53 @@
+import { selectionSchema, type EffortLevel, type ModelCatalog, type ModelSelection } from "@acp/shared";
+
+export interface ModelTargetDraft {
+  accountId: string;
+  model: string;
+  reasoningEffort: EffortLevel | "";
+}
+
+export interface PinnedModelDraft {
+  mode: "pinned";
+  primary: ModelTargetDraft;
+  fallback: ModelTargetDraft | null;
+}
+
+export type ModelDraft = Extract<ModelSelection, { mode: "auto" }> | PinnedModelDraft;
+
+export const emptyModelTarget: ModelTargetDraft = { accountId: "", model: "", reasoningEffort: "" };
+
+export const effortLabels: Record<EffortLevel, string> = {
+  low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max"
+};
+
+export function chooseModelTarget(catalog: ModelCatalog, target: ModelTargetDraft, update: Partial<ModelTargetDraft>): ModelTargetDraft {
+  const next = { ...target, ...update };
+  const account = catalog.find(({ accountId }) => accountId === next.accountId);
+  const model = account?.models.find(({ model }) => model === next.model);
+  return {
+    accountId: next.accountId,
+    model: model?.model ?? "",
+    reasoningEffort: next.reasoningEffort && model?.efforts.includes(next.reasoningEffort) ? next.reasoningEffort : ""
+  };
+}
+
+export function choosePrimaryTarget(catalog: ModelCatalog, draft: PinnedModelDraft, update: Partial<ModelTargetDraft>): PinnedModelDraft {
+  const primary = chooseModelTarget(catalog, draft.primary, update);
+  const account = catalog.find(({ accountId }) => accountId === primary.accountId);
+  const needsNewBackup = draft.fallback?.accountId && primary.accountId !== draft.primary.accountId
+    && !account?.backupAccountIds.includes(draft.fallback.accountId);
+  return { ...draft, primary, fallback: needsNewBackup ? emptyModelTarget : draft.fallback };
+}
+
+export function completeModelDraft(catalog: ModelCatalog, draft: ModelDraft): ModelSelection | null {
+  const parsed = selectionSchema(catalog).safeParse(draft);
+  return parsed.success ? parsed.data : null;
+}
+
+export function describeModelChoice(catalog: ModelCatalog, selection: ModelSelection, labels: Readonly<Record<string, string>>) {
+  if (selection.mode === "auto") return { text: "Auto", unavailable: false };
+  const targetText = (target: typeof selection.primary) =>
+    `${labels[target.accountId] ?? target.accountId} · ${target.model} · ${effortLabels[target.reasoningEffort]}`;
+  const backup = selection.fallback ? ` · Backup ${targetText(selection.fallback)}` : "";
+  return { text: `${targetText(selection.primary)}${backup}`, unavailable: completeModelDraft(catalog, selection) === null };
+}

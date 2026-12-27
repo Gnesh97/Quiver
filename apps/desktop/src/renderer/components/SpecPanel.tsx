@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { SpecPayloadSchema } from "@acp/shared";
 import type { Artifact, SpecPayload } from "@acp/shared";
 import { afterKeys, pinnedSpecId, resolvedInputs, unresolvedRedFlags } from "../lib/spec";
@@ -7,6 +7,11 @@ import { field } from "@/lib/field";
 
 interface SpecPanelProps {
   specs: Artifact[];
+  request: string;
+  onRequestChange: (request: string) => void;
+  modelPicker: ReactNode;
+  pinnedModel: boolean;
+  noticeFor?: (spec: Artifact) => ReactNode;
   canCreate: boolean;
   onCreate: (request: string) => Promise<Artifact | null>;
   onApprove: (specId: string, resolutions: Record<string, string>) => Promise<void>;
@@ -123,8 +128,7 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
   );
 }
 
-export function SpecPanel({ specs, canCreate, onCreate, onApprove, inputsBySpec, onInput }: SpecPanelProps) {
-  const [request, setRequest] = useState("");
+export function SpecPanel({ specs, request, onRequestChange, modelPicker, pinnedModel, noticeFor, canCreate, onCreate, onApprove, inputsBySpec, onInput }: SpecPanelProps) {
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const shownId = pinnedSpecId(selectedId, specs);
@@ -133,23 +137,31 @@ export function SpecPanel({ specs, canCreate, onCreate, onApprove, inputsBySpec,
   const parsed = spec ? SpecPayloadSchema.safeParse(spec.payload) : null;
 
   async function submit() {
+    if (!canCreate || creating || !request.trim()) return;
     setCreating(true);
-    const created = await onCreate(request.trim());
-    setCreating(false);
-    if (!created) return;
-    setRequest("");
-    setSelectedId(created.id);
+    try {
+      const created = await onCreate(request.trim());
+      if (!created) return;
+      onRequestChange("");
+      setSelectedId(created.id);
+    } finally {
+      setCreating(false);
+    }
   }
 
   return (
     <section aria-label="Spec" className="flex min-h-0 flex-1 flex-col gap-3 text-xs">
       <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <textarea aria-label="Spec request" placeholder="Describe what to specify and build..." maxLength={8000}
-          value={request} onChange={(e) => setRequest(e.target.value)}
+          value={request} disabled={creating} onChange={(e) => onRequestChange(e.target.value)}
           className={`min-h-20 resize-y ${field}`} />
-        <Button size="sm" variant="secondary" type="submit" disabled={!canCreate || creating || !request.trim()} className="self-start">
-          {creating ? "Creating..." : "Create spec"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {modelPicker}
+          <Button size="sm" variant="secondary" type="submit" disabled={!canCreate || creating || !request.trim()}>
+            {creating ? "Creating..." : "Create spec"}
+          </Button>
+        </div>
+        {pinnedModel && <p className="text-muted-foreground">The same model is selected for drafting, review, and running the tasks.</p>}
       </form>
       {spec && (
         <select aria-label="Spec" value={spec.id} onChange={(e) => setSelectedId(e.target.value)}
@@ -157,6 +169,7 @@ export function SpecPanel({ specs, canCreate, onCreate, onApprove, inputsBySpec,
           {specs.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
         </select>
       )}
+      {spec && noticeFor?.(spec)}
       <div className="min-h-0 flex-1 overflow-auto">
         {!spec ? <p className="text-subtle-foreground">No specs yet.</p>
           : parsed?.success ? (
