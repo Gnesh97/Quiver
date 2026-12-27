@@ -10,6 +10,8 @@ export default defineConfig({
     include: ["apps/desktop/e2e/**/*.e2e.ts"],
     testTimeout: 120_000,
     hookTimeout: 120_000,
+    // Electron windows share keyboard focus on the desktop.
+    fileParallelism: false,
     // The steps build on each other.
     bail: 1,
     env: { GIT_CONFIG_GLOBAL: "/dev/null" }
