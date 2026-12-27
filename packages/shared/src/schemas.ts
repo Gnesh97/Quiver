@@ -404,8 +404,8 @@ export const SkillNameSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
   .refine((name) => !/^(con|nul|aux|prn|com[1-9]|lpt[1-9])$/.test(name), "Windows reserves this name");
 
-/** A file in a skill, taken as it is: a name may start with a space. Four names of 255 characters is the deepest a skill goes. */
-export const SkillFilePathSchema = z.string().min(1).max(1024);
+/** A file in a skill, taken as it is: a name may start with a space. Ten names of 255 characters is the deepest a skill goes. */
+export const SkillFilePathSchema = z.string().min(1).max(2600);
 
 export const SkillRefSchema = z.object({ scope: SkillScopeSchema, name: SkillNameSchema });
 export type SkillRef = z.infer<typeof SkillRefSchema>;

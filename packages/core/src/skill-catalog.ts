@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { promptCost, skillKey, type CliSkill, type SkillScope, type SkillSummary } from "@acp/shared";
+import { promptCost, SKILL_BUDGET_LIMIT, skillKey, type CliSkill, type SkillScope, type SkillSummary } from "@acp/shared";
 import { hasSecret, scrubSecretsAndPii } from "./context-compiler.js";
 import { hiddenInSkill } from "./hidden-text.js";
 import { loadSkillDir } from "./skill-package.js";
@@ -9,6 +9,7 @@ import { loadSkillDir } from "./skill-package.js";
 
 const MAX_CATALOG = 4000;
 const MAX_LINE_DESCRIPTION = 120;
+const MAX_LISTED_FILES = 30;
 /** At least as long as the daemon's `<dataDir>/skill-snapshots/<hash>`, so that a cost is never too low. */
 const WORST_DIR = "x".repeat(300);
 const PRIORITY: Record<SkillScope, number> = { project: 0, global: 1, cli: 2, builtin: 3 };
@@ -159,17 +160,22 @@ export function catalogBlock(
 export function selectedBlock(skills: { name: string; body: string; dir: string; files: string[] }[]): string {
   if (!skills.length) return "";
   const blocks = skills.map(({ name, body, dir, files }) => {
+    // Only the skill's own words are scrubbed: a masked file or folder path could not be read.
+    const text = scrub(body);
+    // Instructions that could never be sent, even alone, are read by the agent itself.
+    const instructions = promptCost(text) <= SKILL_BUDGET_LIMIT ? text
+      : `These instructions are too long to put here. Read all of them before you start: call get_skill("${name}"). If that tool is missing or fails, read ${dir}/SKILL.md (read only).`;
     const extra = files.filter((file) => file !== "SKILL.md" && !hasSecret(file));
     const hint = extra.length
       ? [
           "",
           "Files in this skill:",
-          ...extra.map((file) => `- ${file}`),
+          ...extra.slice(0, MAX_LISTED_FILES).map((file) => `- ${file}`),
+          ...(extra.length > MAX_LISTED_FILES ? [`(${extra.length - MAX_LISTED_FILES} more; get_skill("${name}") lists them all.)`] : []),
           `Read one with get_skill_file("${name}", "<path>"), or read ${dir}/<path> (read only).`
         ]
       : [];
-    // Only the skill's own words are scrubbed: a masked file or folder path could not be read.
-    return [`## ${name}`, scrub(body), ...hint].join("\n");
+    return [`## ${name}`, instructions, ...hint].join("\n");
   });
   return ["# Selected skills\nThe user chose these skills for this task. Follow them.", ...blocks].join("\n\n");
 }

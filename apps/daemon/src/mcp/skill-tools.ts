@@ -78,6 +78,9 @@ async function openSkill(deps: SkillUseDeps & { dataDir: string }, runId: string
   return { dir, ...loaded };
 }
 
+/** More than this would fill the agent's context in one call. */
+const MAX_TEXT_BYTES = 256 * 1024;
+
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
 
 export function registerSkillTools(server: McpServer, deps: SkillUseDeps & { dataDir: string }, runId: string): void {
@@ -114,10 +117,13 @@ export function registerSkillTools(server: McpServer, deps: SkillUseDeps & { dat
         // It quotes the path.
         throw new Error(scrub(err instanceof Error ? err.message : String(err)));
       }
-      // The bytes that were hashed: the file could have changed since. The package limits hold each to 256 KB.
+      // The bytes that were hashed: the file could have changed since.
       const bytes = contents.get(relativePath);
       if (!bytes) throw new Error("No such file in this skill");
       if (bytes.includes(0)) throw new Error("This file is not text");
+      if (bytes.length > MAX_TEXT_BYTES) {
+        throw new Error(`This file is too large to return at once. Read it in parts at ${path.join(dir, ...relativePath.split("/"))} (read only).`);
+      }
       let text: string;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);

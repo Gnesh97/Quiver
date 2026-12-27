@@ -103,6 +103,15 @@ describe("skill tools", () => {
     expect((await call("get_skill_file", { name: "bug-fix", relativePath: "logo.bin" })).isError).toBe(true);
   });
 
+  it("does not return a file that would fill the agent's context", async () => {
+    const big = await freeze("big-ref", { "ref.txt": "x".repeat(256 * 1024 + 1) });
+    repo.skills.saveRunSkills(runId, [{ scope: "builtin", name: "big-ref", hash: big, selected: false }]);
+    const result = await call("get_skill_file", { name: "big-ref", relativePath: "ref.txt" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("Read it in parts at");
+    expect(result.text).toContain("ref.txt");
+  });
+
   it("refuses a path with dot dot or a drive letter", async () => {
     fs.writeFileSync(path.join(dir, "secret.txt"), "outside");
     for (const relativePath of ["../../secret.txt", "notes/../SKILL.md", "C:/Windows/win.ini", "c:secret.txt", "/etc/passwd", "notes\\steps.md"]) {

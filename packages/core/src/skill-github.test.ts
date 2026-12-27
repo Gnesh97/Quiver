@@ -178,11 +178,11 @@ describe("skill from GitHub", () => {
 
   it("stops before downloading a file that is too large", async () => {
     const big = (file: string, size: number) => repo({ "skills/demo/SKILL.md": SKILL, [`skills/demo/${file}`]: { mode: "100644", size } });
-    const many = repo(Object.fromEntries([["skills/demo/SKILL.md", SKILL], ...Array.from({ length: 50 }, (_, i) => [`skills/demo/f${i}`, "x"])]));
+    const many = repo(Object.fromEntries([["skills/demo/SKILL.md", SKILL], ...Array.from({ length: 500 }, (_, i) => [`skills/demo/f${i}`, "x"])]));
     const total = repo(Object.fromEntries([["skills/demo/SKILL.md", SKILL],
-      ...Array.from({ length: 5 }, (_, i) => [`skills/demo/f${i}`, { mode: "100644", size: 250 * 1024 }])]));
-    const deep = repo({ "skills/demo/SKILL.md": SKILL, "skills/demo/a/b/c/d/e.md": "x" });
-    for (const routes of [big("blob.bin", 256 * 1024 + 1), many, total, deep]) {
+      ...Array.from({ length: 5 }, (_, i) => [`skills/demo/f${i}`, { mode: "100644", size: 5 * 1024 * 1024 }])]));
+    const deep = repo({ "skills/demo/SKILL.md": SKILL, "skills/demo/a/b/c/d/e/f/g/h/i/j/k.md": "x" });
+    for (const routes of [big("blob.bin", 5 * 1024 * 1024 + 1), many, total, deep]) {
       const { impl, seen } = fakeFetch(routes);
       await expect(fetchSkill(folder, staging, { fetch: impl })).rejects.toThrow(/larger|at most|deep/);
       expect(seen.some((call) => call.url.includes("/blobs/"))).toBe(false);
@@ -192,7 +192,7 @@ describe("skill from GitHub", () => {
     lying[`repos/acme/app/git/blobs/${sha(SKILL)}`] = { encoding: "base64", content: Buffer.from(`${SKILL}more`).toString("base64") };
     await expect(fetchSkill(folder, staging, { fetch: fakeFetch(lying).impl })).rejects.toThrow(/size/);
     expect(written()).toEqual([]);
-    const endless = fakeFetch({}, () => new Response("x".repeat(5 * 1024 * 1024)));
+    const endless = fakeFetch({}, () => new Response("x".repeat(9 * 1024 * 1024)));
     await expect(fetchSkill(folder, staging, { fetch: endless.impl })).rejects.toThrow(/too large/);
   });
 
@@ -235,18 +235,18 @@ describe("skill from GitHub", () => {
     }
   });
 
-  it("stops listing a folder after 100 entries, before reading another tree", async () => {
+  it("stops listing a folder after 1000 entries, before reading another tree", async () => {
     const files = Object.fromEntries([["skills/demo/SKILL.md", SKILL],
-      ...Array.from({ length: 100 }, (_, i) => [`skills/demo/d${i}/a`, "x"])]);
+      ...Array.from({ length: 1000 }, (_, i) => [`skills/demo/d${i}/a`, "x"])]);
     const { impl, seen } = fakeFetch(repo(files));
-    await expect(fetchSkill(folder, staging, { fetch: impl })).rejects.toThrow(/at most 100/);
+    await expect(fetchSkill(folder, staging, { fetch: impl })).rejects.toThrow(/at most 1000/);
     // The commit, the root, skills and skills/demo.
     expect(seen.filter((call) => call.url.includes("/trees/"))).toHaveLength(3);
 
     const nested = fakeFetch(repo(Object.fromEntries([["skills/demo/SKILL.md", SKILL],
-      ...Array.from({ length: 60 }, (_, i) => [`skills/demo/d${i}/e/a`, "x"])])));
-    await expect(fetchSkill(folder, staging, { fetch: nested.impl })).rejects.toThrow(/at most 100/);
-    expect(nested.seen.filter((call) => call.url.includes("/trees/")).length).toBeLessThan(50);
+      ...Array.from({ length: 600 }, (_, i) => [`skills/demo/d${i}/e/a`, "x"])])));
+    await expect(fetchSkill(folder, staging, { fetch: nested.impl })).rejects.toThrow(/at most 1000/);
+    expect(nested.seen.filter((call) => call.url.includes("/trees/")).length).toBeLessThan(500);
   });
 
   it("gives up when the whole download takes too long", async () => {
@@ -254,7 +254,7 @@ describe("skill from GitHub", () => {
     let now = 0;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const slow = (async (input: string, init: RequestInit) => {
-      now += 50_000;
+      now += 250_000;
       return routes.impl(input, init);
     }) as typeof fetch;
     await expect(fetchSkill(folder, staging, { fetch: slow })).rejects.toThrow(/too long/);
