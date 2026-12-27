@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
-import { accountLabel, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText , githubLeftovers, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
+import { accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -85,6 +85,20 @@ describe("copy", () => {
 
   it("explains a switch between accounts", () => {
     expect(handoffText("Codex", "Claude")).toBe("Codex hit its usage limit. Claude is continuing the task.");
+  });
+
+  it("uses exact quota copy without guessed percentages", () => {
+    expect(quotaNoticeText("warning")).toBe("Selected account is running low on quota. Switch model?");
+    expect(quotaNoticeText("pause")).toBe("Quota reached for the selected account. Choose a model to continue.");
+    const unknown = account({ quota: [], windowCount: 13, windowLimit: 60 });
+    expect(accountUsageText(unknown, now)).toBe("13 of 60 runs used in the current window");
+  });
+
+  it("shows the actual accounts and model in a chat switch", () => {
+    const content = "Switched from old (gpt-6.2-sol, high) to next (claude-sonnet-5-6, medium). Account limit.";
+    const labels = { old: "Codex Primary", next: "Claude Primary" };
+    expect(chatMessageText({ role: "system", content }, labels)).toBe("Codex Primary reached its limit. Claude Primary is continuing with claude-sonnet-5-6.");
+    expect(chatMessageText({ role: "user", content }, labels)).toBe(content);
   });
 
   it("keeps the raw text of an unknown error in the details", () => {

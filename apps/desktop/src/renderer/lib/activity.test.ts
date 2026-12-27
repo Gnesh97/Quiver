@@ -53,6 +53,23 @@ describe("activityRows", () => {
     expect(out.map((row) => row.text)).toEqual(["Added skill: bug-fix", "Done.", "Used skill: bug-fix"]);
   });
 
+  it("shows one quota switch with the actual account names and model", () => {
+    const event: Event = {
+      id: 2, runId: "r1", taskId: "task-1", type: "run.handoff", logOffset: null, createdAt: "2026-01-01T00:00:00Z",
+      payload: { reason: "rate_limit", fromMembershipId: "old", toMembershipId: "next", toModel: "claude-sonnet-5-6" }
+    };
+    const partial = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Interrupted reply" } });
+    const out = activityRows(runs, { r1: lines(partial) }, [event], { old: "Codex Primary", next: "Claude Primary" });
+    expect(out.map(({ text }) => text)).toEqual(["Codex Primary reached its limit. Claude Primary is continuing with claude-sonnet-5-6."]);
+  });
+
+  it("keeps the paused run's work in the feed and clears its partial reply", () => {
+    const partial = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Interrupted reply" } });
+    const edit = JSON.stringify({ type: "item.completed", item: { type: "file_change", changes: [{ path: "README.md" }] } });
+    const out = activityRows(runs, { r1: lines(edit, partial) }, [], {}, "r1");
+    expect(out.map(({ text }) => text)).toEqual(["Edited README.md"]);
+  });
+
   it("parses only what is new and keeps a late backfill in order", () => {
     const message = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } });
     const first = { offset: 5, stream: "stdout", line: message("second") };

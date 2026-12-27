@@ -5,7 +5,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { UpdateSection } from "@/components/settings/UpdateSection";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { accountState, limitText } from "@/lib/copy";
+import { accountState, accountUsageText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
 export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes, usage }: {
@@ -58,7 +58,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
                       <span className="truncate font-medium" title={provider.label}>{provider.label}</span>
                       <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{state.label}</span>
                     </div>
-                    <p className="text-xs tabular-nums text-muted-foreground">{limitText(provider, Date.now()) ?? `${provider.windowCount} of ${provider.windowLimit} runs used in the current window`}</p>
+                    <p className="text-xs tabular-nums text-muted-foreground">{accountUsageText(provider, Date.now())}</p>
                     {provider.lastError && <p className="break-words text-xs text-failed">{provider.lastError}</p>}
                     {provider.healthStatus === "cooldown" && (
                       <Button size="xs" variant="outline" className="self-start" onClick={() => onResetCooldown(provider.membershipId)}>Reset limit</Button>

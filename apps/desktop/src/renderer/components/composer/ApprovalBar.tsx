@@ -4,11 +4,12 @@ import type { InboxItem, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { approvalView, pendingApprovals, shownIndex } from "@/lib/approvals";
 
-export function ApprovalBar({ items, tasks, workspaces, resolvingId, onResolve, onInspect }: {
+export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, onResolve, onInspect }: {
   items: InboxItem[];
   tasks: Task[];
   workspaces: Workspace[];
   resolvingId: string | null;
+  blocked?: boolean;
   onResolve: (id: string, decision: "approved" | "rejected") => Promise<void>;
   onInspect: (item: InboxItem) => void;
 }) {
@@ -18,7 +19,7 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, onResolve, 
   const [rejecting, setRejecting] = useState<string | null>(null);
   const at = shownIndex(pending, shown);
   const item = pending[at];
-  if (!item) return null;
+  if (blocked || !item) return null;
   if (shown?.id !== item.id || shown.index !== at) setShown({ id: item.id, index: at });
   const page = (to: number) => {
     setRejecting(null);

@@ -39,18 +39,19 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
 }
 
 /** A task the lead started, as it appears under the message that started it. */
-export function TaskCard({ task, warning, selected, busy, onOpen, onViewChanges, onSummarize, onDiscard }: {
+export function TaskCard({ task, warning, selected, busy, awaitingModel, onOpen, onViewChanges, onSummarize, onDiscard }: {
   task: Task;
   warning: string | null;
   selected: boolean;
-  /** The lead is writing, so it cannot be asked for a summary. */
+  /** The chat is writing or waiting for a model, so it cannot be asked for a summary. */
   busy: boolean;
+  awaitingModel?: boolean;
   onOpen: () => void;
   onViewChanges: () => void;
   onSummarize: () => void;
   onDiscard: () => void;
 }) {
-  const status = taskStatusLabel(task.status);
+  const status = taskStatusLabel(task.status, awaitingModel);
   return (
     <div className={cn("flex flex-col gap-2 rounded-lg border bg-card p-3 text-[13px]", selected && "border-ring/60")}>
       <button type="button" onClick={onOpen} title={task.prompt} aria-pressed={selected}
@@ -64,7 +65,7 @@ export function TaskCard({ task, warning, selected, busy, onOpen, onViewChanges,
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>
         {task.prUrl && <Button type="button" size="xs" variant="ghost" onClick={() => viewOnGithub(task.prUrl!)}>View pull request</Button>}
-        {summarizable.has(task.status) && (
+        {!awaitingModel && summarizable.has(task.status) && (
           <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onSummarize}>Summarize in chat</Button>
         )}
         <DiscardTaskButton task={task} onDiscard={onDiscard} />

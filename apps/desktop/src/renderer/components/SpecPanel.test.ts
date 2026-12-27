@@ -6,6 +6,8 @@ import { SpecPanel } from "./SpecPanel";
 function render(pinnedModel: boolean) {
   const props = {
     specs: [],
+    selectedId: null,
+    onSelect: () => {},
     request: "Refactor the parser",
     onRequestChange: () => {},
     modelPicker: createElement("button", { type: "button" }, "Spec model"),

@@ -46,4 +46,26 @@ describe("renderer model API", () => {
   it("allows a rewind to create a queued or paused task without a run", () => {
     expectTypeOf<Awaited<ReturnType<typeof daemonApi.rewind>>>().toEqualTypeOf<{ task: Task; run: TaskRun | null }>();
   });
+
+  it("continues a task through its quota inbox item with the explicit choice", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+
+    await daemonApi.resolveInboxItem(connection, "pause/1", "approved", undefined, { mode: "auto" });
+
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4321/api/inbox/pause%2F1/resolve", expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual({ decision: "approved", selection: { mode: "auto" } });
+  });
+
+  it.each(["chat", "spec"] as const)("continues a %s with its exact pause and revision", async (kind) => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    const choice = { pauseId: "pause-1", revision: 3, selection: { mode: "auto" } } as const;
+
+    const continueModel = kind === "chat" ? daemonApi.continueChat : daemonApi.continueSpec;
+    await continueModel(connection, "item/1", choice);
+
+    expect(fetch).toHaveBeenCalledWith(`http://127.0.0.1:4321/api/${kind}s/item%2F1/continue`, expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual(choice);
+  });
 });

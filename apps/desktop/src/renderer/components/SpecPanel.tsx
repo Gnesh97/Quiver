@@ -1,17 +1,19 @@
 import { useState, type ReactNode } from "react";
 import { SpecPayloadSchema } from "@acp/shared";
 import type { Artifact, SpecPayload } from "@acp/shared";
-import { afterKeys, pinnedSpecId, resolvedInputs, unresolvedRedFlags } from "../lib/spec";
+import { afterKeys, resolvedInputs, unresolvedRedFlags } from "../lib/spec";
 import { Button } from "@/components/ui/button";
 import { field } from "@/lib/field";
 
 interface SpecPanelProps {
   specs: Artifact[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
   request: string;
   onRequestChange: (request: string) => void;
   modelPicker: ReactNode;
   pinnedModel: boolean;
-  noticeFor?: (spec: Artifact) => ReactNode;
+  notice?: ReactNode;
   canCreate: boolean;
   onCreate: (request: string) => Promise<Artifact | null>;
   onApprove: (specId: string, resolutions: Record<string, string>) => Promise<void>;
@@ -21,7 +23,7 @@ interface SpecPanelProps {
 }
 
 const statusText: Record<SpecPayload["status"], string> = {
-  running: "Architect and skeptic passes running...",
+  running: "Drafting and reviewing the spec...",
   awaiting_model: "Waiting for a model",
   awaiting_approval: "Awaiting approval",
   approved: "Approved",
@@ -128,12 +130,9 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
   );
 }
 
-export function SpecPanel({ specs, request, onRequestChange, modelPicker, pinnedModel, noticeFor, canCreate, onCreate, onApprove, inputsBySpec, onInput }: SpecPanelProps) {
+export function SpecPanel({ specs, selectedId, onSelect, request, onRequestChange, modelPicker, pinnedModel, notice, canCreate, onCreate, onApprove, inputsBySpec, onInput }: SpecPanelProps) {
   const [creating, setCreating] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const shownId = pinnedSpecId(selectedId, specs);
-  if (shownId !== selectedId) setSelectedId(shownId);
-  const spec = specs.find((entry) => entry.id === shownId);
+  const spec = specs.find((entry) => entry.id === selectedId);
   const parsed = spec ? SpecPayloadSchema.safeParse(spec.payload) : null;
 
   async function submit() {
@@ -143,7 +142,6 @@ export function SpecPanel({ specs, request, onRequestChange, modelPicker, pinned
       const created = await onCreate(request.trim());
       if (!created) return;
       onRequestChange("");
-      setSelectedId(created.id);
     } finally {
       setCreating(false);
     }
@@ -164,12 +162,12 @@ export function SpecPanel({ specs, request, onRequestChange, modelPicker, pinned
         {pinnedModel && <p className="text-muted-foreground">The same model is selected for drafting, review, and running the tasks.</p>}
       </form>
       {spec && (
-        <select aria-label="Spec" value={spec.id} onChange={(e) => setSelectedId(e.target.value)}
+        <select aria-label="Spec" value={spec.id} onChange={(e) => onSelect(e.target.value)}
           className={field}>
           {specs.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
         </select>
       )}
-      {spec && noticeFor?.(spec)}
+      {spec && notice}
       <div className="min-h-0 flex-1 overflow-auto">
         {!spec ? <p className="text-subtle-foreground">No specs yet.</p>
           : parsed?.success ? (
