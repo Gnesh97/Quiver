@@ -1850,6 +1850,10 @@ export class RunOrchestrator {
         }
       }
     } catch (err) {
+      // A refused continuation stays pending, so it must not use up the account's local run limit.
+      if (request.quotaClaim && membership && request.reservation) {
+        this.deps.providerPool!.refundRun(membership.id, request.reservation);
+      }
       releaseSlot();
       throw err;
     }

@@ -331,6 +331,13 @@ export class ProviderPool {
     this.emit(membershipId);
   }
 
+  /** Returns the run of a slot whose CLI never started. The caller still releases the slot. */
+  refundRun(membershipId: string, reservation: { accountIdentity: string | null; windowStartedAt: string | null }): void {
+    if (reservation.windowStartedAt && this.quotaIdentity(membershipId) === reservation.accountIdentity) {
+      this.repo.refundProviderWindow(membershipId, reservation.windowStartedAt);
+    }
+  }
+
   markCooldown(membershipId: string, retryAfterSec: number | null, lastError: string): void {
     const fallbackSec = this.configLoader.getConfig().defaultCooldownSec;
     const sec = retryAfterSec && retryAfterSec > 0 ? retryAfterSec : fallbackSec;

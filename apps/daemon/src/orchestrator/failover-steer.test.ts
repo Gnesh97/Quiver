@@ -219,6 +219,7 @@ describe("Worker quota pauses", () => {
     const { task } = await h.orchestrator.startTask(h.ws, "fix it", { selection: { ...PINNED, fallback: null } });
     await waitFor(() => !h.orchestrator.isBusy(task.id));
     const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    const runsBefore = h.pool.getState("m2")!.windowCount;
     const original = h.worktrees.getDiff.bind(h.worktrees);
     h.worktrees.getDiff = async (dir) => {
       h.pool.observeQuota("m2", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
@@ -230,7 +231,7 @@ describe("Worker quota pauses", () => {
       .rejects.toMatchObject({ code: "CONFLICT" });
     expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
     expect(h.repo.listTaskRuns(task.id)).toHaveLength(1);
-    expect(h.pool.getState("m2")?.activeRuns).toBe(0);
+    expect(h.pool.getState("m2")).toMatchObject({ activeRuns: 0, windowCount: runsBefore });
   });
 
   it.each(["auto", "auth"] as const)("leaves failures classified as before when the run has an account limit and mode %s", async (kind) => {
