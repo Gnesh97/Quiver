@@ -2,12 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdapterContract, AdapterRunInput, ProviderMembershipConfig, Workspace, WsServerMessage } from "@acp/shared";
-import { isProcessAlive, type ProvidersConfigLoader } from "@acp/core";
+import type { AdapterContract, AdapterRunInput, ModelSelection, ModelTarget, ProviderMembershipConfig, SpecPayload, Workspace, WsServerMessage } from "@acp/shared";
+import { getAdapter } from "@acp/adapters";
+import { isProcessAlive, WorktreeManager, type ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
+import { DagScheduler } from "../orchestrator/dag-scheduler.js";
+import { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { SpecEngine } from "./spec-engine.js";
 
 const SECRET = "sk-1234567890abcdef123456";
@@ -19,6 +22,12 @@ const review = {
   tasks: [task("one"), task("two", ["one"])]
 };
 const fenced = (value: unknown) => `Here:\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\``;
+const primary = { accountId: "primary", model: "claude-opus-5-6", reasoningEffort: "high" } as const;
+const backup = { accountId: "backup", model: "claude-haiku-5-5", reasoningEffort: "low" } as const;
+const reserve = { accountId: "reserve", model: "claude-sonnet-5-6", reasoningEffort: "medium" } as const;
+const pinned = (target: ModelTarget, fallback: ModelTarget | null = null): ModelSelection =>
+  ({ mode: "pinned", primary: target, fallback });
+const claudeMember = (id: string, priority: number) => ({ ...member(id, priority), adapter: "claude-code" });
 
 let dir: string;
 let db: ReturnType<typeof openDatabase>;
@@ -29,6 +38,7 @@ let calls: AdapterRunInput[];
 let broadcasts: WsServerMessage[];
 let replies: string[];
 let exitCode: number;
+let runningEngine: SpecEngine | null;
 
 const member = (id: string, priority: number): ProviderMembershipConfig => ({
   id, adapter: "fake", label: id, binary: process.execPath, priority, concurrencyLimit: 1, windowLimit: 100, windowDurationSec: 60, enabled: true
@@ -45,9 +55,11 @@ const fake = {
 } as unknown as AdapterContract;
 
 function engineWith(memberships: ProviderMembershipConfig[], adapter: AdapterContract = fake, timeoutMs?: number) {
-  const loader = { getConfig: () => ({ memberships, quota: { criticalRatio: 0.85, minHeadroomGain: 0.2 } }), getMembership: (id: string) => memberships.find((m) => m.id === id) };
+  const loader = { getConfig: () => ({ memberships, defaultCooldownSec: 60, errorRules: { rate_limit: [], auth: [], transient: [] },
+    quota: { criticalRatio: 0.85, minHeadroomGain: 0.2 } }), getMembership: (id: string) => memberships.find((m) => m.id === id) };
   pool = new ProviderPool(repo, loader as unknown as ProvidersConfigLoader);
-  return new SpecEngine({ repo, providerPool: pool, dataDir: dir, timeoutMs, resolveAdapter: () => adapter, onBroadcast: (msg) => broadcasts.push(msg) });
+  runningEngine = new SpecEngine({ repo, providerPool: pool, dataDir: dir, timeoutMs, resolveAdapter: () => adapter, onBroadcast: (msg) => broadcasts.push(msg) });
+  return runningEngine;
 }
 
 async function run(engine: SpecEngine) {
@@ -69,15 +81,308 @@ beforeEach(() => {
   broadcasts = [];
   replies = [fenced(draft), fenced(review)];
   exitCode = 0;
+  runningEngine = null;
 });
 
 afterEach(async () => {
+  await runningEngine?.stop();
   db.close();
   // Windows can hold the folder for a moment after a killed CLI is gone, and rmSync does not retry "permission denied".
   await vi.waitFor(() => fs.rmSync(dir, { recursive: true, force: true }), { timeout: 10_000, interval: 100 });
 });
 
 describe("SpecEngine", () => {
+  it("observes a live warning and applies a pending choice only when the next pass starts", async () => {
+    const claude = getAdapter("claude-code");
+    const gates = [path.join(dir, "finish-draft"), path.join(dir, "finish-review")];
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }], { ...fake,
+      parseLine: claude.parseLine.bind(claude), readQuota: claude.readQuota!.bind(claude),
+      buildCommand: (input) => {
+        const pass = calls.length;
+        calls.push(input);
+        const script = `console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed_warning",rateLimitType:"five_hour"}}));`
+          + `const check=setInterval(() => {if(require("node:fs").existsSync(${JSON.stringify(gates[pass])})) {`
+          + `clearInterval(check);process.stdout.write(${JSON.stringify(replies[pass])});}},20);`;
+        return { command: process.execPath, args: ["-e", script], cwd: input.cwd };
+      }
+    });
+    const selection = { mode: "pinned", primary: { accountId: "m1", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } as const;
+    const next = { ...selection, primary: { ...selection.primary, model: "claude-sonnet-5-6" } } as const;
+    const spec = engine.start(workspace, { request: "add export", selection });
+    await vi.waitFor(() => expect(pool.getState("m1")?.quota).toMatchObject([
+      { window: "five_hour", status: "warning" }
+    ]), { timeout: 20_000 });
+    expect(slots()).toEqual([1]);
+    const revision = (repo.getArtifact(spec.id)!.payload.selectionState as { revision: number }).revision;
+    const changed = engine.updateSelection(spec.id, { selection: next, revision });
+    expect(changed.payload.selectionState).toMatchObject({ selection, nextSelection: next, revision: revision + 1 });
+    expect(() => engine.updateSelection(spec.id, { selection: { mode: "auto" }, revision })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    fs.writeFileSync(gates[0]!, "");
+    await vi.waitFor(() => expect(repo.getArtifact(spec.id)?.payload.selectionState).toMatchObject({ selection: next, nextSelection: null }));
+    const pending = engine.updateSelection(spec.id, { selection: { mode: "auto" }, revision: revision + 2 });
+    fs.writeFileSync(gates[1]!, "");
+    await engine.whenSettled(spec.id);
+    expect(calls.map(({ model }) => model)).toEqual(["claude-haiku-5-5", "claude-sonnet-5-6"]);
+    expect(repo.getArtifact(spec.id)?.payload).toMatchObject({ status: "awaiting_approval", selectionState: pending.payload.selectionState });
+    const idle = engine.updateSelection(spec.id, { selection, revision: revision + 3 });
+    expect(idle.payload.selectionState).toMatchObject({ selection, nextSelection: null, revision: revision + 4 });
+    expect(broadcasts.at(-1)).toMatchObject({ kind: "artifact.updated", artifact: idle });
+  });
+
+  it.each([false, true])("reads a failed Codex pass's rollout only for the launch account (changed: %s)", async (changed) => {
+    const codex = getAdapter("codex-cli");
+    const home = path.join(dir, "codex-home");
+    const threadId = "00000000-0000-7000-8000-000000000002";
+    const now = new Date();
+    const sessions = path.join(home, "sessions", `${now.getFullYear()}`, `${now.getMonth() + 1}`.padStart(2, "0"), `${now.getDate()}`.padStart(2, "0"));
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, `rollout-test-${threadId}.jsonl`), JSON.stringify({ timestamp: now.toISOString(),
+      payload: { type: "token_count", rate_limits: { primary: { used_percent: 100, window_minutes: 300, resets_in_seconds: 1800 } } } }) + "\n");
+    const account = { ...member("m1", 1), adapter: "codex-cli", codexHome: home };
+    const gate = path.join(dir, "finish-codex-draft");
+    const engine = engineWith([account], { ...fake, parseLine: codex.parseLine.bind(codex),
+      buildCommand: (input) => {
+        const script = `const check=setInterval(() => {if(require("node:fs").existsSync(${JSON.stringify(gate)})) {`
+          + `clearInterval(check);console.log(JSON.stringify({type:"thread.started",thread_id:${JSON.stringify(threadId)}}));`
+          + `process.stderr.write("rate limit reached");process.exitCode=1;}},20);`;
+        return { command: process.execPath, args: ["-e", script], cwd: input.cwd };
+      }
+    });
+    const spec = engine.start(workspace, { request: "add export" });
+    if (changed) {
+      account.codexHome = path.join(dir, "replacement-home");
+      fs.mkdirSync(account.codexHome);
+      pool.syncConfig();
+    }
+    fs.writeFileSync(gate, "");
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)?.payload).toMatchObject({ status: "failed", error: expect.stringContaining("rate limit reached") });
+    const quota = pool.getState("m1")?.quota;
+    if (changed) expect(quota).toEqual([]);
+    else expect(quota).toMatchObject([{ window: "five_hour", status: "exhausted" }]);
+    expect(slots()).toEqual([0]);
+  });
+
+  it("pins both passes and snapshots child choices", async () => {
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }, { ...member("m2", 2), adapter: "codex-cli" }]);
+    const worker = { mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "xhigh" },
+      fallback: { accountId: "m1", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const lead = { mode: "pinned", primary: worker.fallback, fallback: null } as const;
+    const chat = repo.createChatSession({ workspaceId: workspace.id, leadSelection: lead, workerSelection: worker });
+    const spec = engine.start(workspace, { request: "add export", chatSessionId: chat.id });
+    expect(spec.payload.selectionState).toMatchObject({ selection: worker });
+    repo.models.saveChat(chat.id, { ...chat.leadState!, revision: 1 }, { mode: "auto" }, 0);
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "awaiting_approval", architectMembershipId: "m2", skepticMembershipId: "m2" });
+    expect(calls.map(({ model, effort, readOnly }) => [model, effort, readOnly])).toEqual([
+      ["gpt-6.2-sol", "xhigh", true], ["gpt-6.2-sol", "xhigh", true]
+    ]);
+    expect(slots()).toEqual([0, 0]);
+    const approved = engine.approve(spec.id, { resolutions: { a1: "CSV only" } });
+    const worktreeManager = new WorktreeManager();
+    const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: dir });
+    const dag = new DagScheduler({ repo, worktreeManager, orchestrator });
+    const tasks = dag.materialize(approved);
+    expect(tasks).toHaveLength(2);
+    expect(tasks.map((t) => repo.models.readTask(t.id).selection)).toEqual([worker, worker]);
+  });
+
+  it("checks the pinned spec slot before starting and keeps a busy account untouched", async () => {
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }, { ...member("m2", 2), adapter: "codex-cli" }]);
+    pool.acquireSlot("m2");
+    const selection = { mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "xhigh" }, fallback: null } as const;
+    const spec = engine.start(workspace, { request: "add export", selection });
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({ status: "failed", draft: null });
+    expect(calls).toHaveLength(0);
+    expect(pool.getState("m2")).toMatchObject({ activeRuns: 1, windowCount: 1 });
+    pool.releaseSlot("m2");
+  });
+
+  it("uses the configured backup for review when the first pass consumes the pinned account's last slot", async () => {
+    const engine = engineWith([{ ...member("m1", 1), adapter: "claude-code" }, { ...member("m2", 2), adapter: "codex-cli", windowLimit: 1 }]);
+    const selection = { mode: "pinned", primary: { accountId: "m2", model: "gpt-6.2-sol", reasoningEffort: "xhigh" },
+      fallback: { accountId: "m1", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const spec = engine.start(workspace, { request: "add export", selection });
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({
+      status: "awaiting_approval", draft: { summary: "export" }, architectMembershipId: "m2", skepticMembershipId: "m1",
+      selectionState: { activeSlot: "fallback", selection }
+    });
+    expect(calls.map(({ model, effort }) => [model, effort])).toEqual([["gpt-6.2-sol", "xhigh"], ["claude-haiku-5-5", "low"]]);
+    expect(pool.getState("m1")?.windowCount).toBe(1);
+    expect(pool.getState("m2")).toMatchObject({ activeRuns: 0, windowCount: 1 });
+  });
+
+  it("pauses before either CLI starts when both selected accounts are limited", async () => {
+    const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2), claudeMember("reserve", 3)]);
+    pool.markCooldown("primary", 60, "limit reached");
+    pool.markCooldown("backup", 60, "limit reached");
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary, backup) });
+    await engine.whenSettled(spec.id);
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({
+      status: "awaiting_model", pauseId: expect.any(String), pausedPass: "architect", draft: null
+    });
+    expect(calls).toHaveLength(0);
+    expect(slots()).toEqual([0, 0, 0]);
+  });
+
+  it("resumes only the interrupted review pass", async () => {
+    const claude = getAdapter("claude-code");
+    const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2), claudeMember("reserve", 3)], {
+      ...fake, classifyError: claude.classifyError.bind(claude),
+      buildCommand: (input) => {
+        exitCode = calls.length === 1 || calls.length === 2 ? 1 : 0;
+        return fake.buildCommand(input);
+      }
+    });
+    replies = [fenced(draft), "quota reached", "quota reached", fenced(review)];
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary, backup) });
+    await engine.whenSettled(spec.id);
+    const paused = repo.getArtifact(spec.id)!.payload as SpecPayload;
+    expect(paused).toMatchObject({
+      status: "awaiting_model", pauseId: expect.any(String), pausedPass: "skeptic", draft: { summary: "export" },
+      review: null, selectionState: { activeSlot: "fallback", selection: pinned(primary, backup) }
+    });
+    expect(calls.map(({ model }) => model)).toEqual([primary.model, primary.model, backup.model]);
+    expect(pool.getState("primary")?.healthStatus).toBe("cooldown");
+    expect(pool.getState("backup")?.healthStatus).toBe("cooldown");
+    const action = { pauseId: paused.pauseId!, revision: paused.selectionState!.revision, selection: pinned(reserve) };
+    const resumed = engine.continueSpec(spec.id, action);
+    await expect(engine.continueSpec(spec.id, action)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await resumed).payload).toMatchObject({
+      status: "awaiting_approval", draft: paused.draft, architectMembershipId: "primary", skepticMembershipId: "reserve",
+      selectionState: { selection: pinned(reserve), nextSelection: null }
+    });
+    expect(calls.map(({ model }) => model)).toEqual([primary.model, primary.model, backup.model, reserve.model]);
+    expect(calls[3]!.prompt).toContain(JSON.stringify(paused.draft));
+    expect(calls[3]!.prompt).toContain("You are the skeptic");
+    expect(repo.getArtifact(spec.id)!.payload).not.toHaveProperty("pauseId");
+    expect(repo.getArtifact(spec.id)!.payload).not.toHaveProperty("attemptPid");
+    expect(slots()).toEqual([0, 0, 0]);
+  });
+
+  it("keeps a review action and the previous choice when the continuation CLI fails to spawn", async () => {
+    const engine = engineWith([{ ...claudeMember("primary", 1), windowLimit: 1 }, claudeMember("reserve", 2)], {
+      ...fake,
+      buildCommand: (input) => {
+        const command = fake.buildCommand(input);
+        if (calls.length === 2) return { ...command, command: "definitely-not-installed-xyz" };
+        return command;
+      }
+    });
+    replies = [fenced(draft), fenced(review), fenced(review)];
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary) });
+    await engine.whenSettled(spec.id);
+    const paused = repo.getArtifact(spec.id)!.payload as SpecPayload;
+    expect(paused.status).toBe("awaiting_model");
+    const action = { pauseId: paused.pauseId!, revision: paused.selectionState!.revision, selection: pinned(reserve) };
+    const held = { ...paused, attemptPid: process.pid };
+    repo.updateArtifactPayload(spec.id, held);
+    await expect(engine.continueSpec(spec.id, action)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(calls).toHaveLength(1);
+    expect(repo.getArtifact(spec.id)!.payload).toEqual(held);
+    repo.updateArtifactPayload(spec.id, paused);
+    await expect(engine.continueSpec(spec.id, action)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(repo.getArtifact(spec.id)!.payload).toMatchObject({
+      status: "awaiting_model", pauseId: action.pauseId, pausedPass: "skeptic", draft: paused.draft, selectionState: paused.selectionState
+    });
+    expect(slots()).toEqual([0, 0]);
+    expect((await engine.continueSpec(spec.id, action)).payload).toMatchObject({ status: "awaiting_approval", draft: paused.draft });
+  });
+
+  it("keeps a resumed spec recoverable through shutdown after its draft completes", async () => {
+    const memberships = [{ ...claudeMember("primary", 1), windowLimit: 1 }, claudeMember("reserve", 2)];
+    const engine = engineWith(memberships, {
+      ...fake,
+      buildCommand: (input) => input.prompt.includes("You are the skeptic")
+        ? { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], cwd: input.cwd }
+        : fake.buildCommand(input)
+    });
+    pool.recordWindowUsage(primary.accountId);
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary) });
+    await engine.whenSettled(spec.id);
+    const payload = () => repo.getArtifact(spec.id)!.payload as SpecPayload;
+    const paused = payload();
+    expect(paused).toMatchObject({ status: "awaiting_model", pausedPass: "architect" });
+    const continued = engine.continueSpec(spec.id, {
+      pauseId: paused.pauseId!, revision: paused.selectionState!.revision, selection: pinned(reserve)
+    });
+    expect(payload().attemptPid).toBeGreaterThan(0);
+    expect(payload().selectionState).toEqual(paused.selectionState);
+    await vi.waitFor(() => expect(payload()).toMatchObject({ draft: { summary: "export" }, attemptPid: expect.any(Number) }));
+    const pid = payload().attemptPid!;
+    await engine.stop();
+    await continued;
+
+    expect(isProcessAlive(pid)).toBe(false);
+    const interrupted = payload();
+    expect(interrupted).toMatchObject({ status: "awaiting_model", pauseId: expect.any(String), pausedPass: "skeptic" });
+    const reopened = engineWith(memberships);
+    const completed = await reopened.continueSpec(spec.id, {
+      pauseId: interrupted.pauseId!, revision: interrupted.selectionState!.revision, selection: { mode: "auto" }
+    });
+    expect(completed.payload).toMatchObject({ status: "awaiting_approval", draft: interrupted.draft });
+    expect(calls.map(({ prompt }) => prompt.startsWith("You are the skeptic"))).toEqual([false, true]);
+  });
+
+  it("keeps the pause and ends the process if recording its provisional PID fails", async () => {
+    const engine = engineWith([{ ...claudeMember("primary", 1), windowLimit: 1 }, claudeMember("reserve", 2)]);
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary) });
+    await engine.whenSettled(spec.id);
+    const paused = repo.getArtifact(spec.id)!.payload as SpecPayload;
+    const update = repo.updateArtifactPayload.bind(repo);
+    let pid: number | undefined;
+    const write = vi.spyOn(repo, "updateArtifactPayload").mockImplementation((id, payload) => {
+      const specPayload = payload as SpecPayload;
+      if (specPayload.attemptPid && specPayload.selectionState?.revision === paused.selectionState!.revision) {
+        pid = specPayload.attemptPid;
+        throw new Error("PID write failed");
+      }
+      return update(id, payload);
+    });
+    try {
+      await expect(engine.continueSpec(spec.id, {
+        pauseId: paused.pauseId!, revision: paused.selectionState!.revision, selection: pinned(reserve)
+      })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(pid).toBeGreaterThan(0);
+      expect(isProcessAlive(pid!)).toBe(false);
+      expect(repo.getArtifact(spec.id)!.payload).toEqual(paused);
+      expect(slots()).toEqual([0, 0]);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("skips a lighter pending model on the exhausted account and pauses if its backup is unavailable", async () => {
+    const claude = getAdapter("claude-code");
+    const gate = path.join(dir, "finish-architect");
+    const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2), claudeMember("reserve", 3)], {
+      ...fake, classifyError: claude.classifyError.bind(claude),
+      buildCommand: (input) => {
+        calls.push(input);
+        const script = `const check=setInterval(() => {if(require("node:fs").existsSync(${JSON.stringify(gate)})) {`
+          + `clearInterval(check);console.error("quota reached");process.exitCode=1;}},20);`;
+        return { command: process.execPath, args: ["-e", script], cwd: input.cwd };
+      }
+    });
+    const original = pinned(primary);
+    const next = pinned({ ...backup, accountId: "primary" }, backup);
+    const spec = engine.start(workspace, { request: "add export", selection: original });
+    const active = () => repo.getArtifact(spec.id)!.payload as SpecPayload;
+    await vi.waitFor(() => expect(active().selectionState?.activeSlot).toBe("primary"));
+    const updated = engine.updateSelection(spec.id, { revision: active().selectionState!.revision, selection: next });
+    pool.acquireSlot("backup");
+    fs.writeFileSync(gate, "");
+    await engine.whenSettled(spec.id);
+    expect(active()).toMatchObject({
+      status: "awaiting_model", pauseId: expect.any(String), pausedPass: "architect", selectionState: updated.payload.selectionState
+    });
+    expect(calls.map(({ model }) => model)).toEqual([primary.model]);
+    expect(slots()).toEqual([0, 1, 0]);
+    pool.releaseSlot("backup");
+  });
+
   it("locks approval until every red flag is resolved", async () => {
     const engine = engineWith([member("m1", 1), member("m2", 2)]);
     const { spec, payload } = await run(engine);

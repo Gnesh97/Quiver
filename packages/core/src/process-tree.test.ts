@@ -253,6 +253,23 @@ describe("runProcess", () => {
     await expect(run("console.log('out'); process.exitCode = 3")).rejects.toMatchObject({ reason: "3", stdout: "out\n", message: expect.stringContaining("out") });
   });
 
+  it("observes the spawn and complete lines while retaining both streams on failure", async () => {
+    const observations: string[] = [];
+    let pid: number | undefined;
+    const result = runProcess(process.execPath, ["-e",
+      `process.stdout.write("first\\r");setTimeout(() => {process.stdout.write("\\nlast");process.stderr.write(String(process.pid)+"\\n");process.exitCode=3}, 30)`
+    ], {
+      cwd: os.tmpdir(), timeoutMs: 60_000,
+      onSpawn: (childPid) => { pid = childPid; observations.push("spawn"); },
+      onLine: (line, stream) => observations.push(`${stream} ${line}`)
+    });
+    await expect(result).rejects.toMatchObject({ reason: "3", stdout: "first\r\nlast", stderr: expect.stringMatching(/^\d+\n$/) });
+    expect(pid).toBeGreaterThan(0);
+    expect(observations[0]).toBe("spawn");
+    expect(observations.filter((entry) => entry.startsWith("stdout"))).toEqual(["stdout first", "stdout last"]);
+    expect(observations.filter((entry) => entry.startsWith("stderr"))).toEqual([`stderr ${pid}`]);
+  });
+
   it("ends a process that times out, is stopped or prints too much, and reports one that never started", async () => {
     const hang = "setInterval(() => {}, 1000)";
     await expect(run(hang, { timeoutMs: 300 })).rejects.toMatchObject({ reason: "timeout" });

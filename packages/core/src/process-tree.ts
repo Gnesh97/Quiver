@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -132,7 +133,17 @@ export class ProcessError extends Error {
 export function runProcess(
   command: string,
   args: string[],
-  opts: { cwd: string; env?: NodeJS.ProcessEnv; stdin?: string; timeoutMs: number; signal?: AbortSignal; maxOutputChars?: number }
+  opts: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    stdin?: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    maxOutputChars?: number;
+    onPidAssigned?: (pid: number) => void;
+    onSpawn?: (pid: number) => void;
+    onLine?: (line: string, stream: "stdout" | "stderr") => void;
+  }
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const line = [command, ...args].join(" ");
@@ -171,14 +182,30 @@ export function runProcess(
     opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     for (const name of ["stdout", "stderr"] as const) {
-      child[name]!.setEncoding("utf8").on("data", (text: string) => {
+      const stream = child[name]!.setEncoding("utf8");
+      stream.on("data", (text: string) => {
         output[name] += text;
         if (output.stdout.length + output.stderr.length > (opts.maxOutputChars ?? MAX_OUTPUT_CHARS)) kill("output too large");
       });
+      const onLine = opts.onLine;
+      if (onLine) {
+        createInterface({ input: stream, crlfDelay: Infinity }).on("line", (line) => {
+          if (killing) return;
+          try { onLine(line, name); } catch { kill("output observer failed"); }
+        });
+      }
     }
+    if (opts.onSpawn) child.once("spawn", () => {
+      if (killing) return;
+      try { opts.onSpawn!(child.pid!); } catch { kill("spawn observer failed"); }
+    });
     child.on("error", (err: NodeJS.ErrnoException) => { failure ??= err.code ?? err.message; });
     // While a kill is under way it settles the promise, once the whole tree is gone.
     child.once("close", (code) => { if (!killing) settle(code); });
+    // Persist the PID before yielding, then let the spawn event confirm the launch.
+    if (child.pid !== undefined && opts.onPidAssigned) {
+      try { opts.onPidAssigned(child.pid); } catch { kill("PID observer failed"); }
+    }
   });
 }
 

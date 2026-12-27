@@ -22,10 +22,14 @@ import {
   DEFAULT_DENY_PATHS,
   ArtifactSchema,
   ContextSummarySchema,
+  ContinueModelInputSchema,
+  CreateSpecInputSchema,
   CreateTaskInputSchema,
   EvidenceBundlePayloadSchema,
   EventTypeSchema,
   InboxItemSchema,
+  PendingTurnSchema,
+  QuotaNoticeViewSchema,
   ResolveInboxInputSchema,
   RoutingDecisionSchema,
   RoutingFileSchema,
@@ -38,6 +42,7 @@ import {
   SendChatMessageInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
+  UpdateSelectionInputSchema,
   type AdapterMcpBridgeConfig,
   type AdapterResumeInput,
   type AdapterRunInput,
@@ -473,6 +478,12 @@ describe("@acp/shared Phase 3A schemas", () => {
     expect(SendChatMessageInputSchema.safeParse({ content: "x".repeat(8001) }).success).toBe(false);
   });
 
+  it("carries the pending pause ID when a chat is awaiting a model", () => {
+    expect(ChatSessionSchema.parse({ ...session, status: "awaiting_model", pauseId: "pause_1" }))
+      .toHaveProperty("pauseId", "pause_1");
+    expect(ChatSessionSchema.safeParse({ ...session, status: "awaiting_model", pauseId: "" }).success).toBe(false);
+  });
+
   it("carries chatSessionId on tasks", () => {
     const task = {
       id: "task_1", workspaceId: "ws_1", prompt: "x", status: "queued",
@@ -484,6 +495,8 @@ describe("@acp/shared Phase 3A schemas", () => {
     expect(CreateTaskInputSchema.parse(input).chatSessionId).toBeUndefined();
     expect(CreateTaskInputSchema.parse({ ...input, chatSessionId: "chat_1" }).chatSessionId).toBe("chat_1");
     expect(CreateTaskInputSchema.safeParse({ ...input, chatSessionId: " " }).success).toBe(false);
+    expect(CreateSpecInputSchema.parse({ request: "x", chatSessionId: "chat_1" }).chatSessionId).toBe("chat_1");
+    expect(CreateSpecInputSchema.safeParse({ request: "x", chatSessionId: " " }).success).toBe(false);
   });
 
   it("accepts new event types and WS message variants", () => {
@@ -624,8 +637,62 @@ describe("model selections", () => {
     }
     const chat = { leadSelection: choice, workerSelection: { mode: "auto" } };
     expect(CreateChatSessionInputSchema.parse(chat)).toMatchObject(chat);
-    expect(UpdateChatSessionInputSchema.safeParse({ ...chat, membershipId: "one" }).success).toBe(false);
+    expect(UpdateChatSessionInputSchema.safeParse({ ...chat, revision: 0, membershipId: "one" }).success).toBe(false);
     expect(SteerTaskInputSchema.parse({ instruction: "go", selection: choice })).toHaveProperty("selection", choice);
+  });
+});
+
+describe("model selection updates and quota pauses", () => {
+  const selection = { mode: "auto" };
+
+  it("requires a revision for chat selection changes and preserves legacy patches", () => {
+    const legacyPatch = { title: "Renamed", membershipId: "one", autoWake: true };
+    expect(UpdateChatSessionInputSchema.parse(legacyPatch)).toEqual(legacyPatch);
+    for (const change of [{ leadSelection: selection }, { workerSelection: selection }]) {
+      expect(UpdateChatSessionInputSchema.safeParse(change).success).toBe(false);
+      expect(UpdateChatSessionInputSchema.safeParse({ ...change, revision: -1 }).success).toBe(false);
+      const patch = { ...change, revision: 0 };
+      expect(UpdateChatSessionInputSchema.parse(patch)).toEqual(patch);
+    }
+  });
+
+  it("requires a selection and expected revision when changing a task or spec selection", () => {
+    const patch = { selection, revision: 0 };
+    expect(UpdateSelectionInputSchema.parse(patch)).toEqual(patch);
+    for (const invalid of [{ selection }, { revision: 0 }, { selection, revision: 1.5 }]) {
+      expect(UpdateSelectionInputSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("requires a choice to continue a quota pause", () => {
+    const request = { pauseId: "pause_1", selection, revision: 2 };
+    expect(ContinueModelInputSchema.parse(request)).toEqual(request);
+    for (const invalid of [
+      { ...request, selection: undefined }, { ...request, pauseId: "" }, { ...request, revision: undefined }
+    ]) {
+      expect(ContinueModelInputSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("round trips the process ID of an interrupted chat attempt", () => {
+    const turn = { pauseId: "pause_1", messageId: "msg_1", reportTaskId: null, dispatchedTaskIds: [], skills: [] };
+    expect(PendingTurnSchema.parse(turn)).toEqual(turn);
+    expect(PendingTurnSchema.parse({ ...turn, attemptPid: 123 })).toEqual({ ...turn, attemptPid: 123 });
+    expect(PendingTurnSchema.safeParse({ ...turn, attemptPid: 0 }).success).toBe(false);
+  });
+
+  it("validates notice views and broadcasts them as flat WebSocket messages", () => {
+    const notice = {
+      id: "notice_1", accountId: "one", window: "local", endsAt: "2026-12-24T06:00:00.000Z", revision: 2
+    };
+    for (const status of ["warning", "dismissed", "cleared"]) {
+      const view = { ...notice, status };
+      expect(QuotaNoticeViewSchema.parse(view)).toEqual(view);
+      const message = { kind: "quota.notice.updated", ...view };
+      expect(WsServerMessageSchema.parse(message)).toEqual(message);
+    }
+    expect(QuotaNoticeViewSchema.safeParse({ ...notice, status: "exhausted" }).success).toBe(false);
+    expect(WsServerMessageSchema.safeParse({ kind: "quota.notice.updated", notice }).success).toBe(false);
   });
 });
 
@@ -633,6 +700,6 @@ it("rejects unsupported model efforts on new requests before account lookup", ()
   const target = { accountId: "one", model: "gpt-5.5", reasoningEffort: "max" };
   const selection = { mode: "pinned", primary: target, fallback: null };
   expect(CreateTaskInputSchema.safeParse({ workspaceId: "ws", prompt: "check", selection }).success).toBe(false);
-  expect(UpdateChatSessionInputSchema.safeParse({ leadSelection: selection }).success).toBe(false);
+  expect(UpdateChatSessionInputSchema.safeParse({ leadSelection: selection, revision: 0 }).success).toBe(false);
   expect(SteerTaskInputSchema.safeParse({ instruction: "check", selection }).success).toBe(false);
 });

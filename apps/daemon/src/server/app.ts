@@ -3,6 +3,7 @@ import path from "node:path";
 import { Hono, type Context } from "hono";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
+  ContinueModelInputSchema,
   CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
   ApproveSpecInputSchema,
@@ -22,6 +23,7 @@ import {
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
+  UpdateSelectionInputSchema,
   type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
@@ -29,6 +31,7 @@ import { applyRoutingSuggestion, loadAcpConfig, scrubSecretsAndPii, suggestRouti
 import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { DaemonRepository } from "../db/repository.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
+import { workerChoice } from "../orchestrator/model-choice.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
 import type { RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
@@ -38,6 +41,7 @@ import { SPEC_ISSUE_CHARS, type GithubFlow } from "../orchestrator/github-flow.j
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
+import type { NoticeService } from "../quota/notice-service.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
@@ -111,6 +115,7 @@ export interface DaemonAppDeps {
   mcpTokens?: ScopedMcpTokens;
   dataDir: string;
   providerPool?: ProviderPool;
+  quotaNotices?: NoticeService;
   routingConfigLoader?: RoutingConfigLoader;
   ptyManager?: PtyTerminalManager;
   leadChat?: LeadChatOrchestrator;
@@ -130,10 +135,10 @@ const scrub = (text: string) => scrubSecretsAndPii(text).text;
 
 const CODE_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as const;
 
-function codedError(c: Context, err: unknown) {
+function codedError(c: Context, err: unknown, fallback: 400 | 409 | 500 = 500) {
   const code = (err as { code?: keyof typeof CODE_STATUS } | null)?.code;
   const message = err instanceof Error ? err.message : "Request failed";
-  return c.json({ error: message }, (code && CODE_STATUS[code]) || 500);
+  return c.json({ error: message }, (code && CODE_STATUS[code]) || fallback);
 }
 
 export function createDaemonApp(deps: DaemonAppDeps) {
@@ -229,6 +234,19 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   app.get("/api/providers", (c) => c.json({ providers: deps.providerPool?.listStates() ?? [] }));
 
+  app.get("/api/model-catalog", (c) => c.json(deps.providerPool?.modelCatalog() ?? []));
+
+  app.get("/api/quota-notices", (c) => c.json({ notices: deps.quotaNotices?.list() ?? [] }));
+
+  app.post("/api/quota-notices/:id/dismiss", (c) => {
+    if (!deps.quotaNotices) return c.json({ error: "Quota notice is no longer active" }, 404);
+    try {
+      return c.json({ notice: deps.quotaNotices.dismiss(c.req.param("id")) });
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
+  });
+
   app.post("/api/providers/health-check", async (c) =>
     c.json({ providers: (await deps.providerPool?.runHealthChecks()) ?? [] })
   );
@@ -282,7 +300,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   });
 
   app.post("/api/inbox/:id/resolve", async (c) => {
-    const parsed = ResolveInboxInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    const parsed = ResolveInboxInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const item = deps.repo.getInboxItem(c.req.param("id"));
     if (!item) return c.json({ error: "Inbox item not found" }, 404);
@@ -290,13 +308,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ error: "Inbox item is already resolved" }, 409);
     }
     try {
-      const result = await deps.orchestrator.resolveInboxItem(item.id, parsed.data.decision, parsed.data.note);
+      const { decision, note, selection } = parsed.data;
+      const result = await deps.orchestrator.resolveInboxItem(item.id, decision, note, selection);
       return c.json(result);
     } catch (err: unknown) {
-      if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "CONFLICT") {
-        return c.json({ error: err instanceof Error ? err.message : "Inbox item is already resolved" }, 409);
-      }
-      return c.json({ error: err instanceof Error ? err.message : "Failed to resolve inbox item" }, 400);
+      return codedError(c, err, 400);
     }
   });
 
@@ -305,19 +321,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-    const { profile, membershipId, provider } = parsed.data;
+    const { workspaceId: _workspaceId, issue: _issue, ...options } = parsed.data;
     try {
-      return c.json(await deps.orchestrator.previewDryRun(workspace, {
-        prompt: parsed.data.prompt,
-        profile,
-        membershipId,
-        provider,
-        override: parsed.data.override,
-        skipVerification: parsed.data.skipVerification,
-        skills: parsed.data.skills
-      }, true));
+      return c.json(await deps.orchestrator.previewDryRun(workspace, options, true));
     } catch (err: unknown) {
-      return c.json({ error: err instanceof Error ? err.message : "Dry run failed" }, 400);
+      return codedError(c, err, 400);
     }
   });
 
@@ -326,12 +334,12 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const task = deps.repo.getTask(c.req.param("id"));
     if (!task) return c.json({ error: "Task not found" }, 404);
+    const { instruction, skills, selection } = parsed.data;
     try {
-      const { runId } = await deps.orchestrator.steerTask(task.id, parsed.data.instruction, parsed.data.skills);
+      const { runId } = await deps.orchestrator.steerTask(task.id, instruction, skills, selection);
       return c.json({ ok: true, runId });
     } catch (err: unknown) {
-      return c.json({ error: err instanceof Error ? err.message : "Failed to steer task" },
-        (err as { code?: string } | null)?.code === "BAD_REQUEST" ? 400 : 409);
+      return codedError(c, err, 409);
     }
   });
 
@@ -381,30 +389,22 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-    const { issue } = parsed.data;
-    let { prompt } = parsed.data;
+    const { workspaceId: _workspaceId, prompt: instruction, issue, ...options } = parsed.data;
+    let prompt = instruction;
     if (issue) {
       if (!githubFlow) return c.json({ error: "GitHub is not available" }, 404);
       try {
+        workerChoice(deps.repo, workspace.id, options.chatSessionId);
         prompt = await githubFlow.issuePrompt(workspace, issue, prompt);
       } catch (err: unknown) {
         return codedError(c, err);
       }
     }
     try {
-      const { profile, membershipId, provider } = parsed.data;
-      const result = await deps.orchestrator.startOrQueue(workspace, prompt, {
-        issueNumber: issue?.number,
-        profile,
-        membershipId,
-        provider,
-        override: parsed.data.override,
-        skipVerification: parsed.data.skipVerification,
-        skills: parsed.data.skills
-      });
+      const result = await deps.orchestrator.startOrQueue(workspace, prompt, { ...options, issueNumber: issue?.number });
       return c.json(result, 201);
     } catch (err: unknown) {
-      return c.json({ error: err instanceof Error ? err.message : "Failed to start task" }, 400);
+      return codedError(c, err, 400);
     }
   });
 
@@ -432,6 +432,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       checkpoints: deps.checkpoints?.list(task.id) ?? [],
       mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
+  });
+
+  app.patch("/api/tasks/:id/selection", async (c) => {
+    const parsed = UpdateSelectionInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json({ task: deps.orchestrator.updateSelection(c.req.param("id"), parsed.data) });
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
   });
 
   app.post("/api/checkpoints/:id/rewind", async (c) => {
@@ -677,6 +687,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
     });
 
+    app.post("/api/chats/:id/continue", async (c) => {
+      const parsed = ContinueModelInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ session: await leadChat.continueTurn(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
     app.post("/api/chats/:id/stop", async (c) => {
       const stopped = await leadChat.stopSession(c.req.param("id"));
       if (!stopped) return c.json({ error: "No active turn for chat session" }, 404);
@@ -707,21 +727,38 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       const workspace = deps.repo.getWorkspace(c.req.param("id"));
       if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-      const { chatSessionId } = parsed.data;
-      if (chatSessionId !== undefined && deps.repo.getChatSession(chatSessionId)?.workspaceId !== workspace.id) {
-        return c.json({ error: "Chat session not found in this workspace" }, 400);
-      }
-      const { issue } = parsed.data;
+      const { chatSessionId, issue, selection } = parsed.data;
       let { request } = parsed.data;
-      if (issue) {
-        if (!deps.githubFlow) return c.json({ error: "GitHub is not available" }, 404);
-        try {
+      try {
+        workerChoice(deps.repo, workspace.id, chatSessionId);
+        if (issue) {
+          if (!deps.githubFlow) return c.json({ error: "GitHub is not available" }, 404);
           request = await deps.githubFlow.issuePrompt(workspace, issue, request, SPEC_ISSUE_CHARS);
-        } catch (err: unknown) {
-          return codedError(c, err);
         }
+        return c.json({ spec: specEngine.start(workspace, { request, chatSessionId, issue, selection }) }, 202);
+      } catch (err: unknown) {
+        return codedError(c, err);
       }
-      return c.json({ spec: specEngine.start(workspace, { request, chatSessionId, issue }) }, 202);
+    });
+
+    app.patch("/api/specs/:id/selection", async (c) => {
+      const parsed = UpdateSelectionInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ spec: specEngine.updateSelection(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.post("/api/specs/:id/continue", async (c) => {
+      const parsed = ContinueModelInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ spec: await specEngine.continueSpec(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
     });
 
     app.post("/api/specs/:id/approve", async (c) => {
@@ -750,6 +787,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   void installer?.removeOrphans();
   const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
+    attemptId: (id: string) => leadChat?.attemptId(id),
+    turnId: (id: string) => leadChat?.turnId(id),
     turnSkills: (id: string) => leadChat?.turnSkills(id) ?? [], skills: deps.skills, installer };
   if (deps.skills && installer) registerSkillRoutes(app, deps.skills, installer, broadcast);
   app.all("/mcp/worker", (c) => handleMcpHttpRequest("worker", c.req.raw, mcpDeps));

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, WsServerMessage } from "@acp/shared";
+import { getAdapter } from "@acp/adapters";
 import { ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -24,6 +25,7 @@ let dir: string;
 let db: ReturnType<typeof openDatabase>;
 let repo: DaemonRepository;
 let pool: ProviderPool;
+let providerConfig: ProvidersConfigLoader;
 let lead: LeadChatOrchestrator;
 let calls: Call[];
 let scripts: string[];
@@ -33,8 +35,9 @@ let workspace: ReturnType<DaemonRepository["createWorkspace"]>;
 
 const reply = (text: string, sid = "ext-1") => `console.log(JSON.stringify({ sid: "${sid}", text: "${text}" }));`;
 const rateLimited = `console.error("429 rate limit"); process.exitCode = 1;`;
-const gated = (file: string, text: string) =>
-  `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(t);${reply(text)}}},20);`;
+const afterGate = (file: string, script: string) =>
+  `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(t);${script}}},20);`;
+const gated = (file: string, text: string) => afterGate(file, reply(text));
 
 function fakeAdapter(id: string, agyMcp = false): AdapterContract {
   const build = (kind: Call["kind"], input: Call["input"]) => {
@@ -83,7 +86,8 @@ function createLead(memberships: Array<[string, string]>, resolveAdapter = fakeA
       `  - { id: ${id}, adapter: ${adapter}, label: ${id}, binary: fake, priority: ${i + 1}, concurrencyLimit: 1 }\n`
   );
   fs.writeFileSync(file, `version: 1\nmemberships:\n${rows.join("")}errorRules: {}\n`, "utf8");
-  pool = new ProviderPool(repo, new ProvidersConfigLoader(file));
+  providerConfig = new ProvidersConfigLoader(file);
+  pool = new ProviderPool(repo, providerConfig);
   lead = new LeadChatOrchestrator({
     repo,
     providerPool: pool,
@@ -103,6 +107,11 @@ function writeSkill(name: string, body: string) {
 }
 
 const newSession = (autoWake = false) => lead.createSession(workspace, { title: "Chat", autoWake });
+const codexTarget = { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" } as const;
+const claudeTarget = { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" } as const;
+const pinnedChat = (fallback: typeof claudeTarget | null = null, autoWake = false) => lead.createSession(workspace, {
+  title: "Chat", autoWake, leadSelection: { mode: "pinned", primary: codexTarget, fallback }
+});
 
 function settledTask(chatSessionId: string) {
   const task = repo.createTask({ workspaceId: workspace.id, prompt: "worker job", chatSessionId });
@@ -135,6 +144,436 @@ afterEach(async () => {
 });
 
 describe("LeadChatOrchestrator", () => {
+  it("collects a live Lead warning and the Codex rollout without stopping either turn", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const real = getAdapter(id);
+      return { ...fakeAdapter(id), parseLine: real.parseLine.bind(real), readQuota: real.readQuota?.bind(real) };
+    });
+    const home = path.join(dir, "codex-home");
+    const threadId = "00000000-0000-7000-8000-000000000001";
+    const now = new Date();
+    const sessions = path.join(home, "sessions", `${now.getFullYear()}`, `${now.getMonth() + 1}`.padStart(2, "0"), `${now.getDate()}`.padStart(2, "0"));
+    fs.mkdirSync(sessions, { recursive: true });
+    const config = fs.readFileSync(providerConfig.filePath, "utf8");
+    fs.writeFileSync(providerConfig.filePath, config.replace("id: codex-b,", `id: codex-b, codexHome: ${JSON.stringify(home)},`));
+    expect(providerConfig.reload()).toBe(true);
+    pool.syncConfig();
+    const gate = path.join(dir, "finish-warning-turn");
+    scripts.push(`console.log(JSON.stringify({type:"rate_limit_event",rate_limit_info:{status:"allowed_warning",rateLimitType:"five_hour",utilization:0.1}}));`
+      + afterGate(gate, `console.log(JSON.stringify({type:"result",result:"still running"}));`));
+    const claude = lead.createSession(workspace, { title: "Claude chat", autoWake: false,
+      leadSelection: { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } });
+    const turn = lead.sendMessage(claude.id, "Claude question");
+    await vi.waitFor(() => expect(pool.getState("claude-a")?.quota).toMatchObject([
+      { window: "five_hour", status: "warning", usedRatio: 0.1 }
+    ]), { timeout: 20_000 });
+    expect(repo.getChatSession(claude.id)?.status).toBe("running");
+    expect(calls).toHaveLength(1);
+    fs.writeFileSync(gate, "");
+    expect((await turn).message.content).toBe("still running");
+
+    fs.writeFileSync(path.join(sessions, `rollout-test-${threadId}.jsonl`), JSON.stringify({ timestamp: now.toISOString(),
+      payload: { type: "token_count", rate_limits: { primary: { used_percent: 95, window_minutes: 300, resets_in_seconds: 1800 } } } }) + "\n");
+    scripts.push(`console.log(JSON.stringify({type:"thread.started",thread_id:${JSON.stringify(threadId)}}));`
+      + `console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"codex answer"}}));`);
+    const codex = lead.createSession(workspace, { title: "Codex chat", autoWake: false,
+      leadSelection: { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } });
+    const result = await lead.sendMessage(codex.id, "Codex question");
+    expect(result.session).toMatchObject({ status: "idle", externalSessionId: threadId });
+    expect(result.message.content).toBe("codex answer");
+    expect(pool.getState("codex-b")?.quota).toMatchObject([{ window: "five_hour", usedRatio: 0.95 }]);
+  });
+
+  it("runs the exact Lead choice and a late turn cannot overwrite the next model", async () => {
+    const initial = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const worker = { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } as const;
+    const next = { ...initial, primary: { ...initial.primary, model: "gpt-6-luna", reasoningEffort: "xhigh" } } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection: initial, workerSelection: worker });
+    const gate = path.join(dir, "finish-first");
+    scripts.push(gated(gate, "first answer"));
+    const first = lead.sendMessage(session.id, "first question");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "high" } });
+    const running = repo.getChatSession(session.id)!;
+    const revision = running.leadState!.revision;
+    const changed = lead.updateSession(session.id, { leadSelection: next, revision });
+    expect(changed).toMatchObject({ leadState: { selection: initial, nextSelection: next, revision: revision + 1 }, workerSelection: worker });
+    expect(() => lead.updateSession(session.id, { workerSelection: { mode: "auto" }, revision })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    expect(() => lead.updateSession(session.id, { membershipId: "claude-a" })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    fs.writeFileSync(gate, "");
+    const result = await first;
+    expect(result.session).toMatchObject({ leadState: changed.leadState, workerSelection: worker, externalSessionId: "ext-1" });
+
+    const retargeted = await lead.sendMessage(session.id, "second question");
+    expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6-luna", effort: "xhigh" } });
+    expect(calls[1]!.input.prompt).toContain("first answer");
+    expect(retargeted.session).toMatchObject({ leadState: { selection: next, nextSelection: null }, workerSelection: worker });
+
+    const effortOnly = { ...next, primary: { ...next.primary, reasoningEffort: "low" } } as const;
+    lead.updateSession(session.id, { leadSelection: effortOnly, revision: retargeted.session.leadState!.revision });
+    await lead.sendMessage(session.id, "third question");
+    expect(calls[2]).toMatchObject({ kind: "resume", adapter: "codex-cli", input: { model: "gpt-6-luna", effort: "low", sessionId: "ext-1" } });
+  });
+
+  it("uses the exact backup once and pauses instead of launching a third account", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"], ["claude-c", "claude-code"]]);
+    const session = pinnedChat(claudeTarget);
+    scripts.push(rateLimited, rateLimited, reply("unexpected retry"));
+    const result = await lead.sendMessage(session.id, "try once");
+    expect(calls.map(({ adapter, input }) => [adapter, input.model, input.effort])).toEqual([
+      ["codex-cli", "gpt-6.2-sol", "high"], ["claude-code", "claude-haiku-5-5", "low"]
+    ]);
+    expect(result.session).toMatchObject({ status: "awaiting_model", pauseId: expect.any(String),
+      membershipId: "claude-a", externalSessionId: null, leadState: { activeSlot: "fallback" } });
+    expect(pool.getState("claude-c")?.windowCount).toBe(0);
+    const timeline = repo.listChatMessages(session.id).filter((m) => m.role === "system");
+    expect(timeline).toHaveLength(2);
+    expect(timeline[0]!.content).toMatch(/codex-b.*gpt-6\.2-sol.*high.*claude-a.*claude-haiku-5-5.*low.*limit/i);
+  });
+
+  it("skips a lighter pending model on the exhausted account", async () => {
+    const session = pinnedChat();
+    const gate = path.join(dir, "limit-first");
+    scripts.push(afterGate(gate, rateLimited), reply("from the pending backup"));
+    const turn = lead.sendMessage(session.id, "single question");
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    const current = repo.getChatSession(session.id)!;
+    const pending = { mode: "pinned", primary: { ...codexTarget, model: "gpt-6-luna", reasoningEffort: "low" },
+      fallback: claudeTarget } as const;
+    lead.updateSession(session.id, { leadSelection: pending, revision: current.leadState!.revision });
+    fs.writeFileSync(gate, "");
+
+    const result = await turn;
+    expect(calls.map(({ input }) => input.model)).toEqual(["gpt-6.2-sol", "claude-haiku-5-5"]);
+    expect(result.session.leadState).toMatchObject({ selection: pending, activeSlot: "fallback", nextSelection: null });
+    expect(result.message.content).toBe("from the pending backup");
+    expect(repo.listChatMessages(session.id).filter((m) => m.role === "user")).toHaveLength(1);
+    pool.resetCooldown(codexTarget.accountId);
+    await lead.sendMessage(session.id, "keep the active backup");
+    expect(calls[2]).toMatchObject({ kind: "resume", adapter: "claude-code", input: { model: "claude-haiku-5-5" } });
+  });
+
+  it("honors a pending Auto choice at a hard limit when the first Auto binary is missing", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"], ["claude-c", "claude-code"]], (id) => {
+      const adapter = fakeAdapter(id);
+      if (id !== "claude-code") return adapter;
+      return { ...adapter, buildCommand: (input) => {
+        const command = adapter.buildCommand(input);
+        return calls.length === 2 ? { ...command, command: path.join(dir, "missing-cli") } : command;
+      } };
+    });
+    const session = pinnedChat();
+    const gate = path.join(dir, "limit-before-auto");
+    scripts.push(afterGate(gate, rateLimited), reply("unavailable"), reply("Auto answer"));
+    const turn = lead.sendMessage(session.id, "continue my question");
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    lead.updateSession(session.id, { leadSelection: { mode: "auto" }, revision: repo.getChatSession(session.id)!.leadState!.revision });
+    fs.writeFileSync(gate, "");
+
+    const result = await turn;
+    expect(result.session).toMatchObject({ status: "idle", membershipId: "claude-c",
+      leadState: { selection: { mode: "auto" }, activeSlot: null, nextSelection: null } });
+    expect(calls).toHaveLength(3);
+    expect(result.message.content).toBe("Auto answer");
+  });
+
+  it.each(["limited", "unavailable", "removed"])("pauses before spawning when the backup is %s", async (availability) => {
+    const session = pinnedChat(claudeTarget);
+    pool.markCooldown(codexTarget.accountId, 300, "Rate limit");
+    if (availability === "limited") pool.markCooldown(claudeTarget.accountId, 300, "Rate limit");
+    else if (availability === "unavailable") pool.markUnavailable(claudeTarget.accountId, "CLI missing");
+    else {
+      const config = fs.readFileSync(providerConfig.filePath, "utf8");
+      fs.writeFileSync(providerConfig.filePath, config.split("\n").filter((line) => !line.includes("id: claude-a,")).join("\n"));
+      expect(providerConfig.reload()).toBe(true);
+      pool.syncConfig();
+    }
+    const result = await lead.sendMessage(session.id, "wait for my new choice");
+    expect(calls).toHaveLength(0);
+    expect(result.session).toMatchObject({ status: "awaiting_model", pauseId: expect.any(String), membershipId: null });
+    expect(repo.models.pendingTurn(session.id)).toMatchObject({ messageId: repo.listChatMessages(session.id)[0]!.id });
+  });
+
+  it("uses the pending choice when the primary reaches its hard limit before spawning", async () => {
+    const session = pinnedChat();
+    const next = { mode: "pinned", primary: claudeTarget, fallback: null } as const;
+    const catalog = SkillService.prototype.catalogFor;
+    const prepare = vi.spyOn(SkillService.prototype, "catalogFor").mockImplementationOnce(async function (this: SkillService, ...args) {
+      const result = await catalog.apply(this, args);
+      lead.updateSession(session.id, { leadSelection: next, revision: session.leadState!.revision });
+      pool.markCooldown(codexTarget.accountId, 300, "Rate limit");
+      return result;
+    });
+    try {
+      const completed = await lead.sendMessage(session.id, "answer with the new choice");
+      expect(calls.map(({ input }) => input.model)).toEqual([claudeTarget.model]);
+      expect(completed.session).toMatchObject({ status: "idle", leadState: { selection: next, nextSelection: null } });
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("continues one paused turn after reopening SQLite and preserves prior dispatch and chosen hashes", async () => {
+    const mine = writeSkill("mine", "Original chosen copy");
+    const session = pinnedChat();
+    const gate = path.join(dir, "limit-after-dispatch");
+    scripts.push(afterGate(gate, rateLimited));
+    const first = lead.sendMessage(session.id, "dispatch once", [mine]);
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    const original = repo.listChatMessages(session.id)[0]!;
+    const dispatched = repo.createTask({ workspaceId: workspace.id, prompt: "worker job", chatSessionId: session.id,
+      dispatchTurnId: original.id, dispatchKey: "same request" });
+    fs.writeFileSync(gate, "");
+    const { session: paused } = await first;
+    expect(paused).toMatchObject({ status: "awaiting_model", pauseId: expect.any(String) });
+    expect(lead.turnId(session.id)).toBeUndefined();
+    const firstAttempt = new URL(calls[0]!.input.mcpBridge!.env.ACP_MCP_URL!).searchParams.get("runId");
+    expect(firstAttempt).toEqual(expect.any(String));
+    expect(repo.models.pendingTurn(session.id)).toMatchObject({ messageId: original.id, dispatchedTaskIds: [dispatched.id],
+      skills: [{ ...mine, hash: expect.any(String) }] });
+
+    await lead.stopAll();
+    db.close();
+    db = openDatabase(path.join(dir, "acp.sqlite"));
+    repo = new DaemonRepository(db);
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]]);
+    writeSkill("mine", "Changed live copy");
+    await expect(lead.sendMessage(session.id, "do not add me")).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(lead.summarizeTask(session.id, dispatched.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    const choice = { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } } as const;
+    scripts.push(gated(gate + "-continue", "final answer"));
+    const resumed = lead.continueTurn(session.id, choice);
+    await expect(lead.continueTurn(session.id, choice)).rejects.toMatchObject({ code: "CONFLICT" });
+    await vi.waitFor(() => expect(lead.attemptId(session.id)).toEqual(expect.any(String)));
+    const resumedAttempt = lead.attemptId(session.id)!;
+    expect(repo.models.pendingTurn(session.id)?.attemptPid).toBeGreaterThan(0);
+    expect(resumedAttempt).not.toBe(firstAttempt);
+    expect(lead.turnId(session.id)).toBe(original.id);
+    expect(new URL(calls[1]!.input.mcpBridge!.env.ACP_MCP_URL!).searchParams.get("runId")).toBe(resumedAttempt);
+    expect(calls[1]!.input.prompt).toContain(`do not dispatch again: ${dispatched.id}`);
+    expect(calls[1]!.input.prompt).toContain("Original chosen copy");
+    expect(calls[1]!.input.prompt).not.toContain("Changed live copy");
+    fs.writeFileSync(gate + "-continue", "");
+    await expect(resumed).resolves.toMatchObject({ status: "idle", membershipId: claudeTarget.accountId });
+    expect(repo.listChatMessages(session.id).filter((m) => m.role === "user").map(({ id }) => id)).toEqual([original.id]);
+    expect(repo.listChatMessages(session.id).at(-1)).toMatchObject({ content: "final answer", linkedTaskIds: [dispatched.id] });
+    expect(repo.models.pendingTurn(session.id)).toBeNull();
+    expect(repo.listTasksByChatSession(session.id).map(({ id }) => id)).toEqual([dispatched.id]);
+  });
+
+  it("retains the same pause and selection when the requested continuation cannot spawn", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id);
+      if (id !== "claude-code") return adapter;
+      return { ...adapter, buildCommand: (input) => ({ ...adapter.buildCommand(input), command: path.join(dir, "missing-cli") }) };
+    });
+    const session = pinnedChat();
+    scripts.push(rateLimited);
+    const { session: paused } = await lead.sendMessage(session.id, "try again");
+    expect(paused.status).toBe("awaiting_model");
+    const choice = { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } } as const;
+
+    await expect(lead.continueTurn(session.id, choice)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(repo.getChatSession(session.id)).toMatchObject({ status: "awaiting_model", pauseId: paused.pauseId,
+      leadState: paused.leadState, membershipId: codexTarget.accountId });
+    expect(pool.getState(claudeTarget.accountId)?.windowCount).toBe(0);
+    expect(repo.listChatMessages(session.id).filter((m) => m.role === "system")).toHaveLength(1);
+  });
+
+  it("pauses instead of replacing a missing chosen copy on automatic handoff", async () => {
+    const mine = writeSkill("mine", "Original skill copy");
+    const session = pinnedChat(claudeTarget);
+    const gate = path.join(dir, "limit-after-copy-removal");
+    scripts.push(afterGate(gate, rateLimited));
+    const turn = lead.sendMessage(session.id, "use the chosen copy", [mine]);
+    await vi.waitFor(() => expect(lead.attemptId(session.id)).toEqual(expect.any(String)));
+    fs.rmSync(calls[0]!.input.addDirs![0]!, { recursive: true });
+    writeSkill("mine", "Different skill content");
+    fs.writeFileSync(gate, "");
+
+    const result = await turn;
+    expect(result.session).toMatchObject({ status: "awaiting_model", pauseId: expect.any(String) });
+    expect(calls).toHaveLength(1);
+    expect(repo.listChatMessages(session.id).filter(({ role }) => role === "system")).toHaveLength(1);
+    await expect(lead.continueTurn(session.id, { pauseId: result.session.pauseId!, revision: result.session.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(calls).toHaveLength(1);
+    expect(repo.getChatSession(session.id)?.pauseId).toBe(result.session.pauseId);
+  });
+
+  it("rejects a second process while an interrupted attempt PID is still live", async () => {
+    const session = pinnedChat();
+    scripts.push(rateLimited);
+    const { session: paused } = await lead.sendMessage(session.id, "finish the interrupted turn");
+    expect(paused.status).toBe("awaiting_model");
+    repo.models.setPendingTurn(session.id, { ...repo.models.pendingTurn(session.id)!, attemptPid: process.pid });
+
+    await expect(lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(calls).toHaveLength(1);
+    expect(repo.getChatSession(session.id)?.pauseId).toBe(paused.pauseId);
+  });
+
+  it("continues a paused report without adding a user message or running queued reports early", async () => {
+    const session = pinnedChat(null, true);
+    const task = settledTask(session.id);
+    const queued = settledTask(session.id);
+    scripts.push(rateLimited);
+    const { session: paused } = await lead.summarizeTask(session.id, task.id);
+    expect(paused.status).toBe("awaiting_model");
+    expect(repo.models.pendingTurn(session.id)).toMatchObject({ messageId: null, reportTaskId: task.id });
+    lead.handleWorkerSettled(queued);
+    expect(calls).toHaveLength(1);
+
+    const reports: boolean[] = [];
+    onCall = () => reports.push(lead.isReportTurn(session.id));
+    scripts.push(reply("original report"), reply("queued report"));
+    await lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } });
+    await vi.waitFor(() => expect(repo.listChatMessages(session.id).at(-1)?.content).toBe("queued report"));
+    expect(reports).toEqual([true, true]);
+    expect(calls[1]!.input.prompt).toContain(task.id);
+    expect(calls[2]!.input.prompt).toContain(queued.id);
+    expect(repo.listChatMessages(session.id).filter(({ role }) => role === "user")).toHaveLength(0);
+  });
+
+  it("keeps a legacy Lead model and effort when only the Worker choice changes", async () => {
+    const session = repo.createChatSession({ workspaceId: workspace.id, membershipId: "codex-b", adapter: "codex-cli",
+      model: "gpt-6.2-sol", effort: "medium" });
+    const workerSelection = { mode: "pinned", primary: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" }, fallback: null } as const;
+    lead.updateSession(session.id, { workerSelection, revision: 0 });
+    await lead.sendMessage(session.id, "use my existing chat configuration");
+    expect(calls[0]).toMatchObject({ adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "medium" } });
+  });
+
+  it("keeps a next choice pending when the account becomes unavailable during preparation", async () => {
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const session = newSession();
+    expect(repo.models.saveChat(session.id, { selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 },
+      { mode: "auto" }, 0)).toBe(true);
+    const catalog = SkillService.prototype.catalogFor;
+    const prepare = vi.spyOn(SkillService.prototype, "catalogFor").mockImplementationOnce(async function (this: SkillService, ...args) {
+      const result = await catalog.apply(this, args);
+      pool.markUnavailable("codex-b", "CLI missing");
+      return result;
+    });
+    try {
+      await expect(lead.sendMessage(session.id, "try the next choice")).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(calls).toHaveLength(0);
+      expect(repo.getChatSession(session.id)?.leadState).toMatchObject({ selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 });
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("keeps the previous execution and pending choice when the pinned binary fails to spawn", async () => {
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id);
+      if (id !== "codex-cli") return adapter;
+      return { ...adapter, buildCommand: (input) => ({ ...adapter.buildCommand(input), command: path.join(dir, "missing-cli") }) };
+    });
+    const session = newSession();
+    await lead.sendMessage(session.id, "first question");
+    const pending = { selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 } as const;
+    expect(repo.models.saveChat(session.id, pending, { mode: "auto" }, 0)).toBe(true);
+
+    const result = await lead.sendMessage(session.id, "try the next choice");
+
+    expect(result.session).toMatchObject({ status: "failed", leadState: pending, membershipId: "claude-a", externalSessionId: "ext-1" });
+    expect(pool.getState("codex-b")?.windowCount).toBe(0);
+  });
+
+  it("applies a pending Auto choice when its first eligible CLI fails to spawn and another starts", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id);
+      if (id !== "claude-code") return adapter;
+      return { ...adapter, buildCommand: (input) => ({ ...adapter.buildCommand(input), command: path.join(dir, "missing-cli") }) };
+    });
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection: selection });
+    expect(repo.models.saveChat(session.id, { selection, nextSelection: { mode: "auto" }, activeSlot: null, revision: 1 },
+      { mode: "auto" }, 0)).toBe(true);
+
+    const result = await lead.sendMessage(session.id, "use Auto");
+
+    expect(result.session).toMatchObject({ status: "idle", membershipId: "codex-b",
+      leadState: { selection: { mode: "auto" }, nextSelection: null, activeSlot: null, revision: 2 } });
+    expect(calls.map(({ adapter }) => adapter)).toEqual(["claude-code", "codex-cli"]);
+  });
+
+  it("keeps a newly submitted primary choice when a pending choice starts its fallback", async () => {
+    const selection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" },
+      fallback: { accountId: "claude-a", model: "claude-haiku-5-5", reasoningEffort: "low" } } as const;
+    const session = newSession();
+    expect(repo.models.saveChat(session.id, { selection: { mode: "auto" }, nextSelection: selection, activeSlot: null, revision: 1 },
+      { mode: "auto" }, 0)).toBe(true);
+    pool.markCooldown("codex-b", 300, "Rate limit");
+    const catalog = SkillService.prototype.catalogFor;
+    const prepare = vi.spyOn(SkillService.prototype, "catalogFor").mockImplementationOnce(async function (this: SkillService, ...args) {
+      const result = await catalog.apply(this, args);
+      lead.updateSession(session.id, { leadSelection: selection, revision: 1 });
+      pool.resetCooldown("codex-b");
+      return result;
+    });
+    try {
+      const first = await lead.sendMessage(session.id, "use the available fallback");
+      expect(first.session.leadState).toMatchObject({ selection, activeSlot: "fallback", nextSelection: selection });
+      await lead.sendMessage(session.id, "use the primary again");
+      expect(calls.map(({ adapter }) => adapter)).toEqual(["claude-code", "codex-cli"]);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it.each(["success", "rate limit"])("keeps a replacement Lead account clear of a late %s", async (outcome) => {
+    const leadSelection = { mode: "pinned", primary: { accountId: "codex-b", model: "gpt-6.2-sol", reasoningEffort: "high" }, fallback: null } as const;
+    const session = lead.createSession(workspace, { title: "Chat", autoWake: false, leadSelection });
+    const gate = path.join(dir, "finish-old-account");
+    scripts.push(afterGate(gate, outcome === "success" ? reply("from the old account") : rateLimited));
+    const first = lead.sendMessage(session.id, "first question");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const newHome = path.join(dir, "new-codex-home");
+    fs.mkdirSync(newHome);
+    const config = fs.readFileSync(providerConfig.filePath, "utf8");
+    fs.writeFileSync(providerConfig.filePath, config.replace("id: codex-b,", `id: codex-b, codexHome: ${JSON.stringify(newHome)},`));
+    expect(providerConfig.reload()).toBe(true);
+    pool.syncConfig();
+    fs.writeFileSync(gate, "");
+
+    const result = await first;
+    expect(result.session).toMatchObject({ externalSessionId: null, status: outcome === "success" ? "idle" : "failed" });
+    expect(pool.getState("codex-b")?.cooldownUntil).toBeNull();
+    await lead.sendMessage(session.id, "use the new account");
+    expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "high" } });
+  });
+
+  it("rebuilds an Auto thread after the account's Codex home link is retargeted", async () => {
+    createLead([["codex-b", "codex-cli"]]);
+    const oldHome = path.join(dir, "old-codex-home");
+    const newHome = path.join(dir, "new-codex-home");
+    const homeLink = path.join(dir, "codex-home");
+    fs.mkdirSync(oldHome);
+    fs.mkdirSync(newHome);
+    fs.symlinkSync(oldHome, homeLink, "junction");
+    const config = fs.readFileSync(providerConfig.filePath, "utf8");
+    fs.writeFileSync(providerConfig.filePath, config.replace("id: codex-b,", `id: codex-b, codexHome: ${JSON.stringify(homeLink)},`));
+    expect(providerConfig.reload()).toBe(true);
+    pool.syncConfig();
+    const session = newSession();
+    await lead.sendMessage(session.id, "keep this history");
+
+    fs.unlinkSync(homeLink);
+    fs.symlinkSync(newHome, homeLink, "junction");
+    await lead.sendMessage(session.id, "use the new account");
+
+    expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli" });
+    expect(calls[1]?.input.prompt).toContain("keep this history");
+  });
+
   it("runs a read-only, non-nested turn without a worker slot and cleans up MCP config", async () => {
     const session = newSession();
     onCall = () => {
@@ -219,12 +658,16 @@ describe("LeadChatOrchestrator", () => {
     expect(broadcasts.some((m) => m.kind === "chat.session.updated" && m.session.status === "failed")).toBe(false);
   });
 
-  it("links exactly the tasks created during the turn", async () => {
+  it("links dispatches for this turn and excludes tasks created separately in the same chat", async () => {
     const session = newSession();
     repo.createTask({ workspaceId: workspace.id, prompt: "earlier", chatSessionId: session.id });
     let dispatched = "";
     onCall = () => {
-      dispatched = repo.createTask({ workspaceId: workspace.id, prompt: "during", chatSessionId: session.id }).id;
+      dispatched = repo.createTask({
+        workspaceId: workspace.id, prompt: "during", chatSessionId: session.id,
+        dispatchTurnId: lead.turnId(session.id), dispatchKey: "dispatch"
+      }).id;
+      repo.createTask({ workspaceId: workspace.id, prompt: "separate task", chatSessionId: session.id });
     };
     const result = await lead.sendMessage(session.id, "dispatch");
     expect(result.message.linkedTaskIds).toEqual([dispatched]);
@@ -287,7 +730,10 @@ describe("LeadChatOrchestrator", () => {
     scripts = [rateLimited, reply("ok")];
     let dispatched = "";
     onCall = () => {
-      dispatched ||= repo.createTask({ workspaceId: workspace.id, prompt: "p", chatSessionId: session.id }).id;
+      dispatched ||= repo.createTask({
+        workspaceId: workspace.id, prompt: "p", chatSessionId: session.id,
+        dispatchTurnId: lead.turnId(session.id), dispatchKey: "dispatch"
+      }).id;
     };
     await lead.sendMessage(session.id, "start it");
     expect(calls[1]!.input.prompt).toContain(`do not dispatch again: ${dispatched}`);

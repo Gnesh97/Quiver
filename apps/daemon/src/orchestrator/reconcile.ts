@@ -28,6 +28,9 @@ export async function reconcileOnStartup(
     if (mainBranch !== ws.mainBranch) repo.setWorkspaceMainBranch(ws.id, mainBranch);
   }
 
+  const quotaPausedTaskIds = new Set(repo.listInboxItems({ status: "pending" })
+    .filter((item) => item.kind === "quota_reached" && repo.models.continuation(item.taskId)?.pauseId === item.id)
+    .map((item) => item.taskId));
   const orphanRuns = repo.getRunningTaskRuns();
   for (const run of orphanRuns) {
     let isUnknown = false;
@@ -38,7 +41,7 @@ export async function reconcileOnStartup(
     }
     repo.runInTransaction(() => {
       repo.finishTaskRun(run.id, "reconciled", null);
-      repo.updateTaskStatus(run.taskId, "failed");
+      repo.updateTaskStatus(run.taskId, quotaPausedTaskIds.has(run.taskId) ? "needs_approval" : "failed");
       repo.appendEvent({
         taskId: run.taskId,
         runId: run.id,
@@ -74,12 +77,17 @@ export async function reconcileOnStartup(
     }
   }
 
-  // Catch tasks stuck in running/queued/verifying after a crash. A never-run DAG task is only waiting for the scheduler.
-  const stuckTasks = repo.listTasks().filter((t) =>
-    t.status === "running" || t.status === "verifying" || (t.status === "queued" && !(t.specArtifactId && t.runCount === 0)));
+  // The scheduler can recover a never-started task with its launch options. A partial worktree can have bootstrap changes.
+  const stuckTasks = repo.listTasks().filter((t) => {
+    if (quotaPausedTaskIds.has(t.id)) return t.status !== "needs_approval";
+    if (t.status !== "queued") return t.status === "running" || t.status === "verifying";
+    return t.runCount !== 0 || t.worktreePath !== null || (t.specArtifactId === null && !repo.models.queuedStart(t.id));
+  });
   for (const task of stuckTasks) {
     repo.runInTransaction(() => {
-      repo.updateTaskStatus(task.id, "failed");
+      const quotaPaused = quotaPausedTaskIds.has(task.id);
+      repo.updateTaskStatus(task.id, quotaPaused ? "needs_approval" : "failed");
+      if (!quotaPaused) repo.models.setQueuedStart(task.id, null);
       repo.appendEvent({
         taskId: task.id,
         runId: null,
@@ -91,12 +99,16 @@ export async function reconcileOnStartup(
   }
 
   for (const session of repo.getRunningChatSessions()) {
-    repo.updateChatSession(session.id, { status: "idle" });
+    const pending = repo.models.pendingTurn(session.id);
+    repo.updateChatSession(session.id, { status: pending ? "awaiting_model" : "idle" });
   }
   for (const ws of repo.listWorkspaces()) {
     for (const spec of repo.listSpecArtifacts(ws.id)) {
-      if (spec.payload.status !== "running") continue;
-      repo.updateArtifactPayload(spec.id, { ...spec.payload, status: "failed", error: "daemon restarted" });
+      const { payload } = spec;
+      if (payload.status !== "running") continue;
+      repo.updateArtifactPayload(spec.id, payload.pauseId && payload.pausedPass
+        ? { ...payload, status: "awaiting_model" }
+        : { ...payload, status: "failed", error: "daemon restarted" });
     }
   }
   if (dataDir) removeLeftoverCliConfigs(path.join(dataDir, "runs"));

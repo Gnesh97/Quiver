@@ -9,11 +9,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
-import type { AdapterContract } from "@acp/shared";
+import type { AdapterContract, ModelSelection } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
-import type { SpecEngine } from "../spec/spec-engine.js";
+import { SpecEngine } from "../spec/spec-engine.js";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -24,6 +24,11 @@ import { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
 
 const tmpDirs: string[] = [];
+const pinnedWorker = {
+  mode: "pinned",
+  primary: { accountId: "claude-b", model: "claude-haiku-5-5", reasoningEffort: "high" },
+  fallback: null
+} satisfies ModelSelection;
 
 function createMockRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-api-"));
@@ -273,6 +278,107 @@ describe("broadcastWithBackpressure", () => {
 });
 
 describe("Daemon Phase 1A routes", () => {
+  it("forwards quota inbox continuation choices and returns the updated item and task", async () => {
+    const f = createFixture();
+    try {
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+      const item = f.repo.createInboxItem({ taskId: task.id, kind: "quota_reached", title: "Quota reached", detail: "" });
+      const orchestrator = new RunOrchestrator(f);
+      const { app } = createDaemonApp({ ...f, orchestrator });
+      const send = (input: unknown) => app.request(`http://127.0.0.1:4000/api/inbox/${item.id}/resolve`, {
+        method: "POST", headers: f.headers, body: JSON.stringify(input)
+      });
+      expect((await send({ decision: "approved" })).status).toBe(400);
+      expect(f.repo.getInboxItem(item.id)?.status).toBe("pending");
+
+      const choice = { mode: "auto" };
+      const resume = vi.spyOn(orchestrator, "resolveInboxItem").mockImplementation(async () => ({
+        item: f.repo.resolveInboxItem(item.id, "approved")!, task
+      }));
+      const response = await send({ decision: "approved", selection: choice, note: "resume" });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ item: { id: item.id, status: "approved" }, task: { id: task.id } });
+      expect(resume).toHaveBeenCalledWith(item.id, "approved", "resume", choice);
+      expect((await send({ decision: "approved", selection: choice })).status).toBe(409);
+      expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("requires a complete continuation request and returns the updated chat or spec", async () => {
+    const f = createFixture();
+    try {
+      const orchestrator = new RunOrchestrator(f);
+      const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
+      const spec = f.repo.createArtifact({ workspaceId: f.workspace.id, taskId: null, kind: "spec", title: "Spec",
+        payload: { status: "running", request: "p" } });
+      const continueTurn = vi.fn().mockResolvedValueOnce(session);
+      const continueSpec = vi.fn().mockResolvedValueOnce(spec);
+      const { app } = createDaemonApp({
+        ...f, orchestrator,
+        leadChat: { continueTurn } as unknown as LeadChatOrchestrator,
+        specEngine: { continueSpec } as unknown as SpecEngine
+      });
+      const input = { pauseId: "pause-1", revision: 1, selection: pinnedWorker };
+      for (const { url, id, body, resume } of [
+        { url: "chats", id: session.id, body: { session }, resume: continueTurn },
+        { url: "specs", id: spec.id, body: { spec }, resume: continueSpec }
+      ]) {
+        const send = (value: unknown, resourceId = id) => app.request(`http://127.0.0.1:4000/api/${url}/${resourceId}/continue`, {
+          method: "POST", headers: f.headers, body: JSON.stringify(value)
+        });
+        expect((await send({ pauseId: "pause-1", revision: 1 })).status).toBe(400);
+        expect((await send({ ...input, workspaceId: "unrecognized" })).status).toBe(400);
+        expect(resume).not.toHaveBeenCalled();
+        const continued = await send(input);
+        expect(continued.status).toBe(200);
+        expect(await continued.json()).toEqual(body);
+        expect(resume).toHaveBeenCalledWith(id, input);
+        resume.mockRejectedValueOnce(Object.assign(new Error("Already continued"), { code: "CONFLICT" }));
+        expect((await send(input)).status).toBe(409);
+        resume.mockRejectedValueOnce(Object.assign(new Error("Missing"), { code: "NOT_FOUND" }));
+        expect((await send(input, "missing")).status).toBe(404);
+      }
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("applies versioned task and spec selection patches and rejects missing revisions and stale writes", async () => {
+    const f = createFixture();
+    const configPath = path.join(f.dataDir, "providers.yaml");
+    fs.writeFileSync(configPath, `version: 1
+memberships:
+  - { id: claude-b, adapter: claude-code, label: Claude, binary: claude, priority: 1 }
+errorRules: {}
+`);
+    const providerPool = new ProviderPool(f.repo, new ProvidersConfigLoader(configPath));
+    const orchestrator = new RunOrchestrator({ ...f, providerPool });
+    const specEngine = new SpecEngine({ ...f, providerPool });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const spec = f.repo.createArtifact({ workspaceId: f.workspace.id, taskId: null, kind: "spec", title: "Design",
+      payload: { status: "awaiting_approval", request: "design" } });
+    const { app } = createDaemonApp({ ...f, providerPool, orchestrator, specEngine });
+    const patch = (resource: string, id: string, input: unknown) => app.request(
+      `http://127.0.0.1:4000/api/${resource}/${id}/selection`,
+      { method: "PATCH", headers: f.headers, body: JSON.stringify(input) });
+    try {
+      for (const [resource, id, key] of [["tasks", task.id, "task"], ["specs", spec.id, "spec"]] as const) {
+        expect((await patch(resource, id, { selection: pinnedWorker })).status).toBe(400);
+        expect((await patch(resource, "missing", { selection: pinnedWorker, revision: 0 })).status).toBe(404);
+        const response = await patch(resource, id, { selection: pinnedWorker, revision: 0 });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ [key]: { id } });
+        expect((await patch(resource, id, { selection: { mode: "auto" }, revision: 0 })).status).toBe(409);
+      }
+      expect(f.repo.models.readTask(task.id)).toMatchObject({ selection: pinnedWorker, revision: 1 });
+      expect(f.repo.getArtifact(spec.id)?.payload.selectionState).toMatchObject({ selection: pinnedWorker, revision: 1 });
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("creates, lists and approves specs, rejecting a foreign chat session", async () => {
     const f = createFixture();
     const other = f.repo.createWorkspace({ name: "o", rootPath: path.join(f.dataDir, "other") });
@@ -291,13 +397,16 @@ describe("Daemon Phase 1A routes", () => {
     });
     const base = `/api/workspaces/${f.workspace.id}/specs`;
 
-    expect((await send(base, { request: "x", chatSessionId: foreign })).status).toBe(400);
+    expect((await send(base, { request: "x", chatSessionId: foreign })).status).toBe(404);
     expect((await send(base, {})).status).toBe(400);
     expect((await send("/api/workspaces/nope/specs", { request: "x" })).status).toBe(404);
     expect(specEngine.start).not.toHaveBeenCalled();
-    const created = await send(base, { request: "x" });
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id, workerSelection: pinnedWorker });
+    const selection = { mode: "auto" };
+    const created = await send(base, { request: "x", chatSessionId: chat.id, selection });
     expect(created.status).toBe(202);
     expect(await created.json()).toEqual({ spec });
+    expect(specEngine.start).toHaveBeenCalledWith(f.workspace, expect.objectContaining({ chatSessionId: chat.id, selection }));
     expect(await (await send(base)).json()).toEqual({ specs: [] });
     expect((await send("/api/specs/art_1/approve", { resolutions: {} })).status).toBe(409);
     f.db.close();
@@ -449,6 +558,48 @@ describe("Daemon Phase 1A routes", () => {
     f.db.close();
   });
 
+  it("preview and launch agree for an explicit Auto over chat defaults", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id, workerSelection: pinnedWorker });
+    const preview = vi.spyOn(orchestrator, "previewDryRun").mockRejectedValue(new Error("no"));
+    const launch = vi.spyOn(orchestrator, "startOrQueue").mockRejectedValue(new Error("no"));
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const input = { workspaceId: f.workspace.id, prompt: "p", chatSessionId: chat.id, selection: { mode: "auto" } };
+
+    for (const endpoint of ["/api/tasks/dry-run", "/api/tasks"]) {
+      await app.request(`http://127.0.0.1:4000${endpoint}`, { method: "POST", headers: f.headers, body: JSON.stringify(input) });
+    }
+
+    const options = expect.objectContaining({ chatSessionId: chat.id, selection: input.selection });
+    expect(preview).toHaveBeenCalledWith(f.workspace, options, true);
+    expect(launch).toHaveBeenCalledWith(f.workspace, input.prompt, options);
+    f.db.close();
+  });
+
+  it("rejects legacy overrides, foreign chats and stale pins before creating a task", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator(f);
+    const ownChat = f.repo.createChatSession({ workspaceId: f.workspace.id, workerSelection: pinnedWorker });
+    const other = f.repo.createWorkspace({ name: "other", rootPath: path.join(f.dataDir, "other") });
+    const foreignChat = f.repo.createChatSession({ workspaceId: other.id });
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const input = { workspaceId: f.workspace.id, prompt: "p", chatSessionId: ownChat.id };
+
+    for (const endpoint of ["/api/tasks/dry-run", "/api/tasks"]) {
+      const post = (options: Partial<typeof input> & Record<string, unknown>) => app.request(`http://127.0.0.1:4000${endpoint}`, {
+        method: "POST", headers: f.headers, body: JSON.stringify({ ...input, ...options })
+      });
+      expect((await post({ selection: { mode: "pinned" } })).status).toBe(400);
+      expect((await post({ membershipId: "codex-a" })).status).toBe(400);
+      expect((await post({ chatSessionId: foreignChat.id, selection: { mode: "auto" } })).status).toBe(404);
+      expect((await post({})).status).toBe(409);
+    }
+
+    expect(f.repo.listTasks()).toEqual([]);
+    f.db.close();
+  });
+
   it("hands the chosen skills to a note for a running task", async () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator(f);
@@ -457,9 +608,9 @@ describe("Daemon Phase 1A routes", () => {
     const { app } = createDaemonApp({ ...f, orchestrator });
     const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
     const send = () => app.request(`http://127.0.0.1:4000/api/tasks/${task.id}/steer`,
-      { method: "POST", headers: f.headers, body: JSON.stringify({ instruction: "go", skills }) });
+      { method: "POST", headers: f.headers, body: JSON.stringify({ instruction: "go", skills, selection: pinnedWorker }) });
     expect((await send()).status).toBe(400);
-    expect(steer).toHaveBeenCalledWith(task.id, "go", skills);
+    expect(steer).toHaveBeenCalledWith(task.id, "go", skills, pinnedWorker);
     steer.mockRejectedValue(new Error("no active run"));
     expect((await send()).status).toBe(409);
     f.db.close();
@@ -492,6 +643,14 @@ describe("Daemon Phase 1A routes", () => {
 
     const providers = await app.request("http://127.0.0.1:4000/api/providers", { headers: f.headers });
     expect(((await providers.json()) as { providers: unknown[] }).providers).toHaveLength(2);
+
+    providerPool.setModelEfforts({ "claude-code": { "claude-haiku-5-5": ["low", "high"] } });
+    const catalog = await app.request("http://127.0.0.1:4000/api/model-catalog", { headers: f.headers });
+    expect(catalog.status).toBe(200);
+    expect(await catalog.json()).toContainEqual({
+      accountId: "claude-b", adapter: "claude-code", backupAccountIds: ["codex-a"],
+      models: expect.arrayContaining([{ model: "claude-haiku-5-5", efforts: ["low", "high"] }])
+    });
 
     const preview = await post("/api/tasks/dry-run", { workspaceId: f.workspace.id, prompt: "p" });
     expect(preview.status).toBe(200);
@@ -817,19 +976,23 @@ describe("Daemon Phase 3A routes", () => {
   });
 
   it("round-trips the stdio MCP bridge to /mcp/lead", async () => {
-    const f = createLeadFixture(() => "");
+    const f = createLeadFixture(() => "setInterval(() => {}, 50)");
     const session = f.repo.createChatSession({ workspaceId: f.workspace.id });
     const server = serve({ fetch: f.app.fetch, hostname: "127.0.0.1", port: 0 });
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
-    const bridge = buildMcpBridge(
-      { baseUrl: `http://127.0.0.1:${port}`, token: "l".repeat(48) }, "lead", f.workspace.id, session.id
-    );
-    const child = spawn(bridge.command, bridge.args, { env: { ...process.env, ...bridge.env } });
+    const turn = f.leadChat.sendMessage(session.id, "Keep the attempt open");
+    let child: ReturnType<typeof spawn> | undefined;
     try {
-      const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      await vi.waitFor(() => expect(f.leadChat.attemptId(session.id)).toBeDefined());
+      const bridge = buildMcpBridge(
+        { baseUrl: `http://127.0.0.1:${port}`, token: "l".repeat(48) }, "lead", f.workspace.id, session.id,
+        undefined, f.leadChat.attemptId(session.id)
+      );
+      const running = child = spawn(bridge.command, bridge.args, { env: { ...process.env, ...bridge.env } });
+      const lines = readline.createInterface({ input: running.stdout })[Symbol.asyncIterator]();
       const rpc = async (id: number, method: string, params: unknown) => {
-        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+        running.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
         return JSON.parse((await lines.next()).value as string) as { id: number; result: Record<string, unknown> };
       };
       const init = await rpc(1, "initialize", {
@@ -840,8 +1003,25 @@ describe("Daemon Phase 3A routes", () => {
       expect((listed.result.tools as unknown[]).length).toBe(8);
       await rpc(3, "tools/call", { name: "memory_add", arguments: { kind: "note", title: "via bridge", content: "c" } });
       expect(f.repo.listMemoryItems(f.workspace.id).map((i) => i.title)).toEqual(["via bridge"]);
+      const rawList = (url: URL) => f.app.request(url, {
+        method: "POST",
+        headers: {
+          ...f.headers, Authorization: `Bearer ${bridge.env.ACP_MCP_TOKEN}`, Accept: "application/json, text/event-stream"
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} })
+      });
+      const endpoint = new URL(bridge.env.ACP_MCP_URL!);
+      const forged = new URL(endpoint);
+      forged.searchParams.set("runId", "different-attempt");
+      expect((await rawList(forged)).status).toBe(401);
+      const stopped = f.leadChat.stopSession(session.id);
+      expect(f.leadChat.attemptId(session.id)).toBeUndefined();
+      await stopped;
+      expect((await rawList(endpoint)).status).toBe(401);
     } finally {
-      child.kill();
+      child?.kill();
+      await f.leadChat.stopSession(session.id);
+      await turn;
       server.close();
       f.db.close();
     }

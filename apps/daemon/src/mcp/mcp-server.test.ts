@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Task, WsServerMessage } from "@acp/shared";
+import type { ModelSelection, Task, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -10,6 +10,19 @@ import { handleMcpHttpRequest, type McpServerDeps } from "./mcp-server.js";
 
 const SECRET = "sk-1234567890abcdef123456";
 const MEMORY_TOOLS = ["memory_add", "memory_search", "memory_supersede"];
+const workerSelection = {
+  mode: "pinned",
+  primary: { accountId: "worker", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+  fallback: { accountId: "backup", model: "gpt-6-luna", reasoningEffort: "low" }
+} satisfies ModelSelection;
+
+function pinWorkerChoice() {
+  chatA = repo.createChatSession({
+    workspaceId: wsA,
+    leadSelection: { mode: "pinned", primary: { accountId: "lead", model: "claude-sonnet-5-6", reasoningEffort: "high" }, fallback: null },
+    workerSelection
+  }).id;
+}
 
 let dir: string;
 let db: ReturnType<typeof openDatabase>;
@@ -17,7 +30,7 @@ let repo: DaemonRepository;
 let broadcasts: WsServerMessage[];
 let orchestrator: {
   previewDryRun: ReturnType<typeof vi.fn>;
-  startTask: ReturnType<typeof vi.fn>;
+  startOrQueue: ReturnType<typeof vi.fn>;
   steerTask: ReturnType<typeof vi.fn>;
 };
 let deps: McpServerDeps;
@@ -31,7 +44,7 @@ beforeEach(() => {
   runMigrations(db);
   repo = new DaemonRepository(db);
   broadcasts = [];
-  orchestrator = { previewDryRun: vi.fn(), startTask: vi.fn(), steerTask: vi.fn() };
+  orchestrator = { previewDryRun: vi.fn(), startOrQueue: vi.fn(), steerTask: vi.fn() };
   deps = { repo, dataDir: dir, orchestrator, onBroadcast: (msg) => broadcasts.push(msg) };
   wsA = repo.createWorkspace({ name: "a", rootPath: path.join(dir, "a") }).id;
   wsB = repo.createWorkspace({ name: "b", rootPath: path.join(dir, "b") }).id;
@@ -55,8 +68,11 @@ function post(scope: Scope, query: Record<string, string>, method: string, param
   return handleMcpHttpRequest(scope, request, deps);
 }
 
-const queryFor = (scope: Scope, workspaceId: string): Record<string, string> =>
-  scope === "lead" ? { workspaceId, chatSessionId: chatA } : { workspaceId };
+const queryFor = (scope: Scope, workspaceId: string): Record<string, string> => {
+  if (scope === "worker") return { workspaceId };
+  const runId = deps.attemptId?.(chatA);
+  return { workspaceId, chatSessionId: chatA, ...(runId && { runId }) };
+};
 
 async function listTools(scope: Scope) {
   const response = await post(scope, queryFor(scope, wsA), "tools/list");
@@ -167,57 +183,177 @@ describe("MCP HTTP server", () => {
     expect(result.data).toEqual({ branchName: "acp/x" });
     expect(orchestrator.previewDryRun).toHaveBeenCalledWith(
       expect.objectContaining({ id: wsA }),
-      expect.objectContaining({ prompt: "fix it", profile: "deep_debug" })
+      expect.objectContaining({ prompt: "fix it", profile: "deep_debug" }),
+      true
     );
   });
 
   it("dispatches with the chat session id without waiting for the run to finish", async () => {
     // The launch never settles, like a long worktree bootstrap.
-    orchestrator.startTask.mockImplementation((_workspace, _prompt, options) => {
+    orchestrator.startOrQueue.mockImplementation((_workspace, _prompt, options) => {
       options?.onCreated?.({ id: "task_1", status: "queued" } as Task);
       return new Promise(() => {});
     });
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it", skipVerification: true });
     expect(result.data).toEqual({ taskId: "task_1", status: "queued" });
-    expect(orchestrator.startTask).toHaveBeenCalledWith(
+    expect(orchestrator.startOrQueue).toHaveBeenCalledWith(
       expect.objectContaining({ id: wsA }),
       "build it",
       expect.objectContaining({ chatSessionId: chatA, skipVerification: true })
     );
   });
 
+  it("dispatch inherits worker, never lead", async () => {
+    pinWorkerChoice();
+    const foreign = repo.createChatSession({ workspaceId: wsB }).id;
+    orchestrator.previewDryRun.mockResolvedValue({ branchName: "acp/x" });
+    orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" }, run: null });
+    const input = { prompt: "fix it" };
+
+    expect((await call("lead", "acp_preview_task", { ...input, chatSessionId: foreign })).isError).toBe(true);
+    expect((await call("lead", "acp_dispatch_task", { ...input, chatSessionId: foreign })).isError).toBe(true);
+
+    expect((await call("lead", "acp_preview_task", input)).isError).toBe(false);
+    expect((await call("lead", "acp_dispatch_task", input)).data).toEqual({ taskId: "task_1", status: "queued" });
+
+    const scoped = expect.objectContaining({ chatSessionId: chatA, selection: workerSelection });
+    expect(orchestrator.previewDryRun).toHaveBeenCalledWith(expect.objectContaining({ id: wsA }), scoped, true);
+    expect(orchestrator.startOrQueue).toHaveBeenCalledWith(expect.objectContaining({ id: wsA }), "fix it", scoped);
+  });
+
+  it("rejects tool arguments that conflict with the worker pin", async () => {
+    pinWorkerChoice();
+    orchestrator.previewDryRun.mockResolvedValue({ branchName: "acp/x" });
+    orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" }, run: null });
+    const startSpec = vi.fn().mockReturnValue({ id: "art_1", payload: { status: "running" } });
+    deps.specEngine = { start: startSpec } as unknown as McpServerDeps["specEngine"];
+    for (const [tool, input] of [
+      ["acp_preview_task", { prompt: "p" }],
+      ["acp_dispatch_task", { prompt: "p" }],
+      ["acp_run_spec", { request: "p" }]
+    ] as const) {
+      expect((await call("lead", tool, { ...input, selection: { mode: "auto" } })).isError).toBe(true);
+      expect((await call("lead", tool, { ...input, selection: { ...workerSelection, fallback: null } })).isError).toBe(true);
+    }
+    expect((await call("lead", "acp_dispatch_task", { prompt: "p", membershipId: "lead" })).isError).toBe(true);
+    expect((await call("lead", "acp_preview_task", { prompt: "p", provider: "claude-code" })).isError).toBe(true);
+    expect(orchestrator.previewDryRun).not.toHaveBeenCalled();
+    expect(orchestrator.startOrQueue).not.toHaveBeenCalled();
+    expect(startSpec).not.toHaveBeenCalled();
+  });
+
+  it("accepts the same worker pin when a tool echoes it", async () => {
+    pinWorkerChoice();
+    orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" }, run: null });
+    const result = await call("lead", "acp_dispatch_task", { prompt: "p", selection: workerSelection });
+    expect(result.data).toEqual({ taskId: "task_1", status: "queued" });
+    expect(orchestrator.startOrQueue).toHaveBeenCalledWith(
+      expect.objectContaining({ id: wsA }), "p", expect.objectContaining({ selection: workerSelection })
+    );
+  });
+
   it("a task the lead starts inherits the message's skills", async () => {
-    orchestrator.startTask.mockResolvedValue({ task: { id: "task_1", status: "queued" } });
+    orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" } });
     const pin = { scope: "global" as const, name: "mine", hash: "h1" };
     const named = vi.fn().mockResolvedValue([{ scope: "project", name: "extra" }]);
     deps.turnSkills = (id) => (id === chatA ? [pin] : []);
     deps.skills = { named } as unknown as McpServerDeps["skills"];
 
     await call("lead", "acp_dispatch_task", { prompt: "build it" });
-    expect(orchestrator.startTask.mock.calls[0]![2]).toMatchObject({ pinnedSkills: [pin], skills: [] });
+    expect(orchestrator.startOrQueue.mock.calls[0]![2]).toMatchObject({ pinnedSkills: [pin], skills: [] });
     // The user's choice also decides which skill of that name it is.
     await call("lead", "acp_dispatch_task", { prompt: "build it", skills: ["mine", "extra"] });
     expect(named).toHaveBeenLastCalledWith(["extra"], expect.objectContaining({ id: wsA }));
-    expect(orchestrator.startTask.mock.calls[1]![2]).toMatchObject({ pinnedSkills: [pin], skills: [{ scope: "project", name: "extra" }] });
+    expect(orchestrator.startOrQueue.mock.calls[1]![2]).toMatchObject({ pinnedSkills: [pin], skills: [{ scope: "project", name: "extra" }] });
 
     named.mockRejectedValue(new Error("The skill gone is not available."));
     expect(await call("lead", "acp_dispatch_task", { prompt: "p", skills: ["gone"] })).toMatchObject({ isError: true, text: "The skill gone is not available." });
-    expect(orchestrator.startTask).toHaveBeenCalledTimes(2);
+    expect(orchestrator.startOrQueue).toHaveBeenCalledTimes(2);
   });
 
-  it("offers no dispatch or steer tool during a worker report turn", async () => {
+  it("reuses the atomically recorded task on a racing dispatch and a new attempt of the same turn", async () => {
+    let turnId = "turn-a";
+    let attemptId = "attempt-a";
+    deps.attemptId = () => attemptId;
+    deps.turnId = () => turnId;
+    const named = vi.fn().mockResolvedValue([]);
+    deps.skills = { named };
+    let ready = 0;
+    let releaseAll!: () => void;
+    const released = new Promise<void>((resolve) => { releaseAll = resolve; });
+    orchestrator.startOrQueue.mockImplementation(async (workspace, prompt, options) => {
+      if (++ready === 2) releaseAll();
+      if (turnId === "turn-a") await released;
+      const task = repo.createTask({
+        workspaceId: workspace.id, prompt, chatSessionId: options.chatSessionId, selection: options.selection,
+        dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey
+      });
+      options.onCreated(task);
+      // This never settles on the racing winner.
+      return new Promise(() => {});
+    });
+    const send = (input: Record<string, unknown>) => call("lead", "acp_dispatch_task", input);
+    const a = { prompt: "  build it  ", skills: ["mine", "extra", "mine"] };
+    const b = { skills: ["extra", "mine"], skipVerification: false, profile: "quick_fix", prompt: "build it" };
+
+    const [first, second] = await Promise.all([send(a), send(b)]);
+    expect(first.isError).toBe(false);
+    expect(second.data).toEqual(first.data);
+    expect(repo.listTasksByChatSession(chatA)).toHaveLength(1);
+    expect(named).toHaveBeenCalledWith(["mine", "extra"], expect.objectContaining({ id: wsA }));
+
+    attemptId = "attempt-b";
+    expect((await send(a)).data).toEqual(first.data);
+    expect(orchestrator.startOrQueue).toHaveBeenCalledTimes(2);
+
+    turnId = "turn-b";
+    expect((await send(a)).data.taskId).not.toBe(first.data.taskId);
+    expect(repo.listTasksByChatSession(chatA)).toHaveLength(2);
+  }, 2_000);
+
+  it("rejects stale attempts, including one that becomes stale while resolving skills", async () => {
+    let attemptId = "write-attempt";
+    deps.attemptId = () => attemptId;
+    deps.turnId = () => "turn-a";
+    deps.isReportTurn = () => attemptId === "report-attempt";
+    let finishSkills!: () => void;
+    const named = vi.fn().mockImplementation(() => new Promise<[]>((resolve) => {
+      finishSkills = () => resolve([]);
+    }));
+    deps.skills = { named };
+    orchestrator.startOrQueue.mockResolvedValue({ task: { id: "task_1", status: "queued" }, run: null });
+
+    const oldQuery = queryFor("lead", wsA);
+    const dispatched = call("lead", "acp_dispatch_task", { prompt: "build it", skills: ["extra"] });
+    await vi.waitFor(() => expect(named).toHaveBeenCalled());
+    attemptId = "report-attempt";
+    finishSkills();
+    expect((await dispatched).isError).toBe(true);
+    expect(orchestrator.startOrQueue).not.toHaveBeenCalled();
+    expect((await post("lead", oldQuery, "tools/list")).status).toBe(401);
+    expect((await post("lead", { workspaceId: wsA, chatSessionId: chatA }, "tools/list")).status).toBe(401);
+    expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
+      "acp_get_evidence", "acp_list_inbox", "acp_preview_task", "memory_search"
+    ]);
+  });
+
+  it("only offers read-only tools during a worker report turn", async () => {
     deps.isReportTurn = () => true;
+    expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
+      "acp_get_evidence", "acp_list_inbox", "acp_preview_task", "memory_search"
+    ]);
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
     expect(result.isError).toBe(true);
-    expect(orchestrator.startTask).not.toHaveBeenCalled();
+    expect(orchestrator.startOrQueue).not.toHaveBeenCalled();
   });
 
   it("runs a spec for the lead chat without waiting, and hides the tool on report turns", async () => {
+    pinWorkerChoice();
     const start = vi.fn().mockReturnValue({ id: "art_1", payload: { status: "running" } });
     deps.specEngine = { start } as unknown as McpServerDeps["specEngine"];
     const result = await call("lead", "acp_run_spec", { request: "add export" });
     expect(result.data).toEqual({ specId: "art_1", status: "running" });
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: wsA }), { request: "add export", chatSessionId: chatA });
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: wsA }), { request: "add export", chatSessionId: chatA, selection: workerSelection });
     deps.isReportTurn = () => true;
     expect((await listTools("lead")).map((t) => t.name)).not.toContain("acp_run_spec");
   });
@@ -253,7 +389,7 @@ describe("MCP HTTP server", () => {
   });
 
   it("reports orchestrator failures as tool errors", async () => {
-    orchestrator.startTask.mockRejectedValue(new Error("No eligible provider membership is available"));
+    orchestrator.startOrQueue.mockRejectedValue(new Error("No eligible provider membership is available"));
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
     expect(result).toMatchObject({ isError: true, text: "No eligible provider membership is available" });
   });

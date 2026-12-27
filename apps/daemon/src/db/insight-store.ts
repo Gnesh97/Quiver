@@ -88,6 +88,7 @@ export class InsightStore {
            (SELECT payload_json FROM artifacts a WHERE a.task_id = r.task_id AND a.run_id = r.id AND a.kind = 'evidence_bundle' ORDER BY a.rowid LIMIT 1) AS evidence
          FROM task_runs r JOIN run_usage u ON u.run_id = r.id
          WHERE r.started_at >= ? AND u.score IS NOT NULL
+           AND json_extract(r.selection_json, '$.mode') IS NOT 'pinned'
            AND r.rowid = (SELECT MIN(x.rowid) FROM task_runs x WHERE x.task_id = r.task_id)
            AND NOT EXISTS (SELECT 1 FROM task_runs x WHERE x.task_id = r.task_id AND x.error_class IN ('rate_limit', 'auth', 'transient'))
            AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = r.task_id AND e.type = 'run.stopped'

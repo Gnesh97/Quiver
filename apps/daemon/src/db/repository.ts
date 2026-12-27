@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import {
-  ModelSelectionSchema, type ModelSelection,
+  initialSelectionState, ModelSelectionSchema, type ModelSelection,
   AcpProjectConfigSchema,
   type AcpProjectConfig,
   type Artifact,
@@ -36,7 +36,7 @@ import {
   type Workspace
 } from "@acp/shared";
 import { InsightStore } from "./insight-store.js";
-import { ModelStore, readChoice, readState } from "./model-store.js";
+import { ModelStore, readChoice, readPendingTurn, readState, serializeQueuedStart, type QueuedStart } from "./model-store.js";
 import { SkillDb } from "./skill-db.js";
 
 interface WorkspaceRow {
@@ -109,6 +109,7 @@ interface MemoryItemRow {
 interface ChatSessionRow {
   lead_state_json: string | null;
   worker_selection_json: string | null;
+  pending_turn_json: string | null;
   id: string;
   workspace_id: string;
   title: string;
@@ -323,6 +324,7 @@ const mapMemoryItem = (r: MemoryItemRow): MemoryItem => ({
 const mapChatSession = (r: ChatSessionRow): ChatSession => ({
   ...(r.lead_state_json != null && { leadState: readState(r.lead_state_json) }),
   ...(r.worker_selection_json != null && { workerSelection: readChoice(r.worker_selection_json) }),
+  ...(r.status === "awaiting_model" && r.pending_turn_json != null && { pauseId: readPendingTurn(r.pending_turn_json).pauseId }),
   id: r.id,
   workspaceId: r.workspace_id,
   title: r.title,
@@ -606,43 +608,27 @@ export class DaemonRepository {
     specArtifactId?: string | null;
     parentCheckpointId?: string | null;
     issueNumber?: number | null;
+    selection?: ModelSelection;
+    dispatchTurnId?: string;
+    dispatchKey?: string;
+    queuedStart?: QueuedStart;
   }): Task {
     const now = new Date().toISOString();
     const id = `task_${crypto.randomUUID().slice(0, 8)}`;
-    const profile = input.profile ?? "quick_fix";
-    const chatSessionId = input.chatSessionId ?? null;
-    const dependsOn = input.dependsOn ?? [];
-    const specArtifactId = input.specArtifactId ?? null;
-    const parentCheckpointId = input.parentCheckpointId ?? null;
-    const issueNumber = input.issueNumber ?? null;
+    const selection = ModelSelectionSchema.optional().parse(input.selection);
     this.db
       .prepare(
-        "INSERT INTO tasks (id, workspace_id, prompt, profile, status, worktree_path, branch_name, chat_session_id, depends_on_json, spec_artifact_id, parent_checkpoint_id, issue_number, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)"
+        `INSERT INTO tasks (id, workspace_id, prompt, profile, status, chat_session_id, depends_on_json,
+          spec_artifact_id, parent_checkpoint_id, issue_number, selection_state_json, dispatch_turn_id, dispatch_key,
+          queued_start_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, input.workspaceId, input.prompt, profile, "queued", chatSessionId, JSON.stringify(dependsOn), specArtifactId, parentCheckpointId, issueNumber, now, now);
-    return {
-      id,
-      workspaceId: input.workspaceId,
-      prompt: input.prompt,
-      profile,
-      status: "queued",
-      chatSessionId,
-      worktreePath: null,
-      branchName: null,
-      runCount: 0,
-      handoffCount: 0,
-      dependsOn,
-      specArtifactId,
-      portBase: null,
-      mergeQueuedAt: null,
-      parentCheckpointId,
-      issueNumber,
-      prNumber: null,
-      prUrl: null,
-      branchPushed: false,
-      createdAt: now,
-      updatedAt: now
-    };
+      .run(id, input.workspaceId, input.prompt, input.profile ?? "quick_fix", input.chatSessionId ?? null,
+        JSON.stringify(input.dependsOn ?? []), input.specArtifactId ?? null, input.parentCheckpointId ?? null,
+        input.issueNumber ?? null, selection ? JSON.stringify(initialSelectionState(selection)) : null,
+        input.dispatchTurnId ?? null, input.dispatchKey ?? null,
+        input.queuedStart ? serializeQueuedStart(input.queuedStart) : null, now, now);
+    return this.getTask(id)!;
   }
 
   private selectTasks(where: string, orderBy: string, ...params: string[]): Task[] {
@@ -665,6 +651,11 @@ export class DaemonRepository {
 
   listQueuedDagTasks(): Task[] {
     return this.selectTasks("WHERE t.status = 'queued' AND t.spec_artifact_id IS NOT NULL", "t.created_at ASC, t.rowid ASC");
+  }
+
+  listQueuedStarts(workspaceId: string): Task[] {
+    return this.selectTasks("WHERE t.workspace_id = ? AND t.status = 'queued' AND t.queued_start_json IS NOT NULL",
+      "t.created_at ASC, t.rowid ASC", workspaceId);
   }
 
   listMergeQueued(workspaceId: string): Task[] {
@@ -781,6 +772,10 @@ export class DaemonRepository {
     this.db.prepare("UPDATE task_runs SET pid = ? WHERE id = ?").run(pid, runId);
   }
 
+  setTaskRunHandoff(runId: string, fromRunId: string): void {
+    this.db.prepare("UPDATE task_runs SET handoff_from_run_id = ? WHERE id = ?").run(fromRunId, runId);
+  }
+
   updateTaskRunSession(runId: string, externalSessionId: string): void {
     this.db.prepare("UPDATE task_runs SET external_session_id = ? WHERE id = ?").run(externalSessionId, runId);
   }
@@ -828,11 +823,28 @@ export class DaemonRepository {
     `).run(cfg.id, cfg.adapter, cfg.label, cfg.priority, Number(cfg.enabled), cfg.concurrencyLimit, cfg.windowLimit);
   }
 
-  /** Limits belong to the account in a codex home: another home forgets them. */
-  setProviderCodexHome(membershipId: string, codexHome: string): void {
-    const row = this.db.prepare("SELECT codex_home AS home FROM provider_state WHERE membership_id = ?").get(membershipId) as { home: string | null };
-    if (row.home !== null && row.home !== codexHome) this.insights.clearQuota(membershipId);
-    this.db.prepare("UPDATE provider_state SET codex_home = ? WHERE membership_id = ?").run(codexHome, membershipId);
+  /** Limits and resume IDs belong to the account in this Codex home. */
+  setProviderCodexHome(membershipId: string, codexHome: string, configuredHome = codexHome): void {
+    const row = this.db.prepare("SELECT codex_home AS home FROM provider_state WHERE membership_id = ?")
+      .get(membershipId) as { home: string | null } | undefined;
+    // Older rows stored the configured path without resolving symlinks or normalizing Windows case.
+    const binding = `v1:${codexHome}`;
+    if (!row || row.home === binding) return;
+    const oldPath = process.platform === "win32" ? row.home?.toLowerCase() : row.home;
+    this.runInTransaction(() => {
+      if (row.home !== null && oldPath !== codexHome && oldPath !== configuredHome) {
+        this.insights.clearQuota(membershipId);
+        this.db.prepare("DELETE FROM quota_notices WHERE account_id = ?").run(membershipId);
+        this.db.prepare("UPDATE task_runs SET external_session_id = NULL WHERE membership_id = ? AND external_session_id IS NOT NULL").run(membershipId);
+        this.db.prepare("UPDATE chat_sessions SET external_session_id = NULL WHERE membership_id = ? AND external_session_id IS NOT NULL").run(membershipId);
+        this.db.prepare(`UPDATE provider_state SET window_count = 0, window_started_at = NULL,
+          cooldown_until = NULL, manual_reset_at = NULL,
+          last_error = CASE WHEN health_status = 'cooldown' THEN NULL ELSE last_error END,
+          health_status = CASE WHEN health_status = 'cooldown' THEN 'unknown' ELSE health_status END
+          WHERE membership_id = ?`).run(membershipId);
+      }
+      this.db.prepare("UPDATE provider_state SET codex_home = ? WHERE membership_id = ?").run(binding, membershipId);
+    });
   }
 
   listProviderStates(): ProviderState[] {
@@ -1117,40 +1129,25 @@ export class DaemonRepository {
     model?: string | null;
     effort?: EffortLevel | null;
     autoWake?: boolean;
+    leadSelection?: ModelSelection;
+    workerSelection?: ModelSelection;
   }): ChatSession {
     const now = new Date().toISOString();
-    const session: ChatSession = {
-      id: `chat_${crypto.randomUUID().slice(0, 8)}`,
-      workspaceId: input.workspaceId,
-      title: input.title ?? "New Chat",
-      membershipId: input.membershipId ?? null,
-      adapter: input.adapter ?? null,
-      model: input.model ?? null,
-      effort: input.effort ?? null,
-      externalSessionId: null,
-      autoWake: input.autoWake ?? false,
-      status: "idle",
-      createdAt: now,
-      updatedAt: now
-    };
+    const id = `chat_${crypto.randomUUID().slice(0, 8)}`;
+    const lead = ModelSelectionSchema.optional().parse(input.leadSelection);
+    const worker = ModelSelectionSchema.optional().parse(input.workerSelection);
     this.db
       .prepare(
-        `INSERT INTO chat_sessions (id, workspace_id, title, membership_id, adapter, model, effort, external_session_id, auto_wake, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'idle', ?, ?)`
+        `INSERT INTO chat_sessions (id, workspace_id, title, membership_id, adapter, model, effort, auto_wake,
+          lead_state_json, worker_selection_json, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
       )
       .run(
-        session.id,
-        session.workspaceId,
-        session.title,
-        session.membershipId,
-        session.adapter,
-        session.model,
-        session.effort,
-        Number(session.autoWake),
-        now,
-        now
+        id, input.workspaceId, input.title ?? "New Chat", input.membershipId ?? null, input.adapter ?? null,
+        input.model ?? null, input.effort ?? null, Number(input.autoWake ?? false),
+        lead ? JSON.stringify(initialSelectionState(lead)) : null, worker ? JSON.stringify(worker) : null, now, now
       );
-    return session;
+    return this.getChatSession(id)!;
   }
 
   getChatSession(id: string): ChatSession | null {

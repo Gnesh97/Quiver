@@ -44,7 +44,8 @@ export class DagScheduler {
 
       const ids = new Map(nodes.map((node) => [node.key, repo.createTask({
         workspaceId: current.workspaceId, prompt: taskPrompt(node, payload), profile: node.profile,
-        chatSessionId: payload.chatSessionId, specArtifactId: current.id, issueNumber: payload.issueNumber
+        chatSessionId: payload.chatSessionId, specArtifactId: current.id, issueNumber: payload.issueNumber,
+        selection: payload.selectionState?.nextSelection ?? payload.selectionState?.selection
       }).id]));
       const tasks = nodes.map((node) => repo.updateTaskDependsOn(ids.get(node.key)!, node.dependsOn.map((key) => ids.get(key)!))!);
       created = true;
@@ -108,7 +109,7 @@ export class DagScheduler {
       try {
         await orchestrator.startTask(workspace, task.prompt, {
           ...options, taskId: task.id, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined
-        });
+        }, true);
       } catch (err: unknown) {
         const { code } = err as { code?: string };
         if (!["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] queued task ${task.id} failed to start:`, err);
