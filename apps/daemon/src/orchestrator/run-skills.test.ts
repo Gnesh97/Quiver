@@ -42,7 +42,7 @@ describe("skills of a run", () => {
     expect(addDirs!.join(" ").length).toBeLessThan(6_000);
     expect(path.basename(addDirs![0]!)).toBe(saved[0]!.hash);
     expect(saved[0]!.name).toBe("zz-chosen");
-  }, 30_000);
+  });
 
   it("gives up the folders of the least important skills first", () => {
     const skill = (name: string, scope: SkillScope): FrozenSkill =>

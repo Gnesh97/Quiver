@@ -1816,6 +1816,12 @@ export class RunOrchestrator {
       if (request.resumeSessionId && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
         throw conflict("The selected account has changed. Try again.");
       }
+      // Auto chose before the handoff was prepared; the account may have run out since, and the pause must survive that.
+      if (request.quotaClaim && membership && modelChoice?.pick.kind !== "ready" &&
+          this.deps.providerPool!.checkAccount(membership.id, "worker",
+            { reserved: true, reservedWindowStartedAt: request.reservation?.windowStartedAt }) !== "ready") {
+        throw conflict("The selected account can no longer start this task.");
+      }
       if (modelChoice?.pick.kind === "ready" && choice) {
         const pool = this.deps.providerPool!;
         const initial = request.isInitial && !request.quotaClaim;

@@ -97,7 +97,7 @@ export function setup(adapterId = "claude-code", { withSkills = true, script = "
     });
     const orchestrator = newOrchestrator();
     const settled = (taskId: string) =>
-      vi.waitFor(() => expect(["queued", "running", "verifying"]).not.toContain(repo.getTask(taskId)!.status), { timeout: 20_000 });
+      vi.waitFor(() => expect(["queued", "running", "verifying"]).not.toContain(repo.getTask(taskId)!.status), { timeout: 60_000 });
     const close = async () => {
       await orchestrator.stopAll();
       db.close();

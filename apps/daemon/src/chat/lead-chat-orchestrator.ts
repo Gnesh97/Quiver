@@ -547,6 +547,9 @@ export class LeadChatOrchestrator {
             if (pool.quotaIdentity(membership.id) !== quotaIdentity) {
               throw chatError("CONFLICT", "The account changed before this turn could start.");
             }
+            if (!pinned && continuation && !launched && pool.checkAccount(membership.id, "lead") !== "ready") {
+              throw chatError("CONFLICT", "Choose an available account to continue.");
+            }
             if (pinned) {
               pool.validateSelection(next.selection);
               const current = pool.getMembership(membership.id);

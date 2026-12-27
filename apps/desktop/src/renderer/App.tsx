@@ -258,7 +258,7 @@ export function App() {
   const chipsProblem = skillsProblem({ count: chips.length, gone: chosen.gone, budget });
   const canSubmit = !blocked && Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
-    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steering : mode === "chat" && lead.valid && worker.valid && Boolean(conn && selectedWs));
+    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steering : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
     if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));

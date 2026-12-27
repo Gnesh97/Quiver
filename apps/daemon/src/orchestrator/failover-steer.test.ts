@@ -211,6 +211,28 @@ describe("Worker quota pauses", () => {
     expect(h.repo.listTaskRuns(task.id).map(r => r.membershipId)).toEqual([run.membershipId, alternative]);
   });
 
+  it("keeps the quota pause when the account Auto picked runs out during the handoff", async () => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it", { selection: { ...PINNED, fallback: null } });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    const original = h.worktrees.getDiff.bind(h.worktrees);
+    h.worktrees.getDiff = async (dir) => {
+      h.pool.observeQuota("m2", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+        usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+      return original(dir);
+    };
+
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, { mode: "auto" }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
+    expect(h.repo.listTaskRuns(task.id)).toHaveLength(1);
+    expect(h.pool.getState("m2")?.activeRuns).toBe(0);
+  });
+
   it.each(["auto", "auth"] as const)("leaves failures classified as before when the run has an account limit and mode %s", async (kind) => {
     const claude = getAdapter("claude-code");
     const signal = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } });

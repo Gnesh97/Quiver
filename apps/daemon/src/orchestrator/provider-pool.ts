@@ -153,6 +153,15 @@ export class ProviderPool {
     return this.availability(membership, role, reserved, reservedWindowStartedAt);
   }
 
+  /** The strict check of an explicit continuation, for an account that Auto already chose. */
+  checkAccount(
+    membershipId: string, role: "lead" | "worker" | "spec",
+    { reserved, reservedWindowStartedAt }: { reserved?: boolean; reservedWindowStartedAt?: string | null } = {}
+  ): Availability {
+    const membership = this.getMembership(membershipId);
+    return membership ? this.availability(membership, role, reserved, reservedWindowStartedAt) : "invalid";
+  }
+
   private availability(
     membership: ProviderMembershipConfig, role: "lead" | "worker" | "spec",
     reserved?: boolean, reservedWindowStartedAt?: string | null
