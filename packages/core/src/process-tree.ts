@@ -187,6 +187,11 @@ export function isProcessAlive(pid: number): boolean {
   return canSignal(pid);
 }
 
+// EPERM is what macOS answers for a group that is just ending. The wait and the check after it still catch a live one.
+function throwUnlessGone(target: number, err: unknown): void {
+  if ((err as NodeJS.ErrnoException).code !== "EPERM" && canSignal(target)) throw err;
+}
+
 function canSignal(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -292,14 +297,14 @@ export async function killProcessTree(pid: number, graceMs = 600): Promise<void>
   try {
     process.kill(target, "SIGTERM");
   } catch (err) {
-    if (canSignal(target)) throw err;
+    throwUnlessGone(target, err);
   }
   if (await waitForExit(target, Math.min(Math.max(graceMs, 0), 1000))) return;
 
   try {
     process.kill(target, "SIGKILL");
   } catch (err) {
-    if (canSignal(target)) throw err;
+    throwUnlessGone(target, err);
   }
   if (!(await waitForExit(pid, 800))) throw new Error(`Process ${pid} did not exit after SIGKILL`);
 }
