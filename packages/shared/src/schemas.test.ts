@@ -674,10 +674,12 @@ describe("model selection updates and quota pauses", () => {
     }
   });
 
-  it("round trips the process ID of an interrupted chat attempt", () => {
+  it("round trips the process identity of an interrupted chat attempt", () => {
     const turn = { pauseId: "pause_1", messageId: "msg_1", reportTaskId: null, dispatchedTaskIds: [], skills: [] };
     expect(PendingTurnSchema.parse(turn)).toEqual(turn);
     expect(PendingTurnSchema.parse({ ...turn, attemptPid: 123 })).toEqual({ ...turn, attemptPid: 123 });
+    const identity = { ...turn, attemptPid: 123, attemptStartedAt: 1_800_000_000_000 };
+    expect(PendingTurnSchema.parse(identity)).toEqual(identity);
     expect(PendingTurnSchema.safeParse({ ...turn, attemptPid: 0 }).success).toBe(false);
   });
 
