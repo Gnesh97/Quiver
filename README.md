@@ -35,7 +35,7 @@ The skills of a project, before they are allowed:
 
 ## Install and run your first task
 
-**v0.5.1 is verified on Windows.** macOS and Linux support comes in later releases.
+**v0.5.2 is verified on Windows.** macOS and Linux support comes in later releases.
 
 ### 1. Install the tools it drives
 
@@ -130,7 +130,7 @@ The installed app looks for a new release on GitHub shortly after it starts and 
 - **Windows and the Linux AppImage:** the new version is downloaded in the background. **Restart to update** installs it, and only when no task or terminal is open.
 - **macOS:** the app is not signed, so it cannot install updates itself. **Download update** opens the release page.
 
-Versions up to 0.5.1 have no updater: install the next one by hand once.
+Versions up to 0.5.1 have no updater: install 0.5.2 by hand once.
 
 ## Upgrading and uninstalling
 
