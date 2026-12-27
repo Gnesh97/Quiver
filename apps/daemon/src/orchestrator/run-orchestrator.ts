@@ -1851,10 +1851,15 @@ export class RunOrchestrator {
       }
     } catch (err) {
       // A refused continuation stays pending, so it must not use up the account's local run limit.
-      if (request.quotaClaim && membership && request.reservation) {
-        this.deps.providerPool!.refundRun(membership.id, request.reservation);
+      try {
+        if (request.quotaClaim && membership && request.reservation) {
+          this.deps.providerPool!.refundRun(membership.id, request.reservation);
+        }
+      } catch (refundError: unknown) {
+        console.error("[acp-daemon] returning the unused run failed:", refundError);
+      } finally {
+        releaseSlot();
       }
-      releaseSlot();
       throw err;
     }
     const quota = membership && quotaObserver(this.deps.providerPool!, membership, adapter, launchIdentity);
