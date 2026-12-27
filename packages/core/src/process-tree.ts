@@ -301,10 +301,13 @@ export async function killProcessTree(pid: number, graceMs = 600): Promise<void>
   }
   if (await waitForExit(target, Math.min(Math.max(graceMs, 0), 1000))) return;
 
+  let refused = false;
   try {
     process.kill(target, "SIGKILL");
   } catch (err) {
     throwUnlessGone(target, err);
+    refused = true;
   }
-  if (!(await waitForExit(pid, 800))) throw new Error(`Process ${pid} did not exit after SIGKILL`);
+  // Refused: the leader may be long gone, so only the whole group can tell whether anything is left.
+  if (!(await waitForExit(refused ? target : pid, 800))) throw new Error(`Process ${pid} did not exit after SIGKILL`);
 }
