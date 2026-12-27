@@ -20,6 +20,7 @@ import { DiscardTaskButton } from "./components/feed/TaskCard";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { SetupWizard } from "./components/SetupWizard";
 import { SpecPanel } from "./components/SpecPanel";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { WorktreeTerminal } from "./components/WorktreeTerminal";
 import { HistoryTab } from "./components/inspector/HistoryTab";
 import { Inspector } from "./components/inspector/Inspector";
@@ -255,6 +256,7 @@ export function App() {
           <PanelRight aria-hidden="true" />Changes
         </Button>
       </TitleBar>
+      <UpdateBanner />
       {conn?.outdated && (
         <div role="status" className="border-b border-attention/40 bg-card px-3 py-2 text-attention">
           The background service is from another version of the app. When running tasks are finished, open Settings, choose Stop background service and quit, then start the app again.

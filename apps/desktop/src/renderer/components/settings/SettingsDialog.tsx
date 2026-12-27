@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { UpdateSection } from "@/components/settings/UpdateSection";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, limitText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
@@ -86,10 +87,11 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
           <TabsContent value="usage" className="flex flex-col gap-3">{usage}</TabsContent>
           <TabsContent value="service" className="flex flex-col gap-3">
             <p>{!connected ? "Not connected." : serviceOutdated ? "Running, from another version of the app." : "Running."}</p>
-            <p className="text-xs text-muted-foreground">It keeps running after you close the window, so tasks can finish. Stop it before you update or uninstall the app.</p>
+            <p className="text-xs text-muted-foreground">It keeps running after you close the window, so tasks can finish. Stop it before you uninstall the app or run an installer yourself.</p>
             <Button variant="destructive" className="self-start" onClick={() => void window.acpBridge.stopServiceAndQuit()}>
               Stop background service and quit
             </Button>
+            <UpdateSection />
           </TabsContent>
         </Tabs>
       </DialogContent>

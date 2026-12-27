@@ -45,6 +45,12 @@ const github = http.createServer((req, res) => {
   res.writeHead(404).end("{}");
 });
 
+/** Stands in for the files of a newer release. */
+const newerRelease = http.createServer((req, res) => {
+  const found = /^\/latest(-linux|-mac)?\.yml/.test(req.url!);
+  res.writeHead(found ? 200 : 404).end(found ? "version: 99.0.0\nfiles:\n  - url: Quiver-Setup-99.0.0.exe\n    sha512: none\npath: Quiver-Setup-99.0.0.exe\nsha512: none\n" : "");
+});
+
 /** Writes a package with only its SKILL.md. */
 function writeSkill(dir: string, name: string, description: string) {
   fs.mkdirSync(dir, { recursive: true });
@@ -91,6 +97,8 @@ beforeAll(async () => {
 
   await new Promise<void>((resolve) => github.listen(0, "127.0.0.1", resolve));
 
+  await new Promise<void>((resolve) => newerRelease.listen(0, "127.0.0.1", resolve));
+
   const env: NodeJS.ProcessEnv = { ...process.env };
   // These would lead back to the real skill folders of this machine.
   for (const name of Object.keys(env)) if (/^(CLAUDE_CONFIG_DIR|CODEX_HOME)$/i.test(name)) delete env[name];
@@ -103,6 +111,7 @@ beforeAll(async () => {
     env: { ...env, ACP_DATA_DIR: dirs.data, ACP_CONFIG_DIR: dirs.config,
       // The AI tools keep their skills in the home folder: HOME on macOS and Linux, USERPROFILE on Windows.
       HOME: dirs.user, USERPROFILE: dirs.user,
+      ACP_UPDATE_FEED_URL: `http://127.0.0.1:${(newerRelease.address() as AddressInfo).port}`,
       ACP_GITHUB_API: `http://127.0.0.1:${(github.address() as AddressInfo).port}`,
       ACP_GH_BIN: fakeBinary(path.join(root, "packages/core/src/test-fixtures/fake-gh.mjs"), "gh"), FAKE_GH_FILE: ghScenario,
       // The "ssh" to GitHub is a script serving a local repository, and no rewrite of this machine's settings goes past it.
@@ -123,6 +132,8 @@ beforeAll(async () => {
 afterAll(async () => {
   github.close();
   github.closeAllConnections();
+  newerRelease.close();
+  newerRelease.closeAllConnections();
   await app?.evaluate(({ app }) => app.exit()).catch(() => {});
   let service: number | undefined;
   try {
@@ -650,6 +661,23 @@ describe("first run to approved change", () => {
     // The zoom step below starts from a view without a task.
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
+    expect(errors).toEqual([]);
+  });
+
+  it("finds a newer version when asked, and lets it be put off", async () => {
+    await button("Settings").click();
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await dialog.getByRole("tab", { name: "Service" }).click();
+    await dialog.getByText("Not checked yet.").waitFor();
+    await dialog.getByRole("button", { name: "Check for updates" }).click();
+    // The real electron-updater read the file; an unpackaged app cannot go on to download it.
+    await dialog.getByText(/version 99\.0\.0/i).waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    const banner = page.locator("div[role=status]").filter({ hasText: /version 99\.0\.0/i });
+    await banner.waitFor();
+    await banner.getByRole("button", { name: "Later" }).click();
+    await banner.waitFor({ state: "detached" });
     expect(errors).toEqual([]);
   });
 

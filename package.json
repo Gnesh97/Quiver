@@ -12,7 +12,8 @@
     "build": "pnpm -r build",
     "dist": "pnpm build && node scripts/stage-sidecar.mjs && electron-builder --publish never",
     "smoke:packaged": "node scripts/smoke-packaged.mjs",
-    "test:installer": "node scripts/installer-lifecycle.mjs"
+    "test:installer": "node scripts/installer-lifecycle.mjs",
+    "test:update": "node scripts/update-lifecycle.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -2,6 +2,8 @@
 # CI only: starts the packaged app on a virtual display and closes it, to prove what is left of its daemon.
 # Usage: smoke-appimage.sh <AppImage> no-keyring | keyring (the latter inside dbus-run-session)
 set -euo pipefail
+# A packaged app looks for updates by itself: here it must not reach the real releases.
+export ACP_UPDATE_FEED_URL=http://127.0.0.1:9
 image=$1
 log="$RUNNER_TEMP/app.log"
 user_data="$XDG_CONFIG_HOME/gnsh-orchestrator"
