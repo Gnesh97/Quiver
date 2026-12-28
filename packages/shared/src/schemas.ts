@@ -446,7 +446,9 @@ export const CliSkillSchema = z.object({
   description: z.string(),
   nativeAdapters: z.array(z.string()),
   choice: z.enum(["pending", "moved", "keep", "ignore"]),
-  error: z.string().nullable()
+  error: z.string().nullable(),
+  /** Names the content, as `SkillSummary.hash` does. Missing when the skill cannot be read. */
+  hash: z.string().optional()
 });
 export type CliSkill = z.infer<typeof CliSkillSchema>;
 

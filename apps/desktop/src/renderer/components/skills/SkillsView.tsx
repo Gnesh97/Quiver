@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import type { SkillSummary, Workspace } from "@acp/shared";
@@ -6,38 +6,22 @@ import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { COMMIT_NOTE, folderName, groupSkills, markRead, readState, readVersions, skillFailure, untrustedSkills, waitingCount, type SeenSkills, type SkillEntry } from "@/lib/skills";
+import { COMMIT_NOTE, folderName, groupSkills, markRead, readState, readVersions, skillFailure, untrustedSkills, type SeenSkills } from "@/lib/skills";
+import { filterSkills, mergeSkills, waitingSkills, type SkillFilter } from "@/lib/skills-view";
 import { importFailure, openInstalls, SCRIPTS_NOTE, type InstallScope } from "@/lib/skill-install";
 import { cn } from "@/lib/utils";
 import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { useSkills } from "@/state/useSkills";
-import { CliSkillRow } from "./CliSkillRow";
 import { InstallCard } from "./InstallCard";
 import { InstallDialog, type InstallSource } from "./InstallDialog";
 import { SkillEditor } from "./SkillEditor";
-import { SkillRow } from "./SkillRow";
+import { SkillGroupRow } from "./SkillGroupRow";
 
-function Group({ title, note, detail, empty, children }: {
-  title: string;
-  note: string;
-  detail?: string | null;
-  /** Said instead of the rows when there are none. */
-  empty: string | null;
-  children: ReactNode;
-}) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-2">
-      <div className="px-1">
-        <h2 className="flex items-baseline gap-2 text-[13px] font-semibold">
-          {title}{detail && <span className="text-xs font-normal text-attention">{detail}</span>}
-        </h2>
-        <p className="text-xs leading-5 text-pretty text-muted-foreground">{note}</p>
-      </div>
-      {empty ? <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-5 text-muted-foreground">{empty}</p>
-        : <ul className="flex flex-col divide-y rounded-lg border">{children}</ul>}
-    </section>
-  );
-}
+const FILTERS: { value: SkillFilter; label: string; empty: string }[] = [
+  { value: "all", label: "All", empty: "No skills yet. Add one, or put one in the .quiver/skills folder of a project." },
+  { value: "quiver", label: "In Quiver", empty: "No skills in Quiver yet. Add one, or move one from your AI tools." },
+  { value: "detected", label: "Detected", empty: "No skills found in your AI tools." }
+];
 
 /** Asks for the skills a repository brought, and shows what is in them. Only the ones that were read are allowed. */
 function TrustNotice({ skills, seen, onRead, onTrust }: {
@@ -140,7 +124,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   const headingRef = useRef<HTMLHeadingElement>(null);
   // Counts the changes that took away the button that was pressed; the focus then goes to the top.
   const [refocus, setRefocus] = useState(0);
-  useEffect(() => { if (refocus) headingRef.current?.focus(); }, [refocus]);
+  useEffect(() => { if (refocus) headingRef.current?.focus({ preventScroll: true }); }, [refocus]);
 
   const [adding, setAdding] = useState<InstallSource | null>(null);
   const addingRef = useRef<InstallSource | null>(null);
@@ -157,9 +141,11 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
     setArrived(null);
   }, [arrived, adding]);
 
-  const [own, shared, builtin, found] = groupSkills(list?.skills ?? [], list?.cli ?? []);
+  const [filter, setFilter] = useState<SkillFilter>("all");
+  const merged = mergeSkills(groupSkills(list?.skills ?? [], list?.cli ?? []));
+  const shownGroups = filterSkills(merged, filter);
   const untrusted = untrustedSkills(list?.skills ?? []);
-  const waiting = waitingCount(list?.cli ?? []);
+  const waiting = waitingSkills(merged);
 
   function toggle(skill: SkillSummary, enabled: boolean) {
     return change(() => daemonApi.setSkillEnabled(conn!, { scope: skill.scope, name: skill.name, workspaceId, enabled }));
@@ -207,11 +193,6 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
     setNote(scope === "project" ? COMMIT_NOTE : null);
     return null;
   }
-
-  const rows = (entries: SkillEntry[]) => entries.map((entry) => (
-    <SkillRow key={entry.skill.dir} entry={entry} onOpen={() => setOpen({ skill: entry.skill, editable: entry.editable })}
-      onToggle={(enabled) => toggle(entry.skill, enabled)} onDelete={() => remove(entry.skill)} />
-  ));
 
   return (
     <div className="flex flex-1 flex-col gap-6 pb-4">
@@ -261,36 +242,37 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
               return problem;
             }} />
         )}
-        {project && (
-          <Group title={own.title} note={`Only for tasks in ${project.name}.`}
-            empty={own.rows.length ? null : "No skills yet. Skills in the .quiver/skills folder of this project appear here."}>
-            {rows(own.rows)}
-          </Group>
-        )}
-        {note && <p role="status" className="-mt-3 px-1 text-xs leading-5 text-attention">{note}</p>}
-        <Group title={shared.title} note="For tasks in every project on this computer."
-          empty={shared.rows.length ? null : "No skills yet. Add one, or move one from your AI tools."}>
-          {rows(shared.rows)}
-        </Group>
-        {builtin.rows.length > 0 && (
-          <Group title={builtin.title} note="They come with Quiver. You can turn them off." empty={null}>{rows(builtin.rows)}</Group>
-        )}
-        {found.rows.length > 0 && (
-          <Group title={found.title} note="Skills your AI tools already have. Choose what Quiver does with each one."
-            detail={waiting > 0 ? `${waiting} waiting for your choice` : null} empty={null}>
-            {found.rows.map((entry) => (
-              <CliSkillRow key={entry.cli.realPath} entry={entry} onOpen={() => { if (entry.skill) setOpen({ skill: entry.skill, editable: false }); }}
-                onChoose={(choice) => change(() => daemonApi.chooseCliSkill(conn!, entry.cli.realPath, choice))}
-                onUndo={() => change(() => daemonApi.undoCliSkillMove(conn!, entry.cli.realPath))}
-                onToggle={(enabled) => entry.skill ? toggle(entry.skill, enabled) : Promise.resolve(null)} />
-            ))}
-          </Group>
-        )}
+        <section aria-label="Skill list" className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+            <div role="group" aria-label="Show" className="flex gap-1">
+              {FILTERS.map(({ value, label }) => (
+                <Button key={value} type="button" size="xs" variant={filter === value ? "secondary" : "ghost"} aria-pressed={filter === value}
+                  onClick={() => setFilter(value)}>{label}</Button>
+              ))}
+            </div>
+            {waiting > 0 && <p className="text-xs text-attention">{waiting} waiting for your choice</p>}
+          </div>
+          {shownGroups.length === 0 ? (
+            <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-5 text-muted-foreground">{FILTERS.find(({ value }) => value === filter)!.empty}</p>
+          ) : (
+            <ul className="flex flex-col divide-y rounded-lg border">
+              {shownGroups.map((group) => (
+                <SkillGroupRow key={group.key} group={group}
+                  onOpen={(skill, editable) => setOpen({ skill, editable })} onToggle={toggle} onDelete={remove}
+                  onChoose={(entries, choice) => change(async () => {
+                    for (const { cli } of entries) await daemonApi.chooseCliSkill(conn!, cli.realPath, choice);
+                  })}
+                  onUndo={(entry) => change(() => daemonApi.undoCliSkillMove(conn!, entry.cli.realPath))} />
+              ))}
+            </ul>
+          )}
+          {note && <p role="status" className="sticky bottom-0 bg-background px-1 py-1 text-xs leading-5 text-attention">{note}</p>}
+        </section>
       </>)}
 
       {adding && conn && (
         <InstallDialog source={adding} project={project} onDownload={download} onImport={importLocal}
-          onClose={() => { setAdding(null); addRef.current?.focus(); }} />
+          onClose={() => { setAdding(null); addRef.current?.focus({ preventScroll: true }); }} />
       )}
       {open && conn && (
         <SkillEditor key={open.skill.dir} conn={conn} workspaceId={workspaceId} skill={open.skill}

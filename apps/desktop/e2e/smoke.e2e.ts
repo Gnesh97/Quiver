@@ -511,8 +511,9 @@ describe("first run to approved change", () => {
     // Not committed: it is deleted below, and a task needs a clean project.
     writeSkill(path.join(folder, "demo-copy"), "demo", "Use the other demo.");
     await button("Skills").click();
-    const project = page.getByRole("region", { name: "This project", exact: true });
-    // Two folders hold one name: each row acts on its own folder.
+    const project = page.getByRole("region", { name: "Skill list", exact: true });
+    // Two folders hold one name: they are one row, and each copy acts on its own folder.
+    await project.getByRole("button", { name: "Show the copies of demo", exact: true }).click();
     await project.getByRole("button", { name: "Delete demo in demo-copy", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Delete skill" }).click();
     await project.getByRole("button", { name: "Delete demo", exact: true }).waitFor();
@@ -631,7 +632,7 @@ describe("first run to approved change", () => {
     await page.getByText("Your changes are not saved.").waitFor();
     expect(await page.getByRole("dialog", { name: "Command palette" }).count()).toBe(0);
     await button("Discard changes").click();
-    await page.getByRole("region", { name: "All projects", exact: true }).getByRole("switch", { name: "Use release-notes", checked: true }).waitFor();
+    await page.getByRole("region", { name: "Skill list", exact: true }).getByRole("switch", { name: "Use release-notes", checked: true }).waitFor();
     expect(errors).toEqual([]);
   });
 
@@ -639,7 +640,7 @@ describe("first run to approved change", () => {
     const original = path.join(dirs.user, ".claude", "skills", "house-style");
     writeSkill(original, "house-style", "Use when writing text for this team.");
     await button("Refresh").click();
-    const found = page.getByRole("region", { name: "Found in your AI tools" });
+    const found = page.getByRole("region", { name: "Skill list", exact: true });
     await found.getByText("1 waiting for your choice").waitFor();
     await button("Choose what to do with house-style").click();
     await page.getByRole("menuitem", { name: /^Move to Quiver/ }).click();
@@ -647,7 +648,7 @@ describe("first run to approved change", () => {
     expect(fs.existsSync(original)).toBe(true);
     await dialog.getByRole("button", { name: "Move to Quiver" }).click();
     await dialog.waitFor({ state: "detached" });
-    await page.getByRole("region", { name: "All projects", exact: true }).getByRole("switch", { name: "Use house-style", checked: true }).waitFor();
+    await page.getByRole("region", { name: "Skill list", exact: true }).getByRole("switch", { name: "Use house-style", checked: true }).waitFor();
     await button("Undo move of house-style").waitFor();
     expect(fs.existsSync(original)).toBe(false);
     expect(fs.existsSync(path.join(dirs.data, "skills", "house-style", "SKILL.md"))).toBe(true);

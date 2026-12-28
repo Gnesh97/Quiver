@@ -277,10 +277,10 @@ export class SkillService {
       // A link that a move did not get to remove belongs to that move, not to a skill of its own.
       (s) => !unfinished.has(s.realPath) && !(s.error !== null && isLink(s.path) && links.has(pathKey(s.path)))
     );
-    const cli = shown.map(({ path: at, realPath, name, description, nativeAdapters, error }): CliSkill => {
+    const cli = shown.map(({ path: at, realPath, name, description, nativeAdapters, error, hash }): CliSkill => {
       const choice = this.repo.skills.choice(realPath)?.choice ?? "pending";
       // A skill that was moved and is there again is a new one to decide about.
-      return { path: at, realPath, name, description, nativeAdapters, choice: choice === "moved" ? "pending" : choice, error };
+      return { path: at, realPath, name, description, nativeAdapters, choice: choice === "moved" ? "pending" : choice, error, hash };
     });
     const listed = await this.scan(workspace, found);
     const disabled = this.repo.skills.disabledKeys(workspaceId);
@@ -795,8 +795,8 @@ export class SkillService {
           choice: "moved" as const
         };
         try {
-          const { name, description } = await readSkillDir(backupPath && lstat(backupPath) ? backupPath : realPath);
-          return { ...base, name, description: scrubSecretsAndPii(description).text, error: null };
+          const { name, description, hash } = await readSkillDir(backupPath && lstat(backupPath) ? backupPath : realPath);
+          return { ...base, name, description: scrubSecretsAndPii(description).text, hash, error: null };
         } catch (err: unknown) {
           return { ...base, name: path.basename(realPath), description: "", error: scrubSecretsAndPii(messageOf(err)).text };
         }
