@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapter } from "@acp/adapters";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
-import { ProvidersConfigLoader, WorktreeManager } from "@acp/core";
+import { processStartTime, ProvidersConfigLoader, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -172,6 +172,36 @@ describe("chat and task deletion routes", () => {
     expect(response.status).toBe(409);
     expect(f.repo.getTask(task.id)).not.toBeNull();
     expect(f.repo.getChatSession(chat.id)).not.toBeNull();
+  });
+
+  it.each([
+    ["deletes a chat whose recorded PID now belongs to another program", () => Promise.resolve(1), 200],
+    ["refuses when the start time matches the recorded lead process", () => processStartTime(process.pid), 409]
+  ])("%s", async (_name, startedAt, status) => {
+    const f = fixture();
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    f.repo.models.setPendingTurn(chat.id, {
+      pauseId: "pause_1", messageId: "message_1", reportTaskId: null, dispatchedTaskIds: [], skills: [],
+      attemptPid: process.pid, attemptStartedAt: (await startedAt())!
+    });
+    const response = await f.app.app.request(`http://127.0.0.1:4000/api/chats/${chat.id}`, { method: "DELETE", headers: f.headers });
+    expect(response.status).toBe(status);
+  }, 30_000);
+
+  it("holds queued merges before the worktree check and releases them when the deletion fails", async () => {
+    const f = fixture();
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "held" });
+    f.repo.setTaskWorktree(task.id, path.join(f.workspace.rootPath, "held"), "held-branch");
+    let held: unknown;
+    vi.spyOn(f.orchestrator, "assertTaskFilesRemovable").mockImplementation(async () => {
+      held = f.orchestrator.mergeHold(task.id);
+      throw new Error("check failed");
+    });
+    await f.app.app.request(`http://127.0.0.1:4000/api/tasks/${task.id}`, {
+      method: "DELETE", headers: f.headers, body: JSON.stringify({ discardChanges: true })
+    });
+    expect(held).toBeDefined();
+    expect(f.orchestrator.mergeHold(task.id)).toBeUndefined();
   });
 
   function twoWorktrees(f: ReturnType<typeof fixture>) {

@@ -90,6 +90,14 @@ interface Attempt {
   spawnError: NodeJS.ErrnoException | null;
 }
 
+/** True only when the start times prove that the PID now belongs to another program. */
+async function isReusedPid(pid: number, startedAt: number | undefined): Promise<boolean> {
+  if (startedAt === undefined) return false;
+  const current = await processStartTime(pid);
+  // Some systems report whole seconds.
+  return current !== null && Math.abs(current - startedAt) > 2000;
+}
+
 const projectLine = (rootPath: string): string => `Project directory: ${rootPath}\n\n`;
 const PAUSE_MESSAGE = "This chat reached an account limit. Choose a model to continue this turn.";
 
@@ -130,8 +138,9 @@ export class LeadChatOrchestrator {
     this.pendingAutoWake.delete(sessionId);
     try {
       // A CLI left by an earlier daemon cannot be stopped from here; deleting the row would orphan it.
-      const pid = this.activeBySession.has(sessionId) ? undefined : this.deps.repo.models.pendingTurn(sessionId)?.attemptPid;
-      if (pid !== undefined && isProcessAlive(pid)) {
+      const pending = this.activeBySession.has(sessionId) ? null : this.deps.repo.models.pendingTurn(sessionId);
+      const pid = pending?.attemptPid;
+      if (pid !== undefined && isProcessAlive(pid) && !await isReusedPid(pid, pending?.attemptStartedAt)) {
         throw chatError("CONFLICT", `Check process ${pid} in your system monitor. If it belongs to this chat, end it, then delete the chat again.`);
       }
       await this.stopSession(sessionId);

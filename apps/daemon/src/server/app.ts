@@ -565,6 +565,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ code: "CONFLICT", error: "Task deletion is already in progress." }, 409);
     }
     let reserved = false;
+    let releaseMerges: (() => void) | undefined;
     const withFiles = ids.flatMap((id) => { const task = repo.getTask(id); return task?.worktreePath ? [task] : []; });
     try {
       for (const id of ids) orchestrator.checkTaskDeletion(id, parsed.data);
@@ -572,6 +573,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (chatId) repo.beginChatDeletion(chatId);
       reserved = true;
       for (const id of ids) deleting.add(id);
+      // Before the first await, so that no queued merge starts while the deletion is prepared.
+      releaseMerges = orchestrator.holdMerges(ids);
       if (chatId) await leadChat!.prepareChatDeletion(chatId);
       // All folders are checked before the first one is removed.
       for (const task of withFiles) await orchestrator.assertTaskFilesRemovable(task.id);
@@ -591,6 +594,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
       return c.json({ code: status === 500 ? "DELETE_FAILED" : code, error: scrub(message) }, status);
     } finally {
+      releaseMerges?.();
       if (reserved) {
         for (const id of ids) {
           orchestrator.releaseTaskDeletion(id);

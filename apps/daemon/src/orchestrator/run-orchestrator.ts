@@ -491,6 +491,7 @@ export class RunOrchestrator {
   private readonly pausedByTask = new Map<string, ActiveRun>();
   /** Set until the database row is removed. Late scheduler/run callbacks must become no-ops. */
   private readonly deletingTasks = new Set<string>();
+  private readonly mergeHolds = new Map<string, Promise<void>>();
   private portAllocation: Promise<unknown> = Promise.resolve();
   /** Blocks of the checks of running publishes, which no task records. */
   private readonly checkPorts = new Set<number>();
@@ -1380,6 +1381,21 @@ export class RunOrchestrator {
 
   isTaskBeingDeleted(taskId: string): boolean {
     return this.deletingTasks.has(taskId);
+  }
+
+  /** Keeps the merge queue from starting these tasks until the returned function is called. */
+  holdMerges(taskIds: string[]): () => void {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    for (const id of taskIds) this.mergeHolds.set(id, held);
+    return () => {
+      for (const id of taskIds) this.mergeHolds.delete(id);
+      release();
+    };
+  }
+
+  mergeHold(taskId: string): Promise<void> | undefined {
+    return this.mergeHolds.get(taskId);
   }
 
   /** For a task that waits in the merge queue. The queue skips it once the flag is gone; one being tested is "verifying". */
