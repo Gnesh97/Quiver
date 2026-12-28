@@ -205,8 +205,8 @@ export class ClaudeCodeAdapter implements AdapterContract {
     }];
   }
 
-  healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {
-    return probeCliVersion(binaryOverride ?? this.binary);
+  healthCheck(binaryOverride?: string, env?: NodeJS.ProcessEnv): Promise<AdapterHealthResult> {
+    return probeCliVersion(binaryOverride ?? this.binary, undefined, env);
   }
 
   classifyError(text: string, rules: ErrorRules): ClassifiedError {

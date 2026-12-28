@@ -330,6 +330,29 @@ describe("SkillService", () => {
     await expect(f.service.resolve([ref("global", "gone")], f.workspace)).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
+  it("snapshots kept default Claude skills only for a different Claude profile", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    try {
+      const f = setup();
+      const kept = skill(path.join(f.home, ".claude/skills/kept"));
+      await f.service.choose(kept, "keep");
+
+      const standard = await f.service.catalogFor(f.workspace, f.claude);
+      expect(standard.skills).toEqual([]);
+
+      const custom = { ...f.claude, claudeConfigDir: path.join(f.home, "work-claude") };
+      const catalog = await f.service.catalogFor(f.workspace, custom);
+      expect(catalog.skills).toHaveLength(1);
+      const frozen = catalog.skills[0]!;
+      expect(frozen.name).toBe("kept");
+      expect(frozen.dir).toBe(path.join(catalog.snapshotRoot, frozen.hash));
+      expect(fs.readFileSync(path.join(frozen.dir, "SKILL.md"), "utf8")).toBe(md("kept"));
+      expect(catalog.block).toContain("- kept: About kept");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("says which skills it left out because they could not be frozen", async () => {
     const f = setup();
     skill(path.join(f.dataDir, "skills/glob"));

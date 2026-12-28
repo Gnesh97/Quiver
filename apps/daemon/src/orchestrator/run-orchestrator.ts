@@ -51,7 +51,6 @@ import {
   allocatePortBlock,
   buildTaskEnv,
   bySkillScope,
-  childEnv,
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
@@ -86,8 +85,8 @@ import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
-import { activated, pickModel, workerChoice } from "./model-choice.js";
-import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
+import { activated, pickModel, validateStoredSelection, workerChoice } from "./model-choice.js";
+import { accountEnv, profileHomeOf, type ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import { checkStamp } from "./prepare-branch.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
@@ -625,6 +624,7 @@ export class RunOrchestrator {
   }
 
   private newWorkerSelection(workspace: Workspace, options: StartTaskOptions): SelectionState {
+    if (options.selection?.mode === "pinned") this.deps.providerPool?.validateSelection(options.selection);
     const selection = workerChoice(this.deps.repo, workspace.id, options.chatSessionId, options.selection);
     const { membershipId, provider, override } = options;
     if (selection.mode === "pinned" && (membershipId || provider || override?.tier || override?.model || override?.effort)) {
@@ -684,7 +684,7 @@ export class RunOrchestrator {
     if (!context.adapter.capabilities.supportsSessionResume || !previous ||
         previous.provider !== context.adapter.id || previous.membershipId !== (context.membership?.id ?? null) ||
         previous.model !== context.model || !previous.externalSessionId) return null;
-    if (context.membership?.adapter === "codex-cli") {
+    if (context.membership && profileHomeOf(context.membership)) {
       // Resolving the binding also clears session IDs if this account's home changed.
       if (!this.deps.providerPool!.quotaIdentity(context.membership.id)) return null;
       return this.deps.repo.getTaskRun(previous.id)?.externalSessionId ?? null;
@@ -1901,8 +1901,15 @@ export class RunOrchestrator {
       if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
       if (request.quotaClaim) this.assertQuotaClaim(taskId, request.quotaClaim);
       if (membership) launchIdentity = this.deps.providerPool!.quotaIdentity(membership.id);
-      if (request.resumeSessionId && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
+      if (membership && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
         throw conflict("The selected account has changed. Try again.");
+      }
+      if (membership) {
+        const current = this.deps.providerPool!.getMembership(membership.id);
+        if (!current || current.adapter !== membership.adapter || current.binary !== membership.binary ||
+            profileHomeOf(current) !== profileHomeOf(membership)) {
+          throw conflict("The selected account, model or effort changed. Choose again.");
+        }
       }
       // Auto chose before the handoff was prepared; the account may have run out since, and the pause must survive that.
       if (request.quotaClaim && membership && modelChoice?.pick.kind !== "ready" &&
@@ -1916,7 +1923,7 @@ export class RunOrchestrator {
         const initialBackup = initial && modelChoice.pick.slot === "fallback";
         const heldSlot = { reserved: true, reservedWindowStartedAt: request.reservation?.windowStartedAt };
         try {
-          pool.validateSelection(choice);
+          validateStoredSelection(pool, choice);
         } catch (err) {
           if (initial && (err as { code?: string }).code === "CONFLICT" &&
               (initialBackup || pool.checkTarget(modelChoice.pick.target, "worker", heldSlot) === "limited")) {
@@ -1927,7 +1934,7 @@ export class RunOrchestrator {
         const current = membership && pool.getMembership(membership.id);
         if (!membership || !current || !request.reservation || current.adapter !== membership.adapter || current.binary !== membership.binary ||
             launchIdentity !== request.reservation.accountIdentity ||
-            (membership.adapter === "codex-cli" && codexHomeOf(current) !== codexHomeOf(membership)) ||
+            profileHomeOf(current) !== profileHomeOf(membership) ||
             (context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort) !== context.effort)) {
           throw conflict("The selected account, model or effort changed. Choose again.");
         }
@@ -2083,8 +2090,7 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env, ...codexEnv(membership) });
-      delete env.CLAUDECODE;
+      const env = accountEnv(membership, { ...this.taskEnv(taskId), ...mcpBridge?.env });
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       spawnedAt = Date.now();
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
@@ -2210,7 +2216,8 @@ export class RunOrchestrator {
         const parsed = normalizeToolEvent(adapter.parseLine(line, stream));
         if (parsed.externalSessionId && !active.externalSessionId) {
           active.externalSessionId = parsed.externalSessionId;
-          if (membership?.adapter !== "codex-cli" || (launchIdentity && this.deps.providerPool!.quotaIdentity(membership.id) === launchIdentity)) {
+          if (!membership || !profileHomeOf(membership) ||
+              (launchIdentity && this.deps.providerPool!.quotaIdentity(membership.id) === launchIdentity)) {
             this.deps.repo.updateTaskRunSession(run.id, parsed.externalSessionId);
           }
         }
@@ -2378,15 +2385,18 @@ export class RunOrchestrator {
         });
         return;
       }
-      const exhausted = launchedPinned && accountLimited && state.nextSelection?.mode === "auto"
+      const accountExhausted = accountLimited
         ? pool.exhaustedAccounts(membership.id)
         : undefined;
+      const exhausted = launchedPinned && accountExhausted && state.nextSelection?.mode === "auto"
+        ? accountExhausted
+        : undefined;
       if (choice.mode === "auto" && context.attemptHandoffs < (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) {
-        const excludeIds = exhausted ? new Set([...context.triedMemberships, ...exhausted]) : context.triedMemberships;
+        const excludeIds = accountExhausted ? new Set([...context.triedMemberships, ...accountExhausted]) : context.triedMemberships;
         const next = pool.selectMembership({ excludeIds, ...this.accountOptions(context.tier) });
         if (next) {
           pool.acquireSlot(next.id);
-          void this.withTransition(taskId, () => this.handoff(active, next, state, exhausted)).catch((err: unknown) => {
+          void this.withTransition(taskId, () => this.handoff(active, next, state, exhausted, accountExhausted)).catch((err: unknown) => {
             console.error("[acp-daemon] clean handoff failed:", err);
           });
           return;
@@ -2559,6 +2569,7 @@ export class RunOrchestrator {
     const claim = { inboxId: item.id, revision: stored.revision, note };
     const continuation = this.assertQuotaClaim(taskId, claim);
     this.assertNoUncertainRun(taskId);
+    if (selection.mode === "pinned") this.deps.providerPool?.validateSelection(selection);
     const state = { ...stored, nextSelection: selection };
     const task = repo.getTask(taskId)!;
     const workspace = repo.getWorkspace(task.workspaceId);
@@ -2893,7 +2904,13 @@ export class RunOrchestrator {
     });
   }
 
-  private async handoff(from: ActiveRun, next: ProviderMembershipConfig, state: SelectionState, exhausted?: ReadonlySet<string>): Promise<void> {
+  private async handoff(
+    from: ActiveRun,
+    next: ProviderMembershipConfig,
+    state: SelectionState,
+    exhausted?: ReadonlySet<string>,
+    excludeAccounts?: ReadonlySet<string>
+  ): Promise<void> {
     // Yield so the transition is fully registered before listeners can react to run.handoff.
     await null;
     const { taskId, membership } = from.context;
@@ -2907,8 +2924,13 @@ export class RunOrchestrator {
     try {
       const previous = exhausted ? this.deps.repo.getTaskRun(from.runId)! : undefined;
       if (!previous) announce(next.id);
-      const source = exhausted ? { ...from.context, skills: await this.quotaSkills(from.context),
-        triedMemberships: new Set([...from.context.triedMemberships, ...exhausted]) } : await this.withTaskSkills(from.context);
+      const extraExcluded = exhausted ?? excludeAccounts;
+      const baseContext = extraExcluded
+        ? { ...from.context, triedMemberships: new Set([...from.context.triedMemberships, ...extraExcluded]) }
+        : from.context;
+      const source = exhausted
+        ? { ...baseContext, skills: await this.quotaSkills(from.context) }
+        : await this.withTaskSkills(baseContext);
       let context = this.withWorkerModel(this.switchMembership(source, next), state, { kind: "auto" });
       if (from.context.modelChoice?.pick.kind === "ready") {
         const scored = await this.scoreTask(context.workspace, context.rawPrompt, context.profile);

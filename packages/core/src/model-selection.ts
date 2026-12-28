@@ -6,11 +6,12 @@ import {
 /** The daemon supplies a canonical key for shared CLI homes. Never send paths to the renderer. */
 type Account = Pick<ProviderMembershipConfig, "id" | "enabled" | "adapter"> & { quotaKey?: string; cliVersion?: string };
 
-// Without two resolved Codex homes we cannot establish that a backup has separate quota.
+// Without two resolved profile homes (or on shared Antigravity accounts) we cannot establish separate quota.
 function sameQuota(a: Account, b: Account): boolean {
   if (a.id === b.id) return true;
   if (a.adapter !== b.adapter) return false;
-  if (!a.quotaKey || !b.quotaKey) return a.adapter === "codex-cli";
+  if (a.adapter === "antigravity-cli") return true;
+  if (!a.quotaKey || !b.quotaKey) return true;
   return a.quotaKey === b.quotaKey;
 }
 

@@ -1,6 +1,6 @@
 import { readCodexRollout } from "@acp/adapters";
 import type { AdapterContract, ProviderMembershipConfig } from "@acp/shared";
-import { codexHomeOf, type ProviderPool } from "../orchestrator/provider-pool.js";
+import { profileHomeOf, type ProviderPool } from "../orchestrator/provider-pool.js";
 
 /** Capture the launch account before output arrives. Config can change while the CLI or a rollout read is in progress. */
 export function quotaObserver(
@@ -9,7 +9,7 @@ export function quotaObserver(
   adapter: AdapterContract,
   identity: string | null
 ) {
-  const codexHome = membership.adapter === "codex-cli" ? codexHomeOf(membership) : null;
+  const codexHome = membership.adapter === "codex-cli" ? profileHomeOf(membership) : null;
   return {
     line(data: Record<string, unknown>): void {
       if (!adapter.readQuota) return;

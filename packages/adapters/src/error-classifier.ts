@@ -75,13 +75,14 @@ export function classifyError(text: string, rules: ErrorRules): ClassifiedError 
   return { errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary };
 }
 
-export async function probeCliVersion(binary: string, timeoutMs = 20_000): Promise<AdapterHealthResult> {
+export async function probeCliVersion(binary: string, timeoutMs = 20_000, env?: NodeJS.ProcessEnv): Promise<AdapterHealthResult> {
   try {
     const resolved = resolveExecutable(binary, ["--version"]);
     const { stdout, stderr } = await execFileAsync(resolved.command, resolved.args, {
       shell: false,
       windowsHide: true,
-      timeout: timeoutMs
+      timeout: timeoutMs,
+      ...(env ? { env } : {})
     });
     const version = (stdout || stderr).trim().split(/\r?\n/)[0] ?? null;
     return { ok: true, version, error: null };

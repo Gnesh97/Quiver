@@ -25,6 +25,21 @@ type ModelPick =
 
 const unavailable = () => Object.assign(new Error("Choose an available account, model and effort."), { code: "CONFLICT" });
 
+export function validateStoredSelection(pool: ProviderPool, choice: ModelSelection): ModelSelection {
+  try {
+    pool.validateSelection(choice);
+    return choice;
+  } catch (err: unknown) {
+    if (choice.mode === "pinned" && choice.fallback &&
+        pool.exhaustedAccounts(choice.primary.accountId).has(choice.fallback.accountId)) {
+      const stripped: ModelSelection = { ...choice, fallback: null };
+      pool.validateSelection(stripped);
+      return stripped;
+    }
+    throw err;
+  }
+}
+
 export function pickModel(
   pool: ProviderPool | undefined,
   state: SelectionState,
@@ -36,23 +51,29 @@ export function pickModel(
   const choice = state.nextSelection ?? state.selection;
   if (choice.mode === "auto") return { kind: "auto" };
   if (!pool) throw unavailable();
+  let effectiveChoice: ModelSelection;
   try {
-    pool.validateSelection(choice);
+    effectiveChoice = validateStoredSelection(pool, choice);
   } catch (err: unknown) {
     // A queued task waits for another choice instead of failing.
     throw Object.assign(err as Error, { choiceUnavailable: true });
   }
+  const effectiveState = effectiveChoice === choice
+    ? state
+    : state.nextSelection
+      ? { ...state, nextSelection: effectiveChoice }
+      : { ...state, selection: effectiveChoice, activeSlot: state.activeSlot === "fallback" ? null : state.activeSlot };
 
-  const pending = state.nextSelection?.mode === "pinned" ? state.nextSelection.primary : null;
+  const pending = effectiveState.nextSelection?.mode === "pinned" ? effectiveState.nextSelection.primary : null;
   const spared = limitedModel !== undefined && pending !== null && pending.accountId === exhaustedId &&
     !sameModelQuota(pending.model, limitedModel);
   const exhausted = exhaustedId === undefined || spared ? undefined : pool.exhaustedAccounts(exhaustedId);
-  const decision = decideTarget(state, (target) => pool.checkTarget(target, role), exhausted);
+  const decision = decideTarget(effectiveState, (target) => pool.checkTarget(target, role), exhausted);
   if (decision === "pause") return { kind: "pause" };
   if (decision === "invalid" || decision === "auto") throw unavailable();
 
-  const slot = decision === "wait" ? (state.nextSelection ? "primary" : state.activeSlot ?? "primary") : decision;
-  const target = choice[slot];
+  const slot = decision === "wait" ? (effectiveState.nextSelection ? "primary" : effectiveState.activeSlot ?? "primary") : decision;
+  const target = effectiveChoice.mode === "pinned" ? effectiveChoice[slot] : null;
   const membership = target && pool.getMembership(target.accountId);
   if (!target || !membership) throw unavailable();
   return decision === "wait" ? { kind: "wait", target, membership } : { kind: "ready", slot, target, membership };

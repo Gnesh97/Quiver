@@ -219,9 +219,11 @@ function quotaFixture(scenario: "pinned" | "auto") {
   const dataDir = path.join(dir, "data");
   const configDir = path.join(dir, "config");
   const controlDir = path.join(dir, "control");
+  const primaryHome = path.join(dir, "primary-home");
+  const resumeHome = path.join(dir, "resume-home");
   const leadHome = path.join(dir, "lead-home");
   const backupHome = path.join(dir, "backup-home");
-  for (const folder of [root, configDir, controlDir, leadHome, backupHome]) fs.mkdirSync(folder);
+  for (const folder of [root, configDir, controlDir, primaryHome, resumeHome, leadHome, backupHome]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(root, "README.md"), "Fixture repository\n");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
   git("init", "-b", "main");
@@ -234,9 +236,9 @@ function quotaFixture(scenario: "pinned" | "auto") {
     version: 1,
     errorRules: { rate_limit: ["rate limit"], auth: ["unauthorized"], transient: ["overloaded"] },
     memberships: [
-      { id: "primary", label: "Primary", adapter: "claude-code", binary: "claude", priority: 1 },
+      { id: "primary", label: "Primary", adapter: "claude-code", binary: "claude", priority: 1, claudeConfigDir: primaryHome },
       { id: "backup", label: "Backup", adapter: "codex-cli", binary: "codex", priority: 2, codexHome: backupHome },
-      { id: "resume", label: "Resume", adapter: "claude-code", binary: "claude", priority: 3 },
+      { id: "resume", label: "Resume", adapter: "claude-code", binary: "claude", priority: 3, claudeConfigDir: resumeHome },
       { id: "lead", label: "Lead", adapter: "codex-cli", binary: "codex", priority: 4, codexHome: leadHome }
     ]
   }));

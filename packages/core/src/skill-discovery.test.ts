@@ -55,12 +55,43 @@ describe("CLI skill discovery", () => {
     expect(found.map((s) => s.name).sort()).toEqual(["a-claude", "b-codex", "c-account", "d-agents", "e-gemini", "f-config", "g-agy"]);
     expect(roots.find((r) => r.root === path.join(home, "work-codex", "skills"))).toMatchObject({
       adapters: ["codex-cli"],
-      codexHome: path.join(home, "work-codex")
+      profileHome: path.join(home, "work-codex")
     });
     expect(found.find((s) => s.name === "d-agents")?.nativeAdapters.sort()).toEqual(["antigravity-cli", "codex-cli"]);
     expect(found.every((s) => s.choice === "pending" && s.error === null)).toBe(true);
     const moved = cliSkillRoots([], home, { CLAUDE_CONFIG_DIR: path.join(home, "cc") });
     expect(moved[0]!.root).toBe(path.join(home, "cc", "skills"));
+  });
+
+  it("scopes CLI roots to each profile and deduplicates matching homes", () => {
+    const home = tempHome();
+    const claude = (id: string, claudeConfigDir?: string) =>
+      ({ id, adapter: "claude-code", claudeConfigDir } as ProviderMembershipConfig);
+    const roots = cliSkillRoots([
+      claude("default"),
+      claude("matching", "~/.claude"),
+      claude("work", "~/work-claude"),
+      claude("duplicate", "~/work-claude"),
+      account("default-codex", "~/.codex")
+    ], home, {});
+
+    expect(roots.filter((r) => r.profileHome)).toEqual([
+      { root: path.join(home, ".claude", "skills"), adapters: ["claude-code"], profileHome: path.join(home, ".claude") },
+      { root: path.join(home, "work-claude", "skills"), adapters: ["claude-code"], profileHome: path.join(home, "work-claude") },
+      { root: path.join(home, ".codex", "skills"), adapters: ["codex-cli"], profileHome: path.join(home, ".codex") }
+    ]);
+  });
+
+  it.runIf(process.platform === "win32")("deduplicates profile homes across Windows path casing", () => {
+    const home = tempHome();
+    const roots = cliSkillRoots([
+      { id: "c", adapter: "claude-code", claudeConfigDir: "~/.CLAUDE" } as ProviderMembershipConfig,
+      account("x", "~/.CODEX")
+    ], home, {});
+    expect(roots.filter((r) => r.profileHome).map((r) => r.profileHome)).toEqual([
+      path.join(home, ".claude"),
+      path.join(home, ".codex")
+    ]);
   });
 
   it("lists a linked skill once for both CLIs", async () => {

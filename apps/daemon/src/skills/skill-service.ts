@@ -579,13 +579,22 @@ export class SkillService {
    */
   async catalogFor(
     workspace: Workspace,
-    membership: Pick<ProviderMembershipConfig, "adapter" | "codexHome">,
+    membership: Pick<ProviderMembershipConfig, "adapter" | "codexHome" | "claudeConfigDir">,
     chosen: { name: string }[] = []
   ): Promise<SkillCatalog> {
     const roots = this.roots();
-    const codexHome = resolveCliHome(membership.codexHome ?? process.env.CODEX_HOME ?? path.join(this.home, ".codex"), this.home);
+    let profileHome: string | null = null;
+    if (membership.adapter === "codex-cli") {
+      profileHome = resolveCliHome(membership.codexHome ?? process.env.CODEX_HOME ?? path.join(this.home, ".codex"), this.home);
+    } else if (membership.adapter === "claude-code") {
+      profileHome = resolveCliHome(
+        membership.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(this.home, ".claude"),
+        this.home
+      );
+    }
     const nativeRoots = roots
-      .filter((r) => r.adapters.includes(membership.adapter) && (!r.codexHome || r.codexHome === codexHome))
+      .filter((r) => r.adapters.includes(membership.adapter) &&
+        (!r.profileHome || (profileHome !== null && pathKey(r.profileHome) === pathKey(profileHome))))
       .map((r) => r.root);
     const offered = (await this.usable(workspace, roots, nativeRoots)).filter((skill) => !chosen.some((c) => c.name === skill.name));
     const skills: FrozenSkill[] = [];

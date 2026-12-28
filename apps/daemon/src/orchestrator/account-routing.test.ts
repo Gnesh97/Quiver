@@ -228,6 +228,34 @@ describe("account routing", () => {
     expect(t.repo.listTaskRuns(task.id).at(-1)).toMatchObject({ handoffFromRunId: run.id, membershipId: "m1" });
   });
 
+  it("starts a clean handoff when the pinned Claude account changes claudeConfigDir", async () => {
+    const claude = fakeAdapter("claude-code", { thread: "claude-thread" });
+    claude.capabilities.supportsSessionResume = true;
+    const resume = vi.spyOn(claude, "buildResumeCommand");
+    const fresh = vi.spyOn(claude, "buildCommand");
+    const t = setup([fakeAdapter("codex-cli"), claude]);
+    const getMembership = t.pool.getMembership.bind(t.pool);
+    const account = getMembership("m2")!;
+    const firstDir = tmp();
+    const secondDir = tmp();
+    let claudeConfigDir = firstDir;
+    vi.spyOn(t.pool, "getMembership").mockImplementation((id) =>
+      id === account.id ? { ...account, claudeConfigDir } : getMembership(id));
+
+    const { task, run } = await t.orchestrator.startTask(t.ws, "p", { selection: PINNED });
+    await t.finished(task.id);
+    expect(t.repo.getTaskRun(run.id)?.externalSessionId).toBe("claude-thread");
+    claudeConfigDir = secondDir;
+
+    const comment = t.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: "fix it" });
+    const result = await t.orchestrator.runDiffCommentFix(task.id, comment.id);
+
+    expect(resume).not.toHaveBeenCalled();
+    expect(fresh).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: expect.stringContaining("fix it") }));
+    expect(result.run).toMatchObject({ membershipId: account.id, handoffFromRunId: run.id });
+    expect(t.repo.getTaskRun(run.id)?.externalSessionId).toBeNull();
+  });
+
   it("refuses a pinned start if the reserved account reaches a hard limit during preparation", async () => {
     const claude = fakeAdapter("claude-code");
     const command = vi.spyOn(claude, "buildCommand");

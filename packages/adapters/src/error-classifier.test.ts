@@ -1,7 +1,28 @@
 import { fileURLToPath } from "node:url";
 import { ProvidersConfigLoader } from "@acp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { classifyError } from "./error-classifier.js";
+import { classifyError, probeCliVersion } from "./error-classifier.js";
+
+const execFile = vi.hoisted(() => vi.fn());
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  execFile
+}));
+
+describe("probeCliVersion", () => {
+  it("forwards the supplied environment to execFile", async () => {
+    const env = { ACP_TEST_PROBE_VAR: "account" };
+    execFile.mockImplementationOnce((_command, _args, _options, done) => done(null, "1.0.0"));
+    await probeCliVersion(process.execPath, undefined, env);
+    expect(execFile).toHaveBeenCalledWith(process.execPath, ["--version"], {
+      shell: false,
+      windowsHide: true,
+      timeout: 20_000,
+      env
+    }, expect.any(Function));
+  });
+});
 
 const rules = new ProvidersConfigLoader(fileURLToPath(new URL("../../../config/providers.yaml", import.meta.url))).getConfig().errorRules;
 // What Codex really printed when a Plus account ran out, after the line it always writes to stderr.

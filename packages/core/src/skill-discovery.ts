@@ -11,8 +11,8 @@ export interface CliSkillRoot {
   root: string;
   /** The CLIs that read this folder by themselves. */
   adapters: string[];
-  /** Set on a codex folder: only accounts with this home read it. */
-  codexHome?: string;
+  /** Set on a codex or claude folder: only accounts with this home read it. */
+  profileHome?: string;
 }
 
 export interface DiscoveredSkill extends CliSkill {
@@ -30,20 +30,32 @@ export function resolveCliHome(dir: string, home: string): string {
   return path.resolve(dir.replace(/^~(?=$|[\\/])/, () => home));
 }
 
+const pathKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
+
+function profileHomes(dirs: (string | undefined)[], fallback: string, home: string): string[] {
+  const resolved = dirs.map((own) => resolveCliHome(own ?? fallback, home));
+  const keys = resolved.map(pathKey);
+  return resolved.filter((_, index) => keys.indexOf(keys[index]!) === index);
+}
+
 export function cliSkillRoots(
   memberships: ProviderMembershipConfig[],
   home: string = os.homedir(),
   env: NodeJS.ProcessEnv = process.env
 ): CliSkillRoot[] {
-  const codexHomes = new Set(
-    [undefined, ...memberships.filter((m) => m.adapter === "codex-cli").map((m) => m.codexHome)].map((own) =>
-      resolveCliHome(own ?? env.CODEX_HOME ?? path.join(home, ".codex"), home)
-    )
+  const codexHomes = profileHomes(
+    [undefined, ...memberships.filter((m) => m.adapter === "codex-cli").map((m) => m.codexHome)],
+    env.CODEX_HOME ?? path.join(home, ".codex"),
+    home
   );
-  const claude = env.CLAUDE_CONFIG_DIR ? resolveCliHome(env.CLAUDE_CONFIG_DIR, home) : path.join(home, ".claude");
+  const claudeHomes = profileHomes(
+    [undefined, ...memberships.filter((m) => m.adapter === "claude-code").map((m) => m.claudeConfigDir)],
+    env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"),
+    home
+  );
   return [
-    { root: path.join(claude, "skills"), adapters: ["claude-code"] },
-    ...[...codexHomes].map((codexHome) => ({ root: path.join(codexHome, "skills"), adapters: ["codex-cli"], codexHome })),
+    ...claudeHomes.map((profileHome) => ({ root: path.join(profileHome, "skills"), adapters: ["claude-code"], profileHome })),
+    ...codexHomes.map((profileHome) => ({ root: path.join(profileHome, "skills"), adapters: ["codex-cli"], profileHome })),
     { root: path.join(home, ".agents", "skills"), adapters: ["codex-cli", "antigravity-cli"] },
     ...["skills", path.join("config", "skills"), path.join("antigravity-cli", "skills")].map((rest) => ({
       root: path.join(home, ".gemini", rest),
@@ -75,7 +87,7 @@ async function entriesOf(root: CliSkillRoot): Promise<Entry[]> {
 export async function locateCliSkills(roots: CliSkillRoot[]): Promise<LocatedSkill[]> {
   const folders = new Map<string, Entry[]>();
   for (const entry of (await Promise.all(roots.map(entriesOf))).flat()) {
-    const key = process.platform === "win32" ? entry.realPath.toLowerCase() : entry.realPath;
+    const key = pathKey(entry.realPath);
     folders.set(key, [...(folders.get(key) ?? []), entry]);
   }
   return [...folders.values()].map((found) => ({
