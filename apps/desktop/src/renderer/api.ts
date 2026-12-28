@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
@@ -123,6 +123,14 @@ export const daemonApi = {
         method: "POST",
         body: JSON.stringify(allowBootstrapCommands === undefined ? {} : { allowBootstrapCommands })
       }
+    ),
+  getWorkspaceSetup: (c: DaemonConnection, workspaceId: string) =>
+    req<SetupProposal>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/setup`),
+  saveWorkspaceSetup: (c: DaemonConnection, workspaceId: string, body: SetupInput) =>
+    req<{ workspace: Workspace; acpConfig: AcpProjectConfig | null }>(
+      c,
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/setup`,
+      { method: "POST", body: JSON.stringify(body) }
     ),
   getGithubState: (c: DaemonConnection, workspaceId: string) =>
     req<{ state: "ready" | "gh_missing" | "signed_out" | "no_remote"; repo: string | null }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/github`),

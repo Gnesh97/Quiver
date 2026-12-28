@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import type { ModelCatalog, ModelSelection, Task, TaskRun } from "@acp/shared";
+import type { ModelCatalog, ModelSelection, SetupInput, SetupProposal, Task, TaskRun } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "./api";
 
 const connection: DaemonConnection = {
@@ -67,5 +67,37 @@ describe("renderer model API", () => {
 
     expect(fetch).toHaveBeenCalledWith(`http://127.0.0.1:4321/api/${kind}s/item%2F1/continue`, expect.objectContaining({ method: "POST" }));
     expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual(choice);
+  });
+});
+
+describe("renderer workspace setup API", () => {
+  const setup: SetupProposal["setup"] = {
+    version: 1,
+    bootstrap: { link: [], copy: [], prepareCommands: [], cleanupCommands: [] },
+    env: { template: ".env.example", target: ".env", overrides: {}, denyPaths: [".env"] },
+    verify: { build: [], lint: [], test: [] }
+  };
+
+  it("reads the setup proposal for an encoded workspace ID with Bearer auth", async () => {
+    const proposal: SetupProposal = { exists: false, stacks: ["node"], setup };
+    const fetch = vi.fn().mockResolvedValue(Response.json(proposal));
+    vi.stubGlobal("fetch", fetch);
+
+    expect(await daemonApi.getWorkspaceSetup(connection, "team/project")).toEqual(proposal);
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4321/api/workspaces/team%2Fproject/setup", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer test" })
+    }));
+    expect(fetch.mock.calls[0]?.[1].method ?? "GET").toBe("GET");
+  });
+
+  it("posts setup and approval as JSON for an encoded workspace ID", async () => {
+    const body: SetupInput = { setup, approve: true };
+    const fetch = vi.fn().mockResolvedValue(Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+
+    await daemonApi.saveWorkspaceSetup(connection, "team/project", body);
+
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4321/api/workspaces/team%2Fproject/setup", expect.objectContaining({ method: "POST" }));
+    expect(JSON.parse(fetch.mock.calls[0]?.[1].body)).toEqual(body);
   });
 });
