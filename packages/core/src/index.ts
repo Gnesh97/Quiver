@@ -1,6 +1,7 @@
 export * from "./worktree-manager.js";
 export * from "./process-tree.js";
 export * from "./providers-config.js";
+export * from "./providers-write.js";
 export * from "./acp-config.js";
 export * from "./stack-detect.js";
 export * from "./worktree-bootstrap.js";
@@ -14,6 +15,7 @@ export * from "./checkpoint-snapshot.js";
 export * from "./rebase-check.js";
 export * from "./quota.js";
 export * from "./calibration.js";
+export * from "./atomic-write.js";
 export * from "./routing-write.js";
 export * from "./failure-signature.js";
 export * from "./github.js";

@@ -1084,3 +1084,39 @@ export const TaskContinuationSchema = z.strictObject({
   instructions: z.array(z.string())
 });
 export type TaskContinuation = z.infer<typeof TaskContinuationSchema>;
+
+export const AccountLoginAdapterSchema = z.enum(["claude-code", "codex-cli"]);
+export type AccountLoginAdapter = z.infer<typeof AccountLoginAdapterSchema>;
+
+export const StartAccountLoginInputSchema = z.object({
+  adapter: AccountLoginAdapterSchema,
+  label: z.string().trim().min(1).max(60)
+});
+export type StartAccountLoginInput = z.infer<typeof StartAccountLoginInputSchema>;
+
+export const AccountLoginStatusSchema = z.enum(["running", "verifying", "succeeded", "failed", "cancelled"]);
+export type AccountLoginStatus = z.infer<typeof AccountLoginStatusSchema>;
+
+export const AccountLoginStartResponseSchema = z.object({
+  loginId: z.string(),
+  accountId: z.string(),
+  adapter: AccountLoginAdapterSchema,
+  label: z.string()
+});
+export type AccountLoginStartResponse = z.infer<typeof AccountLoginStartResponseSchema>;
+
+export const AccountLoginWsMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("output"), data: z.string() }),
+  z.object({
+    type: z.literal("status"),
+    status: AccountLoginStatusSchema,
+    account: z.object({
+      id: z.string(),
+      label: z.string(),
+      adapter: AccountLoginAdapterSchema
+    }).optional(),
+    warning: z.string().optional(),
+    error: z.string().optional()
+  })
+]);
+export type AccountLoginWsMessage = z.infer<typeof AccountLoginWsMessageSchema>;
