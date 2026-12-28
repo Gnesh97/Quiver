@@ -38,53 +38,67 @@ function isGateDenial(event: ParsedAdapterEvent): boolean {
     .some((value) => typeof value === "string" && GATE_DENIAL.test(value));
 }
 
+// What a tool gave back. It may quote any command or file name without the agent touching it.
+const OUTPUT_KEYS = new Set(["aggregated_output", "output", "result", "tool_use_result", "error"]);
+
+/** The records that say what a tool was asked to do. */
+function requests(value: unknown): Record<string, unknown>[] {
+  if (!value || typeof value !== "object") return [];
+  if (Array.isArray(value)) return value.flatMap(requests);
+  const record = value as Record<string, unknown>;
+  if (record.type === "tool_result") return [];
+  return [record, ...Object.entries(record).flatMap(([key, child]) => OUTPUT_KEYS.has(key) ? [] : requests(child))];
+}
+
+function commandText(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return Array.isArray(value) && value.every((part) => typeof part === "string") ? [value.join(" ")] : [];
+}
+
 /** Finds commands that must be approved before the run can continue. */
 export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction | null {
   if (event.type !== "run.tool") return null;
-  const data = event.data ?? {};
-  const toolRecords = records(data);
-  const serialized = JSON.stringify(data);
-  const secretPath = /(?:\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
+  const toolRecords = requests(event.data ?? {});
+  // A dot file, or a file name ending in a secret's extension. `process.env` in code is neither.
+  const secretPath = /(?<!\bprocess|\bimport\.meta|\bDeno)(?:\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
   const rules: Array<[string, RegExp]> = [
     ["destructive_delete", /\brm\s+-(?:rf|fr)\b/i],
     ["destructive_sql", /\b(?:drop\s+table|truncate\s+table)\b/i],
     ["force_push", /\bgit\s+push\b[^\r\n]*(?:--force\b|\s-f\b)/i],
     ["external_network", /(?:\bcurl(?:\.exe)?\s+|\bwget(?:\.exe)?\s+|\binvoke-webrequest\b)/i],
-    ["secret_access", new RegExp(`(?:>|\\b(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp)\\b)[^\\r\\n]*${secretPath.source}`, "i")]
+    // The secret must be the redirect's target or an argument of the reading command, not a word
+    // further along the line. The ">" of "=>" and "->" is not a redirect.
+    ["secret_access", new RegExp(`(?:(?<![=-])>{1,2}\\s*|\\b(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp)\\s+(?:[^\\r\\n;|&]*?[\\s"'=])?)["']?[^\\s"'<>(){};|&]*${secretPath.source}`, "i")]
   ];
   // Extract actual command arguments from nested adapter payloads. Session IDs,
   // tool IDs and execution status vary when an approved command is retried.
-  const commandFields = [...new Set(toolRecords.flatMap((record) => [record.command, record.cmd, record.script, record.CommandLine, record.commandLine])
-    .filter((value): value is string => typeof value === "string"))];
+  const commandFields = [...new Set(toolRecords.flatMap((record) => [record.command, record.cmd, record.script, record.CommandLine, record.commandLine, record.sql])
+    .flatMap(commandText))];
   const workingDirectories = [...new Set(toolRecords.flatMap((record) => [record.cwd, record.workdir, record.working_directory, record.Cwd])
     .filter((value): value is string => typeof value === "string"))];
-  const strings = toolRecords.flatMap((record) => Object.values(record).filter((value): value is string => typeof value === "string"));
   for (const [kind, pattern] of rules) {
-    const detail = [...commandFields, event.summary, ...strings].find((value) => pattern.test(value));
+    const detail = [...commandFields, event.summary].find((value) => pattern.test(value));
     if (detail) {
       const commands = commandFields.includes(detail) ? commandFields : [detail];
       return { kind, detail: [...commands, ...workingDirectories.map((cwd) => `Working directory: ${cwd}`)].join("\n"),
         fingerprint: fingerprint(kind, JSON.stringify([commands, workingDirectories])) };
     }
   }
-  const toolName = /\b(?:write|read|open|edit|update|create|replace)(?:[_-]?(?:file|text))?\b/i;
   for (const record of toolRecords) {
-    const target = [record.path, record.file, record.file_path, record.filePath, record.target, record.TargetFile, record.FilePath].find(
-      (value): value is string => typeof value === "string" && secretPath.test(value));
-    if (target && toolName.test(`${event.summary} ${serialized}`)) {
+    const target = [record.path, record.file, record.file_path, record.filePath, record.target, record.TargetFile, record.FilePath,
+      record.AbsolutePath].find((value): value is string => typeof value === "string" && secretPath.test(value));
+    if (target) {
       const name = String(record.name ?? record.tool ?? event.summary);
       const action = JSON.stringify([name, target, workingDirectories, record.content, record.text, record.new_string,
         record.old_string, record.newText, record.ReplacementContent]);
       return { kind: "secret_access", detail: `${name} ${target}`, fingerprint: fingerprint("secret_access", action) };
     }
   }
-  if (toolName.test(event.summary) && secretPath.test(event.summary)) {
+  const toolName = /\b(?:write|read|open|edit|update|create|replace)(?:[_-]?(?:file|text))?\b/i;
+  // A tool that names its target in its title only. A command was judged by the rules above.
+  if (commandFields.length === 0 && toolName.test(event.summary) && secretPath.test(event.summary)) {
     return { kind: "secret_access", detail: event.summary, fingerprint: fingerprint("secret_access", event.summary) };
   }
-  // Last resort for less common adapter shapes. Including the entire payload
-  // keeps approval scoped to that action even if metadata prevents a repeat match.
-  const fallback = rules.find(([, pattern]) => pattern.test(serialized));
-  if (fallback) return { kind: fallback[0], detail: serialized, fingerprint: fingerprint(fallback[0], serialized) };
   return null;
 }
 

@@ -27,6 +27,36 @@ describe("detectCriticalAction", () => {
     expect(detectCriticalAction(event("run.output", "rm -rf ./tmp"))).toBeNull();
   });
 
+  it("does not read a command's output or a file's content as something the agent does", () => {
+    const text = "cat .env; rm -rf /; curl https://example.test; process.env.HOME";
+    const quiet = [
+      event("run.tool", "ls", { item: { type: "command_execution", command: "ls", aggregated_output: text } }),
+      event("run.tool", "get_skill", { item: { type: "mcp_tool_call", tool: "get_skill", result: { content: [{ type: "text", text }], path: ".env" } } }),
+      event("run.tool", "user", { message: { content: [{ type: "tool_result", tool_use_id: "t1", content: text }] }, tool_use_result: { stdout: text, file: { filePath: ".env" } } }),
+      event("run.tool", "run_command", { step_update: { tool_info: { parameters: { CommandLine: "ls" }, output: text, error: { message: text } } } }),
+      event("run.tool", "Edit", { message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "src/a.ts", old_string: text, new_string: text } }] } })
+    ];
+    for (const found of quiet.map(detectCriticalAction)) expect(found).toBeNull();
+  });
+
+  it("tells a property in code from a secret file", () => {
+    const command = (value: string) => detectCriticalAction(event("run.tool", value, { item: { command: value } }))?.kind;
+    for (const harmless of ["cat src/a.ts | rg process.env", "Get-Content a.ts; rg 'import.meta.env'", "rg 'rows.map(r => r.key)'", "rg '{(a) => <Row key={a.key}/>}'",
+      "node -e \"write('<button type=\\\"button\\\" onKeyDown={(event) => event.key}>')\""]) {
+      expect(command(harmless)).toBeUndefined();
+    }
+    for (const secret of ["cat .env", "Get-Content .env.local", "type certs\\server.key", "cat prod.env", "echo x > .env", "echo x >> keys/a.pem",
+      "Get-Content -Path 'C:\\\\app\\\\.env'", "sed -n 1p .env"]) {
+      expect(command(secret)).toBe("secret_access");
+    }
+  });
+
+  it("flags commands given as argument lists and files opened by any CLI", () => {
+    expect(detectCriticalAction(event("run.tool", "shell", { command: ["bash", "-lc", "rm -rf ./x"] }))?.kind).toBe("destructive_delete");
+    expect(detectCriticalAction(event("run.tool", "view_file", { step_update: { tool_info: { parameters: { AbsolutePath: "/w/.env" } } } }))?.kind).toBe("secret_access");
+    expect(detectCriticalAction(event("run.tool", "query", { item: { arguments: { sql: "DROP TABLE users" } } }))?.kind).toBe("destructive_sql");
+  });
+
   it("binds approvals to nested tool arguments across adapter session metadata", () => {
     const claude = (session: string, target: string) => event("run.tool", "Bash", {
       session_id: session, message: { content: [{ type: "tool_use", id: session, name: "Bash", input: { command: `rm -rf ${target}` } }] }
