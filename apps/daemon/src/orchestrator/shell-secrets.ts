@@ -11,14 +11,38 @@ const SECRET_FILE = /(?:(?<!(?<![\\/])\b(?:process|import\.meta|Deno))\.env(?:\.
 // into a double-quoted piece must not overlap, or an unmatched quote takes exponential time.
 const TOKEN = /"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|((?<![=-])>{1,2})|([;|&\r\n]+)|((?:[^\S\r\n]|[(){}<,])+)|([^"';|&\s(){}<>,=-]+|[\s\S])/g;
 
-/** The commands a shell runs inside a double-quoted string: `$(...)` and backticks, unless escaped. */
-function substitutions(text: string): string[] {
-  const found = [...text.matchAll(/(?<!\\)`([^`]*)`/g)].map((match) => match[1]!);
-  for (const { index } of text.matchAll(/(?<!\\)\$\(/g)) {
-    let open = 1;
-    let end = index + 2;
-    for (; end < text.length && open > 0; end++) open += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0;
-    found.push(text.slice(index + 2, open === 0 ? end - 1 : end));
+/** Where the `)` that closes a substitution is, passing over brackets inside its own quotes. */
+function closing(text: string, from: number): number {
+  let open = 1;
+  let quote = "";
+  for (let at = from; at < text.length; at++) {
+    const char = text[at]!;
+    if (quote) quote = char === quote ? "" : quote;
+    else if (char === "'" || char === '"') quote = char;
+    else if (char === "(") open++;
+    else if (char === ")" && --open === 0) return at;
+  }
+  return text.length;
+}
+
+/**
+ * The commands a shell runs inside a double-quoted string: `$(...)`, and backticks outside PowerShell,
+ * where a backtick escapes instead. Each is read on its own, so its quotes are its own.
+ */
+function substitutions(text: string, powershell: boolean): string[] {
+  const found: string[] = [];
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] === (powershell ? "`" : "\\")) at++;
+    else if (text.startsWith("$(", at)) {
+      const end = closing(text, at + 2);
+      found.push(text.slice(at + 2, end));
+      at = end;
+    } else if (text[at] === "`") {
+      const end = text.indexOf("`", at + 1);
+      if (end < 0) continue;
+      found.push(text.slice(at + 1, end));
+      at = end;
+    }
   }
   return found;
 }
@@ -29,8 +53,8 @@ interface Word {
   quoted: boolean;
   /** The target of ">" or ">>". */
   redirect: boolean;
-  /** Commands run while the word is put together. */
-  runs: string[];
+  /** What stood between double quotes, where a shell still runs substitutions. */
+  expanded: string[];
 }
 
 function commands(script: string): Word[][] {
@@ -55,8 +79,8 @@ function commands(script: string): Word[][] {
     } else if (space !== undefined) {
       end();
     } else {
-      word ??= { text: "", quoted: false, redirect, runs: [] };
-      if (double !== undefined) word.runs.push(...substitutions(double));
+      word ??= { text: "", quoted: false, redirect, expanded: [] };
+      if (double !== undefined) word.expanded.push(double);
       word.quoted ||= plain === undefined;
       word.text += double?.replace(/\\(["\\])/g, "$1") ?? single ?? plain;
     }
@@ -67,17 +91,19 @@ function commands(script: string): Word[][] {
 
 const programName = (path: string) => path.split(/[\\/]/).pop()!.toLowerCase().replace(/\.exe$/, "");
 
-export function readsSecretFile(script: string, depth = 0): boolean {
+export function readsSecretFile(script: string, depth = 0, powershell = false): boolean {
   return commands(script).some((words) => {
-    const shell = words.length > 0 && SHELLS.has(programName(words[0]!.text));
+    const program = words.length > 0 ? programName(words[0]!.text) : "";
     let reading = false;
     return words.some((word, index) => {
       if ((word.redirect || reading) && SECRET_FILE.test(word.text)) return true;
-      if (depth < 3 && word.runs.some((run) => readsSecretFile(run, depth + 1))) return true;
-      // The script handed to another shell is a command of its own, however it is quoted.
-      if (shell && depth < 3 && index > 0 && SCRIPT_FLAG.test(words[index - 1]!.text) && word.quoted) return readsSecretFile(word.text, depth + 1);
       reading ||= !word.quoted && READERS.has(programName(word.text));
-      return false;
+      if (depth >= 3) return false;
+      // The script handed to another shell is a command of its own, in that shell's dialect.
+      if (SHELLS.has(program) && index > 0 && SCRIPT_FLAG.test(words[index - 1]!.text) && word.quoted) {
+        return readsSecretFile(word.text, depth + 1, program === "powershell" || program === "pwsh");
+      }
+      return word.expanded.some((text) => substitutions(text, powershell).some((run) => readsSecretFile(run, depth + 1, powershell)));
     });
   });
 }

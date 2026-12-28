@@ -80,6 +80,18 @@ describe("detectCriticalAction", () => {
     }
   });
 
+  it("keeps a substitution's own quotes and PowerShell's escapes", () => {
+    const command = (value: string) => detectCriticalAction(event("run.tool", value, { item: { command: value } }))?.kind;
+    for (const harmless of ["echo \"$(printf '%s' '$(cat .env.example)')\"", "pwsh -Command 'Write-Output \"`$(Get-Content .env.example)\"'",
+      "pwsh -Command \"Write-Output \\\"`$(Get-Content .env.example)\\\"\""]) {
+      expect([harmless, command(harmless)]).toEqual([harmless, undefined]);
+    }
+    for (const secret of ["pwsh -Command 'Write-Output \"$(Get-Content .env)\"'", "echo \"$(printf ')' ; cat .env)\"",
+      "bash -c 'echo \"$(cat .env)\"'"]) {
+      expect([secret, command(secret)]).toEqual([secret, "secret_access"]);
+    }
+  });
+
   it("reads an unmatched quote before many backslashes without stalling", () => {
     const started = Date.now();
     detectCriticalAction(event("run.tool", "cat", { item: { command: `echo 6" ${"\\\\".repeat(5000)}` } }));
