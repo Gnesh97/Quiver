@@ -893,10 +893,9 @@ export class DaemonRepository {
       (row.home === "v1:" && (legacyDefaultHome === undefined || home === legacyDefaultHome));
     const oldPath = process.platform === "win32" ? row.home?.toLowerCase() : row.home;
     const baseHome = home.endsWith("::inherited-env") ? home.slice(0, -"::inherited-env".length) : null;
-    const sameLegacyV1 = oldPath === `v1:${home}` || oldPath === `v1:${configuredHome}`;
+    const sameLegacyV1 = oldPath === `v1:${home}`;
     const sameLegacyInherited = baseHome !== null && (
-      oldPath === `v1:${baseHome}` || oldPath === `v1:${configuredHome}` ||
-      oldPath === baseHome || oldPath === configuredHome
+      oldPath === `v1:${baseHome}` || oldPath === baseHome || oldPath === configuredHome
     );
     this.runInTransaction(() => {
       if (!unbound && !sameLegacyV1 && !sameLegacyInherited && oldPath !== home && oldPath !== configuredHome) {

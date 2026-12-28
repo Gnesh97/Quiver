@@ -842,4 +842,66 @@ memberships:
       db.close();
     }
   });
+
+  it("clears quota and sessions when a v1: Codex home is replaced by a symlink before upgrade", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(limit.observedAt));
+    const dir = makeTempDir();
+    const workDir = path.join(dir, "work");
+    const personalDir = path.join(dir, "personal");
+    fs.mkdirSync(workDir);
+    fs.mkdirSync(personalDir);
+    const normalize = (p: string) => {
+      const real = fs.realpathSync.native(p);
+      return process.platform === "win32" ? real.toLowerCase() : real;
+    };
+    const oldResolved = normalize(workDir);
+    const personalResolved = normalize(personalDir);
+    fs.rmSync(workDir, { recursive: true });
+    fs.symlinkSync(personalDir, workDir, process.platform === "win32" ? "junction" : "dir");
+
+    const cfgPath = path.join(dir, "providers.yaml");
+    fs.writeFileSync(cfgPath, `version: 1
+defaultCooldownSec: 60
+maxHandoffs: 3
+errorRules: { rate_limit: [], auth: [], transient: [] }
+memberships:
+  - id: m1
+    adapter: codex-cli
+    label: Work
+    binary: codex
+    priority: 1
+    enabled: true
+    concurrencyLimit: 1
+    windowLimit: 10
+    windowDurationSec: 3600
+    codexHome: ${JSON.stringify(workDir)}
+`);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    repo.upsertProviderState({
+      id: "m1", adapter: "codex-cli", label: "Work", binary: "codex",
+      priority: 1, enabled: true, concurrencyLimit: 1, windowLimit: 10, windowDurationSec: 3600,
+      codexHome: workDir
+    });
+    const workspace = repo.createWorkspace({ name: "test", rootPath: dir });
+    const task = repo.createTask({ workspaceId: workspace.id, prompt: "Task" });
+    const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "fake.jsonl", membershipId: "m1" });
+    repo.updateTaskRunSession(run.id, "work-session");
+    db.prepare("UPDATE provider_state SET codex_home = ?, window_count = 4, window_started_at = ?, cooldown_until = ? WHERE membership_id = ?")
+      .run(`v1:${oldResolved}`, limit.observedAt, "2026-09-10T13:00:00.000Z", "m1");
+
+    const loader = new ProvidersConfigLoader(cfgPath);
+    try {
+      const pool = new ProviderPool(repo, loader);
+      expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m1"))
+        .toEqual({ codex_home: `v2:${personalResolved}` });
+      expect(pool.getState("m1")).toMatchObject({ windowCount: 0, windowStartedAt: null, cooldownUntil: null });
+      expect(repo.getTaskRun(run.id)?.externalSessionId).toBeNull();
+    } finally {
+      loader.close();
+      db.close();
+    }
+  });
 });
