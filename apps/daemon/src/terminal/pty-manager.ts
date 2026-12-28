@@ -14,7 +14,7 @@ export interface PtySessionHandle {
 export class PtyTerminalManager {
   private readonly sessions = new Map<string, { taskId: string; term: IPty }>();
   /** Every shell that has not exited yet, also one that kill() already dropped from the sessions. */
-  private readonly running = new Map<Promise<void>, string>();
+  private readonly running = new Map<Promise<void>, { taskId: string; term: IPty }>();
 
   get isActive(): boolean {
     return this.sessions.size > 0;
@@ -49,7 +49,7 @@ export class PtyTerminalManager {
     term.onData(onData);
     let exited!: () => void;
     const exit = new Promise<void>((resolve) => { exited = resolve; });
-    this.running.set(exit, taskId);
+    this.running.set(exit, { taskId, term });
     term.onExit(({ exitCode }) => {
       this.running.delete(exit);
       exited();
@@ -84,11 +84,30 @@ export class PtyTerminalManager {
   /** A shell holds its folder open on Windows, so this waits for the exit, but at most 10 s: a shell killed while it starts takes seconds to exit. */
   async killByTask(taskId: string): Promise<void> {
     for (const [id, session] of this.sessions) if (session.taskId === taskId) this.kill(id);
-    const exits = [...this.running].filter(([, owner]) => owner === taskId).map(([exit]) => exit);
-    if (exits.length === 0) return;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.all(exits), new Promise((resolve) => { timer = setTimeout(resolve, 10_000); })]);
-    clearTimeout(timer);
+    const pending = [...this.running].filter(([, entry]) => entry.taskId === taskId);
+    if (pending.length === 0) return;
+    const allExited = Promise.all(pending.map(([exit]) => exit));
+    const wait = (ms: number): Promise<boolean> => {
+      let timer: NodeJS.Timeout | undefined;
+      return Promise.race([
+        allExited.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), ms);
+        })
+      ]).finally(() => clearTimeout(timer));
+    };
+    if (await wait(2_000)) return;
+    if (process.platform !== "win32") {
+      for (const [exit, { term }] of pending) {
+        if (!this.running.has(exit)) continue;
+        try {
+          term.kill("SIGKILL");
+        } catch {
+          // Ignore already exited PTY
+        }
+      }
+    }
+    await wait(8_000);
   }
 
   killAll(): void {

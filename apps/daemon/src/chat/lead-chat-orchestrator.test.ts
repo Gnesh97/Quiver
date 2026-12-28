@@ -38,6 +38,7 @@ const rateLimited = `console.error("429 rate limit"); process.exitCode = 1;`;
 const afterGate = (file: string, script: string) =>
   `const fs=require("node:fs");const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(t);${script}}},20);`;
 const gated = (file: string, text: string) => afterGate(file, reply(text));
+const WAIT = { timeout: 15_000 };
 
 function fakeAdapter(id: string, agyMcp = false): AdapterContract {
   const build = (kind: Call["kind"], input: Call["input"]) => {
@@ -192,7 +193,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "finish-first");
     scripts.push(gated(gate, "first answer"));
     const first = lead.sendMessage(session.id, "first question");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
     expect(calls[0]).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: "gpt-6.2-sol", effort: "high" } });
     const running = repo.getChatSession(session.id)!;
     const revision = running.leadState!.revision;
@@ -255,7 +256,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "limit");
     scripts.push(afterGate(gate, rateLimited), reply("from Gemini"));
     const turn = lead.sendMessage(session.id, "single question");
-    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"), WAIT);
     const gemini = { mode: "pinned", primary: { ...claude, model: "gemini-4-neon" }, fallback: codexTarget } as const;
     lead.updateSession(session.id, { leadSelection: gemini, revision: repo.getChatSession(session.id)!.leadState!.revision });
     fs.writeFileSync(gate, "");
@@ -269,7 +270,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "limit-first");
     scripts.push(afterGate(gate, rateLimited), reply("from the pending backup"));
     const turn = lead.sendMessage(session.id, "single question");
-    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"), WAIT);
     const current = repo.getChatSession(session.id)!;
     const pending = { mode: "pinned", primary: { ...codexTarget, model: "gpt-6-luna", reasoningEffort: "low" },
       fallback: claudeTarget } as const;
@@ -299,7 +300,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "limit-before-auto");
     scripts.push(afterGate(gate, rateLimited), reply("unavailable"), reply("Auto answer"));
     const turn = lead.sendMessage(session.id, "continue my question");
-    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"), WAIT);
     lead.updateSession(session.id, { leadSelection: { mode: "auto" }, revision: repo.getChatSession(session.id)!.leadState!.revision });
     fs.writeFileSync(gate, "");
 
@@ -352,7 +353,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "limit-after-dispatch");
     scripts.push(afterGate(gate, rateLimited));
     const first = lead.sendMessage(session.id, "dispatch once", [mine]);
-    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"), WAIT);
     const original = repo.listChatMessages(session.id)[0]!;
     const dispatched = repo.createTask({ workspaceId: workspace.id, prompt: "worker job", chatSessionId: session.id,
       dispatchTurnId: original.id, dispatchKey: "same request" });
@@ -378,13 +379,13 @@ describe("LeadChatOrchestrator", () => {
     scripts.push(gated(gate + "-continue", "final answer"));
     const resumed = lead.continueTurn(session.id, choice);
     await expect(lead.continueTurn(session.id, choice)).rejects.toMatchObject({ code: "CONFLICT" });
-    await vi.waitFor(() => expect(lead.attemptId(session.id)).toEqual(expect.any(String)));
+    await vi.waitFor(() => expect(lead.attemptId(session.id)).toEqual(expect.any(String)), WAIT);
     const resumedAttempt = lead.attemptId(session.id)!;
     const pid = repo.models.pendingTurn(session.id)!.attemptPid!;
     expect(pid).toBeGreaterThan(0);
     const startedAt = await processStartTime(pid);
     expect(startedAt).toEqual(expect.any(Number));
-    await vi.waitFor(() => expect(repo.models.pendingTurn(session.id)?.attemptStartedAt).toBe(startedAt));
+    await vi.waitFor(() => expect(repo.models.pendingTurn(session.id)?.attemptStartedAt).toBe(startedAt), WAIT);
     expect(resumedAttempt).not.toBe(firstAttempt);
     expect(lead.turnId(session.id)).toBe(original.id);
     expect(new URL(calls[1]!.input.mcpBridge!.env.ACP_MCP_URL!).searchParams.get("runId")).toBe(resumedAttempt);
@@ -506,7 +507,7 @@ describe("LeadChatOrchestrator", () => {
     scripts.push(reply("original report"), reply("queued report"));
     await lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
       selection: { mode: "pinned", primary: claudeTarget, fallback: null } });
-    await vi.waitFor(() => expect(repo.listChatMessages(session.id).at(-1)?.content).toBe("queued report"));
+    await vi.waitFor(() => expect(repo.listChatMessages(session.id).at(-1)?.content).toBe("queued report"), WAIT);
     expect(reports).toEqual([true, true]);
     expect(calls[1]!.input.prompt).toContain(task.id);
     expect(calls[2]!.input.prompt).toContain(queued.id);
@@ -608,7 +609,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "finish-old-account");
     scripts.push(afterGate(gate, outcome === "success" ? reply("from the old account") : rateLimited));
     const first = lead.sendMessage(session.id, "first question");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
 
     const newHome = path.join(dir, "new-codex-home");
     fs.mkdirSync(newHome);
@@ -776,7 +777,7 @@ describe("LeadChatOrchestrator", () => {
     const first = lead.sendMessage(session.id, "one");
     await expect(lead.sendMessage(session.id, "two")).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(lead.summarizeTask(session.id, settledTask(session.id).id)).rejects.toMatchObject({ code: "CONFLICT" });
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
 
     expect(await lead.stopSession(session.id)).toBe(true);
     expect((await first).session.status).toBe("idle");
@@ -787,7 +788,7 @@ describe("LeadChatOrchestrator", () => {
     const session = newSession(true);
     scripts = [gated(path.join(dir, "never"), "late")];
     const first = lead.sendMessage(session.id, "work");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
 
     const stopped = lead.stopSession(session.id);
     const task = settledTask(session.id);
@@ -820,13 +821,13 @@ describe("LeadChatOrchestrator", () => {
     const reportTurns: boolean[] = [];
     onCall = () => reportTurns.push(lead.isReportTurn(session.id));
     const first = lead.sendMessage(session.id, "work");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
     lead.handleWorkerSettled(settledTask(session.id));
     expect(calls).toHaveLength(1);
     fs.writeFileSync(release, "");
     await first;
 
-    await vi.waitFor(() => expect(repo.listChatMessages(session.id).at(-1)?.content).toBe("report"));
+    await vi.waitFor(() => expect(repo.listChatMessages(session.id).at(-1)?.content).toBe("report"), WAIT);
     expect(reportTurns).toEqual([false, true]);
     expect(calls[1]!.input.prompt).toContain("marker.ts");
     expect(repo.listChatMessages(session.id).filter((m) => m.role === "user")).toHaveLength(1);

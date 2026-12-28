@@ -11,8 +11,80 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: ubuntu-latest
+            workers: 6
+            shard: ""
+          - os: macos-latest
+            label: macos-latest
+            workers: 6
+            shard: ""
+          - os: windows-latest
+            label: "windows-latest 1/3"
+            workers: 4
+            shard: "1/3"
+          - os: windows-latest
+            label: "windows-latest 2/3"
+            workers: 4
+            shard: "2/3"
+          - os: windows-latest
+            label: "windows-latest 3/3"
+            workers: 4
+            shard: "3/3"
+    name: test (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude build and temp paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            "$env:LOCALAPPDATA\pnpm",
+            "$env:LOCALAPPDATA\pnpm-store",
+            "$env:LOCALAPPDATA\electron",
+            "$env:LOCALAPPDATA\electron-builder"
+          ) | Where-Object { $_ } | Select-Object -Unique
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { Write-Host "::warning::Could not exclude ${p}: $_" }
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Must equal NODE_VERSION in scripts/stage-sidecar.mjs.
+          node-version: 24.19.0
+          cache: pnpm
+      - name: The tag names the version of the app
+        run: |
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version of apps/desktop/package.json."; exit 1; }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # Windows splits into 3 shards with 4 workers each to avoid NTFS/process contention.
+      - run: |
+          args=(--maxWorkers=${{ matrix.workers }})
+          if [ -n "${{ matrix.shard }}" ]; then args+=(--shard=${{ matrix.shard }}); fi
+          pnpm run test "${args[@]}"
+
   build:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
@@ -67,7 +139,6 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version of apps/desktop/package.json."; exit 1; }
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm run test --maxWorkers=6
       - name: Stage sidecar
         env:
           ACP_SIDECAR_CACHE_DIR: ${{ runner.temp }}/sidecar-cache
@@ -123,7 +194,7 @@ jobs:
 
   # One job creates the release, so that parallel builds cannot create a draft each.
   draft:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
