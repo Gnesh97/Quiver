@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapter } from "@acp/adapters";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
@@ -47,7 +47,7 @@ function fixture() {
   const providerPool = new ProviderPool(repo, new ProvidersConfigLoader(file));
   const leadChat = new LeadChatOrchestrator({ repo, dataDir, providerPool });
   const app = createDaemonApp({ repo, dataDir, token, worktreeManager, orchestrator, leadChat });
-  return { repo, workspace, app, headers, orchestrator, leadChat };
+  return { repo, workspace, app, headers, orchestrator, leadChat, worktreeManager };
 }
 
 describe("chat and task deletion routes", () => {
@@ -140,6 +140,79 @@ describe("chat and task deletion routes", () => {
     });
     expect(response.status).toBeGreaterThanOrEqual(400);
     expect(f.repo.getTask(task.id)).not.toBeNull();
+  });
+
+  it("cancels a paused report of a deleted task, so the chat accepts a message again", async () => {
+    const f = fixture();
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "reported", chatSessionId: chat.id });
+    f.repo.models.setPendingTurn(chat.id, {
+      pauseId: "pause_1", messageId: null, reportTaskId: task.id, dispatchedTaskIds: [], skills: []
+    });
+    f.repo.updateChatSession(chat.id, { status: "awaiting_model" });
+    const response = await f.app.app.request(`http://127.0.0.1:4000/api/tasks/${task.id}`, { method: "DELETE", headers: f.headers });
+    expect(response.status).toBe(200);
+    expect(f.repo.getChatSession(chat.id)?.status).toBe("idle");
+    expect(f.repo.models.pendingTurn(chat.id)).toBeNull();
+    // A paused chat refuses a message before storing it.
+    const sent = f.leadChat.sendMessage(chat.id, "hello").catch(() => null);
+    expect(f.repo.listChatMessages(chat.id).map((message) => message.content)).toContain("hello");
+    await f.leadChat.stopAll();
+    await sent;
+  });
+
+  it("refuses to delete a chat whose recorded lead process is still alive", async () => {
+    const f = fixture();
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "child", chatSessionId: chat.id });
+    f.repo.models.setPendingTurn(chat.id, {
+      pauseId: "pause_1", messageId: "message_1", reportTaskId: null, dispatchedTaskIds: [], skills: [], attemptPid: process.pid
+    });
+    const response = await f.app.app.request(`http://127.0.0.1:4000/api/chats/${chat.id}`, { method: "DELETE", headers: f.headers });
+    expect(response.status).toBe(409);
+    expect(f.repo.getTask(task.id)).not.toBeNull();
+    expect(f.repo.getChatSession(chat.id)).not.toBeNull();
+  });
+
+  function twoWorktrees(f: ReturnType<typeof fixture>) {
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const children = ["one", "two"].map((name) => {
+      const worktree = path.join(f.workspace.rootPath, `wt-${name}`);
+      execFileSync("git", ["worktree", "add", "-b", `branch-${name}`, worktree, "trunk"],
+        { cwd: f.workspace.rootPath, stdio: "ignore" });
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: name, chatSessionId: chat.id });
+      f.repo.setTaskWorktree(task.id, worktree, `branch-${name}`);
+      return { id: task.id, worktree };
+    });
+    const send = () => f.app.app.request(`http://127.0.0.1:4000/api/chats/${chat.id}`, {
+      method: "DELETE", headers: f.headers, body: JSON.stringify({ discardChanges: true })
+    });
+    return { chat, children, send };
+  }
+
+  it("removes no worktree when a later one is locked", async () => {
+    const f = fixture();
+    const { chat, children, send } = twoWorktrees(f);
+    execFileSync("git", ["worktree", "lock", children[1]!.worktree], { cwd: f.workspace.rootPath });
+    expect((await send()).status).toBe(409);
+    for (const child of children) expect(fs.existsSync(child.worktree)).toBe(true);
+    expect(f.repo.listTasksByChatSession(chat.id)).toHaveLength(2);
+  });
+
+  it("names the already deleted files when the second cleanup fails", async () => {
+    const f = fixture();
+    const { chat, children, send } = twoWorktrees(f);
+    const remove = f.worktreeManager.removeWorktree.bind(f.worktreeManager);
+    vi.spyOn(f.worktreeManager, "removeWorktree").mockImplementation((repoPath, worktreePath, ...rest) =>
+      worktreePath === children[1]!.worktree ? Promise.reject(new Error("in use")) : remove(repoPath, worktreePath, ...rest));
+    const response = await send();
+    expect(response.status).toBe(409);
+    const { error } = await response.json() as { error: string };
+    expect(error).toContain(`(${children[0]!.id})`);
+    expect(error).not.toContain(`(${children[1]!.id})`);
+    expect(fs.existsSync(children[0]!.worktree)).toBe(false);
+    expect(fs.existsSync(children[1]!.worktree)).toBe(true);
+    expect(f.repo.listTasksByChatSession(chat.id)).toHaveLength(2);
   });
 
   it("uses a real git worktree and branch for cleanup", async () => {

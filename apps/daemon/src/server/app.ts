@@ -565,6 +565,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ code: "CONFLICT", error: "Task deletion is already in progress." }, 409);
     }
     let reserved = false;
+    const withFiles = ids.flatMap((id) => { const task = repo.getTask(id); return task?.worktreePath ? [task] : []; });
     try {
       for (const id of ids) orchestrator.checkTaskDeletion(id, parsed.data);
       repo.checkDeletionReferences(ids, chatId);
@@ -572,16 +573,23 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       reserved = true;
       for (const id of ids) deleting.add(id);
       if (chatId) await leadChat!.prepareChatDeletion(chatId);
+      // All folders are checked before the first one is removed.
+      for (const task of withFiles) await orchestrator.assertTaskFilesRemovable(task.id);
       for (const id of ids) await orchestrator.prepareTaskDeletion(id, parsed.data);
-      repo.deleteRows(ids, chatId);
+      for (const chat of repo.deleteRows(ids, chatId)) broadcast({ kind: "chat.session.updated", session: chat });
       for (const taskId of ids) broadcast({ kind: "task.deleted", taskId });
       if (chatId) broadcast({ kind: "chat.session.deleted", chatSessionId: chatId });
       return c.json({ ok: true });
     } catch (err) {
       const code = (err as { code?: string })?.code;
       const status = code === "NOT_FOUND" ? 404 : code === "CONFLICT" ? 409 : 500;
-      return c.json({ code: status === 500 ? "DELETE_FAILED" : code,
-        error: scrub(err instanceof Error ? err.message : "Could not delete this item. Try again.") }, status);
+      let message = err instanceof Error ? err.message : "Could not delete this item. Try again.";
+      const gone = withFiles.filter((task) => repo.getTask(task.id)?.worktreePath === null);
+      if (gone.length > 0) {
+        message += ` Nothing was removed from the list, but the files of these tasks are already deleted: ${
+          gone.map((task) => `"${task.prompt.slice(0, 60)}" (${task.id})`).join(", ")}.`;
+      }
+      return c.json({ code: status === 500 ? "DELETE_FAILED" : code, error: scrub(message) }, status);
     } finally {
       if (reserved) {
         for (const id of ids) {

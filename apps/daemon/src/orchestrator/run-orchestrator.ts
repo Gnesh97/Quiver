@@ -1333,6 +1333,17 @@ export class RunOrchestrator {
     return task;
   }
 
+  /** Throws, before anything is removed, for a folder whose removal is known to fail. */
+  async assertTaskFilesRemovable(taskId: string): Promise<void> {
+    const task = this.deps.repo.getTask(taskId);
+    const workspace = task && this.deps.repo.getWorkspace(task.workspaceId);
+    if (!task?.worktreePath || !workspace) return;
+    await this.deps.worktreeManager.assertRemovable(workspace.rootPath, task.worktreePath, task.branchName ?? "", true);
+    if (await this.deps.worktreeManager.isLocked(task.worktreePath)) {
+      throw conflict(`The worktree of task ${taskId} is locked. Unlock it with git worktree unlock and try again.`);
+    }
+  }
+
   /** Stops and cleans the task. The caller removes the row only after this resolves. */
   async prepareTaskDeletion(taskId: string, input: DeleteInput = {}): Promise<void> {
     this.checkTaskDeletion(taskId, input);

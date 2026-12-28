@@ -435,6 +435,10 @@ export class DaemonRepository {
     this.deletingChats.delete(id);
   }
 
+  isChatBeingDeleted(id: string): boolean {
+    return this.deletingChats.has(id);
+  }
+
   checkDeletionReferences(ids: string[], chatId?: string): void {
     const removed = new Set(ids);
     const conflict = (message: string) => Object.assign(new Error(message), { code: "CONFLICT" });
@@ -451,15 +455,27 @@ export class DaemonRepository {
     }
   }
 
-  deleteRows(ids: string[], chatId?: string): void {
-    this.runInTransaction(() => {
+  /** Returns the surviving chats whose pending report was cancelled. */
+  deleteRows(ids: string[], chatId?: string): ChatSession[] {
+    return this.runInTransaction(() => {
       this.checkDeletionReferences(ids, chatId);
+      // A paused report about a removed task can never be continued, and it would block the chat.
+      const reset: ChatSession[] = [];
+      for (const workspace of this.listWorkspaces()) {
+        for (const chat of this.listChatSessions(workspace.id)) {
+          const report = chat.id !== chatId && this.models.pendingTurn(chat.id)?.reportTaskId;
+          if (!report || !ids.includes(report) || chat.status === "running") continue;
+          this.models.setPendingTurn(chat.id, null);
+          reset.push(chat.status === "awaiting_model" ? this.updateChatSession(chat.id, { status: "idle" })! : chat);
+        }
+      }
       const remove = this.db.prepare("DELETE FROM tasks WHERE id = ?");
       for (const id of ids) remove.run(id);
       if (chatId) {
         this.db.prepare("UPDATE skill_installs SET chat_session_id = NULL WHERE chat_session_id = ?").run(chatId);
         this.db.prepare("DELETE FROM chat_sessions WHERE id = ?").run(chatId);
       }
+      return reset;
     });
   }
 

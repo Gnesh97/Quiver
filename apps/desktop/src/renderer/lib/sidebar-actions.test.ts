@@ -29,6 +29,8 @@ describe("sidebar actions", () => {
   });
   it("explains task deletion state", () => {
     expect(deleteConfirmation({ kind: "task", status: "running", worktreePath: null })).toContain("Stop running task");
+    expect(deleteConfirmation({ kind: "task", status: "verifying", worktreePath: "x" })).toContain("unmerged changes");
+    expect(deleteConfirmation({ kind: "task", status: "running", worktreePath: null })).not.toContain("unmerged");
     expect(deleteConfirmation({ kind: "task", status: "done", worktreePath: "x" })).toContain("discard its changes");
     expect(deleteConfirmation({ kind: "chat", taskCount: 2, running: 1, unmerged: 1 })).toContain("2 tasks");
   });

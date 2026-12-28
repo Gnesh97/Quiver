@@ -54,6 +54,7 @@ export function Sidebar(props: SidebarProps) {
   const [editingChat, setEditingChat] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const renameFinished = useRef(false);
+  const renameChosen = useRef(false);
   const [pendingDelete, setPendingDelete] = useState<{ kind: "chat" | "task"; id: string; message: string; confirmation: { stopRunning?: boolean; discardChanges?: boolean } } | null>(null);
   const { chats, quickTasks } = sidebarRows(props.chats, props.tasks, props.workspaceId);
 
@@ -163,8 +164,14 @@ export function Sidebar(props: SidebarProps) {
                     <span className="truncate">{chat.title}</span>
                   </button>}
                 </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <ContextMenuItem onSelect={startRename}>Rename</ContextMenuItem>
+                {/* The input opens only after the menu is gone: a closing menu takes the focus back. */}
+                <ContextMenuContent onCloseAutoFocus={(event) => {
+                  if (!renameChosen.current) return;
+                  renameChosen.current = false;
+                  event.preventDefault();
+                  startRename();
+                }}>
+                  <ContextMenuItem onSelect={() => { renameChosen.current = true; }}>Rename</ContextMenuItem>
                   <ContextMenuItem variant="destructive" onSelect={() => askDeleteChat(chat, tasks)}>Delete</ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>

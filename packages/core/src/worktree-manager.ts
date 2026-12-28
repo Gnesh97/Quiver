@@ -758,6 +758,13 @@ export class WorktreeManager {
     }
   }
 
+  /** Whether git was told to keep this worktree (git worktree lock). */
+  async isLocked(worktreePath: string): Promise<boolean> {
+    if (!isWorktree(worktreePath)) return false;
+    const gitDir = (await runGit(["rev-parse", "--absolute-git-dir"], worktreePath)).trim();
+    return fs.existsSync(path.join(gitDir, "locked"));
+  }
+
   async pruneWorktrees(repoPath: string): Promise<void> {
     await runGit(["worktree", "prune"], repoPath);
   }

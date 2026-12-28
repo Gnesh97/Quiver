@@ -32,7 +32,9 @@ type DeleteInfo =
 
 export function deleteConfirmation(info: DeleteInfo): string {
   if (info.kind === "task") {
-    if (["running", "verifying"].includes(info.status)) return "Stop running task and delete?";
+    if (["running", "verifying"].includes(info.status)) {
+      return info.worktreePath ? "Stop running task and delete it, including its unmerged changes?" : "Stop running task and delete?";
+    }
     if (info.worktreePath || info.status === "ready_to_merge") return "Delete task and discard its changes?";
     return "Delete this task?";
   }

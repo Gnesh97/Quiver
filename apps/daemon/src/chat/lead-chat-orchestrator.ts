@@ -129,6 +129,11 @@ export class LeadChatOrchestrator {
     this.deletingSessions.add(sessionId);
     this.pendingAutoWake.delete(sessionId);
     try {
+      // A CLI left by an earlier daemon cannot be stopped from here; deleting the row would orphan it.
+      const pid = this.activeBySession.has(sessionId) ? undefined : this.deps.repo.models.pendingTurn(sessionId)?.attemptPid;
+      if (pid !== undefined && isProcessAlive(pid)) {
+        throw chatError("CONFLICT", `Check process ${pid} in your system monitor. If it belongs to this chat, end it, then delete the chat again.`);
+      }
       await this.stopSession(sessionId);
     } catch (err: unknown) {
       this.deletingSessions.delete(sessionId);
@@ -426,7 +431,9 @@ export class LeadChatOrchestrator {
         const { repo } = this.deps;
         const updated = repo.runInTransaction(() => {
           if (!resuming) repo.models.setPendingTurn(sessionId, null);
-          return repo.updateChatSession(sessionId, { status: resuming ? "awaiting_model" : "failed" })!;
+          // Deleting the reported task clears the pending turn; there is nothing left to pause on.
+          const paused = resuming && repo.models.pendingTurn(sessionId) !== null;
+          return repo.updateChatSession(sessionId, { status: paused ? "awaiting_model" : "failed" })!;
         });
         this.broadcast({ kind: "chat.session.updated", session: updated });
       }
@@ -472,6 +479,11 @@ export class LeadChatOrchestrator {
       ...pending.dispatchedTaskIds, ...repo.models.dispatchedTaskIds(sessionId, pending.messageId ?? pending.pauseId)
     ])];
     const finish = (role: ChatMessageRole, content: string, membershipId: string | null, status: ChatSession["status"]) => {
+      // A report turn whose task was deleted while it ran must not stay paused.
+      if (status === "awaiting_model" && pending.reportTaskId && !repo.getTask(pending.reportTaskId)) {
+        status = "idle";
+        content = "The task of this report was deleted.";
+      }
       const linkedTaskIds = dispatched();
       const result = repo.runInTransaction(() => {
         repo.models.setPendingTurn(sessionId, status === "awaiting_model"
