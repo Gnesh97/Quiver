@@ -438,7 +438,10 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const parsed = UpdateSelectionInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     try {
-      return c.json({ task: deps.orchestrator.updateSelection(c.req.param("id"), parsed.data) });
+      const task = deps.orchestrator.updateSelection(c.req.param("id"), parsed.data);
+      // A queued task may have been waiting for this choice.
+      void deps.scheduler?.tick(task.workspaceId);
+      return c.json({ task });
     } catch (err: unknown) {
       return codedError(c, err);
     }

@@ -54,7 +54,11 @@ const codedError = (code: "NOT_FOUND" | "CONFLICT", message: string) => Object.a
 
 type Pass = NonNullable<SpecPayload["pausedPass"]>;
 type AccountBinding = { id: string; adapter: string; identity: string | null };
-class AccountLimit extends Error {}
+class AccountLimit extends Error {
+  constructor(message: string, readonly modelScoped = false) {
+    super(message);
+  }
+}
 class PauseSpec extends Error {
   constructor(message: string, readonly attemptPid?: number) { super(message); }
 }
@@ -251,11 +255,12 @@ export class SpecEngine {
     const readState = () => this.specPayload(specId).selectionState ?? initialSelectionState();
     let state = requested ?? readState();
     let exhaustedId: string | undefined;
+    let limitedModel: string | undefined;
     for (;;) {
       if (this.shutdown.signal.aborted) throw new Error("Spec run stopped.");
       let pick: ReturnType<typeof pickModel>;
       try {
-        pick = pickModel(pool, state, "spec", exhaustedId);
+        pick = pickModel(pool, state, "spec", exhaustedId, limitedModel);
       } catch (err: unknown) {
         const choice = state.nextSelection ?? state.selection;
         const slot = state.nextSelection ? "primary" : state.activeSlot ?? "primary";
@@ -334,6 +339,7 @@ export class SpecEngine {
         if (switching && (!started || err instanceof AccountLimit)) throw new PauseSpec(limitMessage);
         if (!(err instanceof AccountLimit)) throw err;
         exhaustedId = membership.id;
+        limitedModel = err.modelScoped ? target?.model : undefined;
         state = !started && requested ? requested : readState();
       } finally {
         if (pid !== undefined && !isProcessAlive(pid)) this.save(specId, clearAttempt);
@@ -400,7 +406,7 @@ export class SpecEngine {
           // A model-scoped limit still stops the pinned model, so its backup takes over; only the cooldown is skipped.
           if (classified?.errorClass === "rate_limit" && (target || !classified.modelScoped)) {
             if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, scrub(classified.summary));
-            throw new AccountLimit(limitMessage);
+            throw new AccountLimit(limitMessage, classified.modelScoped);
           }
           if (pool.quotaSignalsFor(membership.id).some((signal) => signal.source === "cli" && signal.status === "exhausted")) {
             throw new AccountLimit(limitMessage);

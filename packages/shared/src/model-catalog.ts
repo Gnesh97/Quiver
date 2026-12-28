@@ -4,6 +4,8 @@ import { EffortLevelSchema, ModelSelectionSchema, type EffortLevel } from "./mod
 interface CatalogModel {
   model: string;
   efforts: readonly EffortLevel[];
+  /** Offered unless the account's CLI reports an older version. */
+  minCliVersion?: string;
 }
 
 const all = EffortLevelSchema.options;
@@ -21,7 +23,8 @@ const luna = "gpt-6-luna";
 // Account access may be narrower.
 export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = {
   "codex-cli": [
-    ...["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    { model: "gpt-6.3-astra", efforts: all, minCliVersion: "0.177.0" },
+    ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
       "gpt-6-sol", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
     { model: luna, efforts: throughXhigh }

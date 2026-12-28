@@ -244,6 +244,26 @@ describe("LeadChatOrchestrator", () => {
     expect(pool.getState("codex-b")?.cooldownUntil).toBeNull();
   });
 
+  it("runs a pending model from another quota group of the same account before the backup", async () => {
+    createLead([["agy", "antigravity-cli"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id, true);
+      return { ...adapter, classifyError: (text, rules) => ({ ...adapter.classifyError(text, rules), modelScoped: true }) };
+    });
+    const claude = { accountId: "agy", model: "claude-sonnet-5-5", reasoningEffort: "low" } as const;
+    const session = lead.createSession(workspace,
+      { title: "Chat", autoWake: false, leadSelection: { mode: "pinned", primary: claude, fallback: codexTarget } });
+    const gate = path.join(dir, "limit");
+    scripts.push(afterGate(gate, rateLimited), reply("from Gemini"));
+    const turn = lead.sendMessage(session.id, "single question");
+    await vi.waitFor(() => expect(repo.getChatSession(session.id)?.leadState?.activeSlot).toBe("primary"));
+    const gemini = { mode: "pinned", primary: { ...claude, model: "gemini-4-neon" }, fallback: codexTarget } as const;
+    lead.updateSession(session.id, { leadSelection: gemini, revision: repo.getChatSession(session.id)!.leadState!.revision });
+    fs.writeFileSync(gate, "");
+    const result = await turn;
+    expect(calls.map(({ input }) => input.model)).toEqual(["claude-sonnet-5-5", "gemini-4-neon"]);
+    expect(result.session).toMatchObject({ status: "idle", membershipId: "agy", leadState: { activeSlot: "primary" } });
+  });
+
   it("skips a lighter pending model on the exhausted account", async () => {
     const session = pinnedChat();
     const gate = path.join(dir, "limit-first");

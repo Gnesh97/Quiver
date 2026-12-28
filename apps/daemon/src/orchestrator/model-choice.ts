@@ -1,4 +1,4 @@
-import { decideTarget, resolveSelection } from "@acp/core";
+import { decideTarget, resolveSelection, sameModelQuota } from "@acp/core";
 import type { ModelSelection, ModelTarget, ProviderMembershipConfig, SelectionState } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
 import type { ProviderPool } from "./provider-pool.js";
@@ -29,14 +29,24 @@ export function pickModel(
   pool: ProviderPool | undefined,
   state: SelectionState,
   role: "worker" | "lead" | "spec",
-  exhaustedId?: string
+  exhaustedId?: string,
+  /** The model whose own limit was hit, when the account as a whole was not limited. */
+  limitedModel?: string
 ): ModelPick {
   const choice = state.nextSelection ?? state.selection;
   if (choice.mode === "auto") return { kind: "auto" };
   if (!pool) throw unavailable();
-  pool.validateSelection(choice);
+  try {
+    pool.validateSelection(choice);
+  } catch (err: unknown) {
+    // A queued task waits for another choice instead of failing.
+    throw Object.assign(err as Error, { choiceUnavailable: true });
+  }
 
-  const exhausted = exhaustedId === undefined ? undefined : pool.exhaustedAccounts(exhaustedId);
+  const pending = state.nextSelection?.mode === "pinned" ? state.nextSelection.primary : null;
+  const spared = limitedModel !== undefined && pending !== null && pending.accountId === exhaustedId &&
+    !sameModelQuota(pending.model, limitedModel);
+  const exhausted = exhaustedId === undefined || spared ? undefined : pool.exhaustedAccounts(exhaustedId);
   const decision = decideTarget(state, (target) => pool.checkTarget(target, role), exhausted);
   if (decision === "pause") return { kind: "pause" };
   if (decision === "invalid" || decision === "auto") throw unavailable();

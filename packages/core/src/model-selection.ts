@@ -4,7 +4,7 @@ import {
 } from "@acp/shared";
 
 /** The daemon supplies a canonical key for shared CLI homes. Never send paths to the renderer. */
-type Account = Pick<ProviderMembershipConfig, "id" | "enabled" | "adapter"> & { quotaKey?: string };
+type Account = Pick<ProviderMembershipConfig, "id" | "enabled" | "adapter"> & { quotaKey?: string; cliVersion?: string };
 
 // Without two resolved Codex homes we cannot establish that a backup has separate quota.
 function sameQuota(a: Account, b: Account): boolean {
@@ -19,12 +19,23 @@ export function exhaustedAccounts(accounts: readonly Account[], id: string): Rea
   return new Set(source ? accounts.filter((a) => sameQuota(source, a)).map((a) => a.id) : [id]);
 }
 
+/** An unknown or unreadable version counts as new enough: the CLI itself still refuses what it cannot run. */
+function olderThan(version: string | undefined, minimum: string | undefined): boolean {
+  const found = version?.match(/\d+\.\d+\.\d+/)?.[0];
+  return Boolean(minimum && found && found.localeCompare(minimum, "en", { numeric: true }) < 0);
+}
+
+/** Antigravity counts its Gemini models apart from third-party ones, so one group's limit leaves the other usable. */
+export function sameModelQuota(a: string, b: string): boolean {
+  return a.startsWith("gemini-") === b.startsWith("gemini-");
+}
+
 export function buildModelCatalog(accounts: readonly Account[], restrictions: ModelEfforts = {}): ModelCatalog {
   const eligible = accounts.filter((a) => a.enabled && manualModels(a.adapter).length > 0);
   return eligible.map((account) => ({
     accountId: account.id,
     adapter: account.adapter,
-    models: manualModels(account.adapter).map(({ model, efforts }) => {
+    models: manualModels(account.adapter).filter((m) => !olderThan(account.cliVersion, m.minCliVersion)).map(({ model, efforts }) => {
       const allowed = restrictions[account.adapter]?.[model];
       return { model, efforts: allowed ? efforts.filter((e) => allowed.includes(e)) : efforts };
     }),

@@ -61,6 +61,8 @@ export interface SelectOptions {
 }
 
 export class ProviderPool {
+  /** What each binary last reported; some models need a newer CLI. */
+  private readonly cliVersions = new Map<string, string>();
   private readonly activeCounts = new Map<string, number>();
   private modelEfforts: ModelEfforts = {};
 
@@ -99,7 +101,8 @@ export class ProviderPool {
   }
 
   private quotaAccounts() {
-    return this.configLoader.getConfig().memberships.map((m) => ({ ...m, quotaKey: resolvedCodexHome(m) }));
+    return this.configLoader.getConfig().memberships.map((m) =>
+      ({ ...m, quotaKey: resolvedCodexHome(m), cliVersion: this.cliVersions.get(m.binary) }));
   }
 
   modelCatalog(): ModelCatalog {
@@ -147,7 +150,7 @@ export class ProviderPool {
     { reserved, reservedWindowStartedAt }: { reserved?: boolean; reservedWindowStartedAt?: string | null } = {}
   ): Availability {
     const membership = this.getMembership(target.accountId);
-    if (!membership || !selectionSchema(buildModelCatalog([membership], this.modelEfforts))
+    if (!membership || !selectionSchema(buildModelCatalog([{ ...membership, cliVersion: this.cliVersions.get(membership.binary) }], this.modelEfforts))
       .safeParse({ mode: "pinned", primary: target, fallback: null }).success) return "invalid";
 
     return this.availability(membership, role, reserved, reservedWindowStartedAt);
@@ -364,6 +367,7 @@ export class ProviderPool {
     const results: ProviderState[] = [];
     for (const m of this.configLoader.getConfig().memberships) {
       const health = await getAdapter(m.adapter).healthCheck(m.binary);
+      if (health.version) this.cliVersions.set(m.binary, health.version);
       const existing = this.getState(m.id);
       const inCooldown = existing?.cooldownUntil && Date.parse(existing.cooldownUntil) > Date.now();
       const status = !health.ok ? "unavailable" : inCooldown ? "cooldown" : "healthy";
