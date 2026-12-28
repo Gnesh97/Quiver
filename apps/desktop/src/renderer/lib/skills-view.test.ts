@@ -99,4 +99,10 @@ describe("a kept copy behind a Quiver row", () => {
     const [off] = merge([skill({ enabled: false }), { ...kept, enabled: false }], [found("claude", { choice: "keep" })]);
     expect(off!.items).toMatchObject([{ entry: { skill: { enabled: false } } }]);
   });
+
+  it("is left alone when another kept version has its own switch for the name", () => {
+    const other = skill({ scope: "cli", dir: "/home/.codex/skills/pdf", hash: "b" });
+    const [group] = merge([skill({ enabled: false }), kept, other], [found("claude", { choice: "keep" }), found("codex", { choice: "keep", hash: "b" })]);
+    expect(group!.items).toMatchObject([{ kind: "quiver", kept: [], entry: { skill: { enabled: false } } }, { kind: "found" }]);
+  });
 });

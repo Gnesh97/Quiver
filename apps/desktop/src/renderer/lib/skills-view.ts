@@ -57,8 +57,12 @@ function groupOf(key: string, own: SkillEntry[], found: CliEntry[]): SkillGroup 
   // The one that stands in front of each hidden copy: All projects before Built in.
   const cover = (hash: string) => global?.skill.hash === hash && global.skill.error === null
     ? global : own.find(({ skill }) => skill.scope === "builtin" && skill.error === null && skill.hash === hash);
-  const keptBehind = (entry: SkillEntry) => present.flatMap(({ cli, skill }) =>
-    cli.choice === "keep" && skill && cli.hash && cover(cli.hash) === entry ? [skill] : []);
+  // The service has one switch for all kept copies of a name. Where another version is listed with it, that switch is
+  // that row's to show, and turning a Quiver skill off must not take the other version away.
+  const allKept = present.filter(({ cli }) => cli.choice === "keep");
+  const otherKept = allKept.some(({ cli }) => !cli.hash || !cover(cli.hash));
+  const keptBehind = (entry: SkillEntry) => otherKept ? [] : allKept.flatMap(({ cli, skill }) =>
+    skill && cover(cli.hash!) === entry ? [skill] : []);
 
   const same = new Map<string, CliEntry[]>();
   for (const entry of present) {
