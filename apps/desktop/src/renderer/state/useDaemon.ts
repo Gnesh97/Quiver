@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
 import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
-import type { QuotaNoticeView, SpecPayload, WsServerMessage } from "@acp/shared";
+import type { QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -94,10 +94,16 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [taskSelectionsByWorkspace, setTaskSelectionsByWorkspace] = useState<Record<string, ModelSelection>>({});
   const [previewing, setPreviewing] = useState(false);
   const [syncingConfig, setSyncingConfig] = useState(false);
+  const [savingSetup, setSavingSetup] = useState(false);
   const [starting, setStarting] = useState(false);
   const [steering, setSteering] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; setupWorkspaceId?: string } | null>(null);
+  const error = failure?.message ?? null;
+  const setupErrorWorkspaceId = failure?.setupWorkspaceId;
+  const setError = useCallback((message: string | null, setupWorkspaceId?: string) => {
+    setFailure(message === null ? null : { message, setupWorkspaceId });
+  }, []);
   const [checkingHealth, setCheckingHealth] = useState(false);
   // A task whose detail could not be read stops showing as loading.
   const [detailFailed, setDetailFailed] = useState<string | null>(null);
@@ -797,6 +803,25 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
+  async function handleSaveProjectSetup(workspaceId: string, input: SetupInput): Promise<boolean> {
+    if (!conn || savingSetup) return false;
+    setError(null);
+    setSavingSetup(true);
+    try {
+      const { workspace } = await daemonApi.saveWorkspaceSetup(conn, workspaceId, input);
+      setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
+      setCatalogRevision((revision) => revision + 1);
+      invalidatePreview();
+      toast.warning("Saved .acp.yaml. Commit it before starting a new task.", { duration: 10_000 });
+      return true;
+    } catch (e: unknown) {
+      setError(errorMessage(e), workspaceId);
+      return false;
+    } finally {
+      setSavingSetup(false);
+    }
+  }
+
   async function handleCheckHealth() {
     if (!conn) return;
     setError(null);
@@ -1164,7 +1189,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
-    handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
+    handleSyncConfig, savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
     skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain

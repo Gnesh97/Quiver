@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
 import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { Artifact, ChatMessage, CreateMemoryInput, NotificationTarget, SelectionState, Task, TaskProfileId } from "@acp/shared";
+import type { Artifact, ChatMessage, CreateMemoryInput, NotificationTarget, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -23,6 +23,7 @@ import { ChatView } from "./components/feed/ChatView";
 import { EmptyState } from "./components/feed/EmptyState";
 import { DiscardTaskButton } from "./components/feed/TaskCard";
 import { MemoryPanel } from "./components/MemoryPanel";
+import { ProjectSetupCard } from "./components/ProjectSetupCard";
 import { SetupWizard } from "./components/SetupWizard";
 import { SpecPanel } from "./components/SpecPanel";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -43,6 +44,7 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { conflictWarning, skillsProblem, taskStatusLabel } from "./lib/copy";
+import { dismissSetupId, loadDismissedSetupIds, shouldOfferSetup } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
 import { openInstalls } from "./lib/skill-install";
@@ -73,6 +75,7 @@ export function App() {
   }, []);
   const {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
+    savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId,
     conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
     setView(sidebarView(view, "removed"));
@@ -136,6 +139,50 @@ export function App() {
   }
 
   const [issueOpen, setIssueOpen] = useState(false);
+  const [setupState, setSetupState] = useState<{ workspaceId: string; proposal: SetupProposal } | null>(null);
+  const [setupLoadErrorWs, setSetupLoadErrorWs] = useState<string | null>(null);
+  const [setupRevision, setSetupRevision] = useState(0);
+  const [dismissedSetupIds, setDismissedSetupIds] = useState<Set<string>>(() => loadDismissedSetupIds());
+  const project = workspaces.find((entry) => entry.id === selectedWs);
+  const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
+  const setupProposal = setupState?.workspaceId === selectedWs ? setupState.proposal : null;
+  const setupLoadFailed = setupLoadErrorWs === selectedWs;
+  const showSetupBanner = view === "task" && Boolean(project && setupProposal) &&
+    (!activeTask || activeTask.status === "ready_to_merge") &&
+    shouldOfferSetup({ proposal: setupProposal, workspaceId: selectedWs, dismissedIds: dismissedSetupIds });
+  const setupError = setupErrorWorkspaceId === selectedWs ? error : null;
+
+  useEffect(() => {
+    setSetupState((prev) => conn && prev?.workspaceId === selectedWs ? prev : null);
+    setSetupLoadErrorWs((prev) => conn && prev === selectedWs ? prev : null);
+    if (!conn || !selectedWs) return;
+    let cancelled = false;
+    daemonApi.getWorkspaceSetup(conn, selectedWs)
+      .then((proposal) => {
+        if (cancelled) return;
+        setSetupState({ workspaceId: selectedWs, proposal });
+        setSetupLoadErrorWs((prev) => prev === selectedWs ? null : prev);
+      })
+      .catch(() => {
+        if (!cancelled) setSetupLoadErrorWs(selectedWs);
+      });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs, project, setupRevision]);
+
+  async function saveSetup(input: SetupInput): Promise<boolean> {
+    setError(null);
+    if (!await handleSaveProjectSetup(selectedWs, input)) {
+      // Refresh on failure so an externally created .acp.yaml (409) stops offering creation.
+      setSetupRevision((revision) => revision + 1);
+      return false;
+    }
+    setSetupState((prev) => prev?.workspaceId === selectedWs
+      ? { workspaceId: selectedWs, proposal: { ...prev.proposal, exists: true } }
+      : prev);
+    setSetupLoadErrorWs((prev) => prev === selectedWs ? null : prev);
+    return true;
+  }
+
   const [seenSkills, setSeenSkills] = useState<SeenSkills>({});
   // The project that can use GitHub: it has a GitHub remote and gh is signed in.
   const [githubWs, setGithubWs] = useState<string | null>(null);
@@ -209,7 +256,7 @@ export function App() {
 
   // The setup, settings and issue dialogs show their own errors: a toast is out of their keyboard reach.
   useEffect(() => {
-    if (!error || wizardOpen || settingsOpen || issueOpen) return;
+    if (!error || wizardOpen || settingsOpen || issueOpen || (setupError && showSetupBanner)) return;
     const { id, title, description, details } = toastFor(error);
     // Sonner measures a toast only when its content is replaced: a <details> that opens by itself spills out of it.
     const show = (open: boolean) => toast.error(title, {
@@ -226,7 +273,7 @@ export function App() {
     });
     show(false);
     setError(null);
-  }, [error, wizardOpen, settingsOpen, issueOpen, setError]);
+  }, [error, wizardOpen, settingsOpen, issueOpen, setupError, showSetupBanner, setError]);
 
   function showChat(id: string) {
     setSelectedChatId(id);
@@ -267,12 +314,10 @@ export function App() {
   }).join("\n\n");
 
 
-  const project = workspaces.find((entry) => entry.id === selectedWs);
   const mainBranchOf = (task: Task | undefined) => workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
   const warningFor = (task: Task) => conflictWarning(rebaseStatus[task.id], mainBranchOf(task));
   // Only while it still waits: the status of a task that moved on is dropped a little later.
   const activeRebase = activeTask?.status === "ready_to_merge" && !activeTask.mergeQueuedAt ? rebaseStatus[activeTask.id] : undefined;
-  const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
   const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
   const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
   const chips = skillChips[boxKey] ?? [];
@@ -477,6 +522,17 @@ export function App() {
               openTask(item.taskId);
               ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
             }} />
+          {showSetupBanner && project && setupProposal && (
+            <div className="max-h-[35vh] min-w-0 shrink-0 overflow-auto">
+              <ProjectSetupCard key={project.id} mode="banner" proposal={setupProposal} projectName={project.name}
+                saving={savingSetup} error={setupError} onSave={saveSetup}
+                onClearError={() => { if (setupErrorWorkspaceId === selectedWs) setError(null); }}
+                onDismiss={() => {
+                  setError(null);
+                  setDismissedSetupIds((prev) => dismissSetupId(prev, selectedWs));
+                }} />
+            </div>
+          )}
           {view !== "specs" && view !== "skills" && !blocked && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
@@ -625,7 +681,18 @@ export function App() {
         serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
         usage={conn ? <UsagePanel conn={conn} providers={providers} /> : <p className="text-muted-foreground">Not connected.</p>}
         onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
-        error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
+        error={setupErrorWorkspaceId ? null : error} syncing={syncingConfig} onSync={handleSyncConfig}
+        showApprovalSwitch={setupProposal?.exists !== false}
+        projectSetup={project && setupProposal ? (
+          <ProjectSetupCard key={project.id} mode="settings" proposal={setupProposal} projectName={project.name}
+            saving={savingSetup} error={setupError} onSave={saveSetup}
+            onClearError={() => { if (setupErrorWorkspaceId === selectedWs) setError(null); }} />
+        ) : project && setupLoadFailed ? (
+          <div role="alert" className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>Could not load project setup.</span>
+            <Button type="button" size="xs" variant="outline" onClick={() => setSetupRevision((r) => r + 1)}>Retry</Button>
+          </div>
+        ) : null} />
       <Toaster position="bottom-right" />
       {issueOpen && conn && (
         <IssueDialog modelPicker={draftPicker("Issue model", issueChoice)} modelAvailable={issueChoice.valid}

@@ -727,6 +727,85 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("offers project setup for an unconfigured repository and saves .acp.yaml", async () => {
+    const setupRepo = fs.mkdtempSync(path.join(os.tmpdir(), "acp-e2e-setup-"));
+    const setupGit = (...args: string[]) => execFileSync("git", args, { cwd: setupRepo, stdio: "ignore" });
+    const original = button(path.basename(dirs.repo));
+    const project = button("setup-demo");
+    const banner = page.getByRole("region", { name: "Project setup" });
+    const newQuickTask = async () => {
+      await button("New").click();
+      await page.getByRole("menuitem", { name: "New quick task" }).click();
+    };
+
+    try {
+      setupGit("init", "-q", "-b", "main");
+      setupGit("config", "user.email", "e2e@example.invalid");
+      setupGit("config", "user.name", "e2e");
+      fs.writeFileSync(path.join(setupRepo, "package.json"), JSON.stringify({ name: "setup-demo", scripts: { build: "tsc", test: "vitest run" } }));
+      fs.mkdirSync(path.join(setupRepo, "node_modules"));
+      fs.writeFileSync(path.join(setupRepo, ".gitignore"), "node_modules/\n");
+      setupGit("add", ".gitignore", "package.json");
+      setupGit("-c", "commit.gpgsign=false", "commit", "-qm", "init");
+
+      const { port } = JSON.parse(fs.readFileSync(path.join(dirs.data, "runtime.json"), "utf8")) as { port: number };
+      const { baseUrl, token } = await page.evaluate(() => {
+        const { acpBridge } = window as typeof window & {
+          acpBridge: { getDaemonConnection(): Promise<{ baseUrl: string; token: string }> };
+        };
+        return acpBridge.getDaemonConnection();
+      });
+      const url = `http://127.0.0.1:${port}`;
+      expect(baseUrl).toBe(url);
+      const response = await fetch(`${url}/api/workspaces`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "setup-demo", rootPath: setupRepo })
+      });
+      expect(response.status).toBe(201);
+
+      await page.reload();
+      await original.or(project).waitFor();
+      if (await original.isVisible()) {
+        await original.click();
+        await page.getByRole("menuitem", { name: /^setup-demo / }).click();
+      }
+      await project.waitFor();
+      await button("Chat").click();
+      const message = page.getByRole("textbox", { name: "Chat message" });
+      await message.fill("What does this project do?");
+      await message.clear();
+      expect(await banner.count()).toBe(0);
+      expect(await page.getByText("Set up setup-demo for tasks?").count()).toBe(0);
+
+      await newQuickTask();
+      await banner.waitFor();
+      await banner.getByText("Set up setup-demo for tasks?").waitFor();
+      await banner.getByText("Node.js").waitFor();
+      await button("Review setup").click();
+      expect(await banner.getByRole("checkbox", { name: "Allow these commands to run automatically" }).isChecked()).toBe(false);
+      await banner.getByText("These commands run code from this repository.").waitFor();
+      await button("Save project setup").click();
+      await banner.waitFor({ state: "detached" });
+      await vi.waitFor(() => expect(fs.existsSync(path.join(setupRepo, ".acp.yaml"))).toBe(true));
+      await page.getByText("Commit it before starting a new task").waitFor();
+    } finally {
+      try {
+        if (await project.isVisible()) {
+          await project.click();
+          await page.getByRole("menuitem", { name: /^demo-project / }).click();
+        }
+        await original.waitFor();
+        await newQuickTask();
+        await page.getByRole("textbox", { name: "Task prompt" }).waitFor();
+      } finally {
+        await vi.waitFor(() => fs.rmSync(setupRepo, { recursive: true, force: true }), { timeout: 20_000, interval: 250 });
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
