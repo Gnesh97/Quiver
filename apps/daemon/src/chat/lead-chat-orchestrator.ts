@@ -24,7 +24,6 @@ import { initialSelectionState, promptCost, SKILL_BUDGET_LIMIT } from "@acp/shar
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
   changeSelection,
-  childEnv,
   isProcessAlive,
   killProcessTree,
   loadAcpConfig,
@@ -37,7 +36,7 @@ import {
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel } from "../orchestrator/model-choice.js";
-import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
+import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
 import { quotaObserver } from "../quota/observer.js";
@@ -678,6 +677,9 @@ export class LeadChatOrchestrator {
         continue;
       }
       const autoRetry = !pinned && (missingBinary || classified.errorClass === "rate_limit") && handoffs < pool.getMaxHandoffs();
+      if (autoRetry && classified.errorClass === "rate_limit" && !classified.modelScoped) {
+        for (const id of pool.exhaustedAccounts(membership.id)) tried.add(id);
+      }
       if (!autoRetry || !this.pickMembership(null, tried)) {
         if (continuation && !launched) throw chatError("CONFLICT", "No account could start this turn.");
         if (exhaustedId && !attempt.launched) return pause(exhaustedId);
@@ -797,8 +799,7 @@ export class LeadChatOrchestrator {
       const cmd = turn.resumeId
         ? adapter.buildResumeCommand({ ...input, sessionId: turn.resumeId })
         : adapter.buildCommand(input);
-      const env = childEnv({ ...mcpBridge?.env, ...codexEnv(membership) });
-      delete env.CLAUDECODE;
+      const env = accountEnv(membership, mcpBridge?.env);
       const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
       const quota = quotaObserver(this.deps.providerPool, membership, adapter, turn.quotaIdentity);
       const child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });

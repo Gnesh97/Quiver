@@ -93,7 +93,7 @@ export class NoticeService {
         return [];
       }
       // Resolved Codex aliases share CLI windows. Each alias has its own local counter.
-      const aliasNotices = membership.adapter === "codex-cli" && state.quota.length
+      const aliasNotices = state.quota.length > 0
         ? this.pool.quotaAliases(accountId).filter((id) => id !== accountId)
           .flatMap((id) => {
             this.pool.quotaIdentity(id);

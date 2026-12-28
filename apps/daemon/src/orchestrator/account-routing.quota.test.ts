@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdapterContract } from "@acp/shared";
-import { codexEnv, codexHomeOf } from "./provider-pool.js";
+import type { AdapterContract, ProviderMembershipConfig } from "@acp/shared";
+import { accountEnv, profileHomeOf } from "./provider-pool.js";
 import { readRunLogs } from "../storage/jsonl-logger.js";
 import { cleanups, fakeAdapter, linkedCodexHome, NEXT_PIN, PINNED, runCleanups, setup, THREAD, tmp } from "./account-routing.test.setup.js";
 
@@ -160,11 +160,11 @@ describe("account routing quota and limits", () => {
 
   it("expands ~ in a codex home the same way for the CLI and its session files", () => {
     const home = path.join(os.homedir(), ".codex-two");
-    const m = { adapter: "codex-cli", codexHome: "~/.codex-two" } as Parameters<typeof codexHomeOf>[0];
-    expect(codexEnv(m)).toEqual({ CODEX_HOME: home });
-    expect(codexHomeOf(m)).toBe(home);
-    expect(codexHomeOf({ ...m, codexHome: "~" })).toBe(os.homedir());
-    expect(codexHomeOf({ ...m, codexHome: "rel/~x" })).toBe(path.resolve("rel/~x"));
+    const m = { adapter: "codex-cli", codexHome: "~/.codex-two" } as ProviderMembershipConfig;
+    expect(accountEnv(m)).toMatchObject({ CODEX_HOME: home });
+    expect(profileHomeOf(m)).toBe(home);
+    expect(profileHomeOf({ ...m, codexHome: "~" })).toBe(os.homedir());
+    expect(profileHomeOf({ ...m, codexHome: "rel/~x" })).toBe(path.resolve("rel/~x"));
   });
 
   it("forgets the reported limits when an account moves to another codex home", () => {

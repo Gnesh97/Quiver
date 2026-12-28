@@ -21,10 +21,10 @@ import {
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { changeSelection, childEnv, isProcessAlive, loadAcpConfig, planDag, ProcessError, processStartTime, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
+import { changeSelection, isProcessAlive, loadAcpConfig, planDag, ProcessError, processStartTime, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel, workerChoice } from "../orchestrator/model-choice.js";
-import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
+import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { daemonPrivatePaths, writePrivateJson } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt, parseCliJson, type JsonSchemaLike } from "../orchestrator/verification-gate.js";
 import { quotaObserver } from "../quota/observer.js";
@@ -390,8 +390,7 @@ export class SpecEngine {
         writePrivateJson(settingsFile, settings);
       }
       const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile, model: target?.model, effort: target?.reasoningEffort });
-      const env = childEnv(codexEnv(membership));
-      delete env.CLAUDECODE;
+      const env = accountEnv(membership);
       const quota = quotaObserver(pool, membership, adapter, identity);
       let threadId: string | null = null;
       checkTarget(reservation);

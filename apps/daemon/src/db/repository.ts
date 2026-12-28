@@ -881,16 +881,19 @@ export class DaemonRepository {
     `).run(cfg.id, cfg.adapter, cfg.label, cfg.priority, Number(cfg.enabled), cfg.concurrencyLimit, cfg.windowLimit);
   }
 
-  /** Limits and resume IDs belong to the account in this Codex home. */
-  setProviderCodexHome(membershipId: string, codexHome: string, configuredHome = codexHome): void {
+  /** Limits and resume IDs belong to the account bound to this profile home. */
+  setProviderHome(membershipId: string, home: string, configuredHome = home, legacyDefaultHome?: string): void {
     const row = this.db.prepare("SELECT codex_home AS home FROM provider_state WHERE membership_id = ?")
       .get(membershipId) as { home: string | null } | undefined;
     // Older rows stored the configured path without resolving symlinks or normalizing Windows case.
-    const binding = `v1:${codexHome}`;
+    const binding = `v1:${home}`;
     if (!row || row.home === binding) return;
+    // v0.6.x stored an empty binding for providers without a Codex home; keep state only if the default profile matches.
+    const unbound = row.home === null || row.home === "" ||
+      (row.home === "v1:" && (legacyDefaultHome === undefined || home === legacyDefaultHome || configuredHome === legacyDefaultHome));
     const oldPath = process.platform === "win32" ? row.home?.toLowerCase() : row.home;
     this.runInTransaction(() => {
-      if (row.home !== null && oldPath !== codexHome && oldPath !== configuredHome) {
+      if (!unbound && oldPath !== home && oldPath !== configuredHome) {
         this.insights.clearQuota(membershipId);
         this.db.prepare("DELETE FROM quota_notices WHERE account_id = ?").run(membershipId);
         this.db.prepare("UPDATE task_runs SET external_session_id = NULL WHERE membership_id = ? AND external_session_id IS NOT NULL").run(membershipId);

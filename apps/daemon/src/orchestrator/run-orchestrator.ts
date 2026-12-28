@@ -51,7 +51,6 @@ import {
   allocatePortBlock,
   buildTaskEnv,
   bySkillScope,
-  childEnv,
   classifyEscalation,
   compileContext,
   computeRoutingSignals,
@@ -87,7 +86,7 @@ import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-co
 import type { Playbooks } from "./playbooks.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
 import { activated, pickModel, workerChoice } from "./model-choice.js";
-import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
+import { accountEnv, profileHomeOf, type ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
 import { checkStamp } from "./prepare-branch.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
@@ -684,7 +683,7 @@ export class RunOrchestrator {
     if (!context.adapter.capabilities.supportsSessionResume || !previous ||
         previous.provider !== context.adapter.id || previous.membershipId !== (context.membership?.id ?? null) ||
         previous.model !== context.model || !previous.externalSessionId) return null;
-    if (context.membership?.adapter === "codex-cli") {
+    if (context.membership && profileHomeOf(context.membership)) {
       // Resolving the binding also clears session IDs if this account's home changed.
       if (!this.deps.providerPool!.quotaIdentity(context.membership.id)) return null;
       return this.deps.repo.getTaskRun(previous.id)?.externalSessionId ?? null;
@@ -1901,8 +1900,15 @@ export class RunOrchestrator {
       if (this.stopRequested.has(taskId)) throw stoppedError(taskId);
       if (request.quotaClaim) this.assertQuotaClaim(taskId, request.quotaClaim);
       if (membership) launchIdentity = this.deps.providerPool!.quotaIdentity(membership.id);
-      if (request.resumeSessionId && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
+      if (membership && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
         throw conflict("The selected account has changed. Try again.");
+      }
+      if (membership) {
+        const current = this.deps.providerPool!.getMembership(membership.id);
+        if (!current || current.adapter !== membership.adapter || current.binary !== membership.binary ||
+            profileHomeOf(current) !== profileHomeOf(membership)) {
+          throw conflict("The selected account, model or effort changed. Choose again.");
+        }
       }
       // Auto chose before the handoff was prepared; the account may have run out since, and the pause must survive that.
       if (request.quotaClaim && membership && modelChoice?.pick.kind !== "ready" &&
@@ -1927,7 +1933,7 @@ export class RunOrchestrator {
         const current = membership && pool.getMembership(membership.id);
         if (!membership || !current || !request.reservation || current.adapter !== membership.adapter || current.binary !== membership.binary ||
             launchIdentity !== request.reservation.accountIdentity ||
-            (membership.adapter === "codex-cli" && codexHomeOf(current) !== codexHomeOf(membership)) ||
+            profileHomeOf(current) !== profileHomeOf(membership) ||
             (context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort) !== context.effort)) {
           throw conflict("The selected account, model or effort changed. Choose again.");
         }
@@ -2083,8 +2089,7 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const env = childEnv({ ...this.taskEnv(taskId), ...mcpBridge?.env, ...codexEnv(membership) });
-      delete env.CLAUDECODE;
+      const env = accountEnv(membership, { ...this.taskEnv(taskId), ...mcpBridge?.env });
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       spawnedAt = Date.now();
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
@@ -2210,7 +2215,8 @@ export class RunOrchestrator {
         const parsed = normalizeToolEvent(adapter.parseLine(line, stream));
         if (parsed.externalSessionId && !active.externalSessionId) {
           active.externalSessionId = parsed.externalSessionId;
-          if (membership?.adapter !== "codex-cli" || (launchIdentity && this.deps.providerPool!.quotaIdentity(membership.id) === launchIdentity)) {
+          if (!membership || !profileHomeOf(membership) ||
+              (launchIdentity && this.deps.providerPool!.quotaIdentity(membership.id) === launchIdentity)) {
             this.deps.repo.updateTaskRunSession(run.id, parsed.externalSessionId);
           }
         }
@@ -2378,7 +2384,7 @@ export class RunOrchestrator {
         });
         return;
       }
-      const exhausted = launchedPinned && accountLimited && state.nextSelection?.mode === "auto"
+      const exhausted = accountLimited
         ? pool.exhaustedAccounts(membership.id)
         : undefined;
       if (choice.mode === "auto" && context.attemptHandoffs < (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) {
@@ -2392,7 +2398,7 @@ export class RunOrchestrator {
           return;
         }
       }
-      if (exhausted) {
+      if (launchedPinned && exhausted && state.nextSelection?.mode === "auto") {
         this.pauseAfterQuota(active);
         return;
       }

@@ -13,7 +13,7 @@ import type {
 import { getAdapter } from "@acp/adapters";
 import { MAX_PROMPT_CHARS, NO_VERDICT_FINDING, promptCost } from "@acp/shared";
 import { childEnv, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
-import { codexEnv, type ProviderPool } from "./provider-pool.js";
+import { accountEnv, type ProviderPool } from "./provider-pool.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_TAIL = 4_000;
@@ -269,8 +269,7 @@ export class VerificationGate {
           ].join("\n")).text);
           const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true });
           const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args, { cwd: command.cwd });
-          const env = childEnv(codexEnv(membership));
-          delete env.CLAUDECODE;
+          const env = accountEnv(membership);
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });
           const parsed = parseAuditOutput(adapter, [result.stdout, result.stderr].filter(Boolean).join("\n"));
           audit = { reviewerMembershipId: membership.id, reviewerAdapter: adapter.id, sameMembershipFallback, ...parsed };

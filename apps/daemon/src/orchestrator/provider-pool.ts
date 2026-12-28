@@ -7,44 +7,101 @@ import {
 } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import {
-  buildModelCatalog, exhaustedAccounts, orderByQuota, quotaSignals, usedRatio,
+  buildModelCatalog, childEnv, exhaustedAccounts, orderByQuota, quotaSignals, usedRatio,
   type Availability, type ProvidersConfigLoader, type QuotaSignal
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 
-/** A codex home as an absolute path. No shell reads providers.yaml, so a leading ~ is expanded here. */
+const CLAUDE_PROFILE_DROP_ENV = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+  "ANTHROPIC_VERTEX_BASE_URL",
+  "ANTHROPIC_ORGANIZATION_ID",
+  "ANTHROPIC_PROFILE",
+  "ANTHROPIC_FOUNDRY_RESOURCE"
+];
+const CODEX_PROFILE_DROP_ENV = [
+  "OPENAI_API_KEY",
+  "CODEX_API_KEY",
+  "CODEX_ACCESS_TOKEN"
+];
+
+/** No shell reads providers.yaml, so a leading ~ is expanded here. */
 function resolveHome(dir: string): string {
   return path.resolve(dir.replace(/^~(?=$|[\\/])/, () => os.homedir()));
 }
 
-/** Resolve configured or inherited Codex homes before the process changes working directory. */
-export function codexEnv(m: ProviderMembershipConfig | null): Record<string, string> {
-  return m?.adapter === "codex-cli" && (m.codexHome !== undefined || process.env.CODEX_HOME !== undefined)
-    ? { CODEX_HOME: codexHomeOf(m) }
-    : {};
+/** Resolve the account profile before the CLI changes working directory. */
+export function profileHomeOf(
+  m: Pick<ProviderMembershipConfig, "adapter" | "codexHome" | "claudeConfigDir">,
+  home = os.homedir(),
+  env = process.env
+): string | null {
+  if (m.adapter === "codex-cli") return resolveHome(m.codexHome ?? env.CODEX_HOME ?? path.join(home, ".codex"));
+  if (m.adapter === "claude-code") return resolveHome(m.claudeConfigDir ?? env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"));
+  return null;
 }
 
-/** The folder a codex account writes its sessions to. */
-export function codexHomeOf(m: ProviderMembershipConfig): string {
-  return resolveHome(m.codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"));
+function hasInheritedEnv(keys: string[], env: NodeJS.ProcessEnv = process.env): boolean {
+  const targets = new Set(keys.map((key) => key.toUpperCase()));
+  return Object.entries(env).some(([key, value]) => value !== undefined && targets.has(key.toUpperCase()));
+}
+
+export function accountEnv(m: ProviderMembershipConfig | null, extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const drop = ["CLAUDECODE"];
+  const profileVars: Record<string, string> = {};
+  if (m?.adapter === "codex-cli") {
+    if (m.codexHome !== undefined) drop.push(...CODEX_PROFILE_DROP_ENV);
+    if (m.codexHome !== undefined || process.env.CODEX_HOME !== undefined) profileVars.CODEX_HOME = profileHomeOf(m)!;
+  } else if (m?.adapter === "claude-code") {
+    if (m.claudeConfigDir !== undefined) drop.push(...CLAUDE_PROFILE_DROP_ENV);
+    if (m.claudeConfigDir !== undefined || process.env.CLAUDE_CONFIG_DIR !== undefined) profileVars.CLAUDE_CONFIG_DIR = profileHomeOf(m)!;
+  }
+  const overridden = new Set(Object.keys(profileVars).map((key) => key.toUpperCase()));
+  const filteredExtra = extra
+    ? Object.fromEntries(Object.entries(extra).filter(([key]) => !overridden.has(key.toUpperCase())))
+    : undefined;
+  return childEnv({ ...filteredExtra, ...profileVars }, drop);
 }
 
 function normalizeHome(home: string): string {
   return process.platform === "win32" ? home.toLowerCase() : home;
 }
 
-function resolvedCodexHome(m: ProviderMembershipConfig): string | undefined {
-  if (m.adapter !== "codex-cli") return undefined;
+function inheritedCredentialSuffix(m: ProviderMembershipConfig): string {
+  if (m.adapter === "claude-code" && m.claudeConfigDir === undefined && hasInheritedEnv(CLAUDE_PROFILE_DROP_ENV)) {
+    return "::inherited-env";
+  }
+  if (m.adapter === "codex-cli" && m.codexHome === undefined && hasInheritedEnv(CODEX_PROFILE_DROP_ENV)) {
+    return "::inherited-env";
+  }
+  return "";
+}
+
+function resolvedProfileHome(m: ProviderMembershipConfig): string | undefined {
+  if (m.adapter === "antigravity-cli") return "shared";
+  const dir = profileHomeOf(m);
+  if (!dir) return undefined;
   try {
-    const home = fs.realpathSync.native(codexHomeOf(m));
-    return fs.statSync(home).isDirectory() ? normalizeHome(home) : undefined;
+    const home = fs.realpathSync.native(dir);
+    return fs.statSync(home).isDirectory() ? normalizeHome(home) + inheritedCredentialSuffix(m) : undefined;
   } catch {
     return undefined;
   }
 }
 
-function quotaHomeOf(m: ProviderMembershipConfig): string {
-  return resolvedCodexHome(m) ?? normalizeHome(codexHomeOf(m));
+function quotaHomeOf(m: ProviderMembershipConfig): string | null {
+  if (m.adapter === "antigravity-cli") return "shared";
+  const dir = profileHomeOf(m);
+  if (!dir) return null;
+  return resolvedProfileHome(m) ?? (normalizeHome(dir) + inheritedCredentialSuffix(m));
 }
 
 export interface SelectOptions {
@@ -96,8 +153,7 @@ export class ProviderPool {
     this.repo.runInTransaction(() => {
       for (const m of this.configLoader.getConfig().memberships) {
         this.repo.upsertProviderState(m);
-        if (m.adapter === "codex-cli") this.quotaIdentity(m.id);
-        else this.repo.setProviderCodexHome(m.id, "");
+        this.quotaIdentity(m.id);
       }
     });
   }
@@ -108,7 +164,7 @@ export class ProviderPool {
 
   private quotaAccounts() {
     return this.configLoader.getConfig().memberships.map((m) =>
-      ({ ...m, quotaKey: resolvedCodexHome(m), cliVersion: this.cliVersions.get(m.binary) }));
+      ({ ...m, quotaKey: resolvedProfileHome(m), cliVersion: this.cliVersions.get(m.binary) }));
   }
 
   modelCatalog(): ModelCatalog {
@@ -121,10 +177,12 @@ export class ProviderPool {
 
   quotaAliases(membershipId: string): string[] {
     const membership = this.getMembership(membershipId);
-    const home = membership && resolvedCodexHome(membership);
+    if (!membership) return [membershipId];
+    const home = resolvedProfileHome(membership);
     if (!home) return [membershipId];
     return this.configLoader.getConfig().memberships
-      .filter((candidate) => candidate.id === membershipId || resolvedCodexHome(candidate) === home)
+      .filter((candidate) => candidate.id === membershipId ||
+        (candidate.adapter === membership.adapter && resolvedProfileHome(candidate) === home))
       .map((candidate) => candidate.id);
   }
 
@@ -242,6 +300,11 @@ export class ProviderPool {
 
     const isAvailable = (m: ProviderMembershipConfig) => {
       if (opts?.quotaContinuation && this.availability(m, opts.ignoreConcurrency ? "lead" : "worker") !== "ready") return false;
+      const aliases = this.quotaAliases(m.id);
+      for (const aliasId of aliases) {
+        const aliasState = this.getState(aliasId);
+        if (aliasState?.cooldownUntil && Date.parse(aliasState.cooldownUntil) > now) return false;
+      }
       const state = this.getState(m.id);
       if (!state) return true;
       if (state.cooldownUntil && Date.parse(state.cooldownUntil) > now) return false;
@@ -280,9 +343,20 @@ export class ProviderPool {
   quotaIdentity(membershipId: string): string | null {
     const membership = this.getMembership(membershipId);
     if (!membership) return null;
-    if (membership.adapter !== "codex-cli") return `${membership.adapter}:${membership.id}`;
     const home = quotaHomeOf(membership);
-    this.repo.setProviderCodexHome(membership.id, home, normalizeHome(codexHomeOf(membership)));
+    if (home === null) return `${membership.adapter}:${membership.id}`;
+    const configured = membership.adapter === "antigravity-cli" ? "shared" : normalizeHome(profileHomeOf(membership)!);
+    let legacyDefaultHome: string | undefined;
+    if (membership.adapter === "antigravity-cli") legacyDefaultHome = "shared";
+    else if (membership.adapter === "claude-code") {
+      const def = profileHomeOf({ adapter: "claude-code" })!;
+      try {
+        legacyDefaultHome = normalizeHome(fs.realpathSync.native(def));
+      } catch {
+        legacyDefaultHome = normalizeHome(def);
+      }
+    }
+    this.repo.setProviderHome(membership.id, home, configured, legacyDefaultHome);
     return `${membership.adapter}:${home}`;
   }
 
@@ -313,9 +387,10 @@ export class ProviderPool {
   }
 
   getFallbackOrder(selectedId: string | null): string[] {
+    const excluded = selectedId ? this.exhaustedAccounts(selectedId) : new Set<string>();
     return this.configLoader
       .getConfig()
-      .memberships.filter((m) => m.enabled && m.id !== selectedId)
+      .memberships.filter((m) => m.enabled && !excluded.has(m.id))
       .sort((a, b) => a.priority - b.priority)
       .map((m) => m.id);
   }
@@ -373,7 +448,7 @@ export class ProviderPool {
     const results: ProviderState[] = [];
     const offered = JSON.stringify(this.modelCatalog());
     for (const m of this.configLoader.getConfig().memberships) {
-      const health = await getAdapter(m.adapter).healthCheck(m.binary);
+      const health = await getAdapter(m.adapter).healthCheck(m.binary, accountEnv(m));
       if (health.version) this.cliVersions.set(m.binary, health.version);
       const existing = this.getState(m.id);
       const inCooldown = existing?.cooldownUntil && Date.parse(existing.cooldownUntil) > Date.now();
