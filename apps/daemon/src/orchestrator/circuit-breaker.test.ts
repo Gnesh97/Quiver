@@ -62,7 +62,7 @@ describe("detectCriticalAction", () => {
     const command = (value: string) => detectCriticalAction(event("run.tool", value, { item: { command: value } }))?.kind;
     for (const secret of ["cat 'config(prod)'/.env", "cat \"my dir\"/.env.local", "echo $(cat .env)", "Get-Content .env,.env.local",
       "bash -lc \"cd app && cat .env\"", "\"C:\\\\Windows\\\\powershell.exe\" -NoProfile -Command \"Get-Content '.env'\"", "# don't\ncat .env",
-      "KEY=\"$(cat .env)\"", "echo \"$(echo \"$(cat .env)\")\"", "pwsh -Command 'Write-Output 1' \"$(cat .env)\"", "cat certs/my.server.key"]) {
+      "KEY=\"$(cat .env)\"", "echo \"$(echo \"$(cat .env)\")\"", "pwsh -Command 'Write-Output 1' \"$(cat .env)\"", "cat certs/my.server.key", "cat.exe .env", "cat<.env"]) {
       expect([secret, command(secret)]).toEqual([secret, "secret_access"]);
     }
   });
