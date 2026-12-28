@@ -45,14 +45,33 @@ function repository(root: string) {
     hasPythonTests(): boolean {
       const testsDir = safePath("tests", "directory");
       if (!testsDir) return false;
-      try {
-        return fs.readdirSync(testsDir).some((name) =>
-          /^(?:test_.*\.py|.*_test\.py)$/i.test(name) &&
-          safePath(path.join("tests", name), "file") !== undefined
-        );
-      } catch {
-        return false;
+      const visited = new Set<string>([testsDir]);
+      const queue: Array<{ rel: string; dir: string; depth: number }> = [{ rel: "tests", dir: testsDir, depth: 0 }];
+      let seen = 0;
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        let entries: string[];
+        try {
+          entries = fs.readdirSync(current.dir);
+        } catch {
+          continue;
+        }
+        for (const name of entries) {
+          if (++seen > 200) return false;
+          const relEntry = path.join(current.rel, name);
+          if (/^(?:test_.*\.py|.*_test\.py)$/i.test(name) && safePath(relEntry, "file") !== undefined) {
+            return true;
+          }
+          if (current.depth < 4) {
+            const subDir = safePath(relEntry, "directory");
+            if (subDir && !visited.has(subDir)) {
+              visited.add(subDir);
+              queue.push({ rel: relEntry, dir: subDir, depth: current.depth + 1 });
+            }
+          }
+        }
       }
+      return false;
     },
     read(name: string): string | undefined {
       const resolved = safePath(name, "file", { requireSizeLimit: true });

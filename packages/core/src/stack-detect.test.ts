@@ -149,11 +149,18 @@ it.each(["ruff.toml", ".ruff.toml"])("uses tests and %s with pyproject", (ruff) 
 it("does not trigger pytest for a non-Python tests directory in a mixed repo", () => {
   write("package.json", '{"scripts":{"test":"vitest"}}');
   write("pyproject.toml", "[project]");
-  fs.mkdirSync(file("tests"));
-  write("tests/ui.test.ts");
+  fs.mkdirSync(file("tests/unit"), { recursive: true });
+  write("tests/unit/ui.test.ts");
   const { stacks, setup } = detect();
   expect(stacks).toEqual(["node", "python"]);
   expect(setup.verify.test).toEqual([command("npm", "run", "test")]);
+});
+
+it("detects nested Python test files under tests subdirectories", () => {
+  write("pyproject.toml", "[project]");
+  fs.mkdirSync(file("tests/unit"), { recursive: true });
+  write("tests/unit/test_parser.py");
+  expect(detect().setup.verify.test).toEqual([command("pytest")]);
 });
 
 it("detects lockfile-free pnpm workspaces and declared packageManager without frozen lockfile", () => {
