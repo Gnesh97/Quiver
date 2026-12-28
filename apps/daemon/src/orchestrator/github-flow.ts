@@ -8,7 +8,7 @@ import {
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { Playbooks } from "./playbooks.js";
-import { approvedConfig, checkBranch, commitMessage, commitTaskWork, describeError, listFiles, pathRules } from "./prepare-branch.js";
+import { approvedConfig, checkBranch, checkStamp, commitMessage, commitTaskWork, describeError, listFiles, pathRules } from "./prepare-branch.js";
 import type { RunOrchestrator } from "./run-orchestrator.js";
 import { runVerifyCommands } from "./verification-gate.js";
 
@@ -173,7 +173,10 @@ export class GithubFlow {
     }
     await this.refusePrivate(worktreePath, remoteBase, tested, base, roots);
 
-    const checks = await this.checkCommit(task, rootPath, tested, config);
+    // Checks that passed on these very files with these very commands are not run a second time.
+    const stamp = checkStamp(await worktreeManager.treeOf(worktreePath, tested), config);
+    const earlier = this.latestEvidence(task.id);
+    const checks = earlier?.verified === stamp ? earlier.checks : await this.checkCommit(task, rootPath, tested, config);
     const failed = checks.find((check) => !check.ok);
     if (failed) {
       throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
@@ -205,7 +208,7 @@ export class GithubFlow {
       const spec = task.specArtifactId ? repo.getArtifact(task.specArtifactId)?.payload as Partial<SpecPayload> | undefined : undefined;
       pr = await onGithub("The branch is on GitHub, but the pull request could not be opened", createDraftPullRequest(rootPath, remoteRepo, {
         base, head: branch, title: prTitle(task, roots),
-        body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots,
+        body: buildPrBody({ task, evidence: { checks, audit: this.latestEvidence(task.id)?.audit ?? null }, issueNumber: task.issueNumber, roots,
           // Merging one task of a larger spec must not close the issue the others still work on.
           closes: (spec?.plan?.nodes.length ?? 0) <= 1 })
       }));
@@ -267,10 +270,10 @@ export class GithubFlow {
     }
   }
 
-  private latestAudit(taskId: string) {
+  private latestEvidence(taskId: string) {
     const bundle = this.deps.repo.listArtifactsByTask(taskId).filter((artifact) => artifact.kind === "evidence_bundle")
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
-    return EvidenceBundlePayloadSchema.safeParse(bundle?.payload).data?.audit ?? null;
+    return EvidenceBundlePayloadSchema.safeParse(bundle?.payload).data ?? null;
   }
 
   private async repoOf(workspace: Workspace): Promise<string> {

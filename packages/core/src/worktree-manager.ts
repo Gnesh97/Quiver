@@ -623,6 +623,10 @@ export class WorktreeManager {
       worktreePath, timeoutMs);
   }
 
+  async treeOf(worktreePath: string, commit: string): Promise<string> {
+    return (await runGit(["rev-parse", `${commit}^{tree}`], worktreePath)).trim();
+  }
+
   async headCommit(worktreePath: string): Promise<string> {
     return (await runGit(["rev-parse", "HEAD"], worktreePath)).trim();
   }

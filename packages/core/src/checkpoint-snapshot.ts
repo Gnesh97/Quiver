@@ -116,6 +116,20 @@ export async function captureWorktreeSnapshot(
   opts: { timeoutMs?: number } = {}
 ): Promise<{ commitSha: string; treeSha: string }> {
   assertCheckpointRef(refName);
+  return snapshot(worktreePath, refName, exclude, opts);
+}
+
+/** The tree a snapshot of the work folder would have, without keeping a commit or a ref of it. */
+export async function worktreeTree(worktreePath: string, exclude: (relPath: string) => boolean): Promise<string> {
+  return (await snapshot(worktreePath, null, exclude, {})).treeSha;
+}
+
+async function snapshot(
+  worktreePath: string,
+  refName: string | null,
+  exclude: (relPath: string) => boolean,
+  opts: { timeoutMs?: number }
+): Promise<{ commitSha: string; treeSha: string }> {
   const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const git = (args: string[], extra: { stdin?: string; env?: Record<string, string> } = {}) =>
     runGit(args, worktreePath, { ...extra, deadline });
@@ -163,6 +177,7 @@ export async function captureWorktreeSnapshot(
     await git(["-c", "core.safecrlf=false", "update-index", "--add", "--replace", "-z", "--stdin"],
       { env, stdin: joinNul(included) });
     const treeSha = (await git(["write-tree"], { env })).trim();
+    if (refName === null) return { commitSha: "", treeSha };
     // A merge that is resolved but not committed yet: without its other side, a conflict check would report it again.
     const merging = await git(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).then((out) => out.trim(), () => "");
     const parents = [head, ...(merging ? [merging] : [])].flatMap((parent) => ["-p", parent]);
