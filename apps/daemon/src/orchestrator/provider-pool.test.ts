@@ -117,6 +117,23 @@ describe("ProviderPool", () => {
     close();
   });
 
+  it("announces a model catalog that a probed CLI version changed, and only then", async () => {
+    const { pool, close } = setup();
+    const changed = vi.fn();
+    pool.setOnCatalogChanged(changed);
+    let version = "codex-cli 0.172.0";
+    const probes = ["codex-cli", "claude-code"].map((id) => vi.spyOn(getAdapter(id), "healthCheck")
+      .mockImplementation(async () => ({ ok: true, version: id === "codex-cli" ? version : "1.0.0", error: null })));
+    await pool.runHealthChecks();
+    await pool.runHealthChecks();
+    expect(changed).toHaveBeenCalledTimes(1);
+    version = "codex-cli 0.180.0";
+    await pool.runHealthChecks();
+    expect(changed).toHaveBeenCalledTimes(2);
+    probes.forEach((probe) => probe.mockRestore());
+    close();
+  });
+
   it("skips a membership marked unavailable", () => {
     const { pool, close } = setup();
     pool.markUnavailable("m1", "ENOENT");

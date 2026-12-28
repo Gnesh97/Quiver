@@ -63,6 +63,7 @@ export interface SelectOptions {
 export class ProviderPool {
   /** What each binary last reported; some models need a newer CLI. */
   private readonly cliVersions = new Map<string, string>();
+  private onCatalogChanged?: () => void;
   private readonly activeCounts = new Map<string, number>();
   private modelEfforts: ModelEfforts = {};
 
@@ -76,6 +77,11 @@ export class ProviderPool {
 
   setOnUpdated(fn: (state: ProviderState) => void): void {
     this.onUpdated = fn;
+  }
+
+  /** A probed CLI version can add or remove models, which clients must read again. */
+  setOnCatalogChanged(fn: () => void): void {
+    this.onCatalogChanged = fn;
   }
 
   getErrorRules(): ErrorRules {
@@ -365,6 +371,7 @@ export class ProviderPool {
 
   async runHealthChecks(): Promise<ProviderState[]> {
     const results: ProviderState[] = [];
+    const offered = JSON.stringify(this.modelCatalog());
     for (const m of this.configLoader.getConfig().memberships) {
       const health = await getAdapter(m.adapter).healthCheck(m.binary);
       if (health.version) this.cliVersions.set(m.binary, health.version);
@@ -379,6 +386,7 @@ export class ProviderPool {
         results.push(updated);
       }
     }
+    if (JSON.stringify(this.modelCatalog()) !== offered) this.onCatalogChanged?.();
     return results;
   }
 
