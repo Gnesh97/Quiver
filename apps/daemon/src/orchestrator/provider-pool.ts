@@ -75,7 +75,7 @@ function normalizeHome(home: string): string {
   return process.platform === "win32" ? home.toLowerCase() : home;
 }
 
-function inheritedCredentialSuffix(m: ProviderMembershipConfig): string {
+function inheritedCredentialSuffix(m: Pick<ProviderMembershipConfig, "adapter" | "codexHome" | "claudeConfigDir">): string {
   if (m.adapter === "claude-code" && m.claudeConfigDir === undefined && hasInheritedEnv(CLAUDE_PROFILE_DROP_ENV)) {
     return "::inherited-env";
   }
@@ -85,7 +85,7 @@ function inheritedCredentialSuffix(m: ProviderMembershipConfig): string {
   return "";
 }
 
-function resolvedProfileHome(m: ProviderMembershipConfig): string | undefined {
+function resolvedProfileHome(m: Pick<ProviderMembershipConfig, "adapter" | "codexHome" | "claudeConfigDir">): string | undefined {
   if (m.adapter === "antigravity-cli") return "shared";
   const dir = profileHomeOf(m);
   if (!dir) return undefined;
@@ -97,7 +97,7 @@ function resolvedProfileHome(m: ProviderMembershipConfig): string | undefined {
   }
 }
 
-function quotaHomeOf(m: ProviderMembershipConfig): string | null {
+function quotaHomeOf(m: Pick<ProviderMembershipConfig, "adapter" | "codexHome" | "claudeConfigDir">): string | null {
   if (m.adapter === "antigravity-cli") return "shared";
   const dir = profileHomeOf(m);
   if (!dir) return null;
@@ -301,17 +301,23 @@ export class ProviderPool {
     const isAvailable = (m: ProviderMembershipConfig) => {
       if (opts?.quotaContinuation && this.availability(m, opts.ignoreConcurrency ? "lead" : "worker") !== "ready") return false;
       const aliases = this.quotaAliases(m.id);
+      let counted = 0;
+      let windowLimit = m.windowLimit;
       for (const aliasId of aliases) {
+        const alias = this.getMembership(aliasId);
+        if (alias?.enabled) windowLimit = Math.min(windowLimit, alias.windowLimit);
         const aliasState = this.getState(aliasId);
-        if (aliasState?.cooldownUntil && Date.parse(aliasState.cooldownUntil) > now) return false;
+        if (!aliasState) continue;
+        if (aliasState.cooldownUntil && Date.parse(aliasState.cooldownUntil) > now) return false;
+        if (alias && aliasState.windowStartedAt !== null &&
+            Date.parse(aliasState.windowStartedAt) + alias.windowDurationSec * 1000 > now) {
+          counted += aliasState.windowCount;
+        }
       }
+      if (counted >= windowLimit) return false;
       const state = this.getState(m.id);
       if (!state) return true;
-      if (state.cooldownUntil && Date.parse(state.cooldownUntil) > now) return false;
       if (state.healthStatus === "unavailable") return false;
-      const windowActive =
-        state.windowStartedAt !== null && now - Date.parse(state.windowStartedAt) < m.windowDurationSec * 1000;
-      if (windowActive && state.windowCount >= m.windowLimit) return false;
       used.set(m.id, usedRatio(state, state.quota, m.windowDurationSec, now, quota.criticalRatio));
       return opts?.ignoreConcurrency === true || state.activeRuns < m.concurrencyLimit;
     };
@@ -349,12 +355,7 @@ export class ProviderPool {
     let legacyDefaultHome: string | undefined;
     if (membership.adapter === "antigravity-cli") legacyDefaultHome = "shared";
     else if (membership.adapter === "claude-code") {
-      const def = profileHomeOf({ adapter: "claude-code" })!;
-      try {
-        legacyDefaultHome = normalizeHome(fs.realpathSync.native(def));
-      } catch {
-        legacyDefaultHome = normalizeHome(def);
-      }
+      legacyDefaultHome = quotaHomeOf({ adapter: "claude-code" }) ?? undefined;
     }
     this.repo.setProviderHome(membership.id, home, configured, legacyDefaultHome);
     return `${membership.adapter}:${home}`;

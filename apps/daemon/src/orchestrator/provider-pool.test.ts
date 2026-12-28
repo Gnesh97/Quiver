@@ -669,4 +669,122 @@ memberships:
       db.close();
     }
   });
+
+  it("preserves legacy Codex v1:<home> state when upgrading with OPENAI_API_KEY set", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(limit.observedAt));
+    const home = makeTempDir();
+    vi.stubEnv("CODEX_HOME", home);
+    vi.stubEnv("OPENAI_API_KEY", "sk-test-inherited");
+    const { db, repo, loader, close } = setup();
+    try {
+      const realHome = fs.realpathSync.native(home);
+      const normalized = process.platform === "win32" ? realHome.toLowerCase() : realHome;
+      db.prepare("UPDATE provider_state SET codex_home = ? WHERE membership_id = ?").run(`v1:${normalized}`, "m1");
+      const workspace = repo.createWorkspace({ name: "test", rootPath: home });
+      const task = repo.createTask({ workspaceId: workspace.id, prompt: "Task" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "fake.jsonl", membershipId: "m1" });
+      repo.updateTaskRunSession(run.id, "legacy-codex-session");
+      repo.incrementProviderWindow("m1", 600);
+
+      const upgraded = new ProviderPool(repo, loader);
+      expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m1"))
+        .toEqual({ codex_home: `v1:${normalized}::inherited-env` });
+      expect(repo.getTaskRun(run.id)?.externalSessionId).toBe("legacy-codex-session");
+      expect(upgraded.getState("m1")).toMatchObject({ windowCount: 1, windowStartedAt: limit.observedAt });
+    } finally {
+      close();
+    }
+  });
+
+  it("enforces shared windowLimit across Antigravity aliases during Auto selection", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(limit.observedAt));
+    const dir = makeTempDir();
+    const cfgPath = path.join(dir, "providers.yaml");
+    fs.writeFileSync(cfgPath, `version: 1
+defaultCooldownSec: 60
+maxHandoffs: 3
+errorRules: { rate_limit: [], auth: [], transient: [] }
+memberships:
+  - { id: agy-1, adapter: antigravity-cli, label: Agy 1, binary: agy, priority: 1, enabled: true, concurrencyLimit: 1, windowLimit: 1, windowDurationSec: 3600 }
+  - { id: agy-2, adapter: antigravity-cli, label: Agy 2, binary: agy, priority: 2, enabled: true, concurrencyLimit: 1, windowLimit: 5, windowDurationSec: 3600 }
+  - { id: claude-1, adapter: claude-code, label: Claude, binary: claude, priority: 3, enabled: true, concurrencyLimit: 1, windowLimit: 10, windowDurationSec: 3600 }
+`);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    runMigrations(db);
+    const loader = new ProvidersConfigLoader(cfgPath);
+    const pool = new ProviderPool(new DaemonRepository(db), loader);
+    try {
+      pool.recordWindowUsage("agy-1");
+      expect(pool.selectMembership()?.id).toBe("claude-1");
+    } finally {
+      loader.close();
+      db.close();
+    }
+  });
+
+  it("handles legacy v1: Claude upgrades with CLAUDE_CODE_OAUTH_TOKEN set", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(limit.observedAt));
+    const home = makeTempDir();
+    vi.stubEnv("CLAUDE_CONFIG_DIR", home);
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-inherited");
+    const realHome = fs.realpathSync.native(home);
+    const normalized = process.platform === "win32" ? realHome.toLowerCase() : realHome;
+    const cooldownUntil = "2026-09-10T13:00:00.000Z";
+
+    // Unchanged default Claude keeps inherited token state.
+    const defaultSetup = setup();
+    try {
+      defaultSetup.db.prepare("UPDATE provider_state SET codex_home = 'v1:', window_count = 3, window_started_at = ?, cooldown_until = ? WHERE membership_id = ?")
+        .run(limit.observedAt, cooldownUntil, "m2");
+      const upgraded = new ProviderPool(defaultSetup.repo, defaultSetup.loader);
+      expect(defaultSetup.db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m2"))
+        .toEqual({ codex_home: `v1:${normalized}::inherited-env` });
+      expect(upgraded.getState("m2")).toMatchObject({ windowCount: 3, windowStartedAt: limit.observedAt, cooldownUntil });
+    } finally {
+      defaultSetup.close();
+    }
+
+    // Switching to explicit claudeConfigDir pointing to the same folder drops inherited OAuth and resets old token cooldown.
+    const dir = makeTempDir();
+    const cfgPath = path.join(dir, "providers.yaml");
+    fs.writeFileSync(cfgPath, `version: 1
+defaultCooldownSec: 60
+maxHandoffs: 3
+errorRules: { rate_limit: [], auth: [], transient: [] }
+memberships:
+  - id: m2
+    adapter: claude-code
+    label: Claude Explicit
+    binary: claude
+    priority: 1
+    enabled: true
+    concurrencyLimit: 1
+    windowLimit: 10
+    windowDurationSec: 3600
+    claudeConfigDir: ${JSON.stringify(home)}
+`);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    repo.upsertProviderState({
+      id: "m2", adapter: "claude-code", label: "Claude Explicit", binary: "claude",
+      priority: 1, enabled: true, concurrencyLimit: 1, windowLimit: 10, windowDurationSec: 3600,
+      claudeConfigDir: home
+    });
+    db.prepare("UPDATE provider_state SET codex_home = 'v1:', window_count = 3, window_started_at = ?, cooldown_until = ? WHERE membership_id = ?")
+      .run(limit.observedAt, cooldownUntil, "m2");
+    const loader = new ProvidersConfigLoader(cfgPath);
+    try {
+      const pool = new ProviderPool(repo, loader);
+      expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m2"))
+        .toEqual({ codex_home: `v1:${normalized}` });
+      expect(pool.getState("m2")).toMatchObject({ windowCount: 0, windowStartedAt: null, cooldownUntil: null });
+    } finally {
+      loader.close();
+      db.close();
+    }
+  });
 });

@@ -890,10 +890,15 @@ export class DaemonRepository {
     if (!row || row.home === binding) return;
     // v0.6.x stored an empty binding for providers without a Codex home; keep state only if the default profile matches.
     const unbound = row.home === null || row.home === "" ||
-      (row.home === "v1:" && (legacyDefaultHome === undefined || home === legacyDefaultHome || configuredHome === legacyDefaultHome));
+      (row.home === "v1:" && (legacyDefaultHome === undefined || home === legacyDefaultHome));
     const oldPath = process.platform === "win32" ? row.home?.toLowerCase() : row.home;
+    const baseHome = home.endsWith("::inherited-env") ? home.slice(0, -"::inherited-env".length) : null;
+    const sameLegacyInherited = baseHome !== null && (
+      oldPath === `v1:${baseHome}` || oldPath === `v1:${configuredHome}` ||
+      oldPath === baseHome || oldPath === configuredHome
+    );
     this.runInTransaction(() => {
-      if (!unbound && oldPath !== home && oldPath !== configuredHome) {
+      if (!unbound && !sameLegacyInherited && oldPath !== home && oldPath !== configuredHome) {
         this.insights.clearQuota(membershipId);
         this.db.prepare("DELETE FROM quota_notices WHERE account_id = ?").run(membershipId);
         this.db.prepare("UPDATE task_runs SET external_session_id = NULL WHERE membership_id = ? AND external_session_id IS NOT NULL").run(membershipId);

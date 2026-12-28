@@ -27,7 +27,11 @@ const backup = { accountId: "backup", model: "claude-haiku-5-5", reasoningEffort
 const reserve = { accountId: "reserve", model: "claude-sonnet-5-6", reasoningEffort: "medium" } as const;
 const pinned = (target: ModelTarget, fallback: ModelTarget | null = null): ModelSelection =>
   ({ mode: "pinned", primary: target, fallback });
-const claudeMember = (id: string, priority: number) => ({ ...member(id, priority), adapter: "claude-code" });
+const claudeMember = (id: string, priority: number) => {
+  const claudeConfigDir = path.join(dir, `claude-${id}`);
+  fs.mkdirSync(claudeConfigDir, { recursive: true });
+  return { ...member(id, priority), adapter: "claude-code", claudeConfigDir };
+};
 
 let dir: string;
 let db: ReturnType<typeof openDatabase>;

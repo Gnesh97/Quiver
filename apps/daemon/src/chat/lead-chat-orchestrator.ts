@@ -35,7 +35,7 @@ import {
   type RoutingConfigLoader
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
-import { activated, pickModel } from "../orchestrator/model-choice.js";
+import { activated, pickModel, validateStoredSelection } from "../orchestrator/model-choice.js";
 import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
@@ -593,7 +593,7 @@ export class LeadChatOrchestrator {
               throw chatError("CONFLICT", "Choose an available account to continue.");
             }
             if (pinned) {
-              pool.validateSelection(next.selection);
+              validateStoredSelection(pool, next.selection);
               const current = pool.getMembership(membership.id);
               if (current?.adapter !== membership.adapter || current.binary !== membership.binary || pool.checkTarget(pinned.target, "lead") !== "ready") {
                 throw chatError("CONFLICT", "The chosen account cannot start this turn.");

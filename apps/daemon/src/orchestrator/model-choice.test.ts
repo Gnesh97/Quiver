@@ -107,6 +107,17 @@ describe("pickModel", () => {
     pool.acquireSlot(fallback.accountId);
     expect(pickModel(pool, state, "worker", primary.accountId)).toEqual({ kind: "pause" });
   });
+
+  it("drops a persisted shared-quota backup so a healthy primary still runs, while rejecting new submissions", () => {
+    const { pool } = setup();
+    const alias = { ...primary, accountId: "alias", reasoningEffort: "low" } as const;
+    const invalidPair: ModelSelection = { mode: "pinned", primary, fallback: alias };
+
+    expect(() => pool.validateSelection(invalidPair)).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    const state = initialSelectionState(invalidPair);
+    expect(pickModel(pool, state, "lead")).toMatchObject({ kind: "ready", slot: "primary", target: primary });
+    expect(pickModel(pool, state, "lead", primary.accountId)).toEqual({ kind: "pause" });
+  });
 });
 
 describe("activated", () => {
