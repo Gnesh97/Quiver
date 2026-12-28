@@ -54,6 +54,13 @@ describe("manual catalog", () => {
     });
   });
 
+  it("still loads effort limits saved for a retired model, without offering it", () => {
+    const saved = { "codex-cli": { "gpt-5.5": ["low"], "gpt-5.6-sol": ["low"], "gpt-5.6-terra": ["max"] } } as const;
+    const restrictions = ModelEffortsSchema.parse(saved);
+    const [codex] = buildModelCatalog(accounts, restrictions);
+    expect(codex?.models.map((m) => m.model).filter((m) => m in saved["codex-cli"])).toEqual([]);
+  });
+
   it("only narrows verified options", () => {
     for (const [adapter, model, efforts] of [
       ["codex-cli", "gpt-6-luna", ["max"]], ["codex-cli", "gpt-unknown", ["low"]],

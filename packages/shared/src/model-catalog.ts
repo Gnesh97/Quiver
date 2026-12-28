@@ -34,6 +34,9 @@ export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = 
   ]
 };
 
+/** No longer offered. A routing.yaml saved earlier may still name them, and must keep loading. */
+const retired = new Set(["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra"]);
+
 export function manualModels(adapter: string): readonly CatalogModel[] {
   return Object.hasOwn(MANUAL_MODELS, adapter) ? MANUAL_MODELS[adapter]! : [];
 }
@@ -59,6 +62,7 @@ export const ModelEffortsSchema = z.record(z.string(), z.record(z.string(), z.ar
   .superRefine((config, ctx) => {
     for (const [adapter, models] of Object.entries(config)) {
       for (const [model, efforts] of Object.entries(models)) {
+        if (adapter === "codex-cli" && retired.has(model)) continue;
         const entry = manualModels(adapter).find((candidate) => candidate.model === model);
         if (!entry || efforts.some((level) => !entry.efforts.includes(level))) {
           ctx.addIssue({ code: "custom", path: [adapter, model], message: "Unsupported model or effort." });
