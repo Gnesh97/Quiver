@@ -32,6 +32,7 @@ function MemoryForm({ initial, submitLabel, onSubmit, onCancel }: {
   const [content, setContent] = useState(initial?.content ?? "");
   const [tags, setTags] = useState(initial?.tags.join(", ") ?? "");
   const [saving, setSaving] = useState(false);
+  const dirty = title !== (initial?.title ?? "") || content !== (initial?.content ?? "") || tags !== (initial?.tags.join(", ") ?? "") || kind !== (initial?.kind ?? "note");
 
   async function submit() {
     setSaving(true);
@@ -46,7 +47,7 @@ function MemoryForm({ initial, submitLabel, onSubmit, onCancel }: {
   }
 
   return (
-    <form className="space-y-1 rounded-md border border-border p-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <form data-unsaved={dirty || undefined} className="space-y-1 rounded-md border border-border p-2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <select aria-label="Note kind" value={kind} onChange={(e) => setKind(e.target.value as MemoryKind)} className={field}>
         {MemoryKindSchema.options.map((option) => <option key={option} value={option}>{option.replaceAll("_", " ")}</option>)}
       </select>
@@ -80,7 +81,7 @@ function RepeatedProblem({ problem, onSave, onIgnore }: {
     void act(() => onSave(problem.signature, { title: problem.title, content: content.trim(), target }));
 
   return (
-    <article aria-label="Repeated problem" className="space-y-1 rounded-md border border-attention/40 bg-card p-2">
+    <article aria-label="Repeated problem" data-unsaved={content.trim() ? true : undefined} className="space-y-1 rounded-md border border-attention/40 bg-card p-2">
       <p className="text-attention">Repeated problem: seen in {problem.taskCount} tasks</p>
       <h3 className="break-words font-medium text-foreground">{problem.title}</h3>
       <pre aria-label="Output of the failed check" className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-secondary p-1.5 text-muted-foreground">{problem.sample}</pre>
