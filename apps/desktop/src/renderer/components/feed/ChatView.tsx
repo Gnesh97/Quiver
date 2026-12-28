@@ -1,6 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { ChatMessage, Task } from "@acp/shared";
 import { chatMessageText } from "@/lib/copy";
+import { tickTextContent } from "@/lib/live-clock";
+import { deriveReplyDurationMs, formatDuration, formatFullTimestamp, formatLiveElapsed, formatMessageTimestamp, previousUserMessage } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { SkeletonLines } from "@/components/ui/skeleton";
 import { EmptyState } from "./EmptyState";
@@ -37,12 +39,48 @@ const messageClasses: Record<ChatMessage["role"], string> = {
 
 const prose = "whitespace-pre-wrap break-words text-sm leading-6";
 
+function messageTime(messages: ChatMessage[], index: number) {
+  const message = messages[index];
+  if (!message || message.role === "system") return null;
+  const received = formatFullTimestamp(message.createdAt);
+  const durationMs = deriveReplyDurationMs(messages, index);
+  const duration = durationMs === null ? "" : formatDuration(durationMs);
+  const sent = duration ? previousUserMessage(messages, index) : null;
+  const title = sent
+    ? `Sent ${formatFullTimestamp(sent.createdAt)} · Replied ${received} · ${duration}`
+    : received;
+  return (
+    <time
+      className={cn("text-[11px] tabular-nums text-muted-foreground", message.role === "user" ? "self-end" : "self-start")}
+      dateTime={message.createdAt}
+      title={title}
+    >
+      {formatMessageTimestamp(message.createdAt)}{duration && ` · ${duration}`}
+    </time>
+  );
+}
+
 /** The conversation. Typing happens in the composer below it. */
 export function ChatView(props: ChatViewProps) {
   const { messages, running, paused, requests, accountLabels = {} } = props;
   const streamingText = paused ? "" : props.streamingText;
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const wasLoadingRef = useRef(props.loading);
+  const turnStartRef = useRef<number | null>(null);
+  const last = messages.at(-1);
+  const userStart = last?.role === "user" ? Date.parse(last.createdAt) : NaN;
+  if (!running || paused) {
+    turnStartRef.current = null;
+  } else if (turnStartRef.current === null || (wasLoadingRef.current && !props.loading)) {
+    turnStartRef.current = Number.isFinite(userStart) ? userStart : (turnStartRef.current ?? Date.now());
+  }
+  wasLoadingRef.current = props.loading;
+  const startMs = turnStartRef.current ?? 0;
+  const thinkingRef = useCallback(
+    tickTextContent((nowMs) => `Thinking · ${formatLiveElapsed(nowMs - startMs)}`, Boolean(running && !paused)),
+    [startMs, running, paused]
+  );
 
   useEffect(() => {
     const el = feedRef.current;
@@ -87,11 +125,12 @@ export function ChatView(props: ChatViewProps) {
       }}
       className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 py-2 outline-none"
     >
-      {messages.map((message) => (
+      {messages.map((message, index) => (
         <div key={message.id} className="flex flex-col gap-2">
           {message.role === "assistant"
             ? <Markdown text={message.content} />
             : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
+          {messageTime(messages, index)}
           {message.linkedTaskIds.map((taskId) => {
             const task = props.tasks.find((entry) => entry.id === taskId);
             return task && (
@@ -104,7 +143,12 @@ export function ChatView(props: ChatViewProps) {
         </div>
       ))}
       {streamingText && <div aria-busy="true"><Markdown text={streamingText} /></div>}
-      {running && !streamingText && <p className="self-start text-xs text-muted-foreground motion-safe:animate-pulse">Thinking...</p>}
+      {running && !paused && !streamingText && (
+        <p className="self-start text-xs tabular-nums text-muted-foreground motion-safe:animate-pulse" title={formatFullTimestamp(startMs)}>
+          <span className="sr-only">Thinking</span>
+          <span ref={thinkingRef} aria-hidden="true" />
+        </p>
+      )}
       {/* Too long to be read out whole when it arrives. */}
       {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
     </div>
