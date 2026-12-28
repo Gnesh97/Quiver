@@ -20,6 +20,7 @@ import {
   RewindInputSchema,
   RoutingSuggestionSchema,
   SavePlaybookInputSchema,
+  SetupInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
@@ -28,7 +29,16 @@ import {
   type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
-import { applyRoutingSuggestion, loadAcpConfig, scrubSecretsAndPii, suggestRouting, type RoutingConfigLoader, type WorktreeManager } from "@acp/core";
+import {
+  applyRoutingSuggestion,
+  detectProjectSetup,
+  loadAcpConfig,
+  scrubSecretsAndPii,
+  suggestRouting,
+  writeAcpYamlExclusive,
+  type RoutingConfigLoader,
+  type WorktreeManager
+} from "@acp/core";
 import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { DaemonRepository } from "../db/repository.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
@@ -231,6 +241,43 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Invalid .acp.yaml" }, 400);
     }
+  });
+
+  app.get("/api/workspaces/:id/setup", (c) => {
+    const ws = deps.repo.getWorkspace(c.req.param("id"));
+    if (!ws) return c.json({ error: "Workspace not found" }, 404);
+    if (!fs.statSync(ws.rootPath, { throwIfNoEntry: false })?.isDirectory()) return c.json({ error: "Workspace directory does not exist" }, 400);
+    return c.json(detectProjectSetup(ws.rootPath));
+  });
+
+  app.post("/api/workspaces/:id/setup", async (c) => {
+    let input: unknown;
+    try {
+      input = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    const parsed = SetupInputSchema.safeParse(input);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const ws = deps.repo.getWorkspace(c.req.param("id"));
+    if (!ws) return c.json({ error: "Workspace not found" }, 404);
+    if (!fs.statSync(ws.rootPath, { throwIfNoEntry: false })?.isDirectory()) return c.json({ error: "Workspace directory does not exist" }, 400);
+    try {
+      writeAcpYamlExclusive(ws.rootPath, parsed.data.setup);
+    } catch (err) {
+      return codedError(c, err);
+    }
+    let acpConfig;
+    try {
+      acpConfig = loadAcpConfig(ws.rootPath);
+    } catch {
+      return c.json({ error: ".acp.yaml changed during setup; approval was not saved" }, 409);
+    }
+    if (!acpConfig || JSON.stringify(acpConfig) !== JSON.stringify(parsed.data.setup)) {
+      return c.json({ error: ".acp.yaml changed during setup; approval was not saved" }, 409);
+    }
+    const workspace = deps.repo.updateWorkspaceAcpConfig(ws.id, acpConfig, parsed.data.approve);
+    return c.json({ workspace, acpConfig }, 201);
   });
 
   app.get("/api/providers", (c) => c.json({ providers: deps.providerPool?.listStates() ?? [] }));

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, WsServerMessage } from "@acp/shared";
+import { ClaudeCodeAdapter } from "@acp/adapters";
 import { isProcessAlive, loadAcpConfig, processStartTime, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -62,6 +63,41 @@ describe("survivors", () => {
 });
 
 describe("RunOrchestrator", () => {
+  it.each([
+    ["the npm init stub", 'echo "Error: no test specified" && exit 1', false],
+    ["a real test script", "vitest run", true]
+  ] as const)("sets the npm test hint for %s without .acp.yaml", async (_name, test, hasHint) => {
+    const repoDir = createMockRepo();
+    fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ scripts: { test } }));
+    execFileSync("git", ["add", "package.json"], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "add test script"], { cwd: repoDir });
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-npm-"));
+    tmpDirs.push(dataDir);
+    const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "demo", rootPath: repoDir, mainBranch: "main" });
+      const adapter = new ClaudeCodeAdapter();
+      const stop = new Error("stop before spawning the adapter");
+      const buildCommand = vi.spyOn(adapter, "buildCommand").mockImplementation(() => { throw stop; });
+      const orchestrator = new RunOrchestrator({ repo, worktreeManager: new WorktreeManager(), dataDir, resolveAdapter: () => adapter });
+
+      await expect(orchestrator.startTask(ws, "p", "claude-code")).rejects.toBe(stop);
+      expect(buildCommand).toHaveBeenCalledTimes(1);
+      const { prompt } = buildCommand.mock.calls[0]![0];
+      if (hasHint) {
+        expect(prompt).toContain("- npm test");
+      } else {
+        expect(prompt).not.toContain("- npm test");
+        expect(prompt).not.toContain("# Tests");
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it("handles ENOENT spawn error without crashing and rolls back worktree", async () => {
     const repoDir = createMockRepo();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-orch-data-"));

@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import {
   AcpProjectConfigSchema,
   initialSelectionState,
+  isNpmNoTestStub,
   MAX_PROMPT_CHARS,
+  PLAIN_WORD,
   promptCost,
   skillBudget,
   TASK_PROFILES,
@@ -413,9 +415,6 @@ export function verificationCommandsApproved(workspace: Workspace, liveConfig: A
 
 const MAX_TEST_COMMAND_CHARS = 200;
 
-// Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
-const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
-
 // Read from the branch tasks start from: not what happens to be checked out, and not what an agent has edited.
 function hasNpmTestScript({ rootPath, mainBranch }: Workspace): boolean {
   try {
@@ -423,7 +422,8 @@ function hasNpmTestScript({ rootPath, mainBranch }: Workspace): boolean {
     const git = resolveExecutable("git", ["show", `${mainBranch}:package.json`, "--"], { cwd: rootPath });
     const manifest = execFileSync(git.command, git.args,
       { cwd: rootPath, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5_000 });
-    return Boolean(JSON.parse(manifest).scripts?.test);
+    const testScript = JSON.parse(manifest).scripts?.test;
+    return typeof testScript === "string" && !isNpmNoTestStub(testScript);
   } catch {
     return false;
   }
@@ -446,6 +446,7 @@ function approvedTestCommands(workspace: Workspace): string[] {
   if (!verificationCommandsApproved(workspace, config)) return [];
   return config.verify.test
     .map(({ command, args }) => [command, ...args])
+    // Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
     .filter((words) => words.every((word) => PLAIN_WORD.test(word)))
     .map((words) => words.join(" "))
     // The hint has to fit on the command line next to the prompt.

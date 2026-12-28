@@ -221,6 +221,45 @@ describe("resolveExecutable on Windows", () => {
   const installed = path.join(os.tmpdir(), "bin", "gh.exe");
   const resolve = (hits: string[]) => resolveExecutable("gh", [], { platform: "win32", cwd, lookupBinary: () => hits });
 
+  it.each([
+    ["npm", "test", "NPM_CLI_JS"],
+    ["npx", "vitest", "NPX_CLI_JS"]
+  ])("unwraps modern %s.cmd without a shell", (stem, arg, variable) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-shim-"));
+    tmpDirs.push(dir);
+    const shim = path.join(dir, stem + ".cmd");
+    const cliJs = path.join(dir, "node_modules", "npm", "bin", stem + "-cli.js");
+    fs.writeFileSync(shim,
+      `SET "${variable}=%~dp0\\node_modules\\npm\\bin\\${stem}-cli.js"\r\n` +
+      `"%NODE_EXE%" "%${variable}%" %*\r\n`
+    );
+    const nodeBin = "C:\\Program Files\\nodejs\\node.exe";
+    const options = { platform: "win32" as const, nodeBin, lookupBinary: () => [shim] };
+    fs.mkdirSync(path.dirname(cliJs), { recursive: true });
+    fs.writeFileSync(cliJs, "");
+    expect(resolveExecutable(stem, [arg], options)).toEqual({ command: nodeBin, args: [cliJs, arg] });
+  });
+
+  it("unwraps the literal entrypoint in legacy npm.cmd", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-shim-"));
+    tmpDirs.push(dir);
+    const shim = path.join(dir, "npm.cmd");
+    const cliJs = path.join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    fs.mkdirSync(path.dirname(cliJs), { recursive: true });
+    fs.writeFileSync(cliJs, "");
+    fs.writeFileSync(shim, 'node "%~dp0\\node_modules\\npm\\bin\\npm-cli.js" %*\r\n');
+    expect(resolveExecutable(shim, ["test"], { platform: "win32", nodeBin: process.execPath }))
+      .toEqual({ command: process.execPath, args: [cliJs, "test"] });
+  });
+
+  it("rejects npm.cmd without a sibling npm-cli.js", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-shim-"));
+    tmpDirs.push(dir);
+    const shim = path.join(dir, "npm.cmd");
+    fs.writeFileSync(shim, '"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n');
+    expect(() => resolveExecutable(shim, [], { platform: "win32" })).toThrow(/shell-free JS entrypoint/);
+  });
+
   it("never runs a program that lies in the working directory", () => {
     expect(resolve([planted, path.join(cwd, "bin", "gh.exe"), installed]).command).toBe(installed);
     expect(resolve([planted]).command).toContain("acp-not-on-path");

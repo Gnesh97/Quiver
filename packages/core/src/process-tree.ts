@@ -63,13 +63,20 @@ export function resolveExecutable(
 
   const shim = candidates.find((c) => /\.(cmd|bat)$/i.test(c));
   if (shim && fs.existsSync(shim)) {
+    const nodeBin = opts.nodeBin ?? process.env.ACP_NODE_BIN ?? process.execPath;
     const shimText = fs.readFileSync(shim, "utf8");
     const match = SHIM_JS_RE.exec(shimText);
     if (match?.[1]) {
       const targetJs = path.resolve(path.dirname(shim), match[1].replace(/[\\/]/g, path.sep));
       if (fs.existsSync(targetJs)) {
-        const nodeBin = opts.nodeBin ?? process.env.ACP_NODE_BIN ?? process.execPath;
         return { command: nodeBin, args: [targetJs, ...args] };
+      }
+    }
+    const stem = /^(npm|npx)\.(cmd|bat)$/i.exec(path.win32.basename(shim))?.[1];
+    if (stem) {
+      const cliJs = path.resolve(path.dirname(shim), "node_modules", "npm", "bin", `${stem.toLowerCase()}-cli.js`);
+      if (fs.existsSync(cliJs)) {
+        return { command: nodeBin, args: [cliJs, ...args] };
       }
     }
     throw new Error(`Cannot resolve shell-free JS entrypoint from Windows shim: ${shim}`);

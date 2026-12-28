@@ -3,7 +3,7 @@ import { ModelEffortsSchema, ModelSelectionInputSchema } from "./model-catalog.j
 import { EffortLevelSchema, ModelSelectionSchema, SelectionStateSchema } from "./model-selection.js";
 export { EffortLevelSchema, type EffortLevel } from "./model-selection.js";
 
-const SafeRelPathSchema = z
+export const SafeRelPathSchema = z
   .string()
   .trim()
   .min(1)
@@ -25,6 +25,15 @@ export const DEFAULT_DENY_PATHS = [
   "*.pem",
   "*.key"
 ];
+
+export const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
+
+export function isNpmNoTestStub(script: string): boolean {
+  return (
+    script.trim().length === 0 ||
+    /^\s*echo\s+(["']?)Error:\s*no test specified\1\s*&&\s*exit\s+1\s*$/i.test(script)
+  );
+}
 
 export const AcpCommandSpecSchema = z.object({
   command: z.string().trim().min(1).max(200),
@@ -58,6 +67,22 @@ export const AcpProjectConfigSchema = z.object({
   }).prefault({})
 });
 export type AcpProjectConfig = z.infer<typeof AcpProjectConfigSchema>;
+
+export const SetupStackSchema = z.enum(["node", "python", "go", "rust"]);
+export type SetupStack = z.infer<typeof SetupStackSchema>;
+
+export const SetupProposalSchema = z.object({
+  exists: z.boolean(),
+  stacks: z.array(SetupStackSchema),
+  setup: AcpProjectConfigSchema
+});
+export type SetupProposal = z.infer<typeof SetupProposalSchema>;
+
+export const SetupInputSchema = z.object({
+  setup: AcpProjectConfigSchema,
+  approve: z.boolean()
+});
+export type SetupInput = z.infer<typeof SetupInputSchema>;
 
 export const ModelTierSchema = z.enum(["fast", "balanced", "frontier"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
