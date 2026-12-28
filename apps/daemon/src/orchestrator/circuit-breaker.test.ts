@@ -70,6 +70,22 @@ describe("detectCriticalAction", () => {
     }
   });
 
+  it("follows what a shell runs, line by line and inside double quotes", () => {
+    const command = (value: string) => detectCriticalAction(event("run.tool", value, { item: { command: value } }))?.kind;
+    for (const harmless of ["cat README.md \necho .env", "cat (a)\r\necho .env", "echo '$(cat .env)'", "echo \"\\$(cat .env)\""]) {
+      expect([harmless, command(harmless)]).toEqual([harmless, undefined]);
+    }
+    for (const secret of ["KEY=\"$(cat .env)\"; use \"$KEY\"", "echo \"a `cat .env` b\"", "echo \"$(echo $(cat .env))\""]) {
+      expect([secret, command(secret)]).toEqual([secret, "secret_access"]);
+    }
+  });
+
+  it("reads an unmatched quote before many backslashes without stalling", () => {
+    const started = Date.now();
+    detectCriticalAction(event("run.tool", "cat", { item: { command: `echo 6" ${"\\\\".repeat(5000)}` } }));
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it("treats a file path as a file, whatever it is called", () => {
     for (const file_path of ["certs/process.pem", "process.env", "Deno.key"]) {
       expect(detectCriticalAction(event("run.tool", "Read", { input: { file_path } }))?.kind).toBe("secret_access");
