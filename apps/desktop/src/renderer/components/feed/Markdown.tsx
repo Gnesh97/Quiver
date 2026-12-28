@@ -1,7 +1,9 @@
-import { Children, isValidElement, useState, type ReactNode } from "react";
+import { Children, isValidElement, memo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
+import { splitMarkdownStreamBlocks } from "@/lib/markdown-stream-blocks";
+import { remarkKeepWindowsPaths } from "@/lib/markdown-windows-paths";
 
 function textOf(node: ReactNode): string {
   return Children.toArray(node).map((child) =>
@@ -31,9 +33,11 @@ const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{children}</code>,
   // The window blocks navigation, so an address is shown to be read and copied.
-  a: ({ href, children }) => {
+  a: ({ href, node, children }) => {
     const label = textOf(children);
-    return <span>{children}{href && href !== label && href !== `mailto:${label}` && <span className="break-all text-muted-foreground"> ({href})</span>}</span>;
+    const path = node?.properties.dataWindowsPath;
+    const address = typeof path === "string" ? path : href;
+    return <span>{children}{address && address !== label && address !== `mailto:${label}` && <span className="break-all text-muted-foreground"> ({address})</span>}</span>;
   },
   img: ({ alt }) => <span className="text-muted-foreground">{alt}</span>,
   h1: ({ children }) => <h2 className="mt-4 mb-1 text-base font-semibold">{children}</h2>,
@@ -50,11 +54,25 @@ const components: Components = {
   hr: () => <hr className="my-4" />
 };
 
+const remarkPlugins = [remarkGfm, remarkKeepWindowsPaths];
+
+const MarkdownBlock = memo(({ text }: { text: string }) => (
+  <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+    {text}
+  </ReactMarkdown>
+));
+
 /** A reply as written: formatting only, nothing that loads or navigates. */
 export function Markdown({ text }: { text: string }) {
+  const split = splitMarkdownStreamBlocks(text);
   return (
     <div className="min-w-0 break-words text-sm leading-6 [&>:first-child]:mt-0 [&>:last-child]:mb-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{text}</ReactMarkdown>
+      {split && split.finished.length > 0 ? (
+        <>
+          {split.finished.map((block, index) => <MarkdownBlock key={index} text={block} />)}
+          {split.tail ? <MarkdownBlock key={split.finished.length} text={split.tail} /> : null}
+        </>
+      ) : <MarkdownBlock key={0} text={text} />}
     </div>
   );
 }
