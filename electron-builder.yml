@@ -31,6 +31,8 @@ extraResources:
   # Electron's own and Chromium's license files are kept by electron-builder itself.
   - from: LICENSE
     to: licenses/LICENSE.txt
+  - from: THIRD_PARTY_NOTICES.md
+    to: licenses/THIRD_PARTY_NOTICES.txt
   - from: build/licenses
     to: licenses
 win:
