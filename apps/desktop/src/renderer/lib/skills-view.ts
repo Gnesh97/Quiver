@@ -60,7 +60,8 @@ function groupOf(key: string, own: SkillEntry[], found: CliEntry[]): SkillGroup 
   // The service has one switch for all kept copies of a name. Where another version is listed with it, that switch is
   // that row's to show, and turning a Quiver skill off must not take the other version away.
   const allKept = present.filter(({ cli }) => cli.choice === "keep");
-  const otherKept = allKept.some(({ cli }) => !cli.hash || !cover(cli.hash));
+  // A broken copy has no switch, so it cannot take over that one.
+  const otherKept = allKept.some(({ cli, skill }) => cli.error === null && skill?.error === null && (!cli.hash || !cover(cli.hash)));
   const keptBehind = (entry: SkillEntry) => otherKept ? [] : allKept.flatMap(({ cli, skill }) =>
     skill && cover(cli.hash!) === entry ? [skill] : []);
 
