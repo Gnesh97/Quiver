@@ -17,6 +17,7 @@ import { ProviderPool } from "./provider-pool.js";
 import { reconcileOnStartup } from "./reconcile.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 import { VerificationGate } from "./verification-gate.js";
+import { copyTemplateRepo } from "./test-git-template.js";
 
 export const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -54,21 +55,15 @@ export function write(dir: string, body = "", extra: Record<string, string> = {}
   return dir;
 }
 
-export interface Options { withSkills?: boolean; script?: string; scripts?: string[]; gate?: boolean; second?: string }
+export interface Options { withSkills?: boolean; withCheckpoints?: boolean; script?: string; scripts?: string[]; gate?: boolean; second?: string }
 
-export function setup(adapterId = "claude-code", { withSkills = true, script = "", scripts = [], gate = false, second }: Options = {}) {
+export function setup(adapterId = "claude-code", { withSkills = true, withCheckpoints = false, script = "", scripts = [], gate = false, second }: Options = {}) {
   // The machine's own CLI folders must not take part.
   for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]) vi.stubEnv(name, undefined);
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-run-skills-")));
   const [home, dataDir, builtin, root] = ["home", "data", "builtin", "repo"].map((name) => path.join(base, name)) as [string, string, string, string];
-  for (const dir of [home, dataDir, builtin, root]) fs.mkdirSync(dir);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
-  git("init", "-b", "main");
-  // Write local config directly instead of spawning git config processes.
-  fs.appendFileSync(path.join(root, ".git", "config"), `[user]\n\temail = t@example.com\n\tname = T\n`);
-  fs.writeFileSync(path.join(root, "README.md"), "init\n");
-  git("add", ".");
-  git("commit", "-m", "init");
+  for (const dir of [home, dataDir, builtin]) fs.mkdirSync(dir);
+  copyTemplateRepo(root);
 
   const config = path.join(base, "providers.yaml");
   const accounts = [adapterId, ...(second ? [second] : [])]
@@ -89,7 +84,7 @@ export function setup(adapterId = "claude-code", { withSkills = true, script = "
     const store = new CheckpointStore(db);
     const newOrchestrator = () => new RunOrchestrator({
       repo, providerPool, dataDir, resolveAdapter, skillsFile,
-      checkpoints: new Checkpoints({ store }),
+      checkpoints: withCheckpoints ? new Checkpoints({ store }) : undefined,
       getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
       worktreeManager: new WorktreeManager(),
       verificationGate: gate ? new VerificationGate({ providerPool, resolveAdapter }) : undefined,

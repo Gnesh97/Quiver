@@ -5,6 +5,7 @@ import type { Task } from "@acp/shared";
 import { git, setup } from "./merge-queue.test.setup.js";
 
 export type Harness = Awaited<ReturnType<typeof setup>>;
+export const setupWithCheckpoints = (opts: Parameters<typeof setup>[0] = {}) => setup({ ...opts, withCheckpoints: true });
 
 export const source = (lines: string[]) => ['const fs = require("fs");', ...lines].join("\n");
 export const writes = (files: Record<string, string>) => () =>

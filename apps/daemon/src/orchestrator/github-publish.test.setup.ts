@@ -12,6 +12,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { createDaemonApp } from "../server/app.js";
 import { GithubFlow } from "./github-flow.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
+import { copyTemplateGithubRepos } from "./test-git-template.js";
 
 const fixtures = fileURLToPath(new URL("../../../../packages/core/src/test-fixtures/", import.meta.url));
 export const token = "c".repeat(64);
@@ -69,11 +70,6 @@ export async function cleanupGithubPublishEnv(): Promise<void> {
 /** A project on `mainBranch`, on GitHub, with one finished task that changed `files`. */
 export async function setup({ mainBranch = "main", files = { "feature.txt": "new\n" } as Record<string, string>, denyPaths = [] as string[], bootstrap = {}, submodule = false } = {}) {
   root = path.join(dir, "repo");
-  fs.mkdirSync(root);
-  git(root, "init", "-q", "-b", mainBranch);
-  // Write local config directly instead of spawning four git config processes.
-  fs.appendFileSync(path.join(root, ".git", "config"),
-    `[user]\n\temail = t@example.com\n\tname = T\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n`);
   // Each flag is a file of the commit under test: "broken" fails, "moves" commits on the task's branch, "edits" saves a
   // file in the task's folder, "generates" writes a file, "needs" fails without it, "setup" wants what the bootstrap provides.
   const script = "const fs = require('fs'), path = require('path'), has = fs.existsSync; " +
@@ -85,20 +81,28 @@ export async function setup({ mainBranch = "main", files = { "feature.txt": "new
     "if (has('moves')) require('child_process').execFileSync('git', ['-C', task(), 'commit', '--allow-empty', '-qm', 'moved']); " +
     "process.exit(has('broken') || (has('needs') && !has('snapshot.txt') && !has('vendor/parser/snapshot.txt')) ? 1 : 0)";
   const test = [{ command: process.execPath, args: ["-e", script] }];
-  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, env: { denyPaths }, bootstrap, verify: { test } }));
+  const acpYaml = JSON.stringify({ version: 1, env: { denyPaths }, bootstrap, verify: { test } });
   const library = path.join(dir, "parser");
   if (submodule) {
+    fs.mkdirSync(root);
+    git(root, "init", "-q", "-b", mainBranch);
+    // Write local config directly instead of spawning four git config processes.
+    fs.appendFileSync(path.join(root, ".git", "config"),
+      `[user]\n\temail = t@example.com\n\tname = T\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n`);
+    fs.writeFileSync(path.join(root, ".acp.yaml"), acpYaml);
     git(dir, "init", "-q", library);
     fs.writeFileSync(path.join(library, "snapshot.txt"), "lib\n");
     git(library, "add", ".");
     git(library, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "lib");
     git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "vendor/parser");
+    git(root, "add", ".");
+    git(root, "commit", "-qm", "init");
+    git(dir, "init", "-q", "--bare", bare);
+    git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+    git(root, "push", "-q", "origin", mainBranch);
+  } else {
+    copyTemplateGithubRepos(root, bare, { mainBranch, acpYaml });
   }
-  git(root, "add", ".");
-  git(root, "commit", "-qm", "init");
-  git(dir, "init", "-q", "--bare", bare);
-  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
-  git(root, "push", "-q", "origin", mainBranch);
 
   db = openDatabase(path.join(dir, "data", "acp.sqlite"));
   runMigrations(db);

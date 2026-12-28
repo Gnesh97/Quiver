@@ -12,6 +12,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { DagScheduler } from "./dag-scheduler.js";
 import { ProviderPool } from "./provider-pool.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
+import { copyTemplateRepo } from "./test-git-template.js";
 
 vi.mock("@acp/core", async (original) => {
   const core = await original<typeof import("@acp/core")>();
@@ -102,13 +103,7 @@ function missingBinaryAdapter(id: string, cwds: string[]): AdapterContract {
 
 function setup(adapters: Record<string, AdapterContract>, maxHandoffs = 2, extraMemberships = "", skills?: string) {
   const repoDir = tmpDir("acp-fs-repo-");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir });
-  git("init", "-b", "main");
-  git("config", "user.email", "t@example.com");
-  git("config", "user.name", "T");
-  fs.writeFileSync(path.join(repoDir, "README.md"), "init\n", "utf8");
-  git("add", "README.md");
-  git("commit", "-m", "init");
+  copyTemplateRepo(repoDir);
 
   const dataDir = tmpDir("acp-fs-data-");
   const cfgPath = path.join(dataDir, "providers.yaml");

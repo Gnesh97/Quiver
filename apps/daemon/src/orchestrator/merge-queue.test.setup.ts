@@ -15,6 +15,7 @@ import { MergeQueue } from "./merge-queue.js";
 import type { Playbooks } from "./playbooks.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 import type { VerificationGate } from "./verification-gate.js";
+import { copyTemplateRepo } from "./test-git-template.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -37,24 +38,31 @@ interface SetupOptions {
   agent?: (dir: string) => string;
   snapshotTimeoutMs?: number;
   playbooks?: Playbooks;
+  withCheckpoints?: boolean;
 }
 
-export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs, playbooks }: SetupOptions = {}) {
+export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs, playbooks, withCheckpoints = false }: SetupOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-merge-"));
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(dir, "repo");
   const dataDir = path.join(dir, "data");
-  fs.mkdirSync(root);
-  git(root, "init", "-b", "main");
-  // Write local config directly instead of spawning four git config processes.
-  // A global hooksPath of the developer must not replace the hooks under test.
-  fs.appendFileSync(path.join(root, ".git", "config"),
-    `[user]\n\temail = t@example.com\n\tname = T\n[core]\n\tautocrlf = false\n\thooksPath = ${path.join(root, ".git", "hooks").replace(/\\/g, "/")}\n`);
-  fs.writeFileSync(path.join(root, "README.md"), "init\n");
   const test = verify ? [{ command: process.execPath, args: ["-e", verify(dir)] }] : [];
-  fs.writeFileSync(path.join(root, ".acp.yaml"), JSON.stringify({ version: 1, bootstrap, env: { denyPaths, template: envTemplate ?? null }, verify: { test } }));
-  git(root, "add", ".");
-  git(root, "commit", "-m", "init");
+  const acpYaml = JSON.stringify({ version: 1, bootstrap, env: { denyPaths, template: envTemplate ?? null }, verify: { test } });
+  const canTemplate = verify === null || verify("__A__") === verify("__B__");
+  if (canTemplate) {
+    copyTemplateRepo(root, { files: { "README.md": "init\n", ".acp.yaml": acpYaml }, hooksPathLocal: true });
+  } else {
+    fs.mkdirSync(root);
+    git(root, "init", "-b", "main");
+    // Write local config directly instead of spawning four git config processes.
+    // A global hooksPath of the developer must not replace the hooks under test.
+    fs.appendFileSync(path.join(root, ".git", "config"),
+      `[user]\n\temail = t@example.com\n\tname = T\n[core]\n\tautocrlf = false\n\thooksPath = ${path.join(root, ".git", "hooks").replace(/\\/g, "/")}\n`);
+    fs.writeFileSync(path.join(root, "README.md"), "init\n");
+    fs.writeFileSync(path.join(root, ".acp.yaml"), acpYaml);
+    git(root, "add", ".");
+    git(root, "commit", "-m", "init");
+  }
 
   const db = openDatabase(path.join(dataDir, "acp.sqlite"));
   cleanups.push(() => void db.close());
@@ -86,7 +94,7 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
   const store = new CheckpointStore(db);
   const checkpoints = new Checkpoints({ store, timeoutMs: snapshotTimeoutMs });
   const orchestrator = new RunOrchestrator({
-    repo, worktreeManager, dataDir, resolveAdapter: () => adapter, checkpoints,
+    repo, worktreeManager, dataDir, resolveAdapter: () => adapter, checkpoints: withCheckpoints ? checkpoints : undefined,
     onTaskSettled: (task) => settled.push(`${task.id}:${task.status}`),
     verificationGate: { run: async () => ({ checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }) } as unknown as VerificationGate
   });

@@ -15,6 +15,7 @@ import { DagScheduler } from "./dag-scheduler.js";
 import { ProviderPool } from "./provider-pool.js";
 import { reconcileOnStartup } from "./reconcile.js";
 import { daemonPrivatePaths, RunOrchestrator } from "./run-orchestrator.js";
+import { copyTemplateRepo } from "./test-git-template.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -30,13 +31,7 @@ function tmpDir(prefix: string): string {
 
 async function setup(opts: { concurrencyLimit?: number } = {}) {
   const repoDir = tmpDir("acp-dag-");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir });
-  git("init", "-b", "main");
-  git("config", "user.email", "t@example.com");
-  git("config", "user.name", "T");
-  fs.writeFileSync(path.join(repoDir, "README.md"), "init\n");
-  git("add", "README.md");
-  git("commit", "-m", "init");
+  copyTemplateRepo(repoDir);
   const dataDir = tmpDir("acp-dag-data-");
   const db = openDatabase(path.join(dataDir, "acp.sqlite"));
   cleanups.push(() => void db.close());
