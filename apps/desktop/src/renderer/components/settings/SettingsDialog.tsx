@@ -9,7 +9,7 @@ import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, accountUsageText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes, usage }: {
+export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes, usage, projectSetup, showApprovalSwitch = true }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspace: Workspace | undefined;
@@ -24,6 +24,8 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
   serviceOutdated: boolean;
   notes: React.ReactNode;
   usage: React.ReactNode;
+  projectSetup?: React.ReactNode;
+  showApprovalSwitch?: boolean;
 }) {
   const failure = error ? toastFor(error) : null;
   return (
@@ -70,17 +72,21 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
             </ul>
             <Button variant="outline" className="self-start" disabled={checking} onClick={onCheckHealth}>{checking ? "Checking..." : "Check again"}</Button>
           </TabsContent>
-          <TabsContent value="project" className="flex flex-col gap-3">
+          {/* Stays mounted so unsaved project setup edits survive switching tabs. */}
+          <TabsContent value="project" forceMount className="flex flex-col gap-3 data-[state=inactive]:hidden">
             {workspace ? (<>
               <h3 className="font-medium">{workspace.name}</h3>
               <Button variant="outline" className="self-start" disabled={syncing} onClick={() => onSync()}>Reload project settings</Button>
-              <label className="flex items-start gap-3">
-                <Switch checked={workspace.allowBootstrapCommands} disabled={syncing} onCheckedChange={(value) => onSync(value)} />
-                <span className="flex flex-col">
-                  <span>Allow project setup commands</span>
-                  <span className="text-xs text-muted-foreground">These run commands written in this repository's .acp.yaml on your computer. Agents may also run its test commands without asking.</span>
-                </span>
-              </label>
+              {showApprovalSwitch && (
+                <label className="flex items-start gap-3">
+                  <Switch checked={workspace.allowBootstrapCommands} disabled={syncing} onCheckedChange={(value) => onSync(value)} />
+                  <span className="flex flex-col">
+                    <span>Allow project setup commands</span>
+                    <span className="text-xs text-muted-foreground">These run commands written in this repository's .acp.yaml on your computer. Agents may also run its test commands without asking.</span>
+                  </span>
+                </label>
+              )}
+              {projectSetup}
             </>) : <p className="text-muted-foreground">Add a project to change its settings.</p>}
           </TabsContent>
           {/* Stays mounted, so a note being written survives a look at another tab. */}
