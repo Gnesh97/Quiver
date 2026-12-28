@@ -1,4 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { isProcessAlive } from "@acp/core";
 import { PtyTerminalManager } from "./pty-manager.js";
 
 describe("PtyTerminalManager", () => {
@@ -51,6 +55,59 @@ describe("PtyTerminalManager", () => {
       expect(mgr.isActive).toBe(true);
     } finally {
       mgr.killAll();
+    }
+  }, 35000);
+
+  it.skipIf(process.platform === "win32")("terminates background jobs when forced shutdown runs on Unix", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-pty-bg-"));
+    const pidFile = path.join(dir, "bg.pid");
+    const mgr = new PtyTerminalManager();
+    const exited: string[] = [];
+    let out = "";
+    let bgPid = 0;
+    try {
+      const session = mgr.createSession(
+        "task_bg",
+        process.cwd(),
+        (chunk) => {
+          out += chunk;
+        },
+        () => exited.push("bg")
+      );
+      const promptDeadline = Date.now() + 15000;
+      while (!/[>$#%]\s*$/.test(out.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "")) && Date.now() < promptDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      mgr.write(
+        session.id,
+        `trap '' HUP\n'${process.execPath}' -e 'const fs=require("node:fs");fs.writeFileSync(process.argv[1]+".tmp",String(process.pid));fs.renameSync(process.argv[1]+".tmp",process.argv[1]);setInterval(()=>{},1000)' '${pidFile}' &\n`
+      );
+      const pidDeadline = Date.now() + 15000;
+      while (!fs.existsSync(pidFile) && Date.now() < pidDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(fs.existsSync(pidFile)).toBe(true);
+      bgPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      expect(Number.isInteger(bgPid) && bgPid > 0).toBe(true);
+      expect(isProcessAlive(bgPid)).toBe(true);
+
+      await mgr.killByTask("task_bg", 300);
+      expect(exited).toEqual(["bg"]);
+      const exitDeadline = Date.now() + 3000;
+      while (isProcessAlive(bgPid) && Date.now() < exitDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(isProcessAlive(bgPid)).toBe(false);
+    } finally {
+      mgr.killAll();
+      if (bgPid) {
+        try {
+          process.kill(bgPid, "SIGKILL");
+        } catch {
+          // Already exited
+        }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 35000);
 });
