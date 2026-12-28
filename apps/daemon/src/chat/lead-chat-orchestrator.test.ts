@@ -231,6 +231,19 @@ describe("LeadChatOrchestrator", () => {
     expect(timeline[0]!.content).toMatch(/codex-b.*gpt-6\.2-sol.*high.*claude-a.*claude-haiku-5-5.*low.*limit/i);
   });
 
+  it("moves a pinned chat to its backup on a model-scoped limit without cooling the account", async () => {
+    createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
+      const adapter = fakeAdapter(id);
+      return { ...adapter, classifyError: (text, rules) => ({ ...adapter.classifyError(text, rules), modelScoped: true }) };
+    });
+    const session = pinnedChat(claudeTarget);
+    scripts.push(rateLimited, reply("from the backup"));
+    const result = await lead.sendMessage(session.id, "try once");
+    expect(calls.map(({ adapter }) => adapter)).toEqual(["codex-cli", "claude-code"]);
+    expect(result.session).toMatchObject({ status: "idle", membershipId: "claude-a", leadState: { activeSlot: "fallback" } });
+    expect(pool.getState("codex-b")?.cooldownUntil).toBeNull();
+  });
+
   it("skips a lighter pending model on the exhausted account", async () => {
     const session = pinnedChat();
     const gate = path.join(dir, "limit-first");
