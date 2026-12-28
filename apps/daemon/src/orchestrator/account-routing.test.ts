@@ -395,6 +395,19 @@ describe("account routing", () => {
     expect(fresh).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: expect.stringContaining("fix it") }));
   });
 
+  it("moves a pinned run to its backup on a model-scoped limit without cooling the account", async () => {
+    const limited: AdapterContract = {
+      ...fakeAdapter("claude-code"),
+      buildCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", "process.exitCode = 1"], cwd }),
+      classifyError: () => ({ errorClass: "rate_limit", retryAfterSec: 600, matchedRule: "quota", summary: "q", modelScoped: true })
+    };
+    const t = setup([fakeAdapter("codex-cli"), limited]);
+    const { task } = await t.orchestrator.startTask(t.ws, "p", { selection: PINNED });
+    await vi.waitFor(() => expect(t.repo.getTask(task.id)!.status).toBe("done"), { timeout: 40_000 });
+    expect(t.repo.listTaskRuns(task.id).map((r) => r.membershipId)).toEqual(["m2", "m1"]);
+    expect(t.pool.getState("m2")!.cooldownUntil).toBeNull();
+  });
+
   it("does not use an arbitrary account after a pinned run fails", async () => {
     const limited: AdapterContract = {
       ...fakeAdapter("claude-code"),

@@ -8,22 +8,30 @@ interface CatalogModel {
 
 const all = EffortLevelSchema.options;
 const throughXhigh = all.slice(0, -1);
+const throughHigh = all.slice(0, -2);
 const luna = "gpt-6-luna";
 
 // Intersection of Quiver's effort levels with the offline CLI catalogs.
 // Codex 0.172.0-alpha.2: "debug models --bundled" (visible entries).
+// gpt-6.3-astra: openai/codex models-manager/models.json, needs Codex CLI 0.177.0 or newer.
 // Claude Code 2.1.358: initialize.models (resolvedModel, supportedEffortLevels).
-// Account access may be narrower. Antigravity remains Auto-only.
+// Antigravity CLI 1.6.4: "agy models". Its slugs end in the effort; the adapter passes the base name
+// with --effort. Orchestrator entries have no effort level, so they stay Auto-only.
+// Account access may be narrower.
 export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = {
   "codex-cli": [
-    ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    ...["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
       "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
     { model: luna, efforts: throughXhigh },
     { model: "gpt-5.5", efforts: throughXhigh }
   ],
   "claude-code": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
-    .map((model) => ({ model, efforts: all }))
+    .map((model) => ({ model, efforts: all })),
+  "antigravity-cli": [
+    ...["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"].map((model) => ({ model, efforts: throughXhigh })),
+    ...["gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"].map((model) => ({ model, efforts: throughHigh }))
+  ]
 };
 
 export function manualModels(adapter: string): readonly CatalogModel[] {
@@ -32,7 +40,7 @@ export function manualModels(adapter: string): readonly CatalogModel[] {
 
 /** Preserve the previous Auto behavior for routing.yaml entries outside the manual catalog. */
 export function codexEfforts(model: string | null | undefined): readonly EffortLevel[] {
-  return model === luna || model === "gpt-6.3-astra" ? throughXhigh : all;
+  return model === luna ? throughXhigh : all;
 }
 
 // New requests must use a known model/effort pair. Stored choices stay readable even if a model retires.

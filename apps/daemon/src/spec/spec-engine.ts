@@ -397,8 +397,9 @@ export class SpecEngine {
         if (!(err instanceof ProcessError)) throw err;
         if (!this.shutdown.signal.aborted && /^\d+$/.test(err.reason) && handleLimit() && pool.quotaIdentity(membership.id) === identity) {
           const classified = adapter.classifyError?.(`${err.stdout}\n${err.stderr}`, pool.getErrorRules());
-          if (classified?.errorClass === "rate_limit" && !classified.modelScoped) {
-            pool.markCooldown(membership.id, classified.retryAfterSec, scrub(classified.summary));
+          // A model-scoped limit still stops the pinned model, so its backup takes over; only the cooldown is skipped.
+          if (classified?.errorClass === "rate_limit" && (target || !classified.modelScoped)) {
+            if (!classified.modelScoped) pool.markCooldown(membership.id, classified.retryAfterSec, scrub(classified.summary));
             throw new AccountLimit(limitMessage);
           }
           if (pool.quotaSignalsFor(membership.id).some((signal) => signal.source === "cli" && signal.status === "exhausted")) {

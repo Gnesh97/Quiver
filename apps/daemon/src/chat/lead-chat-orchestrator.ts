@@ -605,7 +605,9 @@ export class LeadChatOrchestrator {
       const classified = adapter.classifyError(attempt.errorText, pool.getErrorRules());
       const missingBinary = attempt.spawnError?.code === "ENOENT" && fs.existsSync(workspace.rootPath);
       const cliLimit = classified.errorClass === "rate_limit" && !classified.modelScoped;
-      const hardLimit = sameAccount && attempt.launched && (cliLimit || pool.quotaSignalsFor(membership.id)
+      // A model-scoped limit still stops the pinned model, so its backup takes over; only the cooldown is skipped.
+      const modelLimit = Boolean(pinned) && classified.errorClass === "rate_limit";
+      const hardLimit = sameAccount && attempt.launched && (cliLimit || modelLimit || pool.quotaSignalsFor(membership.id)
         .some((signal) => signal.source === "cli" && signal.status === "exhausted"));
       if (sameAccount) {
         if (missingBinary && pool.getMembership(membership.id)?.binary === membership.binary) {

@@ -2264,7 +2264,8 @@ export class RunOrchestrator {
         const summary = scrubSecretsAndPii(classified.summary).text;
         failure = structuredLimit ? { errorClass: "rate_limit", summary: summary || "The account reached its limit." }
           : { errorClass: classified.errorClass, summary };
-        accountLimited = sameAccount && (textLimit || structuredLimit);
+        // A model-scoped limit still stops the pinned model, so its backup takes over; only the cooldown is skipped.
+        accountLimited = sameAccount && (textLimit || structuredLimit || (launchedPinned && classified.errorClass === "rate_limit"));
         // A changed Codex binding must not inherit limits from its predecessor.
         if (sameAccount && textLimit) {
           pool.markCooldown(membership.id, classified.retryAfterSec, failure.summary);

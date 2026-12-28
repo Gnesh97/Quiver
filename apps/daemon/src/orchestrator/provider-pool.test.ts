@@ -129,7 +129,7 @@ describe("ProviderPool", () => {
     const { pool, close } = setup();
     const chosen = { mode: "pinned", primary: codexTarget, fallback: claudeTarget } as const;
     expect(() => pool.validateSelection(chosen)).not.toThrow();
-    expect(pool.checkTarget({ ...codexTarget, model: "gpt-6.3-astra" }, "worker")).toBe("invalid");
+    expect(pool.checkTarget({ ...codexTarget, model: "gpt-unknown" }, "worker")).toBe("invalid");
     expect(pool.checkTarget({ ...claudeTarget, accountId: "m1" }, "worker")).toBe("invalid");
     expect(pool.checkTarget({ ...codexTarget, reasoningEffort: "max" }, "worker")).toBe("invalid");
 

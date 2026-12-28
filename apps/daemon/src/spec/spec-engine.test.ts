@@ -240,6 +240,22 @@ describe("SpecEngine", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("moves a pinned pass to its backup on a model-scoped limit without cooling the account", async () => {
+    const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2)], {
+      ...fake,
+      classifyError: () => ({ errorClass: "rate_limit", retryAfterSec: 60, matchedRule: "quota", summary: "q", modelScoped: true }),
+      buildCommand: (input) => {
+        exitCode = calls.length === 0 ? 1 : 0;
+        return fake.buildCommand(input);
+      }
+    });
+    replies = ["quota reached", fenced(draft), fenced(review)];
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary, backup) });
+    await engine.whenSettled(spec.id);
+    expect(calls.map(({ model }) => model)).toEqual([primary.model, backup.model, backup.model]);
+    expect(pool.getState("primary")?.cooldownUntil).toBeNull();
+  });
+
   it("resumes only the interrupted review pass", async () => {
     const claude = getAdapter("claude-code");
     const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2), claudeMember("reserve", 3)], {
