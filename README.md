@@ -66,6 +66,12 @@ On the first start a setup window opens:
 
 Open **Changes** to see what a task did. When the task is ready to merge, **Add to merge queue** is in **Checks & Review**.
 
+## What's new in v0.7.0
+
+- **Desktop notifications.** Choose which task updates and approval requests trigger notifications in **Settings > Service**.
+- **Project setup.** In **Settings > Project**, use the **Project setup** card to review commands and save them to `.acp.yaml`.
+- **Multiple accounts.** Open **Settings > AI accounts > Add account** to sign in with another Claude Code or Codex CLI account. Each profile has its own directory in `providers.yaml` under `claudeConfigDir` for Claude Code or `codexHome` for Codex CLI. Antigravity CLI uses one shared account per machine.
+
 ## Account limits, routing suggestions and repeated problems
 
 - **Account limits.** The app reads how full each account is when its tool reports it (Claude Code and Codex CLI), and counts its own runs otherwise. Routine work moves to an emptier account before a limit is hit; an account you pick yourself is not swapped for an emptier one. The thresholds are `quota.criticalRatio` and `quota.minHeadroomGain` in `providers.yaml`.

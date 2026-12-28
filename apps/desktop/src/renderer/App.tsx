@@ -32,6 +32,7 @@ import { HistoryTab } from "./components/inspector/HistoryTab";
 import { Inspector } from "./components/inspector/Inspector";
 import { InstallCard } from "./components/skills/InstallCard";
 import { SkillsView } from "./components/skills/SkillsView";
+import { AddAccountDialog } from "./components/settings/AddAccountDialog";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
@@ -139,6 +140,7 @@ export function App() {
   }
 
   const [issueOpen, setIssueOpen] = useState(false);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [setupState, setSetupState] = useState<{ workspaceId: string; proposal: SetupProposal } | null>(null);
   const [setupDrafts, setSetupDrafts] = useState<Record<string, SetupDraft>>({});
   const [setupLoadErrorWs, setSetupLoadErrorWs] = useState<string | null>(null);
@@ -697,6 +699,7 @@ export function App() {
         />
       </div>
       <SettingsDialog open={settingsOpen} workspace={project}
+        onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
         providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
         serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
         usage={conn ? <UsagePanel conn={conn} providers={providers} /> : <p className="text-muted-foreground">Not connected.</p>}
@@ -714,6 +717,7 @@ export function App() {
             <Button type="button" size="xs" variant="outline" onClick={() => setSetupRevision((r) => r + 1)}>Retry</Button>
           </div>
         ) : null} />
+      <AddAccountDialog open={addAccountOpen} onOpenChange={setAddAccountOpen} conn={conn} providers={providers} />
       <Toaster position="bottom-right" />
       {issueOpen && conn && (
         <IssueDialog modelPicker={draftPicker("Issue model", issueChoice)} modelAvailable={issueChoice.valid}

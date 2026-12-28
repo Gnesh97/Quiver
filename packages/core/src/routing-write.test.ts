@@ -80,8 +80,10 @@ describe("applyRoutingSuggestion", () => {
     });
     const rename = fs.promises.rename;
     vi.spyOn(fs.promises, "rename").mockImplementation((...args) => { calls.push("rename"); return rename(...args); });
+    const link = fs.promises.link;
+    vi.spyOn(fs.promises, "link").mockImplementation((...args) => { calls.push("link"); return link(...args); });
     await applyRoutingSuggestion(filePath, suggestion);
-    expect(calls).toEqual(["sync", "rename", "rename"]);
+    expect(calls).toEqual(["sync", "rename", "link"]);
   });
 
   it("does not overwrite an edit made meanwhile", async () => {
@@ -131,7 +133,7 @@ describe("applyRoutingSuggestion", () => {
     const filePath = file();
     const rename = vi.spyOn(fs.promises, "rename").mockRejectedValueOnce(refusal()).mockRejectedValueOnce(refusal());
     await applyRoutingSuggestion(filePath, suggestion);
-    expect(rename).toHaveBeenCalledTimes(4);
+    expect(rename).toHaveBeenCalledTimes(3);
     expect(read(filePath)).toContain("effort: high");
 
     const locked = file();

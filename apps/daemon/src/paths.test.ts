@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { atomicRewriteFile } from "@acp/core";
 import { daemonPrivatePaths } from "./orchestrator/run-orchestrator.js";
 import { resolveConfigDir, resolveDefaultsDir, seedConfig } from "./paths.js";
 
@@ -86,5 +87,55 @@ describe("config paths", () => {
     fs.rmSync(path.join(defaults, "skills.yaml"));
     seedConfig(defaults, defaults);
     expect(fs.existsSync(path.join(defaults, "skills.yaml"))).toBe(false);
+  });
+
+  it("restores a dangling symlink target from its backup instead of replacing the link with defaults", async () => {
+    fs.mkdirSync(cfg, { recursive: true });
+    const externalDir = path.join(root, "external");
+    fs.mkdirSync(externalDir);
+    const externalTarget = path.join(externalDir, "providers.yaml");
+    fs.writeFileSync(`${externalTarget}.bak`, "user providers");
+    const linkPath = path.join(cfg, "providers.yaml");
+
+    let realSymlink = false;
+    try {
+      fs.symlinkSync(externalTarget, linkPath, "file");
+      realSymlink = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    }
+
+    if (realSymlink) {
+      seedConfig(cfg, defaults);
+      expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(externalTarget, "utf8")).toBe("user providers");
+    } else {
+      const realLstat = fs.lstatSync;
+      const realReadlink = fs.readlinkSync;
+      const lstatSpy = vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+        if (String(p) === linkPath) return { isSymbolicLink: () => true } as fs.Stats;
+        return realLstat(p, opts);
+      }) as typeof fs.lstatSync);
+      const readlinkSpy = vi.spyOn(fs, "readlinkSync").mockImplementation(((p: fs.PathLike) => {
+        if (String(p) === linkPath) return externalTarget;
+        return realReadlink(p);
+      }) as typeof fs.readlinkSync);
+      try {
+        seedConfig(cfg, defaults);
+        expect(fs.readFileSync(externalTarget, "utf8")).toBe("user providers");
+      } finally {
+        lstatSpy.mockRestore();
+        readlinkSpy.mockRestore();
+      }
+    }
+    const targetIno = fs.statSync(externalTarget).ino;
+    const backupIno = fs.statSync(`${externalTarget}.bak`).ino;
+    if (targetIno !== 0 && backupIno !== 0) expect(targetIno).not.toBe(backupIno);
+    await atomicRewriteFile({
+      filePath: realSymlink ? linkPath : externalTarget,
+      editedMessage: "edited",
+      transform: (s) => `${s}\n# rewritten`
+    });
+    expect(fs.readFileSync(externalTarget, "utf8")).toBe("user providers\n# rewritten");
   });
 });

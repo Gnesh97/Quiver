@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -7,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ProvidersFile } from "@acp/shared";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -813,6 +815,42 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("adds a second AI account from Settings", async () => {
+    const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify({
+      sub: "sub-primary",
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct-primary" }
+    })).toString("base64url");
+    fs.writeFileSync(path.join(dirs.codex, "auth.json"), JSON.stringify({
+      tokens: { id_token: `${header}.${payload}.sig` }
+    }));
+
+    await button("Settings").click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("tab", { name: "AI accounts" }).click();
+    await settings.getByRole("button", { name: "Add account" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add an AI account" });
+    await dialog.getByRole("button", { name: "Codex", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Account name" }).fill("Second Codex");
+    await dialog.getByRole("button", { name: "Continue to sign in" }).click();
+    await dialog.getByText("Added Second Codex.", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await settings.getByRole("tabpanel", { name: "AI accounts" }).getByText("Second Codex", { exact: true }).waitFor();
+
+    const { parse } = createRequire(path.join(root, "packages/core/package.json"))("yaml");
+    const providers: ProvidersFile = parse(fs.readFileSync(path.join(dirs.config, "providers.yaml"), "utf8"));
+    const account = providers.memberships.find((entry) => entry.label === "Second Codex");
+    assert.ok(account, "Second Codex is missing from providers.yaml");
+    const profile = path.join(dirs.data, "profiles", account.id);
+    expect(account.codexHome).toBe(profile);
+    expect(fs.statSync(profile).isDirectory()).toBe(true);
+    expect(fs.existsSync(path.join(profile, ".pending"))).toBe(false);
+
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
+    expect(errors).toEqual([]);
+  });
 
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {

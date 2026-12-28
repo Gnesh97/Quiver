@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
+import { AccountLogins } from "./accounts/account-logins.js";
 import { LeadChatOrchestrator } from "./chat/lead-chat-orchestrator.js";
 import { CheckpointStore } from "./db/checkpoint-store.js";
 import { openDatabase } from "./db/connection.js";
@@ -125,6 +126,8 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
     const quotaNotices = new NoticeService(repo, providerPool, (msg) => broadcast(msg));
     noticeService = quotaNotices;
+    const accountLogins = new AccountLogins({ dataDir, configLoader: loader, providerPool, onSynced: () => announceProviders() });
+    await accountLogins.cleanupPendingProfiles();
     const { app, injectWebSocket, broadcast } = createDaemonApp({
       repo,
       orchestrator,
@@ -133,6 +136,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       mcpTokens,
       dataDir,
       providerPool,
+      accountLogins,
       quotaNotices,
       routingConfigLoader: routingLoader,
       ptyManager,
@@ -197,7 +201,10 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       routingLoader.close();
       ptyManager.killAll();
       // scheduler and mergeQueue go first: they must block new work before the running work is stopped.
-      void Promise.allSettled([scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), rebaseWatcher.stop(), orchestrator.stopAll(), specEngine.stop()])
+      void Promise.allSettled([
+        scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), rebaseWatcher.stop(), orchestrator.stopAll(), specEngine.stop(),
+        accountLogins.stopAll()
+      ])
         .finally(() => {
           server?.close();
           // The response to /api/shutdown still has to leave. Waiting for the close would hang on open WebSockets.
