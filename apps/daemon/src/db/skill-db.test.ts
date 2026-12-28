@@ -36,6 +36,31 @@ const count = (db: ReturnType<typeof openDatabase>, table: string) =>
   (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 describe("SkillDb", () => {
+  it("blocks dispatch during chat deletion and detaches installs, including late downloads", () => {
+    const { repo, ws, skills } = openStore();
+    const chatSessionId = repo.createChatSession({ workspaceId: ws.id }).id;
+    const input = { workspaceId: ws.id, chatSessionId };
+    const install = (id: string) => skills.createInstall({
+      ...input, id, sourceUrl: "https://github.com/o/r/tree/main/s", commit: "c".repeat(40),
+      name: "s", description: "d", preview: "# s", files: [], hasScripts: false
+    }, "hash");
+    install("before");
+    repo.beginChatDeletion(chatSessionId);
+    expect(() => repo.createTask({ ...input, prompt: "late" })).toThrow(/delet/i);
+    repo.deleteRows([], chatSessionId);
+    repo.endChatDeletion(chatSessionId);
+    expect(skills.getInstall("before")?.chatSessionId).toBeNull();
+    expect(() => install("after")).toThrow(/chat/i);
+  });
+
+  it("keeps tasks referenced by dependencies or a spec", () => {
+    const { repo, ws, task } = openStore();
+    const child = repo.createTask({ workspaceId: ws.id, prompt: "child", dependsOn: [task.id], specArtifactId: "plan" });
+    expect(() => repo.deleteRows([task.id])).toThrow(/depends/i);
+    expect(() => repo.deleteRows([child.id])).toThrow(/spec/i);
+    expect(repo.listTasks()).toHaveLength(2);
+  });
+
   it("migrates 012 to the current schema and keeps the tasks", () => {
     const { dir, db } = openTempDatabase();
     const migrations = new URL("./migrations/", import.meta.url);

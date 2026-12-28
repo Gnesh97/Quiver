@@ -1,14 +1,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type VerifyCheckResult, type Workspace } from "@acp/shared";
 import {
   buildIssuePrompt, buildPrBody, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
   ProcessError, prTitle, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { Playbooks } from "./playbooks.js";
-import { approvedConfig, checkBranch, commitMessage, commitTaskWork, describeError, listFiles, pathRules } from "./prepare-branch.js";
+import { approvedConfig, checkBranch, checkStamp, commitMessage, commitTaskWork, describeError, listFiles, pathRules } from "./prepare-branch.js";
 import type { RunOrchestrator } from "./run-orchestrator.js";
 import { runVerifyCommands } from "./verification-gate.js";
 
@@ -173,7 +173,13 @@ export class GithubFlow {
     }
     await this.refusePrivate(worktreePath, remoteBase, tested, base, roots);
 
-    const checks = await this.checkCommit(task, rootPath, tested, config);
+    // Checks that passed on these very files with these very commands are not run a second time.
+    const stamp = checkStamp(await worktreeManager.treeOf(worktreePath, tested), config);
+    const earlier = this.latestEvidence(task.id);
+    const passed = earlier?.verified === stamp ? earlier.checks : undefined;
+    // Verification does not run the setup, which the task may have broken: that still gets its fresh checkout.
+    const checks = passed && config.bootstrap.prepareCommands.length === 0 ? passed
+      : await this.checkCommit(task, rootPath, tested, config, passed);
     const failed = checks.find((check) => !check.ok);
     if (failed) {
       throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
@@ -205,7 +211,7 @@ export class GithubFlow {
       const spec = task.specArtifactId ? repo.getArtifact(task.specArtifactId)?.payload as Partial<SpecPayload> | undefined : undefined;
       pr = await onGithub("The branch is on GitHub, but the pull request could not be opened", createDraftPullRequest(rootPath, remoteRepo, {
         base, head: branch, title: prTitle(task, roots),
-        body: buildPrBody({ task, evidence: { checks, audit: this.latestAudit(task.id) }, issueNumber: task.issueNumber, roots,
+        body: buildPrBody({ task, evidence: { checks, audit: this.latestEvidence(task.id)?.audit ?? null }, issueNumber: task.issueNumber, roots,
           // Merging one task of a larger spec must not close the issue the others still work on.
           closes: (spec?.plan?.nodes.length ?? 0) <= 1 })
       }));
@@ -227,7 +233,8 @@ export class GithubFlow {
    * of its own. What the user saves meanwhile is not theirs, and nothing they write can pass a later check or get in
    * the way of a merge.
    */
-  private async checkCommit(task: Task & { worktreePath: string }, rootPath: string, commit: string, config: AcpProjectConfig) {
+  private async checkCommit(task: Task & { worktreePath: string }, rootPath: string, commit: string, config: AcpProjectConfig,
+    passed?: VerifyCheckResult[]) {
     const { orchestrator, worktreeManager, playbooks } = this.deps;
     const name = `${task.id}-check-${crypto.randomBytes(4).toString("hex")}`;
     const dir = orchestrator.checkDir(name);
@@ -239,6 +246,7 @@ export class GithubFlow {
       await onGithub("The project could not be set up for the checks", new WorktreeBootstrapManager().apply({
         repoPath: rootPath, worktreePath: dir, config, allowCommands: true, taskEnv: env
       }));
+      if (passed) return passed;
       const checks = await runVerifyCommands(config, dir, env);
       playbooks?.record({ ...task, worktreePath: dir }, checks);
       return checks;
@@ -267,10 +275,10 @@ export class GithubFlow {
     }
   }
 
-  private latestAudit(taskId: string) {
+  private latestEvidence(taskId: string) {
     const bundle = this.deps.repo.listArtifactsByTask(taskId).filter((artifact) => artifact.kind === "evidence_bundle")
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
-    return EvidenceBundlePayloadSchema.safeParse(bundle?.payload).data?.audit ?? null;
+    return EvidenceBundlePayloadSchema.safeParse(bundle?.payload).data ?? null;
   }
 
   private async repoOf(workspace: Workspace): Promise<string> {

@@ -271,6 +271,30 @@ describe("first run to approved change", () => {
     await picture("chat-task-card");
   });
 
+  it("renames a chat from its menu, by mouse and by keyboard", async () => {
+    const chats = page.getByRole("navigation", { name: "Projects and conversations" });
+    const field = page.getByRole("textbox", { name: "Chat title" });
+    const rename = page.getByRole("menuitem", { name: "Rename" });
+    const chat = chats.getByRole("button", { name: "Add a license note", exact: true });
+    await chat.click({ button: "right" });
+    await rename.click();
+    await vi.waitFor(async () => expect(await field.evaluate((input) => input === document.activeElement)).toBe(true));
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Renamed by mouse");
+    await page.keyboard.press("Enter");
+    const renamed = chats.getByRole("button", { name: "Renamed by mouse" });
+    await renamed.waitFor();
+    await renamed.click({ button: "right" });
+    await rename.waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await vi.waitFor(async () => expect(await field.evaluate((input) => input === document.activeElement)).toBe(true));
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Add a license note");
+    await page.keyboard.press("Enter");
+    await chat.waitFor();
+  });
+
   it("answers the keyboard shortcuts", async () => {
     await button("View changes").click();
     await page.keyboard.press("Control+k");

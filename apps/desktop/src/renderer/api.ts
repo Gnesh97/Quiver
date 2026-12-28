@@ -172,6 +172,8 @@ export const daemonApi = {
     ),
   stopTask: (c: DaemonConnection, taskId: string) =>
     req<{ ok: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST" }),
+  deleteTask: (c: DaemonConnection, taskId: string, confirmation: { stopRunning?: boolean; discardChanges?: boolean } = {}) =>
+    req<{ ok: true }>(c, `/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE", body: JSON.stringify(confirmation) }),
   discardTask: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/discard`, { method: "POST" }),
   steerTask: (c: DaemonConnection, taskId: string, instruction: string, skills?: SkillRef[], selection?: ModelSelection) =>
@@ -226,6 +228,8 @@ export const daemonApi = {
     req<{ session: ChatSession; messages: ChatMessage[]; tasks: Task[] }>(c, `/api/chats/${encodeURIComponent(chatId)}`),
   updateChat: (c: DaemonConnection, chatId: string, body: UpdateChatSessionInput) =>
     req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteChat: (c: DaemonConnection, chatId: string, confirmation: { stopRunning?: boolean; discardChanges?: boolean } = {}) =>
+    req<{ ok: true }>(c, `/api/chats/${encodeURIComponent(chatId)}`, { method: "DELETE", body: JSON.stringify(confirmation) }),
   continueChat: (c: DaemonConnection, chatId: string, body: ContinueModelInput) =>
     req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}/continue`, { method: "POST", body: JSON.stringify(body) }),
   sendChatMessage: (c: DaemonConnection, chatId: string, content: string, skills?: SkillRef[]) =>

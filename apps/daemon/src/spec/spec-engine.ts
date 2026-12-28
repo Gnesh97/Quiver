@@ -104,6 +104,9 @@ export class SpecEngine {
   }
 
   start(workspace: Workspace, input: CreateSpecInput): Artifact {
+    if (input.chatSessionId && this.deps.repo.isChatBeingDeleted(input.chatSessionId)) {
+      throw Object.assign(new Error("This chat is being deleted."), { code: "CONFLICT" });
+    }
     const selection = workerChoice(this.deps.repo, workspace.id, input.chatSessionId, input.selection);
     if (selection.mode === "pinned") this.deps.providerPool.validateSelection(selection);
     const request = scrub(input.request);

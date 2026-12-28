@@ -623,6 +623,16 @@ export class WorktreeManager {
       worktreePath, timeoutMs);
   }
 
+  /** Whether a submodule, nested ones included, holds edits, new files or another commit than the recorded one. */
+  async hasChangedSubmodules(worktreePath: string): Promise<boolean> {
+    const status = await runGit(["status", "--porcelain=v2", "--ignore-submodules=none", "-z"], worktreePath);
+    return splitNul(status).some((entry) => /^[12u] \S+ S/.test(entry));
+  }
+
+  async treeOf(worktreePath: string, commit: string): Promise<string> {
+    return (await runGit(["rev-parse", `${commit}^{tree}`], worktreePath)).trim();
+  }
+
   async headCommit(worktreePath: string): Promise<string> {
     return (await runGit(["rev-parse", "HEAD"], worktreePath)).trim();
   }
@@ -756,6 +766,13 @@ export class WorktreeManager {
         if (discardCommits && (await runGit(["for-each-ref", `refs/heads/${branch}`], repoPath)).trim()) throw err;
       }
     }
+  }
+
+  /** Whether git was told to keep this worktree (git worktree lock). */
+  async isLocked(worktreePath: string): Promise<boolean> {
+    if (!isWorktree(worktreePath)) return false;
+    const gitDir = (await runGit(["rev-parse", "--absolute-git-dir"], worktreePath)).trim();
+    return fs.existsSync(path.join(gitDir, "locked"));
   }
 
   async pruneWorktrees(repoPath: string): Promise<void> {

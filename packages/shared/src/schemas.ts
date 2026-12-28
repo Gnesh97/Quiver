@@ -196,7 +196,9 @@ export const EvidenceBundlePayloadSchema = z.object({
     findings: z.array(AuditFindingSchema)
   }).nullable(),
   riskyFiles: z.array(z.string()),
-  diffLineCount: z.number().int().nonnegative()
+  diffLineCount: z.number().int().nonnegative(),
+  /** Set when the checks passed: what they ran on, so publishing the same content does not run them again. */
+  verified: z.string().optional()
 });
 export type EvidenceBundlePayload = z.infer<typeof EvidenceBundlePayloadSchema>;
 
@@ -923,6 +925,12 @@ export const ContinueModelInputSchema = UpdateSelectionInputSchema.extend({
 });
 export type ContinueModelInput = z.infer<typeof ContinueModelInputSchema>;
 
+export const DeleteInputSchema = z.strictObject({
+  stopRunning: z.boolean().optional(),
+  discardChanges: z.boolean().optional()
+});
+export type DeleteInput = z.infer<typeof DeleteInputSchema>;
+
 export const UpdateChatSessionInputSchema = z.object({
   leadSelection: ModelSelectionInputSchema.optional(),
   workerSelection: ModelSelectionInputSchema.optional(),
@@ -992,6 +1000,8 @@ export const SavePlaybookInputSchema = z.object({
 export type SavePlaybookInput = z.infer<typeof SavePlaybookInputSchema>;
 
 export const WsServerMessageSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("task.deleted"), taskId: z.string().min(1) }),
+  z.object({ kind: z.literal("chat.session.deleted"), chatSessionId: z.string().min(1) }),
   z.object({ kind: z.literal("event"), event: EventSchema }),
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
   z.object({ kind: z.literal("provider.updated"), provider: ProviderStateSchema }),

@@ -1,6 +1,6 @@
 {
   "name": "quiver",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,9 @@
     "dist": "pnpm build && node scripts/stage-sidecar.mjs && electron-builder --publish never",
     "smoke:packaged": "node scripts/smoke-packaged.mjs",
     "test:installer": "node scripts/installer-lifecycle.mjs",
-    "test:update": "node scripts/update-lifecycle.mjs"
+    "test:update": "node scripts/update-lifecycle.mjs",
+    "verify:fast:typecheck": "node scripts/verify-fast.mjs typecheck",
+    "verify:fast:test": "node scripts/verify-fast.mjs test"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
   ContinueModelInputSchema,
+  DeleteInputSchema,
   CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
   ApproveSpecInputSchema,
@@ -548,6 +549,66 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     return c.json({ ok: true });
   });
 
+  const deleting = new Set<string>();
+  const deleteItem = async (c: Context, chatId?: string) => {
+    const { repo, orchestrator, leadChat } = deps;
+    const body = await c.req.text();
+    const parsed = DeleteInputSchema.safeParse(body ? await c.req.json().catch(() => null) : {});
+    if (!parsed.success) return c.json({ error: "Invalid deletion confirmation." }, 400);
+    const session = chatId ? repo.getChatSession(chatId) : null;
+    if (chatId && !session) return c.json({ error: "Chat not found." }, 404);
+    const ids = chatId ? repo.listTasksByChatSession(chatId).map((task) => task.id) : [c.req.param("id")!];
+    if (session?.status === "running" && !parsed.data.stopRunning) {
+      return c.json({ code: "CONFLICT", error: "Confirm stopping the running chat before deleting it." }, 409);
+    }
+    if (ids.some((id) => deleting.has(id))) {
+      return c.json({ code: "CONFLICT", error: "Task deletion is already in progress." }, 409);
+    }
+    let reserved = false;
+    let releaseMerges: (() => void) | undefined;
+    const withFiles = ids.flatMap((id) => { const task = repo.getTask(id); return task?.worktreePath ? [task] : []; });
+    try {
+      for (const id of ids) orchestrator.checkTaskDeletion(id, parsed.data);
+      repo.checkDeletionReferences(ids, chatId);
+      if (chatId) repo.beginChatDeletion(chatId);
+      reserved = true;
+      for (const id of ids) deleting.add(id);
+      // Before the first await, so that no queued merge starts while the deletion is prepared.
+      releaseMerges = orchestrator.holdMerges(ids);
+      if (chatId) await leadChat!.prepareChatDeletion(chatId);
+      // All folders are checked before the first one is removed.
+      for (const task of withFiles) await orchestrator.assertTaskFilesRemovable(task.id);
+      for (const id of ids) await orchestrator.prepareTaskDeletion(id, parsed.data);
+      for (const chat of repo.deleteRows(ids, chatId)) broadcast({ kind: "chat.session.updated", session: chat });
+      for (const taskId of ids) broadcast({ kind: "task.deleted", taskId });
+      if (chatId) broadcast({ kind: "chat.session.deleted", chatSessionId: chatId });
+      return c.json({ ok: true });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      const status = code === "NOT_FOUND" ? 404 : code === "CONFLICT" ? 409 : 500;
+      let message = err instanceof Error ? err.message : "Could not delete this item. Try again.";
+      const gone = withFiles.filter((task) => repo.getTask(task.id)?.worktreePath === null);
+      if (gone.length > 0) {
+        message += ` Nothing was removed from the list, but the files of these tasks are already deleted: ${
+          gone.map((task) => `"${task.prompt.slice(0, 60)}" (${task.id})`).join(", ")}.`;
+      }
+      return c.json({ code: status === 500 ? "DELETE_FAILED" : code, error: scrub(message) }, status);
+    } finally {
+      releaseMerges?.();
+      if (reserved) {
+        for (const id of ids) {
+          orchestrator.releaseTaskDeletion(id);
+          deleting.delete(id);
+        }
+        if (chatId) {
+          leadChat!.releaseChatDeletion(chatId);
+          repo.endChatDeletion(chatId);
+        }
+      }
+    }
+  };
+  app.delete("/api/tasks/:id", (c) => deleteItem(c));
+
   app.post("/api/tasks/:id/discard", async (c) => {
     try {
       return c.json({ task: await deps.orchestrator.discardTask(c.req.param("id")) });
@@ -669,6 +730,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         tasks: deps.repo.listTasksByChatSession(session.id)
       });
     });
+
+    app.delete("/api/chats/:id", (c) => deleteItem(c, c.req.param("id")));
 
     app.patch("/api/chats/:id", async (c) => {
       const parsed = UpdateChatSessionInputSchema.safeParse(await c.req.json().catch(() => undefined));

@@ -36,7 +36,7 @@ The skills of a project, before they are allowed:
 
 ## Install and run your first task
 
-**v0.6.2 is verified on Windows.** macOS and Linux support comes in later releases.
+**v0.6.3 is verified on Windows.** macOS and Linux support comes in later releases.
 
 ### 1. Install the tools it drives
 
@@ -78,7 +78,7 @@ Open **Changes** to see what a task did. When the task is ready to merge, **Add 
 These need the [GitHub CLI](https://cli.github.com/) (`gh`), signed in with `gh auth login`, and a project whose `origin` is on github.com. The app uses that sign-in and stores no GitHub password or token. Without it, the rest of the app works as before.
 
 - **Start from an issue.** **From issue** reads the issue and its comments. Comments of people who are not an owner, member or collaborator of the repository are left out unless you include them.
-- **Open a draft pull request.** In **Checks & Review**. The project's checks run first.
+- **Open a draft pull request.** In **Checks & Review**. The project's checks run first, unless they already passed on exactly these files.
 - **Review comments.** **Get review comments** brings in the line comments of the pull request, without the replies, outdated ones and ones on removed lines. It skips people who are not an owner, member or collaborator unless you include them, and marks their comments. Nothing runs until you choose **Ask agent to fix** on one; **Update pull request** then sends the fix.
 
 What is sent to GitHub, only after you confirm: the task's branch (every commit of it, with its message and files) and, when the pull request is opened, a title and a description with the check results, the review summary and the issue number. The app never posts comments, never merges and never force-pushes. Text read from issues and comments is written by other people: it is given to your agent marked as untrusted, so read it before you ask for a fix.

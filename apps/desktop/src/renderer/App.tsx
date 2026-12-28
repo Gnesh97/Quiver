@@ -1,3 +1,4 @@
+import { sidebarView } from "@/lib/sidebar-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
@@ -72,8 +73,11 @@ export function App() {
   }, []);
   const {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
-  } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+  } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
+    setView(sidebarView(view, "removed"));
+    dispatchInspector("newChat");
+  } });
 
   const modelDraft = useModelDrafts(selectedWs, modelCatalog);
   const leadState = activeChat?.leadState;
@@ -221,6 +225,7 @@ export function App() {
     dispatchInspector("userSelectsTask");
   }
 
+
   function pickProfile(id: TaskProfileId) {
     setView("task");
     selectTask(null);
@@ -340,9 +345,12 @@ export function App() {
             onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
             onWrite={() => document.querySelector<HTMLElement>("[data-composer]")?.focus()} onSelectChat={showChat}
             onSelectTask={(task) => {
-              if (!task.chatSessionId || view !== "chat") setView("task");
+              setView(sidebarView(view, "selectTask"));
               openTask(task.id);
             }}
+            onRenameChat={(id, title) => handleUpdateChat(id, { title })}
+            onDeleteChat={handleDeleteChat}
+            onDeleteTask={handleDeleteTask}
             onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={() => setSettingsOpen(true)}
             skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
             warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
