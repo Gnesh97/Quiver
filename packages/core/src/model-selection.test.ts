@@ -37,9 +37,14 @@ describe("manual catalog", () => {
     expect(schema.parse(backup("other"))).toEqual(backup("other"));
   });
 
+  it("offers GPT-6.3 Astra for Codex accounts with every Quiver effort", () => {
+    const [codex] = buildModelCatalog(accounts);
+    expect(codex?.models.find((m) => m.model === "gpt-6.3-astra")?.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
   it("only narrows verified options and leaves Antigravity on Auto", () => {
     for (const [adapter, model, efforts] of [
-      ["codex-cli", "gpt-6-luna", ["max"]], ["codex-cli", "gpt-6.3-astra", ["low"]],
+      ["codex-cli", "gpt-6-luna", ["max"]], ["codex-cli", "gpt-unknown", ["low"]],
       ["antigravity-cli", "unknown", ["low"]], ["claude-code", "claude-haiku-5-5", []]
     ] as const) expect(ModelEffortsSchema.safeParse({ [adapter]: { [model]: efforts } }).success).toBe(false);
     const schema = selectionSchema(buildModelCatalog(accounts, { "claude-code": { "claude-haiku-5-5": ["low"] } }));

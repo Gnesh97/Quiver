@@ -24,7 +24,7 @@ describe("Model, effort and read-only command options", () => {
   it.each(["gpt-6-luna", "gpt-6.3-astra", "gpt-6"])("builds Codex commands for %s", (model) => {
     const codex = getAdapter("codex-cli");
     const options = { ...input, model, effort: "max" as const, readOnly: true };
-    const effort = model === "gpt-6" ? "max" : "xhigh";
+    const effort = model === "gpt-6-luna" ? "xhigh" : "max";
     const flags = ["-m", model, "-c", `model_reasoning_effort="${effort}"`, "--", input.prompt];
     expect(codex.buildCommand(options).args).toEqual([
       "exec", "--json", "--color", "never", "--sandbox", "read-only", "-C", input.cwd, ...flags

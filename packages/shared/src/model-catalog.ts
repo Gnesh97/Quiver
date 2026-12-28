@@ -12,11 +12,12 @@ const luna = "gpt-6-luna";
 
 // Intersection of Quiver's effort levels with the offline CLI catalogs.
 // Codex 0.172.0-alpha.2: "debug models --bundled" (visible entries).
+// gpt-6.3-astra: openai/codex models-manager/models.json, needs Codex CLI 0.177.0 or newer.
 // Claude Code 2.1.358: initialize.models (resolvedModel, supportedEffortLevels).
 // Account access may be narrower. Antigravity remains Auto-only.
 export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = {
   "codex-cli": [
-    ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    ...["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
       "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
     { model: luna, efforts: throughXhigh },
@@ -32,7 +33,7 @@ export function manualModels(adapter: string): readonly CatalogModel[] {
 
 /** Preserve the previous Auto behavior for routing.yaml entries outside the manual catalog. */
 export function codexEfforts(model: string | null | undefined): readonly EffortLevel[] {
-  return model === luna || model === "gpt-6.3-astra" ? throughXhigh : all;
+  return model === luna ? throughXhigh : all;
 }
 
 // New requests must use a known model/effort pair. Stored choices stay readable even if a model retires.
