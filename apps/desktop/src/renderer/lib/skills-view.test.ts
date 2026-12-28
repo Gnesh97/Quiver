@@ -89,3 +89,14 @@ describe("skills view", () => {
     expect(keys("detected")).toEqual(["pdf"]);
   });
 });
+
+describe("a kept copy behind a Quiver row", () => {
+  const kept = skill({ scope: "cli", dir: "/home/.claude/skills/pdf" });
+
+  it("is switched by that row, which is on while the copy is still offered", () => {
+    const [group] = merge([skill({ enabled: false }), kept], [found("claude", { choice: "keep" })]);
+    expect(group!.items).toMatchObject([{ kind: "quiver", kept: [{ scope: "cli" }], entry: { skill: { scope: "global", enabled: true } } }]);
+    const [off] = merge([skill({ enabled: false }), { ...kept, enabled: false }], [found("claude", { choice: "keep" })]);
+    expect(off!.items).toMatchObject([{ entry: { skill: { enabled: false } } }]);
+  });
+});

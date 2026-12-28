@@ -68,7 +68,12 @@ function Item({ item, tags, onOpen, onToggle, onDelete, onChoose, onUndo }: { it
     );
   }
 
-  const { entry, moved } = item;
+  const { entry, moved, kept } = item;
+  // One switch for the name: a kept copy has a switch of its own in the service, and one call covers all of them.
+  async function toggle(enabled: boolean) {
+    const problem = await onToggle(entry.skill, enabled);
+    return problem ?? (kept[0] ? onToggle(kept[0], enabled) : null);
+  }
   return (
     <SkillRow entry={{ ...entry, tags }} problem={failure}
       actions={moved.map((move) => (
@@ -81,6 +86,6 @@ function Item({ item, tags, onOpen, onToggle, onDelete, onChoose, onUndo }: { it
           {busy ? "Moving back..." : "Undo move"}
         </Button>
       ))}
-      onOpen={() => onOpen(entry.skill, entry.editable)} onToggle={(enabled) => onToggle(entry.skill, enabled)} onDelete={() => onDelete(entry.skill)} />
+      onOpen={() => onOpen(entry.skill, entry.editable)} onToggle={toggle} onDelete={() => onDelete(entry.skill)} />
   );
 }

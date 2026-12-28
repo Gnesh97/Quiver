@@ -5,7 +5,13 @@ export type SkillFilter = "all" | "quiver" | "detected";
 
 /** One thing in a row that can be acted on: a skill Quiver has, or a copy that only an AI tool has. */
 export type SkillItem =
-  | { kind: "quiver"; id: string; entry: SkillEntry; /** Moves that made this skill and can be undone. */ moved: CliEntry[] }
+  | {
+    kind: "quiver"; id: string; entry: SkillEntry;
+    /** Moves that made this skill and can be undone. */
+    moved: CliEntry[];
+    /** Hidden kept copies with the same content. They are offered when this one is off, so its switch turns them too. */
+    kept: SkillSummary[];
+  }
   | {
     kind: "found"; id: string; entry: CliEntry;
     /** Other folders with the same content; keep and ignore go to them too. */
@@ -48,13 +54,23 @@ function groupOf(key: string, own: SkillEntry[], found: CliEntry[]): SkillGroup 
   // A project's skill is only there in that project, so it does not stand in for a tool's copy.
   const covered = new Set(own.filter(({ skill }) => skill.scope !== "project" && skill.error === null).map(({ skill }) => skill.hash));
 
+  // The one that stands in front of each hidden copy: All projects before Built in.
+  const cover = (hash: string) => global?.skill.hash === hash && global.skill.error === null
+    ? global : own.find(({ skill }) => skill.scope === "builtin" && skill.error === null && skill.hash === hash);
+  const keptBehind = (entry: SkillEntry) => present.flatMap(({ cli, skill }) =>
+    cli.choice === "keep" && skill && cli.hash && cover(cli.hash) === entry ? [skill] : []);
+
   const same = new Map<string, CliEntry[]>();
   for (const entry of present) {
     const content = contentOf(entry.cli.hash, entry.cli.error, entry.cli.realPath);
     if (!covered.has(content)) same.set(content, [...(same.get(content) ?? []), entry]);
   }
   const items: SkillItem[] = [
-    ...own.map((entry): SkillItem => ({ kind: "quiver", id: entry.skill.dir, entry, moved: entry === global ? moved : [] })),
+    ...own.map((entry): SkillItem => {
+      const kept = keptBehind(entry);
+      const enabled = entry.skill.enabled || kept.some((skill) => skill.enabled);
+      return { kind: "quiver", id: entry.skill.dir, entry: { ...entry, skill: { ...entry.skill, enabled } }, moved: entry === global ? moved : [], kept };
+    }),
     ...[...same.values()].map((entries): SkillItem => {
       const [entry, ...copies] = [...entries].sort((a, b) => RANK[a.cli.choice] - RANK[b.cli.choice]);
       return { kind: "found", id: entry!.cli.realPath, entry: entry!, copies, tools: toolsOf(entries), moveBlocked: global !== undefined };
