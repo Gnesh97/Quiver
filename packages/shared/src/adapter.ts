@@ -63,7 +63,7 @@ export interface AdapterContract {
   buildCommand(input: AdapterRunInput): AdapterCommand;
   buildResumeCommand(input: AdapterResumeInput): AdapterCommand;
   parseLine(line: string, stream: "stdout" | "stderr"): ParsedAdapterEvent;
-  healthCheck(binaryOverride?: string): Promise<AdapterHealthResult>;
+  healthCheck(binaryOverride?: string, env?: NodeJS.ProcessEnv): Promise<AdapterHealthResult>;
   classifyError(text: string, rules: ErrorRules): ClassifiedError;
   /** The effort a launch really uses, for an adapter whose models do not all take every level. */
   effectiveEffort?(model: string | null, effort: EffortLevel): EffortLevel;

@@ -139,8 +139,8 @@ export class CodexCliAdapter implements AdapterContract {
     return tokenUsage(input, usage.cached_input_tokens, usage.output_tokens);
   }
 
-  healthCheck(binaryOverride?: string): Promise<AdapterHealthResult> {
-    return probeCliVersion(binaryOverride ?? this.binary);
+  healthCheck(binaryOverride?: string, env?: NodeJS.ProcessEnv): Promise<AdapterHealthResult> {
+    return probeCliVersion(binaryOverride ?? this.binary, undefined, env);
   }
 
   effectiveEffort(model: string | null, effort: EffortLevel): EffortLevel {

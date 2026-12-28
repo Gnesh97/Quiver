@@ -91,8 +91,14 @@ export function resolveExecutable(
  * The environment for a program the daemon starts. The daemon's own ACP_* settings stay out: they would point another
  * daemon, such as one an agent runs while working on this repository, at the data and config of this one.
  */
-export function childEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const inherited = Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("ACP_"));
+export function childEnv(extra?: Record<string, string>, drop?: Iterable<string>): NodeJS.ProcessEnv {
+  const excluded = new Set(Object.keys(extra ?? {}).map((name) => name.toUpperCase()));
+  for (const name of drop ?? []) excluded.add(name.toUpperCase());
+
+  const inherited = Object.entries(process.env).filter(([name]) => {
+    const upperName = name.toUpperCase();
+    return !upperName.startsWith("ACP_") && !excluded.has(upperName);
+  });
   return { ...Object.fromEntries(inherited), ...extra };
 }
 

@@ -116,10 +116,26 @@ describe("selection lifecycle", () => {
   });
 });
 
-it("requires distinct known quota pools for two Codex accounts", () => {
-  const codex = { adapter: "codex-cli", enabled: true };
-  const catalog = buildModelCatalog([{ ...codex, id: "a" }, { ...codex, id: "b" }, { ...codex, id: "c", quotaKey: "c" }]);
-  expect(catalog.map((a) => a.backupAccountIds)).toEqual([[], [], []]);
+it.each(["claude-code", "codex-cli"])("requires distinct known quota pools for %s backups", (adapter) => {
+  const catalog = buildModelCatalog([
+    { adapter, enabled: true, id: "one", quotaKey: "home-a" },
+    { adapter, enabled: true, id: "alias", quotaKey: "home-a" },
+    { adapter, enabled: true, id: "other", quotaKey: "home-b" },
+    { adapter, enabled: true, id: "unknown" },
+    { adapter, enabled: true, id: "also-unknown" }
+  ]);
+  expect(catalog.map((a) => a.backupAccountIds)).toEqual([
+    ["other"], ["other"], ["one", "alias"], [], []
+  ]);
+});
+
+it.each(["home-b", "home-a", undefined])("shares Antigravity quota with a second key of %s", (quotaKey) => {
+  const adapter = "antigravity-cli";
+  const catalog = buildModelCatalog([
+    { adapter, enabled: true, id: "one", quotaKey: "home-a" },
+    { adapter, enabled: true, id: "other", quotaKey }
+  ]);
+  expect(catalog.map((a) => a.backupAccountIds)).toEqual([[], []]);
 });
 
 it("applies a hard limit to a pending alias even before its next snapshot", () => {

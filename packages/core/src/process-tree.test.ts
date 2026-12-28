@@ -46,6 +46,33 @@ describe("childEnv", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("drops inherited names case-insensitively", () => {
+    vi.stubEnv("Anthropic_Api_Key", "inherited");
+    try {
+      const env = childEnv(undefined, new Set(["ANTHROPIC_API_KEY"]));
+      expect(Object.keys(env).map((name) => name.toUpperCase())).not.toContain("ANTHROPIC_API_KEY");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lets extra win over inherited and dropped names without duplicate casings", () => {
+    vi.stubEnv("claude_config_dir", "inherited");
+    vi.stubEnv("anthropic_api_key", "inherited");
+    try {
+      const env = childEnv(
+        { CLAUDE_CONFIG_DIR: "profile", ANTHROPIC_API_KEY: "explicit" },
+        ["Anthropic_Api_Key"]
+      );
+      expect(Object.entries(env).filter(([name]) => name.toUpperCase() === "CLAUDE_CONFIG_DIR"))
+        .toEqual([["CLAUDE_CONFIG_DIR", "profile"]]);
+      expect(Object.entries(env).filter(([name]) => name.toUpperCase() === "ANTHROPIC_API_KEY"))
+        .toEqual([["ANTHROPIC_API_KEY", "explicit"]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("ProcessTreeManager", () => {

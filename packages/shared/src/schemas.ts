@@ -749,7 +749,9 @@ export const ProviderMembershipConfigSchema = z.object({
   windowDurationSec: fileInt().positive().default(18000),
   enabled: z.boolean().default(true),
   /** codex-cli only: the CODEX_HOME folder of this account. */
-  codexHome: z.string().trim().min(1).optional()
+  codexHome: z.string().trim().min(1).optional(),
+  /** claude-code only: the CLAUDE_CONFIG_DIR folder of this account. */
+  claudeConfigDir: z.string().trim().min(1).optional()
 });
 export type ProviderMembershipConfig = z.infer<typeof ProviderMembershipConfigSchema>;
 
