@@ -21,7 +21,7 @@ describe("manual catalog", () => {
     const schema = selectionSchema(buildModelCatalog(accounts));
     expect(schema.parse(pin)).toEqual(pin);
     expect(schema.safeParse({ ...pin, primary: { ...primary, reasoningEffort: "max" } }).success).toBe(false);
-    for (const accountId of ["one", "off", "missing", "agy"]) {
+    for (const accountId of ["one", "off", "missing"]) {
       expect(schema.safeParse({ ...pin, primary: { ...fallback, accountId }, fallback: null }).success).toBe(false);
     }
     expect(schema.safeParse({ ...pin, fallback: { ...fallback, model: primary.model } }).success).toBe(false);
@@ -30,7 +30,7 @@ describe("manual catalog", () => {
   it("rejects an alias of the same account without publishing its home", () => {
     const catalog = buildModelCatalog(accounts);
     expect(JSON.stringify(catalog)).not.toContain("home-a");
-    expect(catalog.map((a) => a.accountId)).toEqual(["one", "alias", "other", "two"]);
+    expect(catalog.map((a) => a.accountId)).toEqual(["one", "alias", "other", "two", "agy"]);
     const schema = selectionSchema(catalog);
     const backup = (accountId: string) => ({ ...pin, fallback: { ...primary, accountId } });
     expect(schema.safeParse(backup("alias")).success).toBe(false);
@@ -42,7 +42,19 @@ describe("manual catalog", () => {
     expect(codex?.models.find((m) => m.model === "gpt-6.3-astra")?.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
-  it("only narrows verified options and leaves Antigravity on Auto", () => {
+  it("lets an Antigravity account be pinned with each model's own efforts", () => {
+    const account = buildModelCatalog(accounts).find((a) => a.accountId === "agy");
+    expect(account && Object.fromEntries(account.models.map((m) => [m.model, m.efforts.join()]))).toEqual({
+      "gemini-4-neon": "low,medium,high,xhigh",
+      "gemini-4-carbon": "low,medium,high",
+      "gemini-helium": "low,medium,high,xhigh",
+      "gemini-4-hydrogen": "low,medium,high,xhigh",
+      "claude-opus-5-5": "low,medium,high",
+      "claude-sonnet-5-5": "low,medium,high"
+    });
+  });
+
+  it("only narrows verified options", () => {
     for (const [adapter, model, efforts] of [
       ["codex-cli", "gpt-6-luna", ["max"]], ["codex-cli", "gpt-unknown", ["low"]],
       ["antigravity-cli", "unknown", ["low"]], ["claude-code", "claude-haiku-5-5", []]

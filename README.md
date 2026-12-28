@@ -69,7 +69,7 @@ Open **Changes** to see what a task did. When the task is ready to merge, **Add 
 ## Account limits, routing suggestions and repeated problems
 
 - **Account limits.** The app reads how full each account is when its tool reports it (Claude Code and Codex CLI), and counts its own runs otherwise. Routine work moves to an emptier account before a limit is hit; an account you pick yourself is not swapped for an emptier one. The thresholds are `quota.criticalRatio` and `quota.minHeadroomGain` in `providers.yaml`.
-- **Model choice and backups.** Chats and tasks have their own choice of account, model, effort and an optional backup (Antigravity stays on Auto). Near a limit a warning appears. When the limit is reached, the app switches to the backup or pauses the work; paused work starts again only after you choose a model and **Continue**.
+- **Model choice and backups.** Chats and tasks have their own choice of account, model, effort and an optional backup. Near a limit a warning appears. When the limit is reached, the app switches to the backup or pauses the work; paused work starts again only after you choose a model and **Continue**.
 - **Routing suggestions.** In **Settings > Usage & routing**, real runs of the last 30 days suggest a change to the model or effort of a task size. **Apply** changes that rule in `routing.yaml`; the file before the change is kept in `routing.yaml.bak`.
 - **Repeated problems.** When the same check fails the same way in three different tasks, the **Notes** tab offers to keep a note about it, in the project notes or in the project's `AGENTS.md`. Commit `AGENTS.md` afterwards, so that new tasks see it.
 
