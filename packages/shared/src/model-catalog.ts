@@ -13,6 +13,7 @@ const luna = "gpt-6-luna";
 
 // Intersection of Quiver's effort levels with the offline CLI catalogs.
 // Codex 0.172.0-alpha.2: "debug models --bundled" (visible entries).
+// Codex CLI 0.180.0 no longer shows gpt-5.5, gpt-5.6-sol or gpt-5.6-terra, so they are not offered.
 // gpt-6.3-astra: openai/codex models-manager/models.json, needs Codex CLI 0.177.0 or newer.
 // Claude Code 2.1.358: initialize.models (resolvedModel, supportedEffortLevels).
 // Antigravity CLI 1.6.4: "agy models". Its slugs end in the effort; the adapter passes the base name
@@ -21,10 +22,9 @@ const luna = "gpt-6-luna";
 export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = {
   "codex-cli": [
     ...["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
-      "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
+      "gpt-6-sol", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
-    { model: luna, efforts: throughXhigh },
-    { model: "gpt-5.5", efforts: throughXhigh }
+    { model: luna, efforts: throughXhigh }
   ],
   "claude-code": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
     .map((model) => ({ model, efforts: all })),
