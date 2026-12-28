@@ -128,8 +128,11 @@ describe("startDaemon", () => {
 
       fs.writeFileSync(`${routingPath}.tmp`, withEffort("high"));
       fs.renameSync(`${routingPath}.tmp`, routingPath);
-      await vi.waitFor(() => expect(received.some((message) => message.kind === "providers.synced")).toBe(true), { timeout: 4_000 });
-      expect(await readEfforts()).toEqual(["high"]);
+      // macOS can report the first write late, which announces a reload of the old file before the new one is read.
+      await vi.waitFor(async () => {
+        expect(received.some((message) => message.kind === "providers.synced")).toBe(true);
+        expect(await readEfforts()).toEqual(["high"]);
+      }, { timeout: 20_000 });
     } finally {
       socket.terminate();
       await fetch(`http://${base}/api/shutdown`, { method: "POST", headers });

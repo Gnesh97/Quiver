@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { ChatMessage, Task } from "@acp/shared";
+import { chatMessageText } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { SkeletonLines } from "@/components/ui/skeleton";
 import { EmptyState } from "./EmptyState";
@@ -14,6 +15,9 @@ interface ChatViewProps {
   streamingText: string;
   selectedTaskId: string | null;
   running: boolean;
+  paused?: boolean;
+  accountLabels?: Readonly<Record<string, string>>;
+  taskWaitingForModel?: (taskId: string) => boolean;
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
   onSummarizeTask: (taskId: string) => void;
@@ -35,7 +39,8 @@ const prose = "whitespace-pre-wrap break-words text-sm leading-6";
 
 /** The conversation. Typing happens in the composer below it. */
 export function ChatView(props: ChatViewProps) {
-  const { messages, streamingText, running, requests } = props;
+  const { messages, running, paused, requests, accountLabels = {} } = props;
+  const streamingText = paused ? "" : props.streamingText;
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
 
@@ -86,11 +91,12 @@ export function ChatView(props: ChatViewProps) {
         <div key={message.id} className="flex flex-col gap-2">
           {message.role === "assistant"
             ? <Markdown text={message.content} />
-            : <div className={cn(prose, messageClasses[message.role])}>{message.content}</div>}
+            : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
           {message.linkedTaskIds.map((taskId) => {
             const task = props.tasks.find((entry) => entry.id === taskId);
             return task && (
-              <TaskCard key={task.id} task={task} warning={props.warningFor(task)} selected={task.id === props.selectedTaskId} busy={running}
+              <TaskCard key={task.id} task={task} warning={props.warningFor(task)} selected={task.id === props.selectedTaskId} busy={running || Boolean(paused)}
+                awaitingModel={props.taskWaitingForModel?.(task.id)}
                 onOpen={() => props.onSelectTask(task.id)} onViewChanges={() => props.onViewChanges(task.id)}
                 onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
             );

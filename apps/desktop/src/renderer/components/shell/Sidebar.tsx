@@ -36,6 +36,7 @@ interface SidebarProps {
   accounts: ReactNode;
   /** A line under a task that needs a look before it is merged. */
   warningFor: (task: Task) => string | null;
+  taskWaitingForModel: (id: string) => boolean;
 }
 
 const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
@@ -47,7 +48,7 @@ export function Sidebar(props: SidebarProps) {
   const { chats, quickTasks } = sidebarRows(props.chats, props.tasks, props.workspaceId);
 
   function taskRow(task: Task, nested: boolean) {
-    const status = taskStatusLabel(task.status);
+    const status = taskStatusLabel(task.status, props.taskWaitingForModel(task.id));
     const active = task.id === props.selectedTaskId && (nested || props.view === "task");
     const warning = props.warningFor(task);
     return (
@@ -111,9 +112,9 @@ export function Sidebar(props: SidebarProps) {
             <div key={chat.id}>
               <button type="button" title={chat.title} aria-pressed={active} onClick={() => props.onSelectChat(chat.id)}
                 className={cn(row, active && selected)}>
-                {chat.status !== "idle" && (
-                  <StatusDot tone={chat.status === "running" ? "working" : "failed"} label={chat.status === "running" ? "Working" : "Failed"} />
-                )}
+                {chat.status === "running" && <StatusDot tone="working" label="Working" />}
+                {chat.status === "awaiting_model" && <StatusDot tone="attention" label="Waiting for a model" />}
+                {chat.status === "failed" && <StatusDot tone="failed" label="Failed" />}
                 <span className="truncate">{chat.title}</span>
               </button>
               {chat.id === props.selectedChatId && tasks.map((task) => taskRow(task, true))}

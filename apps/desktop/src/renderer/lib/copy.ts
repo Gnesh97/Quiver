@@ -1,4 +1,4 @@
-import type { BranchRebaseStatus, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
+import type { BranchRebaseStatus, ChatMessage, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 import type { UpdateState } from "../../main/update-state";
 
 /** Every label for a state the daemon reports. Screens do not spell these out themselves. */
@@ -14,8 +14,8 @@ const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
   failed: { label: "Failed", tone: "failed" }
 };
 
-export function taskStatusLabel(status: TaskStatus): { label: string; tone: Tone } {
-  return TASK_STATUS[status];
+export function taskStatusLabel(status: TaskStatus, awaitingModel = false): { label: string; tone: Tone } {
+  return awaitingModel ? { label: "Waiting for a model", tone: "attention" } : TASK_STATUS[status];
 }
 
 export function conflictWarning(status: BranchRebaseStatus | undefined, mainBranch: string): string | null {
@@ -71,6 +71,10 @@ export function limitText(account: ProviderState, now: number): string | null {
   return parts.join(" · ") || null;
 }
 
+export function accountUsageText(account: ProviderState, now: number): string {
+  return limitText(account, now) ?? `${account.windowCount} of ${account.windowLimit} runs used in the current window`;
+}
+
 export function accountState(account: ProviderState, now: number): { label: string; tone: Tone } {
   if (!account.enabled) return { label: "Off", tone: "idle" };
   if (account.healthStatus === "healthy") return { label: "Ready", tone: "ready" };
@@ -83,8 +87,25 @@ export function accountLabel(account: ProviderState, now: number): string {
   return `${account.label} · ${accountState(account, now).label}`;
 }
 
-export function handoffText(from: string, to: string): string {
-  return `${from} hit its usage limit. ${to} is continuing the task.`;
+export function quotaNoticeText(kind: "warning" | "pause"): string {
+  return kind === "warning" ? "Selected account is running low on quota. Switch model?"
+    : "Quota reached for the selected account. Choose a model to continue.";
+}
+
+export function handoffText(from: string, to: string, model?: string): string {
+  return model ? `${from} reached its limit. ${to} is continuing with ${model}.`
+    : `${from} hit its usage limit. ${to} is continuing the task.`;
+}
+
+export function chatMessageText({ role, content }: Pick<ChatMessage, "role" | "content">, accountLabels: Readonly<Record<string, string>>): string {
+  if (role !== "system") return content;
+  // Existing chats store the transition in a system message with account IDs and execution details.
+  const match = /^Switched from ([\w-]+) \([^)]+\) to ([\w-]+) \(([^,]+), [^)]+\)\. (Account limit|Rate limit|Continuing after an account limit|CLI unavailable)\.$/.exec(content);
+  if (!match) return content;
+  const [, fromId, toId, model, reason] = match as RegExpMatchArray & [string, string, string, string, string];
+  const from = accountLabels[fromId] ?? fromId;
+  const to = accountLabels[toId] ?? toId;
+  return reason === "CLI unavailable" ? `${from} became unavailable. ${to} is continuing with ${model}.` : handoffText(from, to, model);
 }
 
 export function errorText(raw: string): { title: string; action: string; details: string } {

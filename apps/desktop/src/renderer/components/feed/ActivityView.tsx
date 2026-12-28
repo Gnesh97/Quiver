@@ -19,7 +19,7 @@ function Row({ row }: { row: ActivityRow }) {
   const line = (
     <span className={cn("flex items-center gap-2 text-[13px] text-muted-foreground", failed && "text-failed", row.kind === "handoff" && "text-attention")}>
       <Icon aria-hidden="true" className="size-3.5 shrink-0" />
-      <span className="min-w-0 truncate" title={row.text}>{row.text}</span>
+      <span className={cn("min-w-0", row.kind === "handoff" ? "[overflow-wrap:anywhere]" : "truncate")} title={row.text}>{row.text}</span>
       {failed && <span className="shrink-0 text-xs">Failed</span>}
     </span>
   );

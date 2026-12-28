@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "@acp/shared";
-import { boxSwapped, clearSent, composerMode, draftKey, moveDraft, restoreFailed } from "./composer";
+import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveDraft, restoreFailed } from "./composer";
 
 describe("composerMode", () => {
   it("waits while the chat is replying", () => expect(composerMode({ view: "chat", chatStatus: "running" })).toBe("chatBusy"));
@@ -68,4 +68,10 @@ describe("boxSwapped", () => {
 
 it("does not send a second message while waiting for a model", () => {
   expect(composerMode({ view: "chat", chatStatus: "awaiting_model" })).toBe("chatBusy");
+});
+
+it("isolates chat, task, note and spec drafts", () => {
+  const keys = ["a", "b"].flatMap(workspace => ["x", "y"].flatMap(id =>
+    (["lead", "worker", "task", "note", "spec", "rewind"] as const).map(kind => modelDraftKey(workspace, kind, id))));
+  expect(new Set(keys).size).toBe(24);
 });

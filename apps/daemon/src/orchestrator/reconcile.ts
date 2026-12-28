@@ -17,6 +17,22 @@ async function isRunProcess(repo: DaemonRepository, run: TaskRun, pid: number): 
   return createdAt >= Date.parse(run.startedAt) - START_TOLERANCE_MS && createdAt <= Date.parse(started.createdAt) + START_TOLERANCE_MS;
 }
 
+/** Only signal a live process when both parts of its recorded identity match. */
+async function clearInterruptedAttempt(pid: unknown, startedAt: unknown): Promise<boolean> {
+  if (typeof pid !== "number") return false;
+  if (!isProcessAlive(pid)) return true;
+  if (typeof startedAt !== "number") return false;
+  const currentStart = await processStartTime(pid);
+  if (!isProcessAlive(pid)) return true;
+  if (currentStart !== startedAt) return false;
+  try {
+    await killProcessTree(pid, 500);
+  } catch {
+    return false;
+  }
+  return !isProcessAlive(pid);
+}
+
 export async function reconcileOnStartup(
   repo: DaemonRepository,
   worktreeManager: WorktreeManager,
@@ -98,17 +114,29 @@ export async function reconcileOnStartup(
     });
   }
 
-  for (const session of repo.getRunningChatSessions()) {
-    const pending = repo.models.pendingTurn(session.id);
-    repo.updateChatSession(session.id, { status: pending ? "awaiting_model" : "idle" });
-  }
   for (const ws of repo.listWorkspaces()) {
+    for (const session of repo.listChatSessions(ws.id)) {
+      if (session.status !== "running" && session.status !== "awaiting_model") continue;
+      const pending = repo.models.pendingTurn(session.id);
+      const cleared = pending && await clearInterruptedAttempt(pending.attemptPid, pending.attemptStartedAt);
+      repo.runInTransaction(() => {
+        if (cleared) repo.models.setPendingTurn(session.id, { ...pending, attemptPid: undefined, attemptStartedAt: undefined });
+        if (session.status === "running") repo.updateChatSession(session.id, { status: pending ? "awaiting_model" : "idle" });
+      });
+    }
     for (const spec of repo.listSpecArtifacts(ws.id)) {
       const { payload } = spec;
-      if (payload.status !== "running") continue;
-      repo.updateArtifactPayload(spec.id, payload.pauseId && payload.pausedPass
-        ? { ...payload, status: "awaiting_model" }
-        : { ...payload, status: "failed", error: "daemon restarted" });
+      if (payload.status !== "running" && payload.status !== "awaiting_model") continue;
+      const { attemptPid, attemptStartedAt, ...withoutAttempt } = payload;
+      const cleared = await clearInterruptedAttempt(attemptPid, attemptStartedAt);
+      const updated = cleared ? withoutAttempt : payload;
+      if (payload.status === "running") {
+        repo.updateArtifactPayload(spec.id, payload.pauseId && payload.pausedPass
+          ? { ...updated, status: "awaiting_model" }
+          : { ...updated, status: "failed", error: "daemon restarted" });
+      } else if (cleared) {
+        repo.updateArtifactPayload(spec.id, updated);
+      }
     }
   }
   if (dataDir) removeLeftoverCliConfigs(path.join(dataDir, "runs"));

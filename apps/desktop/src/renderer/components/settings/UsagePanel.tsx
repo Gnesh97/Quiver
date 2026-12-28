@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ProviderState, RoutingSuggestion } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
-import { errorText } from "@/lib/copy";
+import { accountUsageText, errorText } from "@/lib/copy";
 
 type Report = Awaited<ReturnType<typeof daemonApi.getRoutingReport>>;
 
@@ -31,9 +31,21 @@ export function UsagePanel({ conn, providers }: { conn: DaemonConnection; provid
   }
 
   const failure = error ? errorText(error) : null;
+  const now = Date.now();
   return (
     <>
       {failure && <p role="alert" className="text-xs text-failed">{failure.title}. {failure.action}</p>}
+      {providers.length > 0 && <>
+        <h3 className="font-medium">Current limits</h3>
+        <dl className="space-y-2 text-xs">
+          {providers.map((provider) => (
+            <div key={provider.membershipId}>
+              <dt>{provider.label}</dt>
+              <dd className="tabular-nums text-muted-foreground">{accountUsageText(provider, now)}</dd>
+            </div>
+          ))}
+        </dl>
+      </>}
       <h3 className="font-medium">Last 30 days</h3>
       {report && report.totals.length === 0 && <p className="text-xs text-muted-foreground">No runs yet.</p>}
       <ul className="flex flex-col gap-1">

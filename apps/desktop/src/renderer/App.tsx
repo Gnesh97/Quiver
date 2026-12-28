@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
-import { skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { ChatMessage, CreateMemoryInput, Task, TaskProfileId } from "@acp/shared";
+import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
+import type { Artifact, ChatMessage, CreateMemoryInput, SelectionState, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { ChecksTab } from "./components/inspector/ChecksTab";
-import { AccountPill } from "./components/composer/AccountPill";
+import { ModelPicker } from "./components/composer/ModelPicker";
+import { ChatWork } from "./components/composer/ChatWork";
+import { useModelDrafts } from "./state/useModelDrafts";
+import { activeWarning } from "./lib/active-quota";
+import { pendingQuota } from "./lib/approvals";
+import { QuotaNotice } from "./components/QuotaNotice";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
-import { AutoPill } from "./components/composer/AutoPill";
 import { PlanDrawer } from "./components/composer/PlanDrawer";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { IssueDialog } from "./components/composer/IssueDialog";
@@ -42,6 +46,7 @@ import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
 import { openInstalls } from "./lib/skill-install";
 import type { SeenSkills } from "./lib/skills";
+import { pinnedSpecId } from "./lib/spec";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
 import { useDaemon } from "./state/useDaemon";
@@ -65,8 +70,65 @@ export function App() {
     setWizardOpen(true);
   }, []);
   const {
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, pill, setPill, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace });
+
+  const modelDraft = useModelDrafts(selectedWs, modelCatalog);
+  const leadState = activeChat?.leadState;
+  const lead = modelDraft("lead", activeChat?.id, leadState?.nextSelection ?? leadState?.selection);
+  const worker = modelDraft("worker", activeChat?.id, activeChat?.workerSelection);
+  const savedTask = activeTask?.selectionState;
+  const current = savedTask?.nextSelection ?? savedTask?.selection;
+  const note = modelDraft("note", selectedTaskId, current);
+  const rewind = modelDraft("rewind", selectedTaskId, savedTask?.selection);
+  const specChoice = modelDraft("spec");
+  const quick = modelDraft("task", null, taskSelection);
+  const issueChoice = modelDraft("issue", null, taskSelection);
+  const [requests, setRequests] = useState<Record<string, string>>({});
+  const [selectedSpecs, setSelectedSpecs] = useState<Record<string, string>>({});
+  const workspaceSpecs = specs.filter((spec) => spec.workspaceId === selectedWs);
+  const selectedSpecId = pinnedSpecId(selectedSpecs[selectedWs] ?? null, workspaceSpecs);
+  const selectedSpec = workspaceSpecs.find((spec) => spec.id === selectedSpecId);
+  const parsedSpec = selectedSpec && SpecPayloadSchema.safeParse(selectedSpec.payload);
+  const specData = parsedSpec?.success ? parsedSpec.data : undefined;
+  useEffect(() => {
+    if (selectedSpecId) {
+      setSelectedSpecs((prev) => prev[selectedWs] ? prev : { ...prev, [selectedWs]: selectedSpecId });
+    }
+  }, [selectedSpecId, selectedWs]);
+
+  function selectSpec(id: string, workspaceId = selectedWs) {
+    setSelectedSpecs((prev) => ({ ...prev, [workspaceId]: id }));
+  }
+
+  function showCreatedSpec(spec: Artifact) {
+    selectSpec(spec.id, spec.workspaceId);
+    setView("specs");
+  }
+
+  const accountLabels = Object.fromEntries(providers.map(p => [p.membershipId, p.label]));
+  const picker = { catalog: modelCatalog, accountLabels };
+  function draftPicker(label: string, draft: typeof note) {
+    return <ModelPicker key={draft.key} label={label} {...picker} value={draft.value} onChange={draft.onChange} />;
+  }
+
+  const taskPause = activeTask && pendingQuota(inboxItems, activeTask.id);
+  const chatPaused = activeChat?.status === "awaiting_model";
+  const specPaused = specData?.status === "awaiting_model";
+  const blocked = view === "task" ? Boolean(taskPause) : view === "chat" ? chatPaused : view === "specs" && specPaused;
+  const taskWaitingForModel = (id: string) => Boolean(pendingQuota(inboxItems, id));
+  function quotaCard(kind: "chat" | "task" | "spec", id: string, state?: SelectionState, pauseId?: string) {
+    const target = { kind, id };
+    if (pauseId) return <QuotaNotice key={pauseId} notice={{ kind: "pause", id: pauseId }} {...picker}
+      onContinue={selection => handleQuotaContinue(target, selection)} />;
+    const notice = activeWarning(state, quotaNotices);
+    if (!notice) return null;
+    return <QuotaNotice key={id + notice.id} notice={{ kind: "warning", id: notice.id }}
+      value={state?.nextSelection ?? state?.selection} {...picker}
+      onSwitch={selection => handleQuotaSwitch(target, selection)}
+      onDismiss={() => handleDismissQuotaNotice(notice.id)} />;
+  }
 
   const [issueOpen, setIssueOpen] = useState(false);
   const [seenSkills, setSeenSkills] = useState<SeenSkills>({});
@@ -142,7 +204,7 @@ export function App() {
   function newChat() {
     setView("chat");
     dispatchInspector("newChat");
-    handleNewChat();
+    handleNewChat(activeChat ? undefined : { leadSelection: lead.value, workerSelection: worker.value });
   }
 
   function openTask(id: string) {
@@ -153,6 +215,7 @@ export function App() {
       // The open chat or spec belongs to the project being left.
       setView("task");
     }
+    if (taskWaitingForModel(id)) setView("task");
     selectTask(id);
     dispatchInspector("userSelectsTask");
   }
@@ -193,9 +256,9 @@ export function App() {
     skills: [...chosen.usable, ...carried]
   });
   const chipsProblem = skillsProblem({ count: chips.length, gone: chosen.gone, budget });
-  const canSubmit = Boolean(composerText.trim()) && !chipsProblem && (
+  const canSubmit = !blocked && Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
-    mode === "newTask" ? canStart && !preview : mode === "guide" ? !steering : mode === "chat" && Boolean(conn && selectedWs));
+    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steering : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
     if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));
@@ -208,7 +271,10 @@ export function App() {
 
   async function submitComposer() {
     if (mode === "newTask") return void handleStartTask();
-    if (mode === "guide") return handleSteerTask();
+    if (mode === "guide") {
+      if (await handleSteerTask(note.override)) note.clear();
+      return;
+    }
     const content = composerText.trim();
     const sentSkills = chips.length > 0 ? chips : undefined;
     let key = boxKey;
@@ -222,7 +288,9 @@ export function App() {
         key = draftKey({ mode: "chat", chatId, workspaceId: selectedWs });
         setDrafts((prev) => moveDraft(prev, from, key));
         setSkillChips((prev) => moveSkills(prev, from, key));
-      }));
+        lead.clear();
+        worker.clear();
+      }, { leadSelection: lead.value, workerSelection: worker.value }));
     // A failed send gives the text and its skills back.
     if (sent) return;
     setDrafts((prev) => restoreFailed(prev, key, content));
@@ -276,15 +344,27 @@ export function App() {
             }}
             onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={() => setSettingsOpen(true)}
             skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
-            warningFor={warningFor}
+            warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
         )}
         <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-4">
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-            <SpecPanel key={selectedWs} specs={specs.filter((spec) => spec.workspaceId === selectedWs)}
-              canCreate={Boolean(conn && selectedWs)} onCreate={handleCreateSpec} onApprove={handleApproveSpec}
+            <SpecPanel key={selectedWs} specs={workspaceSpecs} selectedId={selectedSpecId} onSelect={selectSpec}
+              notice={selectedSpec && quotaCard("spec", selectedSpec.id, specData?.selectionState, specPaused ? specData.pauseId : undefined)}
+              request={requests[selectedWs] ?? ""}
+              onRequestChange={text => setRequests(prev => ({ ...prev, [selectedWs]: text }))}
+              modelPicker={draftPicker("Spec model", specChoice)} pinnedModel={specChoice.value.mode === "pinned"}
+              canCreate={Boolean(conn && selectedWs && specChoice.valid)}
+              onCreate={async request => {
+                const created = await handleCreateSpec(request, undefined, { selection: specChoice.override });
+                if (created) {
+                  selectSpec(created.id);
+                  specChoice.clear();
+                }
+                return created;
+              }} onApprove={handleApproveSpec}
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
@@ -294,6 +374,8 @@ export function App() {
               <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
               <ChatView
                 key={activeChat.id}
+                paused={chatPaused} accountLabels={accountLabels}
+                taskWaitingForModel={taskWaitingForModel}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 loading={!messagesByChat[activeChat.id]}
                 tasks={tasks}
@@ -331,14 +413,14 @@ export function App() {
                   {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
                 </div>
                 <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  <StatusDot tone={taskStatusLabel(activeTask.status).tone} label={taskStatusLabel(activeTask.status).label} />
-                  {taskStatusLabel(activeTask.status).label}
+                  <StatusDot tone={taskStatusLabel(activeTask.status, Boolean(taskPause)).tone} label={taskStatusLabel(activeTask.status, Boolean(taskPause)).label} />
+                  {taskStatusLabel(activeTask.status, Boolean(taskPause)).label}
                 </span>
                 <DiscardTaskButton key={activeTask.id} task={activeTask} onDiscard={() => void handleDiscardTask(activeTask.id)} />
               </header>
               <ActivityView
                 key={activeTask.id}
-                rows={activityRows(activityRuns, logsByRun, activeDetail?.events ?? [])}
+                rows={activityRows(activityRuns, logsByRun, activeDetail?.events ?? [], accountLabels, taskPause?.runId)}
                 raw={logText}
                 loading={detailLoading}
                 running={activeTask.status === "running"}
@@ -349,14 +431,16 @@ export function App() {
               One agent works on it in a separate copy of {project?.name ?? "your repository"}. You review the changes before they are merged.
             </EmptyState>
           ))}
-          <ApprovalBar items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
+          {view === "chat" && activeChat && quotaCard("chat", activeChat.id, leadState, chatPaused ? activeChat.pauseId : undefined)}
+          {view === "task" && activeTask && quotaCard("task", activeTask.id, savedTask, taskPause?.id)}
+          <ApprovalBar blocked={blocked} items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
             onResolve={handleResolveInbox}
             onInspect={(item) => {
               setView("task");
               openTask(item.taskId);
               ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
             }} />
-          {view !== "specs" && view !== "skills" && (<>
+          {view !== "specs" && view !== "skills" && !blocked && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate" title={instruction}>Unsent note: {instruction}</span>
@@ -393,19 +477,37 @@ export function App() {
               onStop={view === "chat"
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
-              controls={view === "chat" ? activeChat && (<>
-                <AccountPill value={activeChat.membershipId} providers={providers} disabled={activeChat.status === "running"}
-                  onChange={(membershipId) => handleUpdateChat(activeChat.id, { membershipId })} />
+              controls={view === "chat" ? (<>
+                <ModelPicker key={lead.key} label="Chat model" {...picker} value={lead.value}
+                  appliesNextTurn={Boolean(leadState?.nextSelection)} disabled={activeChat?.status === "awaiting_model"}
+                  onChange={leadSelection => activeChat
+                    ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
+                    : lead.onChange(leadSelection)} />
+                <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
+                  onChange={workerSelection => activeChat
+                    ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
+                    : worker.onChange(workerSelection)} />
+                {activeChat && (<>
+                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} onStart={async (kind, request, selection) => {
+                  const options = { chatSessionId: activeChat.id, selection };
+                  if (kind === "task") return Boolean(await handleStartTask({
+                    workspaceId: selectedWs, profile: "quick_fix", prompt: request, ...options
+                  }));
+                  const spec = await handleCreateSpec(request, undefined, options);
+                  if (spec) showCreatedSpec(spec);
+                  return Boolean(spec);
+                }} />
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
                   <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
                   Reply when finished
                 </label>
-              </>) : mode === "newTask" && (<>
+                </>)}
+              </>) : mode === "guide" ? draftPicker("Note model", note) : (<>
                 <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
                   {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </ComposerSelect>
-                <AutoPill pill={pill} onChange={setPill} providers={providers} input={input} onPreview={handleWizardPreview} />
-                <Button type="button" size="sm" variant="ghost" disabled={!canStart || chipsProblem !== null} onClick={handlePreview}>
+                <ModelPicker key={quick.key} label="Task model" {...picker} value={taskSelection} onChange={setTaskSelection} />
+                <Button type="button" size="sm" variant="ghost" disabled={!quick.valid || !canStart || chipsProblem !== null} onClick={handlePreview}>
                   {previewing ? "Previewing..." : "Preview plan"}
                 </Button>
                 {githubWs === selectedWs && (
@@ -427,7 +529,7 @@ export function App() {
                 canOpenWorktree={canOpenWorktree}
                 terminalOpen={terminalOpen && canOpenWorktree}
                 comments={activeDetail?.comments ?? []}
-                canComment={Boolean(canOpenWorktree && activeTask && activeTask.status !== "running")}
+                canComment={Boolean(!taskPause && canOpenWorktree && activeTask && activeTask.status !== "running")}
                 submittingComment={submittingComment}
                 onOpenVsCode={handleOpenVsCode}
                 onToggleTerminal={toggleTerminal}
@@ -458,13 +560,16 @@ export function App() {
                     .then((added) => { if (added) ui.setTab("diff"); })
                 }} />
             ) : <p className="p-3 text-xs text-muted-foreground">Select a task to see its checks.</p>,
-            history: <HistoryTab key={selectedTaskId} runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []}
+            history: <HistoryTab accountLabels={accountLabels} key={selectedTaskId} runs={detailRuns ?? []} inboxItems={activeDetail?.inboxItems ?? []}
               restore={{
                 checkpoints: activeDetail?.checkpoints ?? [],
                 defaultPrompt: activeTask?.prompt ?? "",
-                canRewind: Boolean(activeTask && !["queued", "running", "verifying"].includes(activeTask.status)),
+                canRewind: Boolean(!taskPause && activeTask && !["queued", "running", "verifying"].includes(activeTask.status)),
+                modelPicker: draftPicker("Rewind model", rewind),
+                modelAvailable: rewind.valid,
+                onOpen: rewind.clear,
                 onRewind: async (checkpointId, instructions) => {
-                  const started = await handleRewind(checkpointId, instructions);
+                  const started = await handleRewind(checkpointId, instructions, rewind.override);
                   if (started) setView("task");
                   return started;
                 }
@@ -486,18 +591,19 @@ export function App() {
         error={error} syncing={syncingConfig} onSync={handleSyncConfig} />
       <Toaster position="bottom-right" />
       {issueOpen && conn && (
-        <IssueDialog conn={conn} workspaceId={selectedWs} initialInstructions={prompt} busy={starting} error={error}
+        <IssueDialog modelPicker={draftPicker("Issue model", issueChoice)} modelAvailable={issueChoice.valid}
+          pinnedModel={issueChoice.value.mode === "pinned"} conn={conn} workspaceId={selectedWs} initialInstructions={prompt} busy={starting} error={error}
           onStartTask={async (instructions, issue) => {
             setError(null);
-            return Boolean(await handleStartTask({ ...input, prompt: instructions, issue }));
+            return Boolean(await handleStartTask({ ...input, prompt: instructions, issue, selection: issueChoice.value }));
           }}
           onWriteSpec={async (instructions, issue) => {
             setError(null);
-            const spec = await handleCreateSpec(instructions, issue);
-            if (spec) setView("specs");
+            const spec = await handleCreateSpec(instructions, issue, { selection: issueChoice.value });
+            if (spec) showCreatedSpec(spec);
             return Boolean(spec);
           }}
-          onClose={() => { setIssueOpen(false); setError(null); }} />
+          onClose={() => { setIssueOpen(false); issueChoice.clear(); setError(null); }} />
       )}
       {wizardOpen && (
         <SetupWizard

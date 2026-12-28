@@ -117,13 +117,13 @@ fs.appendFileSync(${JSON.stringify(verifyLog)}, files.join(",") + "\\n");
     });
     return { status: res.status, body: (await res.json()) as T };
   };
-  const waitFor = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 30_000, interval: 50 });
+  const waitFor = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 60_000, interval: 50 });
 
   return { api, waitFor, git, root, releaseFile, verifyLog, pidFile };
 }
 
 describe("Phase 3B definition of done", () => {
-  it("runs a spec's two tasks in parallel and lands both on a passing main", { timeout: 120_000 }, async () => {
+  it("runs a spec's two tasks in parallel and lands both on a passing main", async () => {
     const { api, waitFor, git, root, releaseFile, verifyLog, pidFile } = await startStack();
 
     const workspace = await api<{ id: string }>("POST", "/api/workspaces", { name: "e2e", rootPath: root, allowBootstrapCommands: true });

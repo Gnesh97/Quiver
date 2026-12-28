@@ -45,20 +45,23 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
       {preview.dirtyRepo && <p className="text-attention">Uncommitted changes in this project. Commit or stash first.</p>}
       {warnings.map((warning) => <p key={warning} className="text-attention">{planWarning(warning)}</p>)}
       <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer text-foreground">Why this model?</summary>
+        {routing?.rationale.length ? (
+          <ul className="mt-2 list-disc space-y-1 pl-4">
+            {routing.rationale.map((reason, index) => <li key={index}>{reason}</li>)}
+          </ul>
+        ) : <p className="mt-2">No reason is available for this task.</p>}
+      </details>
+      <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer text-foreground">Details</summary>
         <div className="mt-2 flex flex-col gap-2">
           <p>Task type: {TASK_PROFILES[preview.profile].label}{preview.adapter && `, ${preview.adapter}`}</p>
-          {routing && (<>
+          {routing && (
             <p className="tabular-nums">
               Oracle {routing.signals.oracleStrength}/2, impact {routing.signals.impactRadius}/2, depth {routing.signals.dependencyDepth}/2,
               ambiguity {routing.signals.ambiguity}/2, context {routing.signals.contextSize}/2
             </p>
-            {routing.rationale.length > 0 && (
-              <ul className="list-disc space-y-1 pl-4">
-                {routing.rationale.map((reason, index) => <li key={index}>{reason}</li>)}
-              </ul>
-            )}
-          </>)}
+          )}
           {contextSummary && (
             <p className="tabular-nums">
               {contextSummary.filesIncluded} files, about {contextSummary.totalTokensEstimate} of {contextSummary.budgetTokens} tokens,{" "}

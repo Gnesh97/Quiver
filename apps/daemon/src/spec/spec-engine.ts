@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { ChildProcess } from "node:child_process";
 import {
   SpecDraftSchema,
   SpecReviewSchema,
@@ -20,7 +21,7 @@ import {
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { changeSelection, childEnv, isProcessAlive, loadAcpConfig, planDag, ProcessError, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
+import { changeSelection, childEnv, isProcessAlive, loadAcpConfig, planDag, ProcessError, processStartTime, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel, workerChoice } from "../orchestrator/model-choice.js";
 import { codexEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
@@ -59,7 +60,7 @@ class PauseSpec extends Error {
 }
 
 const limitMessage = "The chosen account has reached a limit. Choose an available model to continue.";
-const clearAttempt = ({ attemptPid: _pid, ...payload }: SpecPayload) => payload;
+const clearAttempt = ({ attemptPid: _pid, attemptStartedAt: _startedAt, ...payload }: SpecPayload) => payload;
 const clearPause = ({ pauseId: _id, pausedPass: _pass, ...payload }: SpecPayload) => payload;
 
 const DRAFT_PROMPT = [
@@ -138,10 +139,13 @@ export class SpecEngine {
         throw codedError("CONFLICT", "This spec action has changed.");
       }
       if (payload.attemptPid !== undefined && isProcessAlive(payload.attemptPid)) {
-        throw codedError("CONFLICT", "The previous spec process may still be running.");
+        throw codedError("CONFLICT", `Check process ${payload.attemptPid} in your system monitor. If it belongs to this spec, end it, then select Continue again.`);
       }
       const pick = pickModel(pool, requested, "spec");
-      if (pick.kind === "wait" || pick.kind === "pause") throw codedError("CONFLICT", "Choose an available account to continue.");
+      if (pick.kind === "wait" || pick.kind === "pause" ||
+          (pick.kind === "auto" && !pool.selectMembership({ quotaContinuation: true }))) {
+        throw codedError("CONFLICT", "Choose an available account to continue.");
+      }
       return { ...clearAttempt(payload), status: "running" };
     });
     const running = this.runPasses(specId, workspace, pass, requested)
@@ -269,13 +273,14 @@ export class SpecEngine {
       const exhausted = exhaustedId ? new Set(pool.exhaustedAccounts(exhaustedId)) : undefined;
       const excluded = new Set(exhausted);
       if (architectId) excluded.add(architectId);
-      const autoMembership = () => pool.selectMembership({ excludeIds: excluded }) ??
+      const quotaContinuation = Boolean(exhaustedId || this.specPayload(specId).pauseId);
+      const autoMembership = () => pool.selectMembership({ excludeIds: excluded, quotaContinuation }) ??
         (architectId && !exhausted?.has(architectId)
-          ? pool.selectMembership({ preferredId: architectId, excludeIds: exhausted })
+          ? pool.selectMembership({ preferredId: architectId, excludeIds: exhausted, quotaContinuation })
           : null);
       const membership = pick.kind === "ready" ? pick.membership : autoMembership();
       if (!membership) {
-        if (switching) throw new PauseSpec(limitMessage);
+        if (switching || quotaContinuation) throw new PauseSpec(limitMessage);
         throw new Error(`No eligible provider membership for the ${pass} pass`);
       }
       const identity = pool.quotaIdentity(membership.id);
@@ -296,9 +301,9 @@ export class SpecEngine {
           handleLimit: () => Boolean(target) || readState().nextSelection?.mode === "pinned",
           onPidAssigned: (childPid) => {
             pid = childPid;
-            this.save(specId, (latest) => ({ ...latest, attemptPid: childPid }));
+            this.save(specId, (latest) => ({ ...clearAttempt(latest), attemptPid: childPid }));
           },
-          onSpawn: () => {
+          onSpawn: (childPid, child) => {
             this.save(specId, (latest) => {
               const latestState = latest.selectionState ?? initialSelectionState();
               const selectionState = next === state ? latestState : {
@@ -314,6 +319,12 @@ export class SpecEngine {
             });
             started = true;
             recordStart();
+            void processStartTime(childPid).then((startedAt) => {
+              if (startedAt === null || child.exitCode !== null || child.signalCode !== null || !isProcessAlive(childPid)) return;
+              if (this.specPayload(specId).attemptPid === childPid) {
+                this.save(specId, (latest) => ({ ...latest, attemptStartedAt: startedAt }));
+              }
+            }).catch((err: unknown) => console.error("[acp-daemon] could not record spec process identity:", err));
           }
         });
         return { value, binding: target ? { id: membership.id, adapter: membership.adapter, identity } : undefined };
@@ -340,7 +351,7 @@ export class SpecEngine {
       identity: string | null;
       handleLimit: () => boolean;
       onPidAssigned: (pid: number) => void;
-      onSpawn: () => void;
+      onSpawn: (pid: number, child: ChildProcess) => void;
     }
   ): Promise<T> {
     // Cutting it would hide the end of the draft from the reviewer.

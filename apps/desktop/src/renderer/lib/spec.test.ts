@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Artifact, Task } from "@acp/shared";
+import { initialSelectionState, type Artifact, type Task } from "@acp/shared";
 import { afterKeys, pinnedSpecId, resolvedInputs, taskBadges, unresolvedRedFlags, upsertSpec } from "./spec.js";
 
 const spec = (status: string, taskIds: Record<string, string> = {}) =>
@@ -85,4 +85,10 @@ it("lets a paused pass resume without going backwards from approval", () => {
   const running = spec("running");
   expect(upsertSpec([spec("awaiting_model")], running)).toEqual([running]);
   expect(upsertSpec([spec("awaiting_approval")], spec("awaiting_model"))).toEqual([spec("awaiting_approval")]);
+});
+
+it("keeps the resumed spec when an older quota pause arrives", () => {
+  const paused = spec("awaiting_model");
+  const resumed = { ...spec("running"), payload: { ...spec("running").payload, selectionState: { ...initialSelectionState(), revision: 1 } } };
+  expect(upsertSpec([resumed], paused)).toEqual([resumed]);
 });

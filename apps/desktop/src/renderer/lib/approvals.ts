@@ -37,6 +37,10 @@ export function pendingApprovals(items: InboxItem[]): InboxItem[] {
   return items.filter((item) => item.status === "pending" && item.kind !== "quota_reached").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+export function pendingQuota(items: readonly InboxItem[], taskId: string): InboxItem | undefined {
+  return items.find((item) => item.taskId === taskId && item.kind === "quota_reached" && item.status === "pending");
+}
+
 /** The request on screen stays there when the queue around it changes: its buttons must not end up under another one. */
 export function shownIndex(queue: { id: string }[], shown: { id: string; index: number } | null): number {
   const found = queue.findIndex((item) => item.id === shown?.id);

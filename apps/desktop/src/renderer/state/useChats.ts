@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import type { ChatMessage, ChatSession } from "@acp/shared";
 import type { Drafts } from "../lib/composer";
 import type { SkillChips } from "../lib/skill-input";
-import { mergeMessages, upsertNewest, withoutKey } from "./upsert";
+import { mergeMessages, upsertChatSession, withoutKey } from "./upsert";
 
 export function useChatStore() {
   const [chats, setChats] = useState<ChatSession[]>([]);
@@ -15,7 +15,7 @@ export function useChatStore() {
   const [skillChips, setSkillChips] = useState<SkillChips>({});
 
   const updateChatSession = useCallback((session: ChatSession) => {
-    setChats((prev) => upsertNewest(prev, session));
+    setChats((prev) => upsertChatSession(prev, session));
     // No membership while running means a failover: drop the failed attempt's partial text.
     if (session.status !== "running" || !session.membershipId) setStreamingByChat((prev) => withoutKey(prev, session.id));
   }, []);

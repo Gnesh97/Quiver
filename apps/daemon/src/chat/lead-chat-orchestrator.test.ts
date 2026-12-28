@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import { ProvidersConfigLoader } from "@acp/core";
+import { processStartTime, ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -347,7 +347,11 @@ describe("LeadChatOrchestrator", () => {
     await expect(lead.continueTurn(session.id, choice)).rejects.toMatchObject({ code: "CONFLICT" });
     await vi.waitFor(() => expect(lead.attemptId(session.id)).toEqual(expect.any(String)));
     const resumedAttempt = lead.attemptId(session.id)!;
-    expect(repo.models.pendingTurn(session.id)?.attemptPid).toBeGreaterThan(0);
+    const pid = repo.models.pendingTurn(session.id)!.attemptPid!;
+    expect(pid).toBeGreaterThan(0);
+    const startedAt = await processStartTime(pid);
+    expect(startedAt).toEqual(expect.any(Number));
+    await vi.waitFor(() => expect(repo.models.pendingTurn(session.id)?.attemptStartedAt).toBe(startedAt));
     expect(resumedAttempt).not.toBe(firstAttempt);
     expect(lead.turnId(session.id)).toBe(original.id);
     expect(new URL(calls[1]!.input.mcpBridge!.env.ACP_MCP_URL!).searchParams.get("runId")).toBe(resumedAttempt);
@@ -388,7 +392,7 @@ describe("LeadChatOrchestrator", () => {
     const gate = path.join(dir, "limit-after-copy-removal");
     scripts.push(afterGate(gate, rateLimited));
     const turn = lead.sendMessage(session.id, "use the chosen copy", [mine]);
-    await vi.waitFor(() => expect(lead.attemptId(session.id)).toEqual(expect.any(String)));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 60_000 });
     fs.rmSync(calls[0]!.input.addDirs![0]!, { recursive: true });
     writeSkill("mine", "Different skill content");
     fs.writeFileSync(gate, "");
@@ -411,9 +415,46 @@ describe("LeadChatOrchestrator", () => {
     repo.models.setPendingTurn(session.id, { ...repo.models.pendingTurn(session.id)!, attemptPid: process.pid });
 
     await expect(lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
-      selection: { mode: "pinned", primary: claudeTarget, fallback: null } })).rejects.toMatchObject({ code: "CONFLICT" });
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } })).rejects.toMatchObject({
+      code: "CONFLICT", message: expect.stringMatching(new RegExp(`process ${process.pid}.*system monitor.*Continue`, "i"))
+    });
     expect(calls).toHaveLength(1);
     expect(repo.getChatSession(session.id)?.pauseId).toBe(paused.pauseId);
+  });
+
+  it("keeps Auto continuation pending when the other account reports exhausted quota", async () => {
+    const session = pinnedChat(null);
+    scripts.push(rateLimited);
+    const { session: paused } = await lead.sendMessage(session.id, "pause for quota");
+    pool.observeQuota("claude-a", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+      usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+    await expect(lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "auto" } })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(repo.getChatSession(session.id)?.pauseId).toBe(paused.pauseId);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps Auto continuation pending when the picked account runs out during preparation", async () => {
+    const session = pinnedChat(null);
+    scripts.push(rateLimited);
+    const { session: paused } = await lead.sendMessage(session.id, "pause for quota");
+    const catalog = SkillService.prototype.catalogFor;
+    const prepare = vi.spyOn(SkillService.prototype, "catalogFor").mockImplementationOnce(async function (this: SkillService, ...args) {
+      const result = await catalog.apply(this, args);
+      for (const id of ["claude-a", "codex-b"]) {
+        pool.observeQuota(id, [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+          usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+      }
+      return result;
+    });
+    try {
+      await expect(lead.continueTurn(session.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+        selection: { mode: "auto" } })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(repo.getChatSession(session.id)?.pauseId).toBe(paused.pauseId);
+      expect(calls).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it("continues a paused report without adding a user message or running queued reports early", async () => {

@@ -174,7 +174,8 @@ describe("Worker quota pauses", () => {
     const adapter = mockAdapter(id, `console.log(${JSON.stringify(JSON.stringify(event))}); process.exitCode = 1;`, newCalls());
     adapter.parseLine = real.parseLine.bind(real);
     adapter.readQuota = real.readQuota?.bind(real);
-    const h = setup({ [id]: adapter });
+    const other = id === "codex-cli" ? "claude-code" : "codex-cli";
+    const h = setup({ [id]: adapter, [other]: mockAdapter(other, SUCCEEDS, newCalls()) });
     if (id === "codex-cli") {
       const home = tmpDir("acp-fs-codex-");
       vi.stubEnv("CODEX_HOME", home);
@@ -197,6 +198,44 @@ describe("Worker quota pauses", () => {
     expect(h.repo.getTaskRun(run.id)).toMatchObject({ status: "failed", errorClass: "rate_limit" });
     expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
     expect(h.repo.listInboxItems({ taskId: task.id, status: "pending" })).toMatchObject([{ kind: "quota_reached", runId: run.id }]);
+
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    const alternative = id === "codex-cli" ? "m2" : "m1";
+    h.pool.markCooldown(alternative, 60, "429");
+    const resume = () => h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, { mode: "auto" });
+    await expect(resume()).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
+    h.pool.resetCooldown(alternative);
+    await resume();
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    expect(h.repo.listTaskRuns(task.id).map(r => r.membershipId)).toEqual([run.membershipId, alternative]);
+  });
+
+  it.each([false, true])("keeps the quota pause when the account Auto picked runs out during the handoff (refund fails: %s)", async (refundFails) => {
+    const h = setup({
+      "codex-cli": mockAdapter("codex-cli", RATE_LIMITED, newCalls()),
+      "claude-code": mockAdapter("claude-code", SUCCEEDS, newCalls())
+    });
+    const { task } = await h.orchestrator.startTask(h.ws, "fix it", { selection: { ...PINNED, fallback: null } });
+    await waitFor(() => !h.orchestrator.isBusy(task.id));
+    const [item] = h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    const runsBefore = h.pool.getState("m2")!.windowCount;
+    if (refundFails) {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(h.repo, "refundProviderWindow").mockImplementation(() => { throw new Error("disk full"); });
+    }
+    const original = h.worktrees.getDiff.bind(h.worktrees);
+    h.worktrees.getDiff = async (dir) => {
+      h.pool.observeQuota("m2", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+        usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+      return original(dir);
+    };
+
+    await expect(h.orchestrator.resolveInboxItem(item!.id, "approved", undefined, { mode: "auto" }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    expect(h.repo.getInboxItem(item!.id)?.status).toBe("pending");
+    expect(h.repo.listTaskRuns(task.id)).toHaveLength(1);
+    expect(h.pool.getState("m2")).toMatchObject({ activeRuns: 0, windowCount: runsBefore + Number(refundFails) });
   });
 
   it.each(["auto", "auth"] as const)("leaves failures classified as before when the run has an account limit and mode %s", async (kind) => {

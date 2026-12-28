@@ -1,4 +1,5 @@
-import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { ContinueModelInput, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -102,6 +103,7 @@ function errorText(status: number, body: string): string {
 }
 
 type ChatTurn = { session: ChatSession; message: ChatMessage };
+type TaskStart = { task: Task; run: TaskRun | null };
 
 export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
@@ -122,6 +124,10 @@ export const daemonApi = {
     req<IssuePreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/issues/preview`, { method: "POST", body: JSON.stringify(body) }),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),
+  getModelCatalog: (c: DaemonConnection) => req<ModelCatalog>(c, "/api/model-catalog"),
+  listQuotaNotices: (c: DaemonConnection) => req<{ notices: QuotaNoticeView[] }>(c, "/api/quota-notices"),
+  dismissQuotaNotice: (c: DaemonConnection, id: string) =>
+    req<{ notice: QuotaNoticeView }>(c, `/api/quota-notices/${encodeURIComponent(id)}/dismiss`, { method: "POST" }),
   runHealthCheck: (c: DaemonConnection) =>
     req<{ providers: ProviderState[] }>(c, "/api/providers/health-check", { method: "POST" }),
   resetCooldown: (c: DaemonConnection, id: string) =>
@@ -133,19 +139,21 @@ export const daemonApi = {
   previewDryRun: (c: DaemonConnection, body: CreateTaskInput) =>
     req<DryRunPreview>(c, "/api/tasks/dry-run", { method: "POST", body: JSON.stringify(body) }),
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
-    req<{ task: Task; run: TaskRun | null }>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
+    req<TaskStart>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[]; checkpoints: Checkpoint[]; mergeBlocker: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+  updateTaskSelection: (c: DaemonConnection, taskId: string, body: UpdateSelectionInput) =>
+    req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/selection`, { method: "PATCH", body: JSON.stringify(body) }),
   rewind: (c: DaemonConnection, checkpointId: string, body: RewindInput) =>
-    req<{ task: Task; run: TaskRun }>(c, `/api/checkpoints/${encodeURIComponent(checkpointId)}/rewind`, { method: "POST", body: JSON.stringify(body) }),
+    req<TaskStart>(c, `/api/checkpoints/${encodeURIComponent(checkpointId)}/rewind`, { method: "POST", body: JSON.stringify(body) }),
   getRebaseStatus: (c: DaemonConnection) => req<{ items: Record<string, BranchRebaseStatus> }>(c, "/api/rebase-status"),
   updateFromMain: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task; result: "updated" | "conflict" }>(c, `/api/tasks/${encodeURIComponent(taskId)}/update-from-main`, { method: "POST" }),
   listInbox: (c: DaemonConnection, status?: InboxItemStatus) =>
     req<{ items: InboxItem[] }>(c, `/api/inbox${status ? `?status=${encodeURIComponent(status)}` : ""}`),
-  resolveInboxItem: (c: DaemonConnection, id: string, decision: ResolveInboxInput["decision"], note?: string) =>
+  resolveInboxItem: (c: DaemonConnection, id: string, decision: ResolveInboxInput["decision"], note?: string, selection?: ModelSelection) =>
     req<{ item: InboxItem; task: Task }>(c, `/api/inbox/${encodeURIComponent(id)}/resolve`, {
-      method: "POST", body: JSON.stringify({ decision, note })
+      method: "POST", body: JSON.stringify({ decision, note, selection })
     }),
   listTaskArtifacts: (c: DaemonConnection, taskId: string) =>
     req<{ artifacts: Artifact[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}/artifacts`),
@@ -166,10 +174,10 @@ export const daemonApi = {
     req<{ ok: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST" }),
   discardTask: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/discard`, { method: "POST" }),
-  steerTask: (c: DaemonConnection, taskId: string, instruction: string, skills?: SkillRef[]) =>
+  steerTask: (c: DaemonConnection, taskId: string, instruction: string, skills?: SkillRef[], selection?: ModelSelection) =>
     req<{ ok: true; runId: string }>(c, `/api/tasks/${encodeURIComponent(taskId)}/steer`, {
       method: "POST",
-      body: JSON.stringify({ instruction, skills })
+      body: JSON.stringify({ instruction, skills, selection })
     }),
   getRunLogs: (c: DaemonConnection, runId: string, offset = 0) =>
     req<{ runId: string; entries: LogLine[]; nextOffset: number }>(c, `/api/runs/${encodeURIComponent(runId)}/logs?offset=${offset}`),
@@ -194,6 +202,10 @@ export const daemonApi = {
     req<{ specs: Artifact[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/specs`),
   createSpec: (c: DaemonConnection, workspaceId: string, input: CreateSpecInput) =>
     req<{ spec: Artifact }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/specs`, { method: "POST", body: JSON.stringify(input) }),
+  updateSpecSelection: (c: DaemonConnection, specId: string, body: UpdateSelectionInput) =>
+    req<{ spec: Artifact }>(c, `/api/specs/${encodeURIComponent(specId)}/selection`, { method: "PATCH", body: JSON.stringify(body) }),
+  continueSpec: (c: DaemonConnection, specId: string, body: ContinueModelInput) =>
+    req<{ spec: Artifact }>(c, `/api/specs/${encodeURIComponent(specId)}/continue`, { method: "POST", body: JSON.stringify(body) }),
   approveSpec: (c: DaemonConnection, specId: string, resolutions: ApproveSpecInput["resolutions"]) =>
     req<{ spec: Artifact }>(c, `/api/specs/${encodeURIComponent(specId)}/approve`, { method: "POST", body: JSON.stringify({ resolutions }) }),
   publishTask: (c: DaemonConnection, taskId: string) =>
@@ -214,6 +226,8 @@ export const daemonApi = {
     req<{ session: ChatSession; messages: ChatMessage[]; tasks: Task[] }>(c, `/api/chats/${encodeURIComponent(chatId)}`),
   updateChat: (c: DaemonConnection, chatId: string, body: UpdateChatSessionInput) =>
     req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  continueChat: (c: DaemonConnection, chatId: string, body: ContinueModelInput) =>
+    req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}/continue`, { method: "POST", body: JSON.stringify(body) }),
   sendChatMessage: (c: DaemonConnection, chatId: string, content: string, skills?: SkillRef[]) =>
     req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/messages`, { method: "POST", body: JSON.stringify({ content, skills }) }),
   stopChat: (c: DaemonConnection, chatId: string) =>

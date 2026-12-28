@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, InboxItem } from "@acp/shared";
-import { mergeMessages, upsertInboxItem, upsertNewest } from "./upsert";
+import { ChatSessionSchema, initialSelectionState, type ChatMessage, type InboxItem, type QuotaNoticeView } from "@acp/shared";
+import { mergeMessages, mergeQuotaNotices, upsertChatSession, upsertInboxItem, upsertNewest, upsertQuotaNotice } from "./upsert";
 
 const inbox = (status: InboxItem["status"]) => ({ id: "i1", status }) as InboxItem;
 const message = (id: string, createdAt: string) => ({ id, createdAt }) as ChatMessage;
+const notice: QuotaNoticeView = { id: "notice-1", accountId: "primary", window: "weekly", status: "warning",
+  endsAt: "2026-01-09T00:00:00Z", revision: 0 };
 
 describe("upsert", () => {
   it("keeps a resolved inbox item when a late pending copy arrives", () => {
@@ -13,6 +15,37 @@ describe("upsert", () => {
   it("does not let an older copy overwrite a newer one", () => {
     const newer = { id: "a", updatedAt: "2026-01-02T00:00:00Z" };
     expect(upsertNewest([newer], { id: "a", updatedAt: "2026-01-01T00:00:00Z" })).toEqual([newer]);
+  });
+
+  it("keeps the next-turn model choice when an older chat response has the same timestamp", () => {
+    const old = ChatSessionSchema.parse({
+      id: "a", workspaceId: "workspace", title: "Chat", status: "running",
+      leadState: initialSelectionState(),
+      createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:01Z"
+    });
+    const current = {
+      ...old,
+      leadState: {
+        ...initialSelectionState(), revision: 1,
+        nextSelection: { mode: "pinned", primary: { accountId: "primary", model: "gpt-5.5", reasoningEffort: "low" }, fallback: null }
+      }
+    } as const;
+
+    expect(upsertChatSession([current], old)).toEqual([current]);
+  });
+
+  it("older updates cannot reopen a dismissed warning", () => {
+    const dismissed: QuotaNoticeView = { ...notice, status: "dismissed", revision: 1 };
+    expect(upsertQuotaNotice([dismissed], notice)).toEqual([dismissed]);
+  });
+
+  it("clears missing notices after reconnect and preserves live updates received during the fetch", () => {
+    const nextWindow: QuotaNoticeView = { ...notice, id: "notice-2", endsAt: "2026-01-16T00:00:00Z" };
+    const current = [notice, nextWindow];
+    const merged = mergeQuotaNotices(current, [], [nextWindow]);
+
+    expect(merged).toEqual([{ ...notice, status: "cleared" }, nextWindow]);
+    expect(upsertQuotaNotice(merged, notice)).toEqual(merged);
   });
 
   it("drops duplicate messages and sorts by creation time", () => {

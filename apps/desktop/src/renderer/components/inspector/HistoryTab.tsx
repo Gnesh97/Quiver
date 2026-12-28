@@ -7,10 +7,11 @@ const DECISION: Record<InboxItem["status"], string> = { pending: "Waiting", appr
 interface HistoryTabProps {
   runs: TaskRun[];
   inboxItems: InboxItem[];
+  accountLabels?: Readonly<Record<string, string>>;
   restore: ComponentProps<typeof CheckpointTimeline>;
 }
 
-export function HistoryTab({ runs, inboxItems, restore }: HistoryTabProps) {
+export function HistoryTab({ runs, inboxItems, restore, accountLabels = {} }: HistoryTabProps) {
   const resolved = inboxItems.filter((item) => item.status !== "pending");
   if (runs.length === 0) return <p className="p-3 text-xs text-muted-foreground">Each attempt on this task will be listed here.</p>;
   return (
@@ -18,11 +19,12 @@ export function HistoryTab({ runs, inboxItems, restore }: HistoryTabProps) {
       <ol className="flex flex-col gap-2">
         {runs.map((run, index) => {
           const from = runs.findIndex((entry) => entry.id === run.handoffFromRunId);
+          const account = run.membershipId ? accountLabels[run.membershipId] ?? run.membershipId : run.provider;
           return (
             <li key={run.id} className="rounded-md border bg-card p-2">
               <p className="font-medium">Run <span className="tabular-nums">{index + 1}</span></p>
               <p className="break-words text-muted-foreground">
-                {[run.membershipId ?? run.provider, run.model ?? "default model", run.effort].filter(Boolean).join(" · ")}
+                {[account, run.model ?? "default model", run.effort].filter(Boolean).join(" · ")}
               </p>
               {from >= 0 && <p className="text-muted-foreground">Continued from run {from + 1}</p>}
             </li>

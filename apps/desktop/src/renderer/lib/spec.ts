@@ -43,5 +43,8 @@ export function upsertSpec(specs: Artifact[], spec: Artifact): Artifact[] {
   const existing = specs.find((entry) => entry.id === spec.id);
   // By age: a live update can arrive before the list with the older specs.
   if (!existing) return [...specs, spec].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return stage(existing) > stage(spec) ? specs : specs.map((entry) => entry.id === spec.id ? spec : entry);
+  const currentRevision = (existing.payload as SpecPayload).selectionState?.revision ?? 0;
+  const incomingRevision = (spec.payload as SpecPayload).selectionState?.revision ?? 0;
+  return stage(existing) > stage(spec) || currentRevision > incomingRevision
+    ? specs : specs.map((entry) => entry.id === spec.id ? spec : entry);
 }

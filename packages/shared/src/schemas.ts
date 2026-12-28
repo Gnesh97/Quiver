@@ -337,6 +337,8 @@ export const SpecPayloadSchema = z.object({
   pausedPass: z.enum(["architect", "skeptic"]).optional(),
   pauseId: z.string().min(1).optional(),
   attemptPid: z.number().int().positive().optional(),
+  /** Process creation time reported by the OS, in Unix milliseconds. */
+  attemptStartedAt: z.number().int().positive().optional(),
   status: z.enum(["running", "awaiting_model", "awaiting_approval", "approved", "failed"]),
   request: z.string(),
   chatSessionId: z.string().nullable(),
@@ -1025,6 +1027,8 @@ export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
 export const PendingTurnSchema = z.strictObject({
   pauseId: z.string().min(1),
   attemptPid: z.number().int().positive().optional(),
+  /** Process creation time reported by the OS, in Unix milliseconds. */
+  attemptStartedAt: z.number().int().positive().optional(),
   messageId: z.string().min(1).nullable(),
   reportTaskId: z.string().min(1).nullable(),
   dispatchedTaskIds: z.array(z.string().min(1)),

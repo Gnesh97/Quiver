@@ -47,9 +47,13 @@ function deploy(app, target) {
 }
 
 async function download(name, url = `https://nodejs.org/dist/${NODE_VERSION}/${name}`) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Downloading ${name} failed: ${res.status}`);
-  return Buffer.from(await res.arrayBuffer());
+  // The download servers answer 503 now and then, which would fail a whole release build.
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(url);
+    if (res.ok) return Buffer.from(await res.arrayBuffer());
+    if (attempt === 5 || (res.status !== 429 && res.status < 500)) throw new Error(`Downloading ${name} failed: ${res.status}`);
+    await new Promise((resolve) => setTimeout(resolve, attempt * 5_000));
+  }
 }
 
 /** The workflows build what users install, so there the list must carry the signature of a Node.js releaser. */

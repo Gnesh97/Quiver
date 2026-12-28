@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxItem } from "@acp/shared";
-import { approvalView, pendingApprovals, shownIndex } from "./approvals";
+import { approvalView, pendingApprovals, pendingQuota, shownIndex } from "./approvals";
 
 const item = (kind: InboxItem["kind"], payload: Record<string, unknown> = {}): InboxItem => ({
   id: "i", taskId: "t", runId: null, kind, status: "pending", title: "raw title", detail: "raw detail", payload,
@@ -61,4 +61,12 @@ describe("approval queue", () => {
 
 it("never offers generic approval for a quota pause", () => {
   expect(pendingApprovals([item("quota_reached")])).toEqual([]);
+});
+
+it("a quota card cannot be approved without a model", () => {
+  const pause = item("quota_reached");
+  const resolved = { ...pause, id: "resolved", status: "approved" as const };
+  expect(pendingQuota([resolved, item("permission"), pause], "t")).toBe(pause);
+  expect(pendingQuota([pause], "other-task")).toBeUndefined();
+  expect(() => approvalView(pause)).toThrow("A model must be chosen to continue.");
 });

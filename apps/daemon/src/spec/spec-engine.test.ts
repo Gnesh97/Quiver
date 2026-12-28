@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, ModelSelection, ModelTarget, ProviderMembershipConfig, SpecPayload, Workspace, WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import { isProcessAlive, WorktreeManager, type ProvidersConfigLoader } from "@acp/core";
+import { isProcessAlive, processStartTime, WorktreeManager, type ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
@@ -227,6 +227,19 @@ describe("SpecEngine", () => {
     expect(slots()).toEqual([0, 0, 0]);
   });
 
+  it("keeps Auto continuation pending when no spec account has quota", async () => {
+    const engine = engineWith([claudeMember("primary", 1)]);
+    pool.observeQuota("primary", [{ window: "five_hour", status: "exhausted", observedAt: new Date().toISOString(),
+      usedRatio: 1, resetsAt: new Date(Date.now() + 60_000).toISOString() }]);
+    const spec = engine.start(workspace, { request: "add export", selection: pinned(primary) });
+    await engine.whenSettled(spec.id);
+    const paused = repo.getArtifact(spec.id)!.payload as SpecPayload;
+    await expect(engine.continueSpec(spec.id, { pauseId: paused.pauseId!, revision: paused.selectionState!.revision,
+      selection: { mode: "auto" } })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(repo.getArtifact(spec.id)!.payload.pauseId).toBe(paused.pauseId);
+    expect(calls).toHaveLength(0);
+  });
+
   it("resumes only the interrupted review pass", async () => {
     const claude = getAdapter("claude-code");
     const engine = engineWith([claudeMember("primary", 1), claudeMember("backup", 2), claudeMember("reserve", 3)], {
@@ -279,7 +292,9 @@ describe("SpecEngine", () => {
     const action = { pauseId: paused.pauseId!, revision: paused.selectionState!.revision, selection: pinned(reserve) };
     const held = { ...paused, attemptPid: process.pid };
     repo.updateArtifactPayload(spec.id, held);
-    await expect(engine.continueSpec(spec.id, action)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(engine.continueSpec(spec.id, action)).rejects.toMatchObject({
+      code: "CONFLICT", message: expect.stringMatching(new RegExp(`process ${process.pid}.*system monitor.*Continue`, "i"))
+    });
     expect(calls).toHaveLength(1);
     expect(repo.getArtifact(spec.id)!.payload).toEqual(held);
     repo.updateArtifactPayload(spec.id, paused);
@@ -312,12 +327,16 @@ describe("SpecEngine", () => {
     expect(payload().selectionState).toEqual(paused.selectionState);
     await vi.waitFor(() => expect(payload()).toMatchObject({ draft: { summary: "export" }, attemptPid: expect.any(Number) }));
     const pid = payload().attemptPid!;
+    const startedAt = await processStartTime(pid);
+    expect(startedAt).toEqual(expect.any(Number));
+    await vi.waitFor(() => expect(payload().attemptStartedAt).toBe(startedAt));
     await engine.stop();
     await continued;
 
     expect(isProcessAlive(pid)).toBe(false);
     const interrupted = payload();
     expect(interrupted).toMatchObject({ status: "awaiting_model", pauseId: expect.any(String), pausedPass: "skeptic" });
+    expect(interrupted).not.toHaveProperty("attemptStartedAt");
     const reopened = engineWith(memberships);
     const completed = await reopened.continueSpec(spec.id, {
       pauseId: interrupted.pauseId!, revision: interrupted.selectionState!.revision, selection: { mode: "auto" }

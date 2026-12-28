@@ -113,10 +113,13 @@ function parseLine(entry: LogLine): Parsed[] {
 // Log entries keep their identity between updates, so a line is read once.
 const cache = new WeakMap<LogLine, Parsed[]>();
 
-function eventRow(event: Event): ActivityRow | null {
+function eventRow(event: Event, accountLabels: Readonly<Record<string, string>>): ActivityRow | null {
   const id = `event:${event.id}`;
   if (event.type === "run.handoff") {
-    return { id, kind: "handoff", text: handoffText(str(event.payload.fromMembershipId), str(event.payload.toMembershipId)), ok: null, detail: "" };
+    const from = str(event.payload.fromMembershipId);
+    const to = str(event.payload.toMembershipId);
+    const model = str(event.payload.toModel);
+    return { id, kind: "handoff", text: handoffText(accountLabels[from] ?? from, accountLabels[to] ?? to, model), ok: null, detail: "" };
   }
   if (event.type === "skill.selected") return { id, kind: "guide", text: `Added skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "skill.used") return { id, kind: "read", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
@@ -124,7 +127,7 @@ function eventRow(event: Event): ActivityRow | null {
   return null;
 }
 
-export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<string, LogLine[]>, events: Event[]): ActivityRow[] {
+export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<string, LogLine[]>, events: Event[], accountLabels: Readonly<Record<string, string>> = {}, pausedRunId?: string | null): ActivityRow[] {
   const rows: ActivityRow[] = [];
   for (const run of runs) {
     const calls = new Map<string, ActivityRow>();
@@ -132,7 +135,8 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
     let lastMessage = "";
     // A chosen skill is part of the task's prompt, so it comes before what the run did.
     const own = events.filter((event) => event.runId === run.id);
-    for (const event of own.filter((e) => e.type === "skill.selected")) rows.push(eventRow(event)!);
+    const interrupted = run.id === pausedRunId || own.some((event) => event.type === "run.handoff");
+    for (const event of own.filter((e) => e.type === "skill.selected")) rows.push(eventRow(event, accountLabels)!);
     for (const entry of logsByRun[run.id] ?? []) {
       let parsed = cache.get(entry);
       if (!parsed) cache.set(entry, parsed = parseLine(entry));
@@ -146,7 +150,7 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
         output = null;
         if ("final" in item) {
           // The closing answer often repeats the last message word for word.
-          if (item.final !== lastMessage) rows.push({ id: `${run.id}:${entry.offset}:${index}`, kind: "message", text: item.final, ok: null, detail: "" });
+          if (!interrupted && item.final !== lastMessage) rows.push({ id: `${run.id}:${entry.offset}:${index}`, kind: "message", text: item.final, ok: null, detail: "" });
           continue;
         }
         if ("result" in item) {
@@ -154,6 +158,7 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
           if (call) Object.assign(call, { ok: item.result.ok, detail: item.result.detail });
           continue;
         }
+        if (interrupted && item.row.kind === "message") continue;
         const next = { id: `${run.id}:${entry.offset}:${index}`, ...item.row };
         rows.push(next);
         if (next.kind === "message") lastMessage = next.text.trim();
@@ -162,7 +167,7 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
     }
     for (const event of own) {
       if (event.type === "skill.selected") continue;
-      const next = eventRow(event);
+      const next = eventRow(event, accountLabels);
       if (next) rows.push(next);
     }
   }

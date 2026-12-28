@@ -28,6 +28,7 @@ import {
   isProcessAlive,
   killProcessTree,
   loadAcpConfig,
+  processStartTime,
   scrubSecretsAndPii,
   selectedBlock,
   spawnProcess,
@@ -219,7 +220,7 @@ export class LeadChatOrchestrator {
         throw chatError("CONFLICT", "This chat action has changed.");
       }
       if (pending.attemptPid !== undefined && isProcessAlive(pending.attemptPid)) {
-        throw chatError("CONFLICT", "The previous chat process may still be running.");
+        throw chatError("CONFLICT", `Check process ${pending.attemptPid} in your system monitor. If it belongs to this chat, end it, then select Continue again.`);
       }
       const requested = { ...state, nextSelection: input.selection };
       const pick = pickModel(pool, requested, "lead");
@@ -234,13 +235,14 @@ export class LeadChatOrchestrator {
         throw chatError("CONFLICT", "The paused chat request is no longer available.");
       }
       active.report = task !== null;
-      active.pending = pending;
+      active.pending = { ...pending, attemptPid: undefined, attemptStartedAt: undefined };
       const claimed = repo.runInTransaction(() => {
         const current = this.requireSession(sessionId);
         if (current.status !== "awaiting_model" || current.pauseId !== input.pauseId ||
           (current.leadState?.revision ?? 0) !== input.revision) {
           throw chatError("CONFLICT", "This chat action has changed.");
         }
+        repo.models.setPendingTurn(sessionId, active.pending!);
         return repo.updateChatSession(sessionId, { status: "running" })!;
       });
       this.broadcast({ kind: "chat.session.updated", session: claimed });
@@ -452,7 +454,9 @@ export class LeadChatOrchestrator {
     const finish = (role: ChatMessageRole, content: string, membershipId: string | null, status: ChatSession["status"]) => {
       const linkedTaskIds = dispatched();
       const result = repo.runInTransaction(() => {
-        repo.models.setPendingTurn(sessionId, status === "awaiting_model" ? { ...pending, attemptPid: undefined, dispatchedTaskIds: linkedTaskIds } : null);
+        repo.models.setPendingTurn(sessionId, status === "awaiting_model"
+          ? { ...pending, attemptPid: undefined, attemptStartedAt: undefined, dispatchedTaskIds: linkedTaskIds }
+          : null);
         const message = repo.createChatMessage({ chatSessionId: sessionId, role, content, linkedTaskIds, membershipId });
         return { session: repo.updateChatSession(sessionId, { status })!, message };
       });
@@ -505,7 +509,7 @@ export class LeadChatOrchestrator {
         handoff = { source: targetExecution(selection.primary), reason: "Account limit" };
       }
       if (pinned && !repo.models.pendingTurn(sessionId)) repo.models.setPendingTurn(sessionId, pending);
-      const membership = pinned?.membership ?? this.pickMembership(handoff ? null : session.membershipId, tried);
+      const membership = pinned?.membership ?? this.pickMembership(handoff ? null : session.membershipId, tried, Boolean(continuation || exhaustedId));
       if (!membership) {
         if (continuation && !launched) throw chatError("CONFLICT", "No account is available to continue.");
         return exhaustedId ? pause(exhaustedId) : failed("no eligible provider membership is available.");
@@ -542,6 +546,9 @@ export class LeadChatOrchestrator {
           beforeLaunch: () => {
             if (pool.quotaIdentity(membership.id) !== quotaIdentity) {
               throw chatError("CONFLICT", "The account changed before this turn could start.");
+            }
+            if (!pinned && continuation && !launched && pool.checkAccount(membership.id, "lead") !== "ready") {
+              throw chatError("CONFLICT", "Choose an available account to continue.");
             }
             if (pinned) {
               pool.validateSelection(next.selection);
@@ -666,16 +673,16 @@ export class LeadChatOrchestrator {
   }
 
   /** Lead turns bypass worker slots, so a task dispatched from inside a turn can always start. */
-  private pickMembership(preferredId: string | null, tried: Set<string>): ProviderMembershipConfig | null {
+  private pickMembership(preferredId: string | null, tried: Set<string>, quotaContinuation = false): ProviderMembershipConfig | null {
     const pool = this.deps.providerPool;
     if (preferredId && !tried.has(preferredId)) {
-      const preferred = pool.selectMembership({ preferredId, excludeIds: tried, ignoreConcurrency: true });
+      const preferred = pool.selectMembership({ preferredId, excludeIds: tried, ignoreConcurrency: true, quotaContinuation });
       if (preferred?.id === preferredId) return preferred;
     }
     const skipped = new Set(tried);
     let fallback: ProviderMembershipConfig | null = null;
     for (;;) {
-      const next = pool.selectMembership({ excludeIds: skipped, ignoreConcurrency: true });
+      const next = pool.selectMembership({ excludeIds: skipped, ignoreConcurrency: true, quotaContinuation });
       if (!next) return fallback;
       if (this.resolveAdapter(next.adapter).capabilities.supportsMcpInjection) return next;
       fallback ??= next;
@@ -748,12 +755,14 @@ export class LeadChatOrchestrator {
       const command = cmd.command === adapter.binary ? membership.binary : cmd.command;
       const quota = quotaObserver(this.deps.providerPool, membership, adapter, turn.quotaIdentity);
       const child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
+      const pid = child.pid;
+      const { models } = this.deps.repo;
       const result = this.collect(session.id, adapter, child, active, quota.line);
       try {
         // Node assigns a PID only after the OS accepts the spawn. Record usage before another launch checks the window.
-        if (child.pid !== undefined) {
-          const pending = this.deps.repo.models.pendingTurn(session.id);
-          if (pending) this.deps.repo.models.setPendingTurn(session.id, { ...pending, attemptPid: child.pid });
+        if (pid !== undefined) {
+          const pending = models.pendingTurn(session.id);
+          if (pending) models.setPendingTurn(session.id, { ...pending, attemptPid: pid, attemptStartedAt: undefined });
           this.deps.providerPool.recordWindowUsage(membership.id);
         }
         await new Promise<void>((resolve, reject) => {
@@ -762,6 +771,13 @@ export class LeadChatOrchestrator {
             try {
               turn.onLaunch();
               active.attemptId = attemptId;
+              if (pid !== undefined && models.pendingTurn(session.id)?.attemptPid === pid) {
+                void processStartTime(pid).then((startedAt) => {
+                  if (startedAt === null || active.attemptId !== attemptId || !isProcessAlive(pid)) return;
+                  const pending = models.pendingTurn(session.id);
+                  if (pending?.attemptPid === pid) models.setPendingTurn(session.id, { ...pending, attemptStartedAt: startedAt });
+                }).catch((err: unknown) => console.error("[acp-daemon] could not record Lead process identity:", err));
+              }
               resolve();
             } catch (err: unknown) {
               reject(err);

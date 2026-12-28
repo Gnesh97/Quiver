@@ -4,15 +4,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isProcessAlive, processStartTime, spawnProcess, WorktreeManager } from "@acp/core";
+import { isProcessAlive, killProcessTree, processStartTime, spawnProcess, WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { reconcileOnStartup } from "./reconcile.js";
 
 vi.mock("@acp/core", async (original) => {
-  const actual = await original<{ processStartTime: typeof processStartTime }>();
-  return { ...actual, processStartTime: vi.fn(actual.processStartTime) };
+  const actual = await original<typeof import("@acp/core")>();
+  return { ...actual, killProcessTree: vi.fn(actual.killProcessTree), processStartTime: vi.fn(actual.processStartTime) };
 });
 
 const tmpDirs: string[] = [];
@@ -285,6 +285,68 @@ describe("reconcileOnStartup specs", () => {
       expect(repo.getArtifact(waiting)!.payload).toEqual({ status: "awaiting_approval" });
       expect(repo.getArtifact(interrupted.id)!.payload).toEqual({ ...interruptedReview, status: "awaiting_model" });
     } finally {
+      db.close();
+    }
+  });
+});
+
+describe("reconcileOnStartup chat and spec attempts", () => {
+  it.each([
+    { scenario: "verified process", survives: false, retainsIdentity: false },
+    { scenario: "exited process", survives: false, retainsIdentity: false },
+    { scenario: "mismatched start time", survives: true, retainsIdentity: true },
+    { scenario: "unavailable start time", survives: true, retainsIdentity: true },
+    { scenario: "failed termination", survives: true, retainsIdentity: true }
+  ])("reconciles a $scenario without losing the paused request", async ({ scenario, survives, retainsIdentity }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-rec-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    const children = Array.from({ length: 2 }, () => spawnProcess(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { cwd: dir }));
+    const closed = children.map((child) => once(child, "close"));
+    try {
+      runMigrations(db);
+      const repo = new DaemonRepository(db);
+      const ws = repo.createWorkspace({ name: "w", rootPath: dir });
+      const markers = await Promise.all(children.map(async (child) => {
+        const startedAt = await processStartTime(child.pid!);
+        expect(startedAt).toEqual(expect.any(Number));
+        return { attemptPid: child.pid!, attemptStartedAt: startedAt! + (scenario === "mismatched start time" ? 1000 : 0) };
+      }));
+      if (scenario === "exited process") {
+        for (const child of children) child.kill();
+        await Promise.all(closed);
+      }
+      if (scenario === "unavailable start time") vi.mocked(processStartTime).mockResolvedValue(null);
+      if (scenario === "failed termination") vi.mocked(killProcessTree).mockRejectedValue(new Error("termination failed"));
+
+      const session = repo.createChatSession({ workspaceId: ws.id });
+      const message = repo.createChatMessage({ chatSessionId: session.id, role: "user", content: "Write tests" });
+      const pending = { pauseId: "paused-chat", messageId: message.id, reportTaskId: null, dispatchedTaskIds: ["task_dispatched"], skills: [] };
+      repo.models.setPendingTurn(session.id, { ...pending, ...markers[0]! });
+      repo.updateChatSession(session.id, { status: "running" });
+      const paused = { pauseId: "paused-spec", pausedPass: "skeptic", draft: { summary: "export" } };
+      const spec = repo.createArtifact({ taskId: null, workspaceId: ws.id, kind: "spec", title: "s", payload: { ...paused, ...markers[1]!, status: "running" } });
+
+      const manager = new WorktreeManager();
+      await reconcileOnStartup(repo, manager);
+      expect(children.map((child) => isProcessAlive(child.pid!))).toEqual([survives, survives]);
+      expect(repo.getChatSession(session.id)).toMatchObject({ status: "awaiting_model", pauseId: pending.pauseId });
+      expect(repo.models.pendingTurn(session.id)).toEqual({ ...pending, ...(retainsIdentity ? markers[0] : {}) });
+      expect(repo.listChatMessages(session.id)).toEqual([message]);
+      expect(repo.getArtifact(spec.id)?.payload).toEqual({ ...paused, ...(retainsIdentity ? markers[1] : {}), status: "awaiting_model" });
+
+      if (scenario === "failed termination") {
+        vi.mocked(killProcessTree).mockReset();
+        await reconcileOnStartup(repo, manager);
+        expect(children.map((child) => isProcessAlive(child.pid!))).toEqual([false, false]);
+        expect(repo.models.pendingTurn(session.id)).toEqual(pending);
+        expect(repo.getArtifact(spec.id)?.payload).toEqual({ ...paused, status: "awaiting_model" });
+      }
+    } finally {
+      vi.mocked(processStartTime).mockReset();
+      vi.mocked(killProcessTree).mockReset();
+      for (const child of children) if (isProcessAlive(child.pid!)) child.kill();
+      await Promise.all(closed);
       db.close();
     }
   });

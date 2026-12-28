@@ -886,7 +886,7 @@ export class RunOrchestrator {
     const select = (pick: ReadyWorkerPick, tier?: ModelTier) => {
       if (pick.kind === "ready") return { membership: pick.membership, reason: undefined };
       if (!pool) return { membership: null, reason: undefined };
-      const selected = pool.select({ preferredId: options.membershipId, adapterFilter: options.provider, ...this.accountOptions(tier) });
+      const selected = pool.select({ quotaContinuation: Boolean(quota), preferredId: options.membershipId, adapterFilter: options.provider, ...this.accountOptions(tier) });
       if (!selected.membership) throw noMembership("No eligible provider membership is available");
       if (options.membershipId && selected.membership.id !== options.membershipId) {
         throw noMembership(`Requested membership ${options.membershipId} is unavailable`);
@@ -1816,6 +1816,12 @@ export class RunOrchestrator {
       if (request.resumeSessionId && request.reservation && launchIdentity !== request.reservation.accountIdentity) {
         throw conflict("The selected account has changed. Try again.");
       }
+      // Auto chose before the handoff was prepared; the account may have run out since, and the pause must survive that.
+      if (request.quotaClaim && membership && modelChoice?.pick.kind !== "ready" &&
+          this.deps.providerPool!.checkAccount(membership.id, "worker",
+            { reserved: true, reservedWindowStartedAt: request.reservation?.windowStartedAt }) !== "ready") {
+        throw conflict("The selected account can no longer start this task.");
+      }
       if (modelChoice?.pick.kind === "ready" && choice) {
         const pool = this.deps.providerPool!;
         const initial = request.isInitial && !request.quotaClaim;
@@ -1844,7 +1850,16 @@ export class RunOrchestrator {
         }
       }
     } catch (err) {
-      releaseSlot();
+      // A refused continuation stays pending, so it must not use up the account's local run limit.
+      try {
+        if (request.quotaClaim && membership && request.reservation) {
+          this.deps.providerPool!.refundRun(membership.id, request.reservation);
+        }
+      } catch (refundError: unknown) {
+        console.error("[acp-daemon] returning the unused run failed:", refundError);
+      } finally {
+        releaseSlot();
+      }
       throw err;
     }
     const quota = membership && quotaObserver(this.deps.providerPool!, membership, adapter, launchIdentity);
@@ -2559,7 +2574,7 @@ export class RunOrchestrator {
       ? await this.scoreTask(workspace, task.prompt, task.profile) : null;
     const pick = this.readyWorker(state);
     const membership = pick.kind === "ready" ? pick.membership
-      : pool?.selectMembership({ preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(autoRouting?.tier ?? routed?.tier) }) ?? null;
+      : pool?.selectMembership({ quotaContinuation: Boolean(quota), preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(autoRouting?.tier ?? routed?.tier) }) ?? null;
     if (pool && !membership) throw new Error("No eligible provider membership is available");
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);

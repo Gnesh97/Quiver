@@ -48,6 +48,8 @@ function quotaHomeOf(m: ProviderMembershipConfig): string {
 }
 
 export interface SelectOptions {
+  /** An explicit resume must not consume the pending request on an exhausted account. */
+  quotaContinuation?: boolean;
   preferredId?: string;
   adapterFilter?: string;
   excludeIds?: Set<string>;
@@ -148,6 +150,22 @@ export class ProviderPool {
     if (!membership || !selectionSchema(buildModelCatalog([membership], this.modelEfforts))
       .safeParse({ mode: "pinned", primary: target, fallback: null }).success) return "invalid";
 
+    return this.availability(membership, role, reserved, reservedWindowStartedAt);
+  }
+
+  /** The strict check of an explicit continuation, for an account that Auto already chose. */
+  checkAccount(
+    membershipId: string, role: "lead" | "worker" | "spec",
+    { reserved, reservedWindowStartedAt }: { reserved?: boolean; reservedWindowStartedAt?: string | null } = {}
+  ): Availability {
+    const membership = this.getMembership(membershipId);
+    return membership ? this.availability(membership, role, reserved, reservedWindowStartedAt) : "invalid";
+  }
+
+  private availability(
+    membership: ProviderMembershipConfig, role: "lead" | "worker" | "spec",
+    reserved?: boolean, reservedWindowStartedAt?: string | null
+  ): Availability {
     const identity = this.quotaIdentity(membership.id);
     const state = this.getState(membership.id);
     if (!state || state.healthStatus === "unavailable") return "unavailable";
@@ -214,6 +232,7 @@ export class ProviderPool {
     const used = new Map<string, number>();
 
     const isAvailable = (m: ProviderMembershipConfig) => {
+      if (opts?.quotaContinuation && this.availability(m, opts.ignoreConcurrency ? "lead" : "worker") !== "ready") return false;
       const state = this.getState(m.id);
       if (!state) return true;
       if (state.cooldownUntil && Date.parse(state.cooldownUntil) > now) return false;
@@ -310,6 +329,13 @@ export class ProviderPool {
   releaseSlot(membershipId: string): void {
     this.activeCounts.set(membershipId, Math.max(0, (this.activeCounts.get(membershipId) ?? 1) - 1));
     this.emit(membershipId);
+  }
+
+  /** Returns the run of a slot whose CLI never started. The caller still releases the slot. */
+  refundRun(membershipId: string, reservation: { accountIdentity: string | null; windowStartedAt: string | null }): void {
+    if (reservation.windowStartedAt && this.quotaIdentity(membershipId) === reservation.accountIdentity) {
+      this.repo.refundProviderWindow(membershipId, reservation.windowStartedAt);
+    }
   }
 
   markCooldown(membershipId: string, retryAfterSec: number | null, lastError: string): void {

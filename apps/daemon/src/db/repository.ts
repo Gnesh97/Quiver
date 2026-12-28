@@ -892,6 +892,13 @@ export class DaemonRepository {
     `).run(cutoff, cutoff, now.toISOString(), membershipId);
   }
 
+  /** Takes back a run that was counted but never started, unless a newer window has begun since. */
+  refundProviderWindow(membershipId: string, windowStartedAt: string): void {
+    this.db.prepare(
+      "UPDATE provider_state SET window_count = window_count - 1 WHERE membership_id = ? AND window_started_at = ? AND window_count > 0"
+    ).run(membershipId, windowStartedAt);
+  }
+
   createInboxItem(input: {
     taskId: string;
     runId?: string | null;
