@@ -9,7 +9,7 @@ import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, accountUsageText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onResetCooldown, connected, serviceOutdated, notes, usage, projectSetup, showApprovalSwitch = true }: {
+export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, notes, usage, projectSetup, showApprovalSwitch = true }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspace: Workspace | undefined;
@@ -19,6 +19,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
   providers: ProviderState[];
   checking: boolean;
   onCheckHealth: () => void;
+  onAddAccount?: () => void;
   onResetCooldown: (id: string) => void;
   connected: boolean;
   serviceOutdated: boolean;
@@ -70,7 +71,12 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
                 );
               })}
             </ul>
-            <Button variant="outline" className="self-start" disabled={checking} onClick={onCheckHealth}>{checking ? "Checking..." : "Check again"}</Button>
+            <div className="flex gap-2">
+              <Button variant="outline" disabled={checking} onClick={onCheckHealth}>{checking ? "Checking..." : "Check again"}</Button>
+              <Button variant="outline" disabled={!connected || serviceOutdated || !onAddAccount}
+                title={serviceOutdated ? "Restart the background service to add an account." : undefined}
+                onClick={onAddAccount}>Add account</Button>
+            </div>
           </TabsContent>
           {/* Stays mounted so unsaved project setup edits survive switching tabs. */}
           <TabsContent value="project" forceMount className="flex flex-col gap-3 data-[state=inactive]:hidden">

@@ -1,4 +1,5 @@
 import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AccountLoginStartResponse, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
@@ -138,6 +139,10 @@ export const daemonApi = {
     req<IssuePreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/issues/preview`, { method: "POST", body: JSON.stringify(body) }),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),
+  startAccountLogin: (c: DaemonConnection, body: StartAccountLoginInput) =>
+    req<AccountLoginStartResponse>(c, "/api/accounts/logins", { method: "POST", body: JSON.stringify(body) }),
+  cancelAccountLogin: (c: DaemonConnection, loginId: string) =>
+    req<{ ok: true }>(c, `/api/accounts/logins/${encodeURIComponent(loginId)}`, { method: "DELETE" }),
   getModelCatalog: (c: DaemonConnection) => req<ModelCatalog>(c, "/api/model-catalog"),
   listQuotaNotices: (c: DaemonConnection) => req<{ notices: QuotaNoticeView[] }>(c, "/api/quota-notices"),
   dismissQuotaNotice: (c: DaemonConnection, id: string) =>

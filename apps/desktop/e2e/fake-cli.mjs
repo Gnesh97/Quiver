@@ -8,6 +8,30 @@ if (process.argv.includes("--version")) {
   process.exit(0);
 }
 
+if (process.argv[2] === "login") {
+  if (process.argv[3] === "status") {
+    if (process.env.CODEX_HOME && fs.existsSync(path.join(process.env.CODEX_HOME, "auth.json"))) {
+      console.log("Logged in using ChatGPT");
+      process.exit(0);
+    }
+    console.log("Not logged in");
+    process.exit(1);
+  }
+
+  console.log("Opening browser for sign-in...");
+  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const profile = path.basename(process.env.CODEX_HOME ?? "default");
+  const payload = {
+    sub: "sub-" + profile,
+    "https://api.openai.com/auth": { chatgpt_account_id: "acct-" + profile }
+  };
+  const idToken = `${b64({ alg: "none", typ: "JWT" })}.${b64(payload)}.sig`;
+  fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, "auth.json"), JSON.stringify({ tokens: { id_token: idToken } }));
+  console.log("Signed in.");
+  process.exit(0);
+}
+
 const out = (value) => console.log(JSON.stringify(value));
 const item = (value) => out({ type: "item.completed", item: value });
 const say = (text) => item({ type: "agent_message", text });
