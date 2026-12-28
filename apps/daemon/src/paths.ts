@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,10 +42,15 @@ export function seedConfig(configDir: string, defaultsDir: string): void {
     if (dest !== null) {
       const targetBackup = `${dest}.bak`;
       if (fs.existsSync(targetBackup)) {
+        // Restore from a fresh copy so target and backup keep separate inodes (POSIX rename on hard links is a no-op).
+        const temp = `${dest}.${crypto.randomUUID()}.tmp`;
+        fs.copyFileSync(targetBackup, temp);
         try {
-          fs.linkSync(targetBackup, dest);
+          fs.linkSync(temp, dest);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        } finally {
+          fs.rmSync(temp, { force: true });
         }
       }
       continue;
