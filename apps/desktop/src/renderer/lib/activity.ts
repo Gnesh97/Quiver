@@ -46,6 +46,8 @@ function fromCodex(type: string, json: Json): Parsed[] {
   if (type !== "item.completed" || !item) return [];
   const itemType = str(item.type);
   if (itemType === "agent_message") return [row("message", str(item.text))];
+  // Codex sends notices about its own settings as error items too; the run goes on after them.
+  if (itemType === "error" && item.severity === "warning") return [row("other", `Warning: ${str(item.message)}`, null, str(item.message))];
   if (itemType === "error") return [row("error", str(item.message) || "The run failed", false)];
   if (itemType === "command_execution") {
     const ok = typeof item.exit_code === "number" ? item.exit_code === 0 : null;
