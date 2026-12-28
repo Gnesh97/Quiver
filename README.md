@@ -8,6 +8,7 @@ Quiver drives the command line tools you already use (Claude Code, Codex CLI, An
 
 - **Isolated work folders and a check gate.** Every task works in its own copy of your project (a git worktree). Your project's checks run before the result is ready to merge.
 - **Restore points and early conflict warnings.** Each run leaves a restore point; **Try again from here** starts a new task from it, and the old task stays as it is. You are warned when a task starts to conflict with your main branch.
+- **Model choice and backups.** Pick the account, model and effort for a chat or a task, or leave them on Auto. Name a backup to use when the account reaches its limit.
 - **Account limits and routing suggestions.** Routine work moves to an emptier account before a limit is hit, and your real runs suggest a better model or effort per task size.
 - **Notes from repeated mistakes.** When the same check fails the same way again and again, keep a note about it in the project notes or in `AGENTS.md`.
 - **From GitHub issue to draft pull request.** Start a task from an issue, open a draft pull request, and send line comments back to the agent, all through your local `gh`.
@@ -35,7 +36,7 @@ The skills of a project, before they are allowed:
 
 ## Install and run your first task
 
-**v0.5.3 is verified on Windows.** macOS and Linux support comes in later releases.
+**v0.6.0 is verified on Windows.** macOS and Linux support comes in later releases.
 
 ### 1. Install the tools it drives
 
@@ -67,7 +68,8 @@ Open **Changes** to see what a task did. When the task is ready to merge, **Add 
 
 ## Account limits, routing suggestions and repeated problems
 
-- **Account limits.** The app reads how full each account is when its tool reports it (Claude Code and Codex CLI), and counts its own runs otherwise. Routine work moves to an emptier account before a limit is hit; an account you pick yourself is always used. The thresholds are `quota.criticalRatio` and `quota.minHeadroomGain` in `providers.yaml`.
+- **Account limits.** The app reads how full each account is when its tool reports it (Claude Code and Codex CLI), and counts its own runs otherwise. Routine work moves to an emptier account before a limit is hit; an account you pick yourself is not swapped for an emptier one. The thresholds are `quota.criticalRatio` and `quota.minHeadroomGain` in `providers.yaml`.
+- **Model choice and backups.** Chats and tasks have their own choice of account, model, effort and an optional backup (Antigravity stays on Auto). Near a limit a warning appears. When the limit is reached, the app switches to the backup or pauses the work; paused work starts again only after you choose a model and **Continue**.
 - **Routing suggestions.** In **Settings > Usage & routing**, real runs of the last 30 days suggest a change to the model or effort of a task size. **Apply** changes that rule in `routing.yaml`; the file before the change is kept in `routing.yaml.bak`.
 - **Repeated problems.** When the same check fails the same way in three different tasks, the **Notes** tab offers to keep a note about it, in the project notes or in the project's `AGENTS.md`. Commit `AGENTS.md` afterwards, so that new tasks see it.
 
