@@ -13,6 +13,21 @@ export function resolveConfigDir(env: NodeJS.ProcessEnv, defaultsDir: string): s
   return env.ACP_CONFIG_DIR || defaultsDir;
 }
 
+function danglingSymlinkTarget(linkPath: string): string | null {
+  let current = linkPath;
+  for (let hop = 0; hop < 16; hop++) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      return hop > 0 ? current : null;
+    }
+    if (!stat.isSymbolicLink()) return null;
+    current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+  }
+  return null;
+}
+
 /** Copies the shipped defaults into the user's config directory. A file that is already there holds user edits. */
 export function seedConfig(configDir: string, defaultsDir: string): void {
   // Without a separate config directory there is nothing to seed, and a missing file stays the loaders' concern.
@@ -21,6 +36,19 @@ export function seedConfig(configDir: string, defaultsDir: string): void {
   for (const name of CONFIG_FILES) {
     const target = path.join(configDir, name);
     if (fs.existsSync(target)) continue;
+    // A dangling symlink may point at a target moved to .bak by an interrupted save; never replace the link with defaults.
+    const dest = danglingSymlinkTarget(target);
+    if (dest !== null) {
+      const targetBackup = `${dest}.bak`;
+      if (fs.existsSync(targetBackup)) {
+        try {
+          fs.linkSync(targetBackup, dest);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        }
+      }
+      continue;
+    }
     // Renamed into place: half a file would be kept as the user's own on the next start.
     const temp = `${target}.tmp`;
     // A save that died between moving the file aside and putting the new one in leaves only the backup.

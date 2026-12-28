@@ -126,4 +126,39 @@ describe("providers.yaml writes", () => {
     expect(read()).toBe(edited);
     expect(fs.readdirSync(path.dirname(filePath))).toEqual(["providers.yaml"]);
   });
+
+  it("keeps the committed append when removing the temp file fails", async () => {
+    const realRm = fs.promises.rm;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const rmSpy = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, opts) => {
+      if (String(target).endsWith(".tmp")) {
+        throw Object.assign(new Error("locked"), { code: "EPERM" });
+      }
+      return realRm(target, opts);
+    });
+    try {
+      await appendMembership(filePath, claude);
+      expect(memberships().map((m) => m.id)).toContain(claude.id);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("never overwrites a file recreated before rollback runs", async () => {
+    const recreated = source + "# saved during swap\n";
+    const realLink = fs.promises.link;
+    const linkSpy = vi.spyOn(fs.promises, "link").mockImplementationOnce(async (existingPath, newPath) => {
+      fs.writeFileSync(newPath, recreated);
+      return realLink(existingPath, newPath);
+    });
+    try {
+      await expect(appendMembership(filePath, claude)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(read()).toBe(recreated);
+      expect(fs.readFileSync(`${filePath}.bak`, "utf8")).toBe(source);
+    } finally {
+      linkSpy.mockRestore();
+    }
+  });
 });

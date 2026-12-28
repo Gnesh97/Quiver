@@ -4,7 +4,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 /** Windows refuses a rename while another program has the file open. */
 const LOCKED = new Set(["EPERM", "EBUSY", "EACCES"]);
-const NO_LINK = new Set(["EXDEV", "ENOSYS", "ENOTSUP"]);
 let queue: Promise<unknown> = Promise.resolve();
 
 /**
@@ -20,15 +19,19 @@ async function swapIn(temp: string, target: string, source: string, editedMeanwh
       // link refuses to overwrite a destination that reappeared while checking backup.
       await fs.promises.link(temp, target);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code ?? "";
-      if (code === "EEXIST") throw editedMeanwhile();
-      if (!NO_LINK.has(code)) throw err;
-      if (fs.existsSync(target)) throw editedMeanwhile();
-      await fs.promises.rename(temp, target);
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw editedMeanwhile();
+      throw err;
     }
   } catch (err) {
-    // A file saved here meanwhile is newer than the one set aside, so it stays.
-    if (!fs.existsSync(target)) await fs.promises.rename(backup, target);
+    // Restore with no-replace link so a concurrent save that landed at target is never overwritten.
+    try {
+      await fs.promises.link(backup, target);
+      await fs.promises.rm(backup, { force: true }).catch(() => {});
+    } catch (restoreErr) {
+      if ((restoreErr as NodeJS.ErrnoException).code !== "EEXIST") {
+        console.warn(`[acp] could not restore ${target} from ${backup}:`, restoreErr);
+      }
+    }
     throw err;
   }
 }
@@ -48,6 +51,7 @@ export async function atomicRewriteFile({ filePath, transform, editedMessage }: 
     const next = await transform(source);
     const editedMeanwhile = () => Object.assign(new Error(editedMessage), { code: "CONFLICT" });
     const temp = `${target}.${crypto.randomUUID()}.tmp`;
+    let committed = false;
     try {
       const handle = await fs.promises.open(temp, "w", fileMode);
       try {
@@ -62,6 +66,7 @@ export async function atomicRewriteFile({ filePath, transform, editedMessage }: 
         if (await fs.promises.readFile(target, "utf8") !== source) throw editedMeanwhile();
         try {
           await swapIn(temp, target, source, editedMeanwhile);
+          committed = true;
           return;
         } catch (err) {
           if (attempt === 5 || !LOCKED.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
@@ -69,7 +74,10 @@ export async function atomicRewriteFile({ filePath, transform, editedMessage }: 
         }
       }
     } finally {
-      await fs.promises.rm(temp, { force: true });
+      // Once swapIn succeeds the rewrite is committed; a failed temp cleanup must never reject it.
+      await fs.promises.rm(temp, { force: true, maxRetries: 5, retryDelay: 50 }).catch((err: unknown) => {
+        if (committed) console.warn(`[acp] could not remove temp file ${temp}:`, err);
+      });
     }
   });
 
