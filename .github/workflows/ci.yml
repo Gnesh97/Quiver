@@ -39,7 +39,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            label: ubuntu-latest
+            workers: 6
+            shard: ""
+          - os: macos-latest
+            label: macos-latest
+            workers: 6
+            shard: ""
+          - os: windows-latest
+            label: windows-latest 1/3
+            workers: 4
+            shard: "1/3"
+          - os: windows-latest
+            label: windows-latest 2/3
+            workers: 4
+            shard: "2/3"
+          - os: windows-latest
+            label: windows-latest 3/3
+            workers: 4
+            shard: "3/3"
+    name: test (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -76,8 +97,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # Public runners have 4 cores, and most test time is spent waiting on git and node subprocesses.
-      # Running 6 workers across the split test files keeps them busy without overloading the runner.
-      - run: pnpm run test --maxWorkers=6
+      # Windows splits into 3 shards with 4 workers each to avoid NTFS/process contention.
+      - run: |
+          args=(--maxWorkers=${{ matrix.workers }})
+          if [ -n "${{ matrix.shard }}" ]; then args+=(--shard=${{ matrix.shard }}); fi
+          pnpm run test "${args[@]}"
 
   e2e:
     runs-on: windows-latest

@@ -3,8 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "@acp/shared";
 import { createDaemonApp } from "../server/app.js";
-import { cleanup, git, setup } from "./merge-queue.test.setup.js";
-import { privateFile, refs, run, source, type Harness } from "./checkpoints.test.setup.js";
+import { cleanup, git } from "./merge-queue.test.setup.js";
+import { privateFile, refs, run, setupWithCheckpoints as setup, source, type Harness } from "./checkpoints.test.setup.js";
 
 afterEach(cleanup);
 

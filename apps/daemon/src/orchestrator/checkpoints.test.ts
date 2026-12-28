@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "@acp/shared";
-import { cleanup, git, setup } from "./merge-queue.test.setup.js";
-import { privateFile, refs, run, tree, waits, writes, type Harness } from "./checkpoints.test.setup.js";
+import { cleanup, git } from "./merge-queue.test.setup.js";
+import { privateFile, refs, run, setupWithCheckpoints as setup, tree, waits, writes, type Harness } from "./checkpoints.test.setup.js";
 
 afterEach(cleanup);
 

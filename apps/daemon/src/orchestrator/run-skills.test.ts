@@ -221,7 +221,7 @@ describe("skills of a continued task: failover and rewind", () => {
   });
 
   it("a refused rewind asks to shorten the new message", async () => {
-    const f = setup();
+    const f = setup("claude-code", { withCheckpoints: true });
     write(path.join(f.global, "mine"), "x".repeat(9_000));
     const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
     await f.settled(task.id);
@@ -232,7 +232,7 @@ describe("skills of a continued task: failover and rewind", () => {
   });
 
   it("rewind and comment fixes keep the task's skills", async () => {
-    const f = setup();
+    const f = setup("claude-code", { withCheckpoints: true });
     const dir = write(path.join(f.global, "mine"));
     write(path.join(f.global, "other"));
     const { task } = await f.orchestrator.startTask(f.ws, "do it", { skills: [ref("mine")] });
