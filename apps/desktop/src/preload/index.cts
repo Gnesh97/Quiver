@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { NotificationPrefs, NotificationRequest, NotificationTarget } from "@acp/shared" with { "resolution-mode": "import" };
 import type { UpdateState } from "../main/update-state.js" with { "resolution-mode": "import" };
 
 contextBridge.exposeInMainWorld("acpBridge", {
@@ -15,7 +16,17 @@ contextBridge.exposeInMainWorld("acpBridge", {
   selectSkillFile: () => ipcRenderer.invoke("acp:select-skill-file") as Promise<string | null>,
   openInVsCode: (targetPath: string) => ipcRenderer.invoke("acp:open-in-vscode", targetPath) as Promise<void>,
   openOnGithub: (url: string) => ipcRenderer.invoke("acp:open-on-github", url) as Promise<void>,
-  notify: (input: { title: string; body: string }) => ipcRenderer.invoke("acp:notify", input) as Promise<void>,
+  notifications: {
+    notify: (input: NotificationRequest) => ipcRenderer.invoke("acp:notifications:notify", input) as Promise<void>,
+    test: () => ipcRenderer.invoke("acp:notifications:test") as Promise<void>,
+    getPrefs: () => ipcRenderer.invoke("acp:notifications:get-prefs") as Promise<NotificationPrefs>,
+    setPrefs: (prefs: NotificationPrefs) => ipcRenderer.invoke("acp:notifications:set-prefs", prefs) as Promise<NotificationPrefs>,
+    onNavigate: (listener: (target: NotificationTarget) => void) => {
+      const handler = (_evt: unknown, target: NotificationTarget) => listener(target);
+      ipcRenderer.on("acp:notifications:navigate", handler);
+      return () => { ipcRenderer.removeListener("acp:notifications:navigate", handler); };
+    }
+  },
   update: {
     getState: () => ipcRenderer.invoke("acp:update:get-state") as Promise<UpdateState>,
     check: () => ipcRenderer.invoke("acp:update:check") as Promise<void>,

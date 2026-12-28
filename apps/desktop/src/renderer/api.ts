@@ -1,5 +1,5 @@
 import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
-import type { ContinueModelInput, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
+import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -22,7 +22,13 @@ declare global {
       selectSkillFile(): Promise<string | null>;
       openInVsCode(targetPath: string): Promise<void>;
       openOnGithub(url: string): Promise<void>;
-      notify(input: { title: string; body: string }): Promise<void>;
+      notifications: {
+        notify(input: NotificationRequest): Promise<void>;
+        test(): Promise<void>;
+        getPrefs(): Promise<NotificationPrefs>;
+        setPrefs(prefs: NotificationPrefs): Promise<NotificationPrefs>;
+        onNavigate(listener: (target: NotificationTarget) => void): () => void;
+      };
       update: {
         getState(): Promise<UpdateState>;
         check(): Promise<void>;

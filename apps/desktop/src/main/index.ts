@@ -10,6 +10,7 @@ import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
 import { APP_ID } from "./app-id.js";
+import { createNotifications } from "./notifications.js";
 import { createElectronEngine, createFeedEngine, createUpdater, FEED_URL, loopbackFeed, waitForWritable } from "./updater.js";
 import { userDataDir } from "./user-data.js";
 import { openDirectoryInVsCode } from "./vscode.js";
@@ -111,6 +112,44 @@ function buildMenu(connection: DaemonConnectionInfo): Menu {
   ]);
 }
 
+function setUpNotifications(win: BrowserWindow) {
+  // Windows Action Center can deliver clicks after the toast closes.
+  const active = new Set<Notification>();
+  const notifications = createNotifications({
+    adapter: {
+      isSupported: () => Notification.isSupported(),
+      show(content, onClick) {
+        const notification = new Notification(content);
+        if (active.size >= 50) {
+          const oldest = active.values().next().value;
+          if (oldest) active.delete(oldest);
+        }
+        active.add(notification);
+        notification.once("click", () => {
+          active.delete(notification);
+          onClick();
+        });
+        notification.once("failed", () => active.delete(notification));
+        notification.show();
+      }
+    },
+    prefsFile: path.join(app.getPath("userData"), "notification-prefs.json"),
+    isFocused: () => !win.isDestroyed() && win.isFocused() && !win.isMinimized(),
+    onClick(target) {
+      if (win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      win.webContents.send("acp:notifications:navigate", target);
+    }
+  });
+
+  ipcMain.handle("acp:notifications:notify", (_evt, input: unknown) => notifications.notify(input));
+  ipcMain.handle("acp:notifications:test", () => notifications.test());
+  ipcMain.handle("acp:notifications:get-prefs", () => notifications.getPrefs());
+  ipcMain.handle("acp:notifications:set-prefs", (_evt, prefs: unknown) => notifications.setPrefs(prefs));
+}
+
 /** Its own window is the only one that hears about updates. */
 function setUpUpdates(win: BrowserWindow, connection: DaemonConnectionInfo) {
   const testFeed = loopbackFeed(process.env.ACP_UPDATE_FEED_URL);
@@ -196,13 +235,6 @@ async function boot() {
 
   ipcMain.handle("acp:open-on-github", (_evt, url: unknown) => shell.openExternal(githubLink(url)));
 
-  ipcMain.handle("acp:notify", (_evt, input: { title: string; body: string }) => {
-    if (!input || typeof input.title !== "string" || typeof input.body !== "string") {
-      throw new Error("Invalid notification input");
-    }
-    if (Notification.isSupported()) new Notification({ title: input.title, body: input.body }).show();
-  });
-
   // The menu bar is hidden on Windows and Linux, so the app offers this itself.
   ipcMain.handle("acp:stop-and-quit", () => stopDaemonAndQuit(runtime));
 
@@ -231,6 +263,7 @@ async function boot() {
   });
 
   setUpUpdates(win, runtime);
+  setUpNotifications(win);
 
   if (devUrl) {
     await win.loadURL(devUrl);

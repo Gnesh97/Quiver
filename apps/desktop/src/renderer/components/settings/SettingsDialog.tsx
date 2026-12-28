@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { NotificationSection } from "@/components/settings/NotificationSection";
 import { UpdateSection } from "@/components/settings/UpdateSection";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, accountUsageText } from "@/lib/copy";
@@ -92,6 +93,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
               Stop background service and quit
             </Button>
             <UpdateSection />
+            <NotificationSection />
           </TabsContent>
         </Tabs>
       </DialogContent>

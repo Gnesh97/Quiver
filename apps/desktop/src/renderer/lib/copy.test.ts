@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
+import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
 import { accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
@@ -146,6 +147,12 @@ describe("copy", () => {
   it("shows no internal jargon in user-visible text", () => {
     const hits = visibleText().filter(({ text }) => JARGON.test(text)).map(({ file, text }) => `${file}: ${text}`);
     expect(hits).toEqual([]);
+  });
+
+  it("shows no internal jargon in notification titles", () => {
+    for (const title of [...Object.values(NOTIFICATION_TITLES), TEST_NOTIFICATION_TITLE]) {
+      expect(title).not.toMatch(JARGON);
+    }
   });
 
   it("reads JSX text, visible attributes and label properties", () => {
