@@ -373,7 +373,7 @@ describe("ProviderPool", () => {
       const realHome = fs.realpathSync.native(home);
       const normalized = process.platform === "win32" ? realHome.toLowerCase() : realHome;
       expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m2"))
-        .toEqual({ codex_home: `v1:${normalized}` });
+        .toEqual({ codex_home: `v2:${normalized}` });
       expect(repo.getChatSession(chat.id)?.externalSessionId).toBe("prior-chat");
       expect(repo.getTaskRun(run.id)?.externalSessionId).toBe("prior-run");
       expect(upgraded.getState("m2")).toMatchObject({
@@ -689,7 +689,7 @@ memberships:
 
       const upgraded = new ProviderPool(repo, loader);
       expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m1"))
-        .toEqual({ codex_home: `v1:${normalized}::inherited-env` });
+        .toEqual({ codex_home: `v2:${normalized}::inherited-env` });
       expect(repo.getTaskRun(run.id)?.externalSessionId).toBe("legacy-codex-session");
       expect(upgraded.getState("m1")).toMatchObject({ windowCount: 1, windowStartedAt: limit.observedAt });
     } finally {
@@ -741,7 +741,7 @@ memberships:
         .run(limit.observedAt, cooldownUntil, "m2");
       const upgraded = new ProviderPool(defaultSetup.repo, defaultSetup.loader);
       expect(defaultSetup.db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m2"))
-        .toEqual({ codex_home: `v1:${normalized}::inherited-env` });
+        .toEqual({ codex_home: `v2:${normalized}::inherited-env` });
       expect(upgraded.getState("m2")).toMatchObject({ windowCount: 3, windowStartedAt: limit.observedAt, cooldownUntil });
     } finally {
       defaultSetup.close();
@@ -780,8 +780,63 @@ memberships:
     try {
       const pool = new ProviderPool(repo, loader);
       expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m2"))
-        .toEqual({ codex_home: `v1:${normalized}` });
+        .toEqual({ codex_home: `v2:${normalized}` });
       expect(pool.getState("m2")).toMatchObject({ windowCount: 0, windowStartedAt: null, cooldownUntil: null });
+    } finally {
+      loader.close();
+      db.close();
+    }
+  });
+
+  it("clears quota and sessions when an explicit v2: Codex profile switches to inherited credentials", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(limit.observedAt));
+    const home = makeTempDir();
+    vi.stubEnv("CODEX_HOME", home);
+    vi.stubEnv("OPENAI_API_KEY", "sk-test-inherited");
+    const realHome = fs.realpathSync.native(home);
+    const normalized = process.platform === "win32" ? realHome.toLowerCase() : realHome;
+    const dir = makeTempDir();
+    const cfgPath = path.join(dir, "providers.yaml");
+    const writeConfig = (withExplicitHome: boolean) => fs.writeFileSync(cfgPath, `version: 1
+defaultCooldownSec: 60
+maxHandoffs: 3
+errorRules: { rate_limit: [], auth: [], transient: [] }
+memberships:
+  - id: m1
+    adapter: codex-cli
+    label: Codex
+    binary: codex
+    priority: 1
+    enabled: true
+    concurrencyLimit: 1
+    windowLimit: 10
+    windowDurationSec: 3600${withExplicitHome ? `\n    codexHome: ${JSON.stringify(home)}` : ""}
+`);
+    writeConfig(true);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const loader = new ProvidersConfigLoader(cfgPath);
+    try {
+      const pool = new ProviderPool(repo, loader);
+      expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m1"))
+        .toEqual({ codex_home: `v2:${normalized}` });
+      const workspace = repo.createWorkspace({ name: "test", rootPath: dir });
+      const task = repo.createTask({ workspaceId: workspace.id, prompt: "Task" });
+      const run = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", pid: null, logPath: "fake.jsonl", membershipId: "m1" });
+      repo.updateTaskRunSession(run.id, "explicit-codex-session");
+      pool.recordWindowUsage("m1");
+      pool.markCooldown("m1", 600, "limit");
+
+      writeConfig(false);
+      expect(loader.reload()).toBe(true);
+      pool.syncConfig();
+
+      expect(db.prepare("SELECT codex_home FROM provider_state WHERE membership_id = ?").get("m1"))
+        .toEqual({ codex_home: `v2:${normalized}::inherited-env` });
+      expect(pool.getState("m1")).toMatchObject({ windowCount: 0, windowStartedAt: null, cooldownUntil: null });
+      expect(repo.getTaskRun(run.id)?.externalSessionId).toBeNull();
     } finally {
       loader.close();
       db.close();
