@@ -42,6 +42,18 @@ function repository(root: string) {
     directory: (name: string) => safePath(name, "directory") !== undefined,
     realFile: (name: string) => safePath(name, "file", { forbidLeafSymlink: true }) !== undefined,
     realDirectory: (name: string) => safePath(name, "directory", { forbidLeafSymlink: true }) !== undefined,
+    hasPythonTests(): boolean {
+      const testsDir = safePath("tests", "directory");
+      if (!testsDir) return false;
+      try {
+        return fs.readdirSync(testsDir).some((name) =>
+          /^(?:test_.*\.py|.*_test\.py)$/i.test(name) &&
+          safePath(path.join("tests", name), "file") !== undefined
+        );
+      } catch {
+        return false;
+      }
+    },
     read(name: string): string | undefined {
       const resolved = safePath(name, "file", { requireSizeLimit: true });
       if (!resolved) return;
@@ -77,21 +89,28 @@ function command(command: string, ...args: string[]): AcpCommandSpec {
   return { command, args, timeoutSec: 300 };
 }
 
-function packageManager(repo: Repository) {
-  if (repo.file("pnpm-lock.yaml")) return "pnpm";
-  if (repo.file("yarn.lock")) return "yarn";
-  if (repo.file("bun.lock") || repo.file("bun.lockb")) return "bun";
-  return "npm";
+function packageManager(repo: Repository, pkg: Record<string, unknown>) {
+  if (repo.file("pnpm-lock.yaml")) return { pm: "pnpm", hasLockfile: true } as const;
+  if (repo.file("yarn.lock")) return { pm: "yarn", hasLockfile: true } as const;
+  if (repo.file("bun.lock") || repo.file("bun.lockb")) return { pm: "bun", hasLockfile: true } as const;
+  if (repo.file("pnpm-workspace.yaml")) return { pm: "pnpm", hasLockfile: false } as const;
+  const declared = typeof pkg.packageManager === "string"
+    ? /^(pnpm|yarn|bun|npm)(?:@|$)/i.exec(pkg.packageManager.trim())?.[1]?.toLowerCase()
+    : undefined;
+  if (declared === "pnpm" || declared === "yarn" || declared === "bun") {
+    return { pm: declared, hasLockfile: false } as const;
+  }
+  return { pm: "npm", hasLockfile: repo.file("package-lock.json") || repo.file("npm-shrinkwrap.json") } as const;
 }
 
 function nodeSetup(repo: Repository, pkg: Record<string, unknown>) {
-  const pm = packageManager(repo);
+  const { pm, hasLockfile } = packageManager(repo, pkg);
   const monorepo = Boolean(pkg.workspaces) ||
     ["pnpm-workspace.yaml", "turbo.json", "nx.json", "lerna.json"].some(repo.file);
   const linked = !monorepo && repo.realDirectory("node_modules");
   const installArgs = pm !== "npm"
-    ? ["install", "--frozen-lockfile"]
-    : [repo.file("package-lock.json") || repo.file("npm-shrinkwrap.json") ? "ci" : "install"];
+    ? (hasLockfile ? ["install", "--frozen-lockfile"] : ["install"])
+    : [hasLockfile ? "ci" : "install"];
   const scripts = isObject(pkg.scripts) ? pkg.scripts : {};
   const hasScript = (name: string) => {
     const script = scripts[name];
@@ -114,7 +133,7 @@ function pythonSetup(repo: Repository) {
   const hasIni = repo.file("pytest.ini");
   if (!hasUv && !hasIni && !repo.file("pyproject.toml")) return;
   const text = repo.read("pyproject.toml") ?? "";
-  const hasPytest = hasIni || /\bpytest\b/i.test(text) || repo.directory("tests");
+  const hasPytest = hasIni || /\bpytest\b/i.test(text) || repo.hasPythonTests();
   const hasRuff = repo.file("ruff.toml") || repo.file(".ruff.toml") || /\bruff\b/i.test(text);
   const run = (tool: string, ...args: string[]) =>
     hasUv ? command("uv", "run", tool, ...args) : command(tool, ...args);
@@ -189,7 +208,22 @@ function publishYaml(tmpPath: string, filePath: string, yaml: string) {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EXDEV") throw error;
-      fs.writeFileSync(filePath, yaml, { encoding: "utf8", flag: "wx" });
+      const fallbackFd = fs.openSync(filePath, "wx");
+      let completed = false;
+      try {
+        fs.writeFileSync(fallbackFd, yaml, "utf8");
+        fs.fsyncSync(fallbackFd);
+        completed = true;
+      } finally {
+        fs.closeSync(fallbackFd);
+        if (!completed) {
+          try {
+            fs.unlinkSync(filePath);
+          } catch (unlinkErr) {
+            if ((unlinkErr as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkErr;
+          }
+        }
+      }
     }
   } finally {
     try {

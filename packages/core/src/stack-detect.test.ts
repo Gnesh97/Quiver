@@ -138,11 +138,31 @@ it("combines Node and Python commands without using script bodies as arguments",
 
 it.each(["ruff.toml", ".ruff.toml"])("uses tests and %s with pyproject", (ruff) => {
   fs.mkdirSync(file("tests"));
+  write("tests/test_sample.py");
   write(ruff);
   expect(detect().stacks).toEqual([]);
   write("pyproject.toml", "[project]");
   expect(detect().setup.verify.test).toEqual([command("pytest")]);
   expect(detect().setup.verify.lint).toEqual([command("ruff", "check", ".")]);
+});
+
+it("does not trigger pytest for a non-Python tests directory in a mixed repo", () => {
+  write("package.json", '{"scripts":{"test":"vitest"}}');
+  write("pyproject.toml", "[project]");
+  fs.mkdirSync(file("tests"));
+  write("tests/ui.test.ts");
+  const { stacks, setup } = detect();
+  expect(stacks).toEqual(["node", "python"]);
+  expect(setup.verify.test).toEqual([command("npm", "run", "test")]);
+});
+
+it("detects lockfile-free pnpm workspaces and declared packageManager without frozen lockfile", () => {
+  write("package.json", "{}");
+  write("pnpm-workspace.yaml");
+  expect(detect().setup.bootstrap.prepareCommands).toEqual([command("pnpm", "install")]);
+  fs.unlinkSync(file("pnpm-workspace.yaml"));
+  write("package.json", '{"packageManager":"yarn@4.0.0"}');
+  expect(detect().setup.bootstrap.prepareCommands).toEqual([command("yarn", "install")]);
 });
 
 it("combines all four stacks in deterministic order", () => {
@@ -240,6 +260,7 @@ it("installs dependencies when node_modules links inside the repository", () => 
 it("recognizes an internal tests directory linked to ..foo", () => {
   write("pyproject.toml", "[project]");
   fs.mkdirSync(file("..foo"));
+  write("..foo/test_internal.py");
   fs.symlinkSync(file("..foo"), file("tests"), process.platform === "win32" ? "junction" : "dir");
   expect(detect().setup.verify.test).toEqual([command("pytest")]);
 });
@@ -313,6 +334,30 @@ it.each(["EPERM", "ENOTSUP", "EXDEV"])("falls back to exclusive creation on link
   } finally {
     link.mockRestore();
   }
+});
+
+it("removes a partial config if the hard-link fallback fails after opening", () => {
+  const { setup } = detect();
+  const failure = Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+  const link = vi.spyOn(fs, "linkSync").mockImplementation(() => {
+    throw Object.assign(new Error("Link unavailable"), { code: "EXDEV" });
+  });
+  const realWrite = fs.writeFileSync;
+  let calls = 0;
+  const writeSpy = vi.spyOn(fs, "writeFileSync").mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+    calls++;
+    if (calls === 2) throw failure;
+    return realWrite(...args);
+  });
+  try {
+    expect(() => writeAcpYamlExclusive(repo, setup)).toThrow(failure);
+    expect(fs.readdirSync(repo)).toEqual([]);
+  } finally {
+    writeSpy.mockRestore();
+    link.mockRestore();
+  }
+  expect(writeAcpYamlExclusive(repo, setup)).toBe(file(".acp.yaml"));
+  expect(loadAcpConfig(repo)).toEqual(setup);
 });
 
 it("rejects invalid setup before creating a file", () => {
