@@ -92,7 +92,8 @@ interface Attempt {
 
 /** True only when the start times prove that the PID now belongs to another program. */
 async function isReusedPid(pid: number, startedAt: number | undefined): Promise<boolean> {
-  if (startedAt === undefined) return false;
+  // Linux derives start times from the wall clock, so a clock step would make a surviving CLI look like another program.
+  if (startedAt === undefined || process.platform === "linux") return false;
   const current = await processStartTime(pid);
   // Some systems report whole seconds.
   return current !== null && Math.abs(current - startedAt) > 2000;

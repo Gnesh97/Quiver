@@ -175,7 +175,7 @@ describe("chat and task deletion routes", () => {
   });
 
   it.each([
-    ["deletes a chat whose recorded PID now belongs to another program", () => Promise.resolve(1), 200],
+    ["handles a recorded PID with another start time", () => Promise.resolve(1), process.platform === "linux" ? 409 : 200],
     ["refuses when the start time matches the recorded lead process", () => processStartTime(process.pid), 409]
   ])("%s", async (_name, startedAt, status) => {
     const f = fixture();
