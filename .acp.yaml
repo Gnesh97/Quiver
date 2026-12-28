@@ -1,0 +1,38 @@
+# Quiver developing itself. Windows first; checked by packages/core/src/repo-acp-config.test.ts.
+version: 1
+
+bootstrap:
+  # No links: a shared node_modules causes file lock and resolution errors on Windows (workspace, native modules).
+  link: []
+  prepareCommands:
+    - command: pnpm
+      args: [install, --frozen-lockfile, --prefer-offline]
+      timeoutSec: 300
+
+env:
+  denyPaths:
+    - ".env"
+    - ".env.*"
+    - "!.env.example"
+    - "!.env.test.example"
+    - "*.pem"
+    - "*.key"
+    - "*.p12"
+    - "*.pfx"
+
+# No test:e2e or dist here: they would start a second Electron app and daemon, or package, inside a task worktree.
+verify:
+  build:
+    - command: pnpm
+      args: [build]
+      timeoutSec: 300
+    - command: pnpm
+      args: [typecheck]
+      timeoutSec: 300
+  # The whole suite takes longer than the 300 s a command may run, so it is split in five.
+  test:
+    - { command: pnpm, args: [run, test, --shard=1/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, test, --shard=2/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, test, --shard=3/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, test, --shard=4/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, test, --shard=5/5], timeoutSec: 300 }
