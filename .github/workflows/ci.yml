@@ -180,6 +180,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Windows lifecycle scope
+        id: win_lifecycle
+        if: runner.os == 'Windows'
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running Windows lifecycle tests (event: ${{ github.event_name }})"
+            exit 0
+          fi
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running Windows lifecycle tests (no merge parent)"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          pattern='^(\.github/workflows/ci\.yml|electron-builder.*\.yml|installer/|scripts/|package\.json|pnpm-lock\.yaml|apps/desktop/package\.json|apps/desktop/src/main/|apps/desktop/src/preload/|apps/desktop/src/renderer/components/UpdateBanner\.tsx|apps/desktop/src/renderer/lib/copy\.ts|apps/daemon/src/index\.ts|apps/daemon/src/runtime/|apps/daemon/src/terminal/)'
+          if printf '%s\n' "$changed" | grep -Eq "$pattern"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Running Windows lifecycle tests (matching files changed)"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Windows installer/update lifecycle tests (no packaging/installer/main changes; always runs on main)"
+          fi
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
         with:
           version: 9.15.4
@@ -243,14 +267,14 @@ jobs:
           bash scripts/smoke-appimage.sh "${images[0]}" no-keyring
           dbus-run-session -- bash scripts/smoke-appimage.sh "${images[0]}" keyring
       - name: Install, upgrade and uninstall
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.win_lifecycle.outputs.run == 'true'
         # A dialog from the installer would wait for ever; the script has its own limits as well.
         timeout-minutes: 20
         run: pnpm test:installer build/release/*-Setup-*.exe
       # A second build with a later version stands in for the next release.
       - name: Update from inside the installed app
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.win_lifecycle.outputs.run == 'true'
         timeout-minutes: 20
         run: |
-          pnpm exec electron-builder --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=build/release-next
+          pnpm exec electron-builder --publish never -c.compression=store -c.extraMetadata.version=99.0.0 -c.directories.output=build/release-next
           pnpm test:update build/release/*-Setup-*.exe build/release-next
