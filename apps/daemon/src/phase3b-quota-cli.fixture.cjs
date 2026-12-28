@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -59,7 +60,7 @@ async function main() {
   const stage = lead ? "lead"
     : !claude ? "backup"
     : scenario === "pinned" && model === "claude-opus-5-6" ? "resume" : "primary";
-  const file = path.join(controlDir, `launch-${process.pid}.json`);
+  const file = path.join(controlDir, `launch-${process.pid}-${crypto.randomUUID()}.json`);
   const resumedSession = args.includes("resume") || args.includes("--resume");
   const codexHome = !claude ? path.basename(process.env.CODEX_HOME) : null;
   fs.writeFileSync(`${file}.tmp`, JSON.stringify({ stage, pid: process.pid, modelArgs, resumedSession, codexHome }));
