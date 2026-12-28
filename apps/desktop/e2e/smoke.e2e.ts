@@ -783,6 +783,14 @@ describe("first run to approved change", () => {
       await banner.getByText("Set up setup-demo for tasks?").waitFor();
       await banner.getByText("Node.js").waitFor();
       await button("Review setup").click();
+      const buildChecks = banner.getByRole("textbox", { name: "Build checks" });
+      await buildChecks.fill("npm run build\nnpm run typecheck");
+      await button("Chat").click();
+      await message.waitFor();
+      await newQuickTask();
+      await banner.waitFor();
+      await button("Review setup").click();
+      expect(await banner.getByRole("textbox", { name: "Build checks" }).inputValue()).toBe("npm run build\nnpm run typecheck");
       expect(await banner.getByRole("checkbox", { name: "Allow these commands to run automatically" }).isChecked()).toBe(false);
       await banner.getByText("These commands run code from this repository.").waitFor();
       await button("Save project setup").click();

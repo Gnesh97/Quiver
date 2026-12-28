@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { SetupInput, SetupProposal } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { buildSetupFromDraft, draftFromSetup, stackLabel, type SetupDraft } from "@/lib/setup-helpers";
@@ -12,7 +12,7 @@ const fields = [
   ["denyPaths", "Blocked paths"]
 ] as const;
 
-export function ProjectSetupCard({ proposal, projectName, saving, error, mode, onSave, onDismiss, onClearError }: {
+export function ProjectSetupCard({ proposal, projectName, saving, error, mode, onSave, onDismiss, onClearError, draft: controlledDraft, onDraftChange }: {
   proposal: SetupProposal;
   projectName: string;
   saving: boolean;
@@ -21,25 +21,26 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
   onSave: (input: SetupInput) => Promise<boolean>;
   onDismiss?: () => void;
   onClearError?: () => void;
+  draft?: SetupDraft;
+  onDraftChange?: (next: SetupDraft) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [initial, setInitial] = useState(() => draftFromSetup(proposal.setup));
-  const [draft, setDraft] = useState(initial);
+  const initial = useMemo(() => draftFromSetup(proposal.setup), [proposal.setup]);
+  const [localDraft, setLocalDraft] = useState(initial);
   const [validation, setValidation] = useState<string | null>(null);
   const lastScopeRef = useRef({ projectName, exists: proposal.exists });
   const id = useId();
-  const dirty = draft.approve !== initial.approve || fields.some(([key]) => draft[key] !== initial[key]);
+  const activeDraft = controlledDraft ?? localDraft;
+  const dirty = activeDraft.approve !== initial.approve || fields.some(([key]) => activeDraft[key] !== initial[key]);
 
   useEffect(() => {
     const scopeChanged = lastScopeRef.current.projectName !== projectName || lastScopeRef.current.exists !== proposal.exists;
     lastScopeRef.current = { projectName, exists: proposal.exists };
     if (!scopeChanged && dirty) return;
-    const next = draftFromSetup(proposal.setup);
-    setInitial(next);
-    setDraft(next);
+    if (controlledDraft === undefined) setLocalDraft(initial);
     setValidation(null);
     if (scopeChanged) setExpanded(false);
-  }, [proposal, projectName, dirty]);
+  }, [initial, projectName, proposal.exists, dirty, controlledDraft]);
 
   if (proposal.exists) {
     return mode === "banner" ? null : (
@@ -53,7 +54,9 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
   const failure = validation ?? error;
 
   function update(changes: Partial<SetupDraft>) {
-    setDraft((current) => ({ ...current, ...changes }));
+    const next = { ...activeDraft, ...changes };
+    if (onDraftChange) onDraftChange(next);
+    else setLocalDraft(next);
     setValidation(null);
     onClearError?.();
   }
@@ -61,7 +64,7 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
-    const result = buildSetupFromDraft(proposal.setup, draft);
+    const result = buildSetupFromDraft(proposal.setup, activeDraft);
     if (!result.ok) {
       setValidation(result.error);
       return;
@@ -101,7 +104,7 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
                   id={`${id}-${key}`}
                   rows={2}
                   className="block w-full resize-y rounded-md border bg-background px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-ring"
-                  value={draft[key]}
+                  value={activeDraft[key]}
                   disabled={saving}
                   onChange={(event) => update({ [key]: event.target.value })}
                   aria-describedby={key === "denyPaths" ? `${id}-patterns` : undefined}
@@ -114,7 +117,7 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
           </div>
           <div>
             <label className="flex items-start gap-2">
-              <input type="checkbox" className="mt-0.5" checked={draft.approve} disabled={saving}
+              <input type="checkbox" className="mt-0.5" checked={activeDraft.approve} disabled={saving}
                 aria-describedby={`${id}-approval`}
                 onChange={(event) => update({ approve: event.target.checked })} />
               Allow these commands to run automatically

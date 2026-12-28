@@ -44,7 +44,7 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { conflictWarning, skillsProblem, taskStatusLabel } from "./lib/copy";
-import { dismissSetupId, loadDismissedSetupIds, shouldOfferSetup } from "./lib/setup-helpers";
+import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
 import { openInstalls } from "./lib/skill-install";
@@ -140,17 +140,34 @@ export function App() {
 
   const [issueOpen, setIssueOpen] = useState(false);
   const [setupState, setSetupState] = useState<{ workspaceId: string; proposal: SetupProposal } | null>(null);
+  const [setupDrafts, setSetupDrafts] = useState<Record<string, SetupDraft>>({});
   const [setupLoadErrorWs, setSetupLoadErrorWs] = useState<string | null>(null);
   const [setupRevision, setSetupRevision] = useState(0);
   const [dismissedSetupIds, setDismissedSetupIds] = useState<Set<string>>(() => loadDismissedSetupIds());
   const project = workspaces.find((entry) => entry.id === selectedWs);
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
   const setupProposal = setupState?.workspaceId === selectedWs ? setupState.proposal : null;
+  const activeSetupDraft = project && setupProposal
+    ? (setupDrafts[project.id] ?? draftFromSetup(setupProposal.setup))
+    : undefined;
   const setupLoadFailed = setupLoadErrorWs === selectedWs;
   const showSetupBanner = view === "task" && Boolean(project && setupProposal) &&
     (!activeTask || activeTask.status === "ready_to_merge") &&
     shouldOfferSetup({ proposal: setupProposal, workspaceId: selectedWs, dismissedIds: dismissedSetupIds });
   const setupError = setupErrorWorkspaceId === selectedWs ? error : null;
+
+  function updateSetupDraft(workspaceId: string, next: SetupDraft) {
+    setSetupDrafts((prev) => ({ ...prev, [workspaceId]: next }));
+  }
+
+  function clearSetupDraft(workspaceId: string) {
+    setSetupDrafts((prev) => {
+      if (!(workspaceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[workspaceId];
+      return next;
+    });
+  }
 
   useEffect(() => {
     setSetupState((prev) => conn && prev?.workspaceId === selectedWs ? prev : null);
@@ -162,6 +179,7 @@ export function App() {
         if (cancelled) return;
         setSetupState({ workspaceId: selectedWs, proposal });
         setSetupLoadErrorWs((prev) => prev === selectedWs ? null : prev);
+        if (proposal.exists) clearSetupDraft(selectedWs);
       })
       .catch(() => {
         if (!cancelled) setSetupLoadErrorWs(selectedWs);
@@ -176,6 +194,7 @@ export function App() {
       setSetupRevision((revision) => revision + 1);
       return false;
     }
+    clearSetupDraft(selectedWs);
     setSetupState((prev) => prev?.workspaceId === selectedWs
       ? { workspaceId: selectedWs, proposal: { ...prev.proposal, exists: true } }
       : prev);
@@ -526,6 +545,7 @@ export function App() {
             <div className="max-h-[35vh] min-w-0 shrink-0 overflow-auto">
               <ProjectSetupCard key={project.id} mode="banner" proposal={setupProposal} projectName={project.name}
                 saving={savingSetup} error={setupError} onSave={saveSetup}
+                draft={activeSetupDraft} onDraftChange={(next) => updateSetupDraft(project.id, next)}
                 onClearError={() => { if (setupErrorWorkspaceId === selectedWs) setError(null); }}
                 onDismiss={() => {
                   setError(null);
@@ -686,6 +706,7 @@ export function App() {
         projectSetup={project && setupProposal ? (
           <ProjectSetupCard key={project.id} mode="settings" proposal={setupProposal} projectName={project.name}
             saving={savingSetup} error={setupError} onSave={saveSetup}
+            draft={activeSetupDraft} onDraftChange={(next) => updateSetupDraft(project.id, next)}
             onClearError={() => { if (setupErrorWorkspaceId === selectedWs) setError(null); }} />
         ) : project && setupLoadFailed ? (
           <div role="alert" className="flex items-center gap-2 text-xs text-muted-foreground">
