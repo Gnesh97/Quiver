@@ -59,8 +59,12 @@ function commandText(value: unknown): string[] {
 export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction | null {
   if (event.type !== "run.tool") return null;
   const toolRecords = requests(event.data ?? {});
-  // A dot file, or a file name ending in a secret's extension. `process.env` in code is neither.
-  const secretPath = /(?<!\bprocess|\bimport\.meta|\bDeno)(?:\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
+  // A dot file, or a file name ending in a secret's extension.
+  const secretFile = /(?:\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
+  // In a command, `process.env` is a property read by code. After a path separator it is a file.
+  const secretInCommand = /(?:(?<!(?<![\\/])\b(?:process|import\.meta|Deno))\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
+  // One argument: quoted, where brackets and spaces belong to the name, or bare.
+  const argument = `(?:"[^"\\r\\n]*?|'[^'\\r\\n]*?|[^\\s"'<>(){};|&]*)`;
   const rules: Array<[string, RegExp]> = [
     ["destructive_delete", /\brm\s+-(?:rf|fr)\b/i],
     ["destructive_sql", /\b(?:drop\s+table|truncate\s+table)\b/i],
@@ -68,7 +72,7 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
     ["external_network", /(?:\bcurl(?:\.exe)?\s+|\bwget(?:\.exe)?\s+|\binvoke-webrequest\b)/i],
     // The secret must be the redirect's target or an argument of the reading command, not a word
     // further along the line. The ">" of "=>" and "->" is not a redirect.
-    ["secret_access", new RegExp(`(?:(?<![=-])>{1,2}\\s*|\\b(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp)\\s+(?:[^\\r\\n;|&]*?[\\s"'=])?)["']?[^\\s"'<>(){};|&]*${secretPath.source}`, "i")]
+    ["secret_access", new RegExp(`(?:(?<![=-])>{1,2}\\s*|\\b(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp|open)\\s+(?:[^\\r\\n;|&]*?[\\s=])?)${argument}${secretInCommand.source}`, "i")]
   ];
   // Extract actual command arguments from nested adapter payloads. Session IDs,
   // tool IDs and execution status vary when an approved command is retried.
@@ -86,7 +90,7 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
   }
   for (const record of toolRecords) {
     const target = [record.path, record.file, record.file_path, record.filePath, record.target, record.TargetFile, record.FilePath,
-      record.AbsolutePath].find((value): value is string => typeof value === "string" && secretPath.test(value));
+      record.AbsolutePath].find((value): value is string => typeof value === "string" && secretFile.test(value));
     if (target) {
       const name = String(record.name ?? record.tool ?? event.summary);
       const action = JSON.stringify([name, target, workingDirectories, record.content, record.text, record.new_string,
@@ -96,7 +100,7 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
   }
   const toolName = /\b(?:write|read|open|edit|update|create|replace)(?:[_-]?(?:file|text))?\b/i;
   // A tool that names its target in its title only. A command was judged by the rules above.
-  if (commandFields.length === 0 && toolName.test(event.summary) && secretPath.test(event.summary)) {
+  if (commandFields.length === 0 && toolName.test(event.summary) && secretFile.test(event.summary)) {
     return { kind: "secret_access", detail: event.summary, fingerprint: fingerprint("secret_access", event.summary) };
   }
   return null;

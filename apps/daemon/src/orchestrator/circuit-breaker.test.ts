@@ -46,7 +46,8 @@ describe("detectCriticalAction", () => {
       expect(command(harmless)).toBeUndefined();
     }
     for (const secret of ["cat .env", "Get-Content .env.local", "type certs\\server.key", "cat prod.env", "echo x > .env", "echo x >> keys/a.pem",
-      "Get-Content -Path 'C:\\\\app\\\\.env'", "sed -n 1p .env"]) {
+      "Get-Content -Path 'C:\\\\app\\\\.env'", "sed -n 1p .env",
+      "open -a TextEdit .env", "cat 'config(prod)/.env'", "echo x > \"my (old) keys/a.pem\"", "cat certs/process.pem", "cat certs/process.env"]) {
       expect(command(secret)).toBe("secret_access");
     }
   });
@@ -55,6 +56,12 @@ describe("detectCriticalAction", () => {
     expect(detectCriticalAction(event("run.tool", "shell", { command: ["bash", "-lc", "rm -rf ./x"] }))?.kind).toBe("destructive_delete");
     expect(detectCriticalAction(event("run.tool", "view_file", { step_update: { tool_info: { parameters: { AbsolutePath: "/w/.env" } } } }))?.kind).toBe("secret_access");
     expect(detectCriticalAction(event("run.tool", "query", { item: { arguments: { sql: "DROP TABLE users" } } }))?.kind).toBe("destructive_sql");
+  });
+
+  it("treats a file path as a file, whatever it is called", () => {
+    for (const file_path of ["certs/process.pem", "process.env", "Deno.key"]) {
+      expect(detectCriticalAction(event("run.tool", "Read", { input: { file_path } }))?.kind).toBe("secret_access");
+    }
   });
 
   it("binds approvals to nested tool arguments across adapter session metadata", () => {
