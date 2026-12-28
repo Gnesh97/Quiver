@@ -177,7 +177,7 @@ export function DiffViewer({
             )}
           </div>
           {draftSelection && (
-            <div className="mt-2 flex flex-col gap-2">
+            <div data-unsaved={body.trim() ? true : undefined} className="mt-2 flex flex-col gap-2">
               <textarea aria-label="Diff comment" placeholder="Describe the requested change..." rows={3} maxLength={4000}
                 value={body} disabled={submittingComment} onChange={(event) => setBody(event.target.value)}
                 className={field} />

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
-import type { QuotaNoticeView, SpecPayload } from "@acp/shared";
+import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { QuotaNoticeView, SpecPayload, WsServerMessage } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -9,6 +9,7 @@ import { pendingQuota } from "../lib/approvals";
 import { clearSent, draftKey, moveDraft } from "../lib/composer";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
+import { forget, notificationFor, remember, type SeenStatuses } from "../lib/notification-events";
 import { taskInput } from "../lib/plan";
 import { moveSkills, removeSkills } from "../lib/skill-input";
 import { upsertSpec } from "../lib/spec";
@@ -31,13 +32,6 @@ const autoSelection: ModelSelection = { mode: "auto" };
 type ChatChoices = Pick<CreateChatSessionInput, "leadSelection" | "workerSelection">;
 type SpecChoices = Pick<CreateSpecInput, "selection" | "chatSessionId">;
 type QuotaTarget = { kind: "chat" | "task" | "spec"; id: string };
-
-const notificationTitles:Partial<Record<TaskStatus, string>> = {
-  done: "Task completed",
-  failed: "Task failed",
-  needs_approval: "Approval required",
-  ready_to_merge: "Ready to merge"
-};
 
 export interface DaemonOptions {
   onRemoved: () => void;
@@ -74,7 +68,11 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const selectedWsRef = useRef("");
   const selectedTaskIdRef = useRef<string | null>(null);
   const selectedChatIdRef = useRef<string | null>(null);
-  const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
+  const seenStatusesRef = useRef<SeenStatuses>(new Map());
+  const hydratedRef = useRef(false);
+  const workspacesRef = useRef<Workspace[]>([]);
+  const taskUpdatesRef = useRef<Record<string, number>>({});
+  const chatUpdatesRef = useRef<Record<string, number>>({});
   const deletedTaskIdsRef = useRef(new Set<string>());
   const deletedChatIdsRef = useRef(new Set<string>());
   const setTasks = useCallback((update: React.SetStateAction<Task[]>) => {
@@ -124,6 +122,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
+  workspacesRef.current = workspaces;
   selectedWsRef.current = selectedWs;
   selectedChatIdRef.current = selectedChatId;
   const promptKey = draftKey({ mode: "newTask", workspaceId: selectedWs });
@@ -222,6 +221,29 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }, []);
 
+  const seedWorkspaceStatuses = useCallback((c: DaemonConnection, projects: Workspace[], isCancelled: () => boolean) => {
+    const chatsBefore = { ...chatUpdatesRef.current };
+    const specsBefore = { ...specUpdatesRef.current };
+    for (const ws of projects) {
+      // Older daemons may not support both endpoints. Each baseline is independent.
+      void daemonApi.listChats(c, ws.id)
+        .then(({ sessions }) => {
+          if (isCancelled()) return;
+          const chats = sessions.filter((chat) =>
+            chatsBefore[chat.id] === chatUpdatesRef.current[chat.id] && !deletedChatIdsRef.current.has(chat.id));
+          remember(seenStatusesRef.current, { chats });
+        })
+        .catch(() => {});
+      void daemonApi.listSpecs(c, ws.id)
+        .then(({ specs }) => {
+          if (isCancelled()) return;
+          const current = specs.filter((spec) => specsBefore[spec.id] === specUpdatesRef.current[spec.id]);
+          remember(seenStatusesRef.current, { specs: current });
+        })
+        .catch(() => {});
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     let ws: WebSocket | null = null;
@@ -239,11 +261,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           daemonApi.listInbox(c, "pending")
         ]);
         if (cancelled) return;
+        workspacesRef.current = wsList;
+        remember(seenStatusesRef.current, { tasks: taskList });
+        hydratedRef.current = true;
+        seedWorkspaceStatuses(c, wsList, () => cancelled);
         setWorkspaces(wsList);
         setTasks(taskList);
         setProviders(providerList);
         setInboxItems(pendingInbox);
-        taskStatusesRef.current = Object.fromEntries(taskList.map((task) => [task.id, task.status]));
         if (wsList[0]) setSelectedWs(wsList[0].id);
         else onNoWorkspaceRef.current();
         const first = taskList.find((task) => task.workspaceId === wsList[0]?.id);
@@ -252,7 +277,11 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         // A health check that finished before the socket opened was not broadcast to it.
         const onOpen = () => {
           if (cancelled) return;
-          if (opened) setStreamingByChat({});
+          if (opened) {
+            hydratedRef.current = false;
+            seedWorkspaceStatuses(c, workspacesRef.current.filter((ws) => ws.id !== selectedWsRef.current), () => cancelled);
+            setStreamingByChat({});
+          }
           opened = true;
           setLiveRevision((revision) => revision + 1);
           setSkillsRevision((revision) => revision + 1);
@@ -266,28 +295,27 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
             .then(({ providers: list }) => { if (!cancelled) setProviders(list); })
             .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
         };
+        function maybeNotify(msg: WsServerMessage) {
+          const draft = notificationFor(seenStatusesRef.current, msg, hydratedRef.current);
+          if (!draft) return;
+          const project = workspacesRef.current.find((w) => w.id === draft.workspaceId)?.name ?? "";
+          void window.acpBridge.notifications.notify({ ...draft, project }).catch(() => {});
+        }
         const onMessage = (evt: MessageEvent) => {
           if (cancelled) return;
           try {
             const msg = WsServerMessageSchema.parse(JSON.parse(String(evt.data)));
             if (msg.kind === "task.updated") {
               if (deletedTaskIdsRef.current.has(msg.task.id)) return;
-              const previousStatus = taskStatusesRef.current[msg.task.id];
-              taskStatusesRef.current[msg.task.id] = msg.task.status;
+              taskUpdatesRef.current[msg.task.id] = (taskUpdatesRef.current[msg.task.id] ?? 0) + 1;
+              maybeNotify(msg);
               setTasks((prev) => [msg.task, ...prev.filter((task) => task.id !== msg.task.id)]);
-              const title = notificationTitles[msg.task.status];
-              if (previousStatus !== msg.task.status && title) {
-                void window.acpBridge.notify({
-                  title,
-                  body: msg.task.prompt
-                }).catch((e: unknown) => {
-                  if (!cancelled) setError(errorMessage(e));
-                });
-              }
             } else if (msg.kind === "task.deleted") {
               removal.current.removeTask(msg.taskId);
             } else if (msg.kind === "chat.session.updated") {
               if (deletedChatIdsRef.current.has(msg.session.id)) return;
+              chatUpdatesRef.current[msg.session.id] = (chatUpdatesRef.current[msg.session.id] ?? 0) + 1;
+              maybeNotify(msg);
               updateChatSession(msg.session);
             } else if (msg.kind === "chat.session.deleted") {
               removal.current.removeChat(msg.chatSessionId);
@@ -323,14 +351,17 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
             } else if (msg.kind === "inbox.updated") {
               updateInbox(msg.item);
             } else if (msg.kind === "artifact.created" || msg.kind === "artifact.updated") {
-              if (msg.artifact.kind === "spec") updateSpec(msg.artifact);
-              else updateArtifact(msg.artifact);
+              if (msg.artifact.kind === "spec") {
+                maybeNotify(msg);
+                updateSpec(msg.artifact);
+              } else updateArtifact(msg.artifact);
             } else if (msg.kind === "run.chunk" && msg.taskId === selectedTaskIdRef.current) {
               rememberRun(msg.taskId, msg.runId);
               setLogsByRun((prev) => mergeRunLogs(prev, msg.runId, [
                 { offset: msg.offset, stream: msg.stream, line: msg.line }
               ]));
             } else if (msg.kind === "resync.required") {
+              // Only log chunks need recovery. Status events still arrive on this socket.
               setLiveRevision((revision) => revision + 1);
               rememberRun(msg.taskId, msg.runId);
               void hydrateRun(c, msg.runId, () => cancelled).catch((e: unknown) => {
@@ -368,7 +399,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       clearTimeout(reconnect);
       ws?.close();
     };
-  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage, setStreamingByChat, updateInstall, updateQuotaNotice, updateSpec]);
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage, setStreamingByChat, updateInstall, updateQuotaNotice, updateSpec, seedWorkspaceStatuses]);
 
   useEffect(() => {
     if (!conn) return;
@@ -397,14 +428,20 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     if (!conn || liveRevision === 0) return;
     let cancelled = false;
     const known = tasks.map((task) => task.id);
+    const before = { ...taskUpdatesRef.current };
     daemonApi.listTasks(conn)
       .then(({ tasks: snapshot }) => {
         if (cancelled) return;
         const live = new Set(snapshot.map((task) => task.id));
-        for (const id of known) if (!live.has(id)) removal.current.removeTask(id);
-        setTasks((prev) => snapshot.reduce(upsertTask, prev));
+        for (const id of known) {
+          if (!live.has(id) && before[id] === taskUpdatesRef.current[id]) removal.current.removeTask(id);
+        }
+        const current = snapshot.filter((t) => before[t.id] === taskUpdatesRef.current[t.id] && !deletedTaskIdsRef.current.has(t.id));
+        remember(seenStatusesRef.current, { tasks: current });
+        setTasks((prev) => current.reduce(upsertTask, prev));
       })
-      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+      .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); })
+      .finally(() => { if (!cancelled) hydratedRef.current = true; });
     daemonApi.listInbox(conn)
       .then(({ items }) => { if (!cancelled) items.forEach(updateInbox); })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
@@ -452,12 +489,17 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     if (!conn || !selectedWs) return;
     let cancelled = false;
     const known = chats.filter((chat) => chat.workspaceId === selectedWs).map((chat) => chat.id);
+    const before = { ...chatUpdatesRef.current };
     daemonApi.listChats(conn, selectedWs)
       .then(({ sessions }) => {
         if (cancelled) return;
         const live = new Set(sessions.map((chat) => chat.id));
-        for (const id of known) if (!live.has(id)) removal.current.removeChat(id);
-        setChats((prev) => sessions.filter((chat) => !deletedChatIdsRef.current.has(chat.id)).reduce(upsertChatSession, prev));
+        for (const id of known) {
+          if (!live.has(id) && before[id] === chatUpdatesRef.current[id]) removal.current.removeChat(id);
+        }
+        const current = sessions.filter((c) => before[c.id] === chatUpdatesRef.current[c.id] && !deletedChatIdsRef.current.has(c.id));
+        remember(seenStatusesRef.current, { chats: current });
+        setChats((prev) => current.reduce(upsertChatSession, prev));
       })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
     return () => { cancelled = true; };
@@ -469,9 +511,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     const before = { ...specUpdatesRef.current };
     daemonApi.listSpecs(conn, selectedWs)
       .then((result) => {
-        if (!cancelled) setSpecs((prev) => result.specs
-          .filter((spec) => before[spec.id] === specUpdatesRef.current[spec.id])
-          .reduce(upsertSpec, prev));
+        if (cancelled) return;
+        const current = result.specs.filter((spec) => before[spec.id] === specUpdatesRef.current[spec.id]);
+        remember(seenStatusesRef.current, { specs: current });
+        setSpecs((prev) => current.reduce(upsertSpec, prev));
       })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
     return () => { cancelled = true; };
@@ -806,7 +849,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }
 
   function adoptTaskStart({ task, run }: Awaited<ReturnType<typeof daemonApi.createTask>>, startedIn: string) {
-    taskStatusesRef.current[task.id] ??= task.status;
+    if (!seenStatusesRef.current.has(`task:${task.id}`) &&
+        task.status !== "needs_approval" && task.status !== "failed" && task.status !== "ready_to_merge") {
+      remember(seenStatusesRef.current, { tasks: [task] });
+    }
     // The WebSocket may have already delivered a newer task update.
     setTasks((prev) => prev.some((t) => t.id === task.id) ? prev : [task, ...prev]);
     if (selectedWsRef.current === startedIn) selectTask(task.id);
@@ -883,7 +929,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   function removeTask(taskId: string) {
     deletedTaskIdsRef.current.add(taskId);
-    taskStatusesRef.current = withoutKey(taskStatusesRef.current, taskId);
+    forget(seenStatusesRef.current, "task", taskId);
     setTasks((prev) => withoutId(prev, taskId));
     setInboxItems((prev) => prev.filter((item) => item.taskId !== taskId));
     setObservedRunsByTask((prev) => withoutKey(prev, taskId));
@@ -900,6 +946,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   function removeChat(chatId: string) {
     deletedChatIdsRef.current.add(chatId);
+    forget(seenStatusesRef.current, "chat", chatId);
     for (const task of tasks) if (task.chatSessionId === chatId) removeTask(task.id);
     setChats((prev) => withoutId(prev, chatId));
     setMessagesByChat((prev) => withoutKey(prev, chatId));

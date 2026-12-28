@@ -701,6 +701,32 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("opens the task named by a notification click", async () => {
+    type TaskRow = { id: string; workspace_id: string };
+    const Database = createRequire(path.join(root, "apps/daemon/package.json"))("better-sqlite3") as new (file: string) => {
+      prepare(sql: string): { get(...values: unknown[]): TaskRow | undefined };
+      close(): void;
+    };
+    const db = new Database(path.join(dirs.data, "acp.sqlite"));
+    let row: TaskRow | undefined;
+    try {
+      row = db.prepare("SELECT id, workspace_id FROM tasks WHERE prompt LIKE ? LIMIT 1").get("%#7 Say which phase this is%");
+    } finally {
+      db.close();
+    }
+    expect(row).toBeDefined();
+
+    await button("Chat").click();
+    await app.evaluate(({ BrowserWindow }, target) => {
+      BrowserWindow.getAllWindows()[0]!.webContents.send("acp:notifications:navigate", target);
+    }, { workspaceId: row!.workspace_id, view: "task", targetId: row!.id });
+    await page.getByRole("heading", { name: /^#7 Say which phase this is/ }).waitFor();
+
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New quick task" }).click();
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

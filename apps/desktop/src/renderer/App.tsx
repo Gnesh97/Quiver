@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
 import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { Artifact, ChatMessage, CreateMemoryInput, SelectionState, Task, TaskProfileId } from "@acp/shared";
+import type { Artifact, ChatMessage, CreateMemoryInput, NotificationTarget, SelectionState, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -171,6 +171,33 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const navigateHandlerRef = useRef<(target: NotificationTarget) => void>(() => {});
+  navigateHandlerRef.current = (target) => {
+    if (document.querySelector("[data-unsaved]") !== null) {
+      toast.info("Your changes are not saved.");
+      return;
+    }
+    if (target.view === "task") {
+      if (!tasks.some((entry) => entry.id === target.targetId)) {
+        toast.info("That task is no longer available.");
+        return;
+      }
+      if (target.workspaceId !== selectedWs) selectWorkspace(target.workspaceId);
+      setView("task");
+      openTask(target.targetId, target.workspaceId);
+    } else if (target.view === "chat") {
+      if (target.workspaceId !== selectedWs) selectWorkspace(target.workspaceId);
+      showChat(target.targetId);
+    } else if (target.view === "specs") {
+      if (target.workspaceId !== selectedWs) selectWorkspace(target.workspaceId);
+      selectSpec(target.targetId, target.workspaceId);
+      setView("specs");
+    }
+  };
+  useEffect(() => {
+    return window.acpBridge.notifications.onNavigate((target) => navigateHandlerRef.current(target));
+  }, []);
+
   function toggleTerminal() {
     if (!canOpenWorktree) return;
     // Behind a closed panel an open terminal is only shown, not closed.
@@ -212,10 +239,10 @@ export function App() {
     handleNewChat(activeChat ? undefined : { leadSelection: lead.value, workerSelection: worker.value });
   }
 
-  function openTask(id: string) {
+  function openTask(id: string, currentWorkspace = selectedWs) {
     // The inbox lists every project: show the task's own one.
     const task = tasks.find((entry) => entry.id === id);
-    if (task && task.workspaceId !== selectedWs) {
+    if (task && task.workspaceId !== currentWorkspace) {
       selectWorkspace(task.workspaceId);
       // The open chat or spec belongs to the project being left.
       setView("task");
