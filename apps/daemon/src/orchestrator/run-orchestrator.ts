@@ -858,7 +858,9 @@ export class RunOrchestrator {
       const { code } = err as { code?: string };
       // A stop by the user always fails the row. Otherwise these codes leave it queued for a later attempt.
       const stopped = this.stopRequested.has(taskId) && !this.stoppingAll;
-      const retryable = code === "NO_MEMBERSHIP" || code === "REPO_DIRTY" || code === "STOPPED" || code === "UNLANDED";
+      const { choiceUnavailable } = err as { choiceUnavailable?: boolean };
+      const retryable = choiceUnavailable || code === "NO_MEMBERSHIP" || code === "REPO_DIRTY" || code === "STOPPED" || code === "UNLANDED";
+      if (choiceUnavailable && !stopped) this.warnOnce(taskId, "The task waits: its saved account or model is not available. Choose another model and it starts by itself.");
       if (code === "UNLANDED") this.warnOnce(taskId, `The task waits because of an earlier start. ${toError(err).message} It then starts by itself.`);
       if ((stopped || !retryable) && this.deps.repo.getTask(taskId)?.status !== "failed") {
         if (!stopped) this.emitEvent(taskId, null, "run.error", { message: toError(err).message, code: "START_ERROR" });
@@ -1050,9 +1052,9 @@ export class RunOrchestrator {
     return { task: result.task, run: null };
   }
 
-  private workerAfterQuota(state: SelectionState, accountId: string): Extract<WorkerPick, { kind: "ready" }> | null {
+  private workerAfterQuota(state: SelectionState, accountId: string, limitedModel?: string): Extract<WorkerPick, { kind: "ready" }> | null {
     try {
-      const pick = pickModel(this.deps.providerPool, state, "worker", accountId);
+      const pick = pickModel(this.deps.providerPool, state, "worker", accountId, limitedModel);
       return pick.kind === "ready" ? pick : null;
     } catch (err) {
       if ((err as { code?: string }).code !== "CONFLICT") throw err;
@@ -2250,6 +2252,7 @@ export class RunOrchestrator {
     const { providerPool: pool, repo } = this.deps;
     let failure: { errorClass: TaskRun["errorClass"]; summary: string } | undefined;
     let accountLimited = false;
+    let limitedModel: string | undefined;
     const launchedPinned = context.modelChoice?.pick.kind === "ready";
     try {
       if (pool && membership) {
@@ -2266,6 +2269,7 @@ export class RunOrchestrator {
           : { errorClass: classified.errorClass, summary };
         // A model-scoped limit still stops the pinned model, so its backup takes over; only the cooldown is skipped.
         accountLimited = sameAccount && (textLimit || structuredLimit || (launchedPinned && classified.errorClass === "rate_limit"));
+        if (classified.modelScoped && context.modelChoice?.pick.kind === "ready") limitedModel = context.modelChoice.pick.target.model;
         // A changed Codex binding must not inherit limits from its predecessor.
         if (sameAccount && textLimit) {
           pool.markCooldown(membership.id, classified.retryAfterSec, failure.summary);
@@ -2283,7 +2287,7 @@ export class RunOrchestrator {
       const state = repo.models.readTask(taskId);
       const choice = state.nextSelection ?? state.selection;
       if (choice.mode === "pinned" && accountLimited) {
-        void this.withTransition(taskId, () => this.handoffAtQuota(active, state, membership.id)).catch((err: unknown) => {
+        void this.withTransition(taskId, () => this.handoffAtQuota(active, state, membership.id, limitedModel)).catch((err: unknown) => {
           console.error("[acp-daemon] quota handoff failed:", err);
         });
         return;
@@ -2310,7 +2314,7 @@ export class RunOrchestrator {
     this.setTaskStatus(taskId, "failed");
   }
 
-  private async handoffAtQuota(from: ActiveRun, state: SelectionState, accountId: string): Promise<void> {
+  private async handoffAtQuota(from: ActiveRun, state: SelectionState, accountId: string, limitedModel?: string): Promise<void> {
     await null;
     const { repo, providerPool: pool } = this.deps;
     const { taskId } = from.context;
@@ -2319,7 +2323,7 @@ export class RunOrchestrator {
       this.setTaskStatus(taskId, "failed");
       return;
     }
-    const pick = this.workerAfterQuota(state, accountId);
+    const pick = this.workerAfterQuota(state, accountId, limitedModel);
     let slotOwnedHere = false;
     try {
       if (pick) {

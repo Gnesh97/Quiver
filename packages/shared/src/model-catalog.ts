@@ -4,6 +4,8 @@ import { EffortLevelSchema, ModelSelectionSchema, type EffortLevel } from "./mod
 interface CatalogModel {
   model: string;
   efforts: readonly EffortLevel[];
+  /** Offered unless the account's CLI reports an older version. */
+  minCliVersion?: string;
 }
 
 const all = EffortLevelSchema.options;
@@ -13,6 +15,7 @@ const luna = "gpt-6-luna";
 
 // Intersection of Quiver's effort levels with the offline CLI catalogs.
 // Codex 0.172.0-alpha.2: "debug models --bundled" (visible entries).
+// Codex CLI 0.180.0 no longer shows gpt-5.5, gpt-5.6-sol or gpt-5.6-terra, so they are not offered.
 // gpt-6.3-astra: openai/codex models-manager/models.json, needs Codex CLI 0.177.0 or newer.
 // Claude Code 2.1.358: initialize.models (resolvedModel, supportedEffortLevels).
 // Antigravity CLI 1.6.4: "agy models". Its slugs end in the effort; the adapter passes the base name
@@ -20,11 +23,11 @@ const luna = "gpt-6-luna";
 // Account access may be narrower.
 export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = {
   "codex-cli": [
-    ...["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
-      "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
+    { model: "gpt-6.3-astra", efforts: all, minCliVersion: "0.177.0" },
+    ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+      "gpt-6-sol", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
-    { model: luna, efforts: throughXhigh },
-    { model: "gpt-5.5", efforts: throughXhigh }
+    { model: luna, efforts: throughXhigh }
   ],
   "claude-code": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
     .map((model) => ({ model, efforts: all })),
@@ -33,6 +36,9 @@ export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = 
     ...["gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"].map((model) => ({ model, efforts: throughHigh }))
   ]
 };
+
+/** No longer offered. A routing.yaml saved earlier may still name them, and must keep loading. */
+const retired = new Set(["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra"]);
 
 export function manualModels(adapter: string): readonly CatalogModel[] {
   return Object.hasOwn(MANUAL_MODELS, adapter) ? MANUAL_MODELS[adapter]! : [];
@@ -59,6 +65,7 @@ export const ModelEffortsSchema = z.record(z.string(), z.record(z.string(), z.ar
   .superRefine((config, ctx) => {
     for (const [adapter, models] of Object.entries(config)) {
       for (const [model, efforts] of Object.entries(models)) {
+        if (adapter === "codex-cli" && retired.has(model)) continue;
         const entry = manualModels(adapter).find((candidate) => candidate.model === model);
         if (!entry || efforts.some((level) => !entry.efforts.includes(level))) {
           ctx.addIssue({ code: "custom", path: [adapter, model], message: "Unsupported model or effort." });

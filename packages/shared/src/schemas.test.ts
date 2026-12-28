@@ -699,7 +699,7 @@ describe("model selection updates and quota pauses", () => {
 });
 
 it("rejects unsupported model efforts on new requests before account lookup", () => {
-  const target = { accountId: "one", model: "gpt-5.5", reasoningEffort: "max" };
+  const target = { accountId: "one", model: "gpt-6-luna", reasoningEffort: "max" };
   const selection = { mode: "pinned", primary: target, fallback: null };
   expect(CreateTaskInputSchema.safeParse({ workspaceId: "ws", prompt: "check", selection }).success).toBe(false);
   expect(UpdateChatSessionInputSchema.safeParse({ leadSelection: selection, revision: 0 }).success).toBe(false);

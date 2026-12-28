@@ -54,6 +54,21 @@ describe("manual catalog", () => {
     });
   });
 
+  it("still loads effort limits saved for a retired model, without offering it", () => {
+    const saved = { "codex-cli": { "gpt-5.5": ["low"], "gpt-5.6-sol": ["low"], "gpt-5.6-terra": ["max"] } } as const;
+    const restrictions = ModelEffortsSchema.parse(saved);
+    const [codex] = buildModelCatalog(accounts, restrictions);
+    expect(codex?.models.map((m) => m.model).filter((m) => m in saved["codex-cli"])).toEqual([]);
+  });
+
+  it("offers GPT-6.3 Astra only where the Codex CLI is new enough or its version is unknown", () => {
+    const astra = (cliVersion?: string) => buildModelCatalog([{ ...accounts[0]!, cliVersion }])[0]!.models
+      .some((m) => m.model === "gpt-6.3-astra");
+    expect(["codex-cli 0.172.0", "codex-cli 0.176.9"].map(astra)).toEqual([false, false]);
+    expect([undefined, "codex-cli 0.177.0", "codex-cli 0.180.0", "codex-cli 1.0.0", "unreadable"].map(astra))
+      .toEqual([true, true, true, true, true]);
+  });
+
   it("only narrows verified options", () => {
     for (const [adapter, model, efforts] of [
       ["codex-cli", "gpt-6-luna", ["max"]], ["codex-cli", "gpt-unknown", ["low"]],

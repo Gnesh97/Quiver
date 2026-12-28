@@ -475,6 +475,7 @@ export class LeadChatOrchestrator {
     if (!continuation) active.selectionEdited = false;
     let handoff = continuation?.handoff;
     let exhaustedId: string | undefined;
+    let limitedModel: string | undefined;
     let handoffs = 0;
     let launched = false;
     let quotaRetried = false;
@@ -488,7 +489,7 @@ export class LeadChatOrchestrator {
       const selection = state.nextSelection ?? state.selection;
       let pick: ReturnType<typeof pickModel>;
       try {
-        pick = pickModel(pool, state, "lead", exhaustedId);
+        pick = pickModel(pool, state, "lead", exhaustedId, limitedModel);
       } catch (err: unknown) {
         if (exhaustedId) return pause(exhaustedId);
         const slot = state.nextSelection ? "primary" : state.activeSlot ?? "primary";
@@ -581,6 +582,7 @@ export class LeadChatOrchestrator {
         if (quotaSwitch) return pause(exhaustedId ?? handoff?.source.membershipId ?? null);
         if (!pinned || pool.checkTarget(pinned.target, "lead") !== "limited") throw err;
         exhaustedId = membership.id;
+        limitedModel = undefined;
         for (const id of pool.exhaustedAccounts(exhaustedId)) tried.add(id);
         state = this.requireSession(sessionId).leadState ?? initialSelectionState();
         active.selectionEdited = false;
@@ -626,6 +628,7 @@ export class LeadChatOrchestrator {
       if (hardLimit && (pinned || latest.nextSelection?.mode === "pinned")) {
         if (quotaRetried) return pause(membership.id);
         exhaustedId = membership.id;
+        limitedModel = classified.modelScoped ? pinned?.target.model : undefined;
         for (const id of pool.exhaustedAccounts(exhaustedId)) tried.add(id);
         state = latest;
         active.selectionEdited = false;

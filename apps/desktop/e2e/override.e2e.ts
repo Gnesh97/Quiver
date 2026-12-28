@@ -21,7 +21,7 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   };
 
   await choose(page, "Chat model", "claude-opus-5-6");
-  await choose(page, "Default task model", "gpt-5.5");
+  await choose(page, "Default task model", "gpt-5.6-luna");
   await input(page, "Chat message").fill(chat);
   await button(page, "Send").click();
   const lead = await waitForCall(args => args.at(-1)?.includes(chat) ?? false);
@@ -31,12 +31,12 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   device.script({ hold: true });
   await button(page, "Start from chat").click();
   const taskPicker = trigger(page, "Task model");
-  expect(await taskPicker.getAttribute("aria-label")).toContain("gpt-5.5");
+  expect(await taskPicker.getAttribute("aria-label")).toContain("gpt-5.6-luna");
   await taskPicker.click();
   await field(page, "Selection").selectOption("auto");
   await page.keyboard.press("Escape");
   await vi.waitFor(async () => expect(await taskPicker.evaluate(element => element === document.activeElement)).toBe(true));
-  expect(await taskPicker.getAttribute("aria-label")).toContain("gpt-5.5");
+  expect(await taskPicker.getAttribute("aria-label")).toContain("gpt-5.6-luna");
   await taskPicker.click();
   await field(page, "Model").selectOption("gpt-6.2-sol");
   await field(page, "Effort").selectOption("max");
@@ -79,5 +79,5 @@ it("overrides one task, one spec and one note", async ({ device }) => {
 
   await page.getByTitle(chat, { exact: true }).click();
   expect(await trigger(page, "Chat model").getAttribute("aria-label")).toContain("claude-opus-5-6");
-  expect(await trigger(page, "Default task model").getAttribute("aria-label")).toContain("gpt-5.5");
+  expect(await trigger(page, "Default task model").getAttribute("aria-label")).toContain("gpt-5.6-luna");
 });

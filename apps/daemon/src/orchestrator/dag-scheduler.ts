@@ -112,7 +112,8 @@ export class DagScheduler {
         }, true);
       } catch (err: unknown) {
         const { code } = err as { code?: string };
-        if (!["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] queued task ${task.id} failed to start:`, err);
+        const { choiceUnavailable } = err as { choiceUnavailable?: boolean };
+        if (!choiceUnavailable && !["NO_MEMBERSHIP", "REPO_DIRTY", "STOPPED", "UNLANDED"].includes(code ?? "")) console.error(`[acp-daemon] queued task ${task.id} failed to start:`, err);
       }
     }
   }

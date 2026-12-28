@@ -158,6 +158,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       broadcast({ kind: "providers.synced", providers: providerPool.listStates() });
       scheduler.tickAll();
     };
+    providerPool.setOnCatalogChanged(announceProviders);
     loader.startWatching(() => {
       providerPool.syncConfig();
       announceProviders();

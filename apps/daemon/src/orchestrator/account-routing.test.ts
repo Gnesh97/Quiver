@@ -121,6 +121,20 @@ function setup(adapters: AdapterContract[], { codexHome, limit = 2 }: { codexHom
 }
 
 describe("account routing", () => {
+  it("keeps a queued task waiting while its saved model is not offered, until another is chosen", async () => {
+    const t = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
+    const retired = { mode: "pinned", primary: { accountId: "m1", model: "gpt-5.5", reasoningEffort: "low" }, fallback: null } as const;
+    const task = t.repo.createTask({ workspaceId: t.ws.id, prompt: "p", selection: retired });
+    await expect(t.orchestrator.startTask(t.ws, "p", { taskId: task.id })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(t.repo.getTask(task.id)!.status).toBe("queued");
+    expect(t.repo.listEventsByTask(task.id).map((e) => e.type)).toContain("task.warning");
+
+    t.orchestrator.updateSelection(task.id, { selection: PINNED, revision: 0 });
+    await t.orchestrator.startTask(t.ws, "p", { taskId: task.id });
+    await t.finished(task.id);
+    expect(t.repo.listTaskRuns(task.id).map((r) => r.membershipId)).toEqual(["m2"]);
+  });
+
   it("updates an idle task's model with revision and catalog checks", () => {
     const { orchestrator, repo, ws } = setup([fakeAdapter("codex-cli"), fakeAdapter("claude-code")]);
     const task = repo.createTask({ workspaceId: ws.id, prompt: "p" });
