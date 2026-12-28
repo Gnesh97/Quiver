@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, TaskStatus, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { QuotaNoticeView, SpecPayload } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
@@ -15,7 +15,7 @@ import { upsertSpec } from "../lib/spec";
 import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
 import { useSkillInstalls } from "./useSkillInstalls";
-import { mergeMessages, mergeQuotaNotices, upsertById, upsertChatSession, upsertComment, upsertInboxItem, upsertProvider, upsertQuotaNotice, upsertTask, withoutKey, type TaskDetail } from "./upsert";
+import { liveTasks, mergeMessages, mergeQuotaNotices, upsertById, upsertChatSession, upsertComment, upsertInboxItem, upsertProvider, upsertQuotaNotice, upsertTask, withoutId, withoutKey, type TaskDetail } from "./upsert";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -40,6 +40,7 @@ const notificationTitles:Partial<Record<TaskStatus, string>> = {
 };
 
 export interface DaemonOptions {
+  onRemoved: () => void;
   /** The selected task is about to change. */
   onTaskChange: () => void;
   /** The first load found no project. */
@@ -47,7 +48,9 @@ export interface DaemonOptions {
 }
 
 export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
-  const { chats, setChats, selectedChatId, setSelectedChatId, setMessagesByChat, setStreamingByChat, updateChatSession, addChatMessage, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
+  const { chats, setChats, selectedChatId, setSelectedChatId, setMessagesByChat, setStreamingByChat, updateChatSession: storeChat, addChatMessage, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
+  const removal = useRef({ removeTask, removeChat });
+  removal.current = { removeTask, removeChat };
   const onTaskChangeRef = useRef(options.onTaskChange);
   onTaskChangeRef.current = options.onTaskChange;
   const onNoWorkspaceRef = useRef(options.onNoWorkspace);
@@ -55,7 +58,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   const [conn, setConn] = useState<DaemonConnection | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, storeTasks] = useState<Task[]>([]);
   const [providers, setProviders] = useState<ProviderState[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>([]);
   const [catalogRevision, setCatalogRevision] = useState(0);
@@ -70,7 +73,17 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const selectedWsRef = useRef("");
   const selectedTaskIdRef = useRef<string | null>(null);
+  const selectedChatIdRef = useRef<string | null>(null);
   const taskStatusesRef = useRef<Record<string, TaskStatus>>({});
+  const deletedTaskIdsRef = useRef(new Set<string>());
+  const deletedChatIdsRef = useRef(new Set<string>());
+  const setTasks = useCallback((update: React.SetStateAction<Task[]>) => {
+    storeTasks((prev) => liveTasks(typeof update === "function" ? update(prev) : update,
+      deletedTaskIdsRef.current, deletedChatIdsRef.current));
+  }, []);
+  const updateChatSession = useCallback((chat: Parameters<typeof storeChat>[0]) => {
+    if (!deletedChatIdsRef.current.has(chat.id)) storeChat(chat);
+  }, [storeChat]);
   const nextOffsetByRunRef = useRef<Record<string, number>>({});
   const [profile, setProfile] = useState<TaskProfileId>("quick_fix");
   const [logsByRun, setLogsByRun] = useState<Record<string, LogLine[]>>({});
@@ -112,6 +125,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
   selectedWsRef.current = selectedWs;
+  selectedChatIdRef.current = selectedChatId;
   const promptKey = draftKey({ mode: "newTask", workspaceId: selectedWs });
   const noteKey = selectedTaskId ? draftKey({ mode: "guide", taskId: selectedTaskId, workspaceId: selectedWs }) : null;
   const prompt = drafts[promptKey] ?? "";
@@ -137,6 +151,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     !inboxItems.some((item) => item.taskId === selectedTaskId && item.status === "pending" && item.kind !== "verification_failed"));
 
   const selectTask = useCallback((taskId: string | null) => {
+    if (taskId && deletedTaskIdsRef.current.has(taskId)) return;
     if (selectedTaskIdRef.current !== taskId) {
       onTaskChangeRef.current();
       detailUpdatesRef.current = { inboxItems: [], artifacts: [], events: [] };
@@ -146,6 +161,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }, []);
 
   const updateInbox = useCallback((item: InboxItem) => {
+    if (deletedTaskIdsRef.current.has(item.taskId)) return;
     setInboxItems((prev) => upsertInboxItem(prev, item));
     if (item.taskId !== selectedTaskIdRef.current) return;
     detailUpdatesRef.current = {
@@ -187,6 +203,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }, []);
 
   const rememberRun = useCallback((taskId: string, runId: string) => {
+    if (deletedTaskIdsRef.current.has(taskId)) return;
     setObservedRunsByTask((prev) => {
       const ids = prev[taskId] ?? [];
       return ids.includes(runId) ? prev : { ...prev, [taskId]: [...ids, runId] };
@@ -254,6 +271,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           try {
             const msg = WsServerMessageSchema.parse(JSON.parse(String(evt.data)));
             if (msg.kind === "task.updated") {
+              if (deletedTaskIdsRef.current.has(msg.task.id)) return;
               const previousStatus = taskStatusesRef.current[msg.task.id];
               taskStatusesRef.current[msg.task.id] = msg.task.status;
               setTasks((prev) => [msg.task, ...prev.filter((task) => task.id !== msg.task.id)]);
@@ -266,11 +284,17 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
                   if (!cancelled) setError(errorMessage(e));
                 });
               }
+            } else if (msg.kind === "task.deleted") {
+              removal.current.removeTask(msg.taskId);
             } else if (msg.kind === "chat.session.updated") {
+              if (deletedChatIdsRef.current.has(msg.session.id)) return;
               updateChatSession(msg.session);
+            } else if (msg.kind === "chat.session.deleted") {
+              removal.current.removeChat(msg.chatSessionId);
             } else if (msg.kind === "chat.message.created") {
-              addChatMessage(msg.message);
+              if (!deletedChatIdsRef.current.has(msg.message.chatSessionId)) addChatMessage(msg.message);
             } else if (msg.kind === "chat.chunk") {
+              if (deletedChatIdsRef.current.has(msg.chatSessionId)) return;
               setStreamingByChat((prev) => ({
                 ...prev,
                 [msg.chatSessionId]: prev[msg.chatSessionId] ? `${prev[msg.chatSessionId]}\n${msg.text}` : msg.text
@@ -372,9 +396,13 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   useEffect(() => {
     if (!conn || liveRevision === 0) return;
     let cancelled = false;
+    const known = tasks.map((task) => task.id);
     daemonApi.listTasks(conn)
       .then(({ tasks: snapshot }) => {
-        if (!cancelled) setTasks((prev) => snapshot.reduce(upsertTask, prev));
+        if (cancelled) return;
+        const live = new Set(snapshot.map((task) => task.id));
+        for (const id of known) if (!live.has(id)) removal.current.removeTask(id);
+        setTasks((prev) => snapshot.reduce(upsertTask, prev));
       })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
     daemonApi.listInbox(conn)
@@ -423,8 +451,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   useEffect(() => {
     if (!conn || !selectedWs) return;
     let cancelled = false;
+    const known = chats.filter((chat) => chat.workspaceId === selectedWs).map((chat) => chat.id);
     daemonApi.listChats(conn, selectedWs)
-      .then(({ sessions }) => { if (!cancelled) setChats((prev) => sessions.reduce(upsertChatSession, prev)); })
+      .then(({ sessions }) => {
+        if (cancelled) return;
+        const live = new Set(sessions.map((chat) => chat.id));
+        for (const id of known) if (!live.has(id)) removal.current.removeChat(id);
+        setChats((prev) => sessions.filter((chat) => !deletedChatIdsRef.current.has(chat.id)).reduce(upsertChatSession, prev));
+      })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
     return () => { cancelled = true; };
   }, [conn, selectedWs, liveRevision, setChats]);
@@ -478,6 +512,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     daemonApi.getChatDetail(conn, selectedChatId)
       .then(({ session, messages, tasks: linked }) => {
         if (cancelled) return;
+        if (deletedChatIdsRef.current.has(session.id)) return;
         setChats((prev) => upsertChatSession(prev, session));
         // An entry, even an empty one, means the conversation has been read.
         setMessagesByChat((prev) => {
@@ -846,6 +881,54 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     });
   }
 
+  function removeTask(taskId: string) {
+    deletedTaskIdsRef.current.add(taskId);
+    taskStatusesRef.current = withoutKey(taskStatusesRef.current, taskId);
+    setTasks((prev) => withoutId(prev, taskId));
+    setInboxItems((prev) => prev.filter((item) => item.taskId !== taskId));
+    setObservedRunsByTask((prev) => withoutKey(prev, taskId));
+    setLogsByRun((prev) => (observedRunsByTask[taskId] ?? []).reduce(withoutKey, prev));
+    const key = draftKey({ mode: "guide", taskId, workspaceId: selectedWsRef.current });
+    setDrafts((prev) => withoutKey(prev, key));
+    setSkillChips((prev) => withoutKey(prev, key));
+    if (selectedTaskIdRef.current === taskId) {
+      selectTask(null);
+      setDetail(null);
+      options.onRemoved();
+    }
+  }
+
+  function removeChat(chatId: string) {
+    deletedChatIdsRef.current.add(chatId);
+    for (const task of tasks) if (task.chatSessionId === chatId) removeTask(task.id);
+    setChats((prev) => withoutId(prev, chatId));
+    setMessagesByChat((prev) => withoutKey(prev, chatId));
+    setStreamingByChat((prev) => withoutKey(prev, chatId));
+    const key = draftKey({ mode: "chat", chatId, workspaceId: selectedWsRef.current });
+    setDrafts((prev) => withoutKey(prev, key));
+    setSkillChips((prev) => withoutKey(prev, key));
+    if (selectedChatIdRef.current === chatId) {
+      setSelectedChatId(null);
+      options.onRemoved();
+    }
+  }
+
+  async function handleDeleteTask(id: string, confirmation: DeleteInput = {}) {
+    if (!conn) return false;
+    return runAction(async () => {
+      await daemonApi.deleteTask(conn, id, confirmation);
+      removal.current.removeTask(id);
+    });
+  }
+
+  async function handleDeleteChat(id: string, confirmation: DeleteInput = {}) {
+    if (!conn) return false;
+    return runAction(async () => {
+      await daemonApi.deleteChat(conn, id, confirmation);
+      removal.current.removeChat(id);
+    });
+  }
+
   async function handleSteerTask(selection?: ModelSelection): Promise<boolean> {
     if (!conn || !selectedTaskId || !noteKey || !instruction.trim() || steering) return false;
     setSteering(true);
@@ -1035,7 +1118,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     handleSyncConfig, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
-    handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
+    handleStopTask, handleDiscardTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
     skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };

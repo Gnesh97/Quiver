@@ -1,4 +1,4 @@
-# Quiver developing itself. Windows first; checked by packages/core/src/repo-acp-config.test.ts.
+# Quiver developing itself. Windows first. Checked by packages/core/src/repo-acp-config.test.ts.
 version: 1
 
 bootstrap:
@@ -20,19 +20,15 @@ env:
     - "*.p12"
     - "*.pfx"
 
-# No test:e2e or dist here: they would start a second Electron app and daemon, or package, inside a task worktree.
+# Check affected packages and direct dependents. CI still runs the full gate.
+# Avoid launching another desktop app or packaging inside a task folder.
 verify:
   build:
-    - command: pnpm
-      args: [build]
-      timeoutSec: 300
-    - command: pnpm
-      args: [typecheck]
-      timeoutSec: 300
-  # The whole suite takes longer than the 300 s a command may run, so it is split in five.
+    - { command: pnpm, args: [run, verify:fast:typecheck], timeoutSec: 300 }
+  # The full fallback exceeds 300 seconds. Small changes may leave some shards empty.
   test:
-    - { command: pnpm, args: [run, test, --shard=1/5], timeoutSec: 300 }
-    - { command: pnpm, args: [run, test, --shard=2/5], timeoutSec: 300 }
-    - { command: pnpm, args: [run, test, --shard=3/5], timeoutSec: 300 }
-    - { command: pnpm, args: [run, test, --shard=4/5], timeoutSec: 300 }
-    - { command: pnpm, args: [run, test, --shard=5/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, verify:fast:test, --shard=1/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, verify:fast:test, --shard=2/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, verify:fast:test, --shard=3/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, verify:fast:test, --shard=4/5], timeoutSec: 300 }
+    - { command: pnpm, args: [run, verify:fast:test, --shard=5/5], timeoutSec: 300 }

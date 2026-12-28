@@ -37,7 +37,7 @@ export function createSecurityMiddleware(token: string, mcpTokens?: ScopedMcpTok
       }
       c.header("Access-Control-Allow-Origin", origin);
       c.header("Vary", "Origin");
-      c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
+      c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
       c.header("Access-Control-Allow-Headers", "Authorization, Content-Type");
     }
 

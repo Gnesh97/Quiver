@@ -17,6 +17,7 @@ import {
   type Artifact,
   type ContextSummary,
   type DiffComment,
+  type DeleteInput,
   type DryRunPreview,
   type EffortLevel,
   type ErrorRules,
@@ -488,6 +489,9 @@ export class RunOrchestrator {
   /** Ends the prepare commands of a start in progress. */
   private readonly startAborts = new Map<string, AbortController>();
   private readonly pausedByTask = new Map<string, ActiveRun>();
+  /** Set until the database row is removed. Late scheduler/run callbacks must become no-ops. */
+  private readonly deletingTasks = new Set<string>();
+  private readonly mergeHolds = new Map<string, Promise<void>>();
   private portAllocation: Promise<unknown> = Promise.resolve();
   /** Blocks of the checks of running publishes, which no task records. */
   private readonly checkPorts = new Set<number>();
@@ -847,6 +851,7 @@ export class RunOrchestrator {
     // Checked and registered without an await in between, so a queued row is only ever started once.
     const task = this.deps.repo.getTask(taskId);
     if (!task || task.workspaceId !== workspace.id) throw Object.assign(new Error("Task not found in this project."), { code: "NOT_FOUND" });
+    if (this.deletingTasks.has(taskId)) throw conflict("The task is being deleted.");
     if (this.transitioning.has(taskId) || this.activeByTask.has(taskId) || task.status !== "queued") {
       throw new Error(`Task ${taskId} is busy`);
     }
@@ -1316,6 +1321,83 @@ export class RunOrchestrator {
     return (await this.killActive(taskId)) || dequeued;
   }
 
+  /** Checks consent before stopping anything. Stopping a run never implies permission to discard its files. */
+  checkTaskDeletion(taskId: string, input: DeleteInput = {}): Task {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
+    if (this.deletingTasks.has(taskId)) throw conflict("The task is already being deleted.");
+    if (task.status === "verifying" && task.mergeQueuedAt) throw conflict("A merge is in progress. Wait for it to finish before deleting the task.");
+    if (!this.activeByTask.has(taskId) && !this.transitioning.has(taskId)) this.assertNoUncertainRun(taskId);
+    const active = this.activeByTask.has(taskId) || this.transitioning.has(taskId) || ["running", "verifying"].includes(task.status);
+    if (active && !input.stopRunning) throw conflict("The task is running. Confirm stopping it before deleting.");
+    if ((task.worktreePath || task.status === "ready_to_merge") && !input.discardChanges) throw conflict("The task has changes. Confirm discarding them before deleting.");
+    return task;
+  }
+
+  /** Throws, before anything is removed, for a folder whose removal is known to fail. */
+  async assertTaskFilesRemovable(taskId: string): Promise<void> {
+    const task = this.deps.repo.getTask(taskId);
+    const workspace = task && this.deps.repo.getWorkspace(task.workspaceId);
+    if (!task?.worktreePath || !workspace) return;
+    await this.deps.worktreeManager.assertRemovable(workspace.rootPath, task.worktreePath, task.branchName ?? "", true);
+    if (await this.deps.worktreeManager.isLocked(task.worktreePath)) {
+      throw conflict(`The worktree of task ${taskId} is locked. Unlock it with git worktree unlock and try again.`);
+    }
+  }
+
+  /** Stops and cleans the task. The caller removes the row only after this resolves. */
+  async prepareTaskDeletion(taskId: string, input: DeleteInput = {}): Promise<void> {
+    this.checkTaskDeletion(taskId, input);
+    this.deletingTasks.add(taskId);
+    try {
+      const task = this.deps.repo.getTask(taskId);
+      if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
+      if (task.mergeQueuedAt || this.activeByTask.has(taskId) || this.transitioning.has(taskId) || ["queued", "running", "verifying"].includes(task.status)) {
+        await this.stopTask(taskId);
+        await this.transitions.get(taskId);
+        if (this.activeByTask.has(taskId) || this.transitioning.has(taskId)) throw conflict("The task did not stop cleanly. Try again.");
+        const current = this.deps.repo.getTask(taskId);
+        if (current && ["queued", "running", "verifying"].includes(current.status)) {
+          this.assertNoUncertainRun(taskId);
+          this.setTaskStatus(taskId, "failed");
+        }
+      }
+      await this.background.get(taskId);
+      this.assertNoUncertainRun(taskId);
+      if (this.deps.repo.getTask(taskId)?.worktreePath) {
+        if (!input.discardChanges) throw conflict("The task now has changes. Confirm discarding them before deleting.");
+        // The deletion lock already excludes other transitions.
+        await this.finishDiscard(taskId);
+      }
+    } catch (err) {
+      this.deletingTasks.delete(taskId);
+      throw err;
+    }
+  }
+
+  releaseTaskDeletion(taskId: string): void {
+    this.deletingTasks.delete(taskId);
+  }
+
+  isTaskBeingDeleted(taskId: string): boolean {
+    return this.deletingTasks.has(taskId);
+  }
+
+  /** Keeps the merge queue from starting these tasks until the returned function is called. */
+  holdMerges(taskIds: string[]): () => void {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    for (const id of taskIds) this.mergeHolds.set(id, held);
+    return () => {
+      for (const id of taskIds) this.mergeHolds.delete(id);
+      release();
+    };
+  }
+
+  mergeHold(taskId: string): Promise<void> | undefined {
+    return this.mergeHolds.get(taskId);
+  }
+
   /** For a task that waits in the merge queue. The queue skips it once the flag is gone; one being tested is "verifying". */
   private dequeueMerge(taskId: string): boolean {
     const task = this.deps.repo.getTask(taskId);
@@ -1351,6 +1433,7 @@ export class RunOrchestrator {
   }
 
   private withTransition<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
+    if (this.deletingTasks.has(taskId)) return Promise.reject(conflict("The task is being deleted."));
     this.transitioning.add(taskId);
     const pending = this.background.get(taskId);
     const transition = (pending ? pending.then(fn) : fn()).finally(() => {
@@ -1364,7 +1447,7 @@ export class RunOrchestrator {
 
   /** Whether something is being done with the task right now. */
   isBusy(taskId: string): boolean {
-    return this.transitions.has(taskId) || this.activeByTask.has(taskId);
+    return this.deletingTasks.has(taskId) || this.transitions.has(taskId) || this.activeByTask.has(taskId);
   }
 
   /** Runs fn unless the task is busy. Whatever is done with the task meanwhile starts after it. */
@@ -2879,6 +2962,7 @@ export class RunOrchestrator {
 
   setTaskStatus(taskId: string, status: Task["status"]): void {
     const previous = this.deps.repo.getTask(taskId)?.status;
+    if (!previous) return;
     const task = this.deps.repo.runInTransaction(() => {
       if (previous === "queued" && status === "failed") this.deps.repo.models.setQueuedStart(taskId, null);
       return this.deps.repo.updateTaskStatus(taskId, status)!;
@@ -2909,6 +2993,7 @@ export class RunOrchestrator {
     payload: Record<string, unknown>,
     logOffset: number | null = null
   ): void {
+    if (this.deletingTasks.has(taskId) || !this.deps.repo.getTask(taskId)) return;
     const event = this.deps.repo.appendEvent({ taskId, runId, type, payload, logOffset });
     this.broadcast({ kind: "event", event });
   }

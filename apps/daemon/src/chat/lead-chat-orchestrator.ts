@@ -90,6 +90,15 @@ interface Attempt {
   spawnError: NodeJS.ErrnoException | null;
 }
 
+/** True only when the start times prove that the PID now belongs to another program. */
+async function isReusedPid(pid: number, startedAt: number | undefined): Promise<boolean> {
+  // Linux derives start times from the wall clock, so a clock step would make a surviving CLI look like another program.
+  if (startedAt === undefined || process.platform === "linux") return false;
+  const current = await processStartTime(pid);
+  // Some systems report whole seconds.
+  return current !== null && Math.abs(current - startedAt) > 2000;
+}
+
 const projectLine = (rootPath: string): string => `Project directory: ${rootPath}\n\n`;
 const PAUSE_MESSAGE = "This chat reached an account limit. Choose a model to continue this turn.";
 
@@ -103,6 +112,8 @@ const describeExecution = ({ membershipId, model, effort }: LeadExecution): stri
 
 export class LeadChatOrchestrator {
   private readonly activeBySession = new Map<string, ActiveTurn>();
+  /** Chat deletion holds this lock until its database row is removed. */
+  private readonly deletingSessions = new Set<string>();
   private readonly pendingAutoWake = new Map<string, Map<string, Task>>();
   private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
@@ -120,6 +131,29 @@ export class LeadChatOrchestrator {
 
   get isActive(): boolean {
     return this.activeBySession.size > 0;
+  }
+
+  /** Reserve a chat for deletion, stop its lead process, and wait for every callback to finish. */
+  async prepareChatDeletion(sessionId: string): Promise<void> {
+    this.deletingSessions.add(sessionId);
+    this.pendingAutoWake.delete(sessionId);
+    try {
+      // A CLI left by an earlier daemon cannot be stopped from here; deleting the row would orphan it.
+      const pending = this.activeBySession.has(sessionId) ? null : this.deps.repo.models.pendingTurn(sessionId);
+      const pid = pending?.attemptPid;
+      if (pid !== undefined && isProcessAlive(pid) && !await isReusedPid(pid, pending?.attemptStartedAt)) {
+        throw chatError("CONFLICT", `Check process ${pid} in your system monitor. If it belongs to this chat, end it, then delete the chat again.`);
+      }
+      await this.stopSession(sessionId);
+    } catch (err: unknown) {
+      this.deletingSessions.delete(sessionId);
+      throw err;
+    }
+  }
+
+  /** Release a failed deletion reservation so the user can retry. */
+  releaseChatDeletion(sessionId: string): void {
+    this.deletingSessions.delete(sessionId);
   }
 
   createSession(workspace: Workspace, input: CreateChatSessionInput): ChatSession {
@@ -265,7 +299,7 @@ export class LeadChatOrchestrator {
 
   handleWorkerSettled(task: Task): void {
     const sessionId = task.chatSessionId;
-    if (this.stopping || !sessionId || !WAKE_STATUSES.has(task.status)) return;
+    if (this.stopping || !sessionId || this.deletingSessions.has(sessionId) || !WAKE_STATUSES.has(task.status)) return;
     const session = this.deps.repo.getChatSession(sessionId);
     if (!session?.autoWake) return;
     if (session.status === "awaiting_model" || this.isBusy(session)) {
@@ -376,6 +410,7 @@ export class LeadChatOrchestrator {
 
   private requireAvailableSession(sessionId: string, resuming: boolean): ChatSession {
     if (this.stopping) throw chatError("CONFLICT", "Daemon is shutting down");
+    if (this.deletingSessions.has(sessionId)) throw chatError("CONFLICT", "Chat session is being deleted");
     const session = this.requireSession(sessionId);
     if (this.isBusy(session)) throw chatError("CONFLICT", "Chat session is running");
     if ((session.status === "awaiting_model") !== resuming) {
@@ -406,7 +441,9 @@ export class LeadChatOrchestrator {
         const { repo } = this.deps;
         const updated = repo.runInTransaction(() => {
           if (!resuming) repo.models.setPendingTurn(sessionId, null);
-          return repo.updateChatSession(sessionId, { status: resuming ? "awaiting_model" : "failed" })!;
+          // Deleting the reported task clears the pending turn; there is nothing left to pause on.
+          const paused = resuming && repo.models.pendingTurn(sessionId) !== null;
+          return repo.updateChatSession(sessionId, { status: paused ? "awaiting_model" : "failed" })!;
         });
         this.broadcast({ kind: "chat.session.updated", session: updated });
       }
@@ -452,6 +489,11 @@ export class LeadChatOrchestrator {
       ...pending.dispatchedTaskIds, ...repo.models.dispatchedTaskIds(sessionId, pending.messageId ?? pending.pauseId)
     ])];
     const finish = (role: ChatMessageRole, content: string, membershipId: string | null, status: ChatSession["status"]) => {
+      // A report turn whose task was deleted while it ran must not stay paused.
+      if (status === "awaiting_model" && pending.reportTaskId && !repo.getTask(pending.reportTaskId)) {
+        status = "idle";
+        content = "The task of this report was deleted.";
+      }
       const linkedTaskIds = dispatched();
       const result = repo.runInTransaction(() => {
         repo.models.setPendingTurn(sessionId, status === "awaiting_model"

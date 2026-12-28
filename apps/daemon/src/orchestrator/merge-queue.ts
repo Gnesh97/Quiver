@@ -71,6 +71,9 @@ export class MergeQueue {
 
   enqueue(taskId: string): Task {
     const { repo, orchestrator } = this.deps;
+    if (orchestrator.isTaskBeingDeleted(taskId)) {
+      throw Object.assign(new Error("The task is being deleted."), { code: "CONFLICT" });
+    }
     const task = repo.getTask(taskId);
     if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
     if (task.status !== "ready_to_merge" || !task.worktreePath || task.mergeQueuedAt) {
@@ -106,7 +109,9 @@ export class MergeQueue {
       while (!this.stopped) {
         const [next] = this.deps.repo.listMergeQueued(workspaceId);
         if (!next) return;
-        await this.process(next.id);
+        const hold = this.deps.orchestrator.mergeHold(next.id);
+        if (hold) await hold;
+        else await this.process(next.id);
       }
     } finally {
       // Synchronous with the empty check above, so an enqueue can never miss a queue that is about to end.
@@ -117,6 +122,12 @@ export class MergeQueue {
   private process(taskId: string): Promise<void> {
     const { repo, orchestrator } = this.deps;
     return orchestrator.runExclusive(taskId, async (stopRequested) => {
+      // A deletion may have begun while this waited; the queue comes back to the task afterwards.
+      if (orchestrator.mergeHold(taskId)) return;
+      if (orchestrator.isTaskBeingDeleted(taskId)) {
+        repo.setMergeQueuedAt(taskId, null);
+        return;
+      }
       const task = repo.getTask(taskId)!;
       // Every path below ends with the flag cleared; it stays set while testing so reconcile can recognize a crash.
       if (task.status !== "ready_to_merge" || !task.mergeQueuedAt) {

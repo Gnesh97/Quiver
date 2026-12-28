@@ -69,3 +69,13 @@ export function withoutKey<T>(record: Record<string, T>, key: string): Record<st
   const { [key]: _removed, ...rest } = record;
   return rest;
 }
+
+export function withoutId<T extends { id: string }>(items: T[], id: string): T[] {
+  return items.filter((item) => item.id !== id);
+}
+
+export function liveTasks<T extends { id: string; chatSessionId?: string | null }>(
+  tasks: T[], deletedTasks: ReadonlySet<string>, deletedChats: ReadonlySet<string>
+): T[] {
+  return tasks.filter(({ id, chatSessionId }) => !deletedTasks.has(id) && !(chatSessionId && deletedChats.has(chatSessionId)));
+}

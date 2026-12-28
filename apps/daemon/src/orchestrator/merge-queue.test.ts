@@ -39,6 +39,19 @@ describe("MergeQueue", { timeout: 60_000 }, () => {
     expect(settled).toEqual([`${a.id}:done`]);
   });
 
+  it("does not start a held task, and lands it once the hold is released", async () => {
+    const { repo, queue, orchestrator, workspace, task } = await setup();
+    const a = await task({ "a.txt": "a\n" });
+    const b = await task({ "b.txt": "b\n" });
+    const release = orchestrator.holdMerges([b.id]);
+    queue.enqueue(a.id); queue.enqueue(b.id);
+    await expect.poll(() => repo.getTask(a.id)!.status, { timeout: 30_000 }).toBe("done");
+    expect(repo.getTask(b.id)).toMatchObject({ status: "ready_to_merge", mergeQueuedAt: expect.any(String) });
+    release();
+    await queue.whenIdle(workspace.id);
+    expect(repo.getTask(b.id)!.status).toBe("done");
+  });
+
   it("returns a conflicting branch to the inbox and leaves main alone", async () => {
     const { repo, queue, workspace, task } = await setup();
     const a = await task({ "README.md": "a\n" });
