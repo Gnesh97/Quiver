@@ -21,6 +21,7 @@ import {
   RoutingSuggestionSchema,
   SavePlaybookInputSchema,
   SetupInputSchema,
+  StartAccountLoginInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateChatSessionInputSchema,
@@ -39,6 +40,7 @@ import {
   type RoutingConfigLoader,
   type WorktreeManager
 } from "@acp/core";
+import type { AccountLogins } from "../accounts/account-logins.js";
 import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { DaemonRepository } from "../db/repository.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
@@ -62,6 +64,7 @@ import type { SkillService } from "../skills/skill-service.js";
 
 export const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const RESYNC_INTERVAL_MS = 1000;
+const MAX_PTY_DIMENSION = 32_767; // Windows ConPTY uses signed 16-bit dimensions.
 const { version } = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 const SyncConfigInputSchema = CreateWorkspaceInputSchema.pick({ allowBootstrapCommands: true }).optional();
 
@@ -126,6 +129,7 @@ export interface DaemonAppDeps {
   mcpTokens?: ScopedMcpTokens;
   dataDir: string;
   providerPool?: ProviderPool;
+  accountLogins?: AccountLogins;
   quotaNotices?: NoticeService;
   routingConfigLoader?: RoutingConfigLoader;
   ptyManager?: PtyTerminalManager;
@@ -178,7 +182,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   app.post("/api/shutdown", (c) => {
     const isBusy = openWrites > 1 || deps.orchestrator.isActive || deps.leadChat?.isActive ||
-      deps.specEngine?.isActive || deps.mergeQueue?.isActive || deps.ptyManager?.isActive;
+      deps.specEngine?.isActive || deps.mergeQueue?.isActive || deps.ptyManager?.isActive || deps.accountLogins?.isActive;
     if (isBusy) return c.json({ error: "Tasks or terminals are still open" }, 409);
     shuttingDown = true;
     deps.onShutdown?.();
@@ -281,6 +285,25 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   });
 
   app.get("/api/providers", (c) => c.json({ providers: deps.providerPool?.listStates() ?? [] }));
+
+  const { accountLogins } = deps;
+  if (accountLogins) {
+    app.post("/api/accounts/logins", async (c) => {
+      const parsed = StartAccountLoginInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json(accountLogins.start(parsed.data), 201);
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.delete("/api/accounts/logins/:id", async (c) => {
+      const cancelled = await accountLogins.cancel(c.req.param("id"));
+      if (!cancelled) return c.json({ error: "Sign-in not found" }, 404);
+      return c.json({ ok: true });
+    });
+  }
 
   app.get("/api/model-catalog", (c) => c.json(deps.providerPool?.modelCatalog() ?? []));
 
@@ -955,6 +978,39 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         },
         onClose() {
           if (sessionId) deps.ptyManager?.kill(sessionId);
+        }
+      };
+    })
+  );
+
+  app.get(
+    "/ws/account-login",
+    upgradeWebSocket((c) => {
+      const loginId = c.req.query("loginId") ?? "";
+      let attached = false;
+      return {
+        onOpen(_evt, ws) {
+          if (!accountLogins) {
+            ws.close(1008, "Sign-in unavailable");
+            return;
+          }
+          accountLogins.attach(loginId, ws);
+          // A rejected duplicate closes synchronously and must not disconnect the attached client.
+          attached = ws.readyState === 1;
+        },
+        onMessage(evt) {
+          if (!attached) return;
+          const msg = parseTerminalMessage(evt.data);
+          if (msg?.type === "input" && typeof msg.data === "string") {
+            accountLogins?.write(loginId, msg.data);
+          } else if (msg?.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number" &&
+            Number.isInteger(msg.cols) && Number.isInteger(msg.rows) &&
+            msg.cols > 0 && msg.cols <= MAX_PTY_DIMENSION && msg.rows > 0 && msg.rows <= MAX_PTY_DIMENSION) {
+            accountLogins?.resize(loginId, msg.cols, msg.rows);
+          }
+        },
+        onClose() {
+          if (attached) accountLogins?.onDisconnect(loginId);
         }
       };
     })

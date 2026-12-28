@@ -47,7 +47,7 @@ export function createSecurityMiddleware(token: string, mcpTokens?: ScopedMcpTok
 
     const authHeader = c.req.header("authorization");
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
-    const isWsPath = c.req.path === "/ws" || c.req.path === "/ws/terminal";
+    const isWsPath = c.req.path === "/ws" || c.req.path === "/ws/terminal" || c.req.path === "/ws/account-login";
     const queryToken = isWsPath ? c.req.query("token") : undefined;
     const candidate = bearer ?? queryToken;
     const scopeSecret = c.req.path === "/mcp/worker"
