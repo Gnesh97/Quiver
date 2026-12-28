@@ -27,7 +27,7 @@ function gate(h: Harness) {
 
 describe("while a finished run's files are saved", () => {
   it("does not signal the process that has already exited", async () => {
-    const h = await setup({ agent: () => "" });
+    const h = await setup({ agent: () => "", withCheckpoints: true });
     const held = gate(h);
     const { task } = await h.orchestrator.startTask(h.workspace, "do it");
     await held.reached();

@@ -31,10 +31,25 @@ const gitCleanEnv = (cwd: string, ...args: string[]) =>
     }
   });
 
+function copyDirSync(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const from = path.join(src, entry.name);
+    const to = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirSync(from, to);
+    } else if (entry.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(from), to);
+    } else {
+      fs.copyFileSync(from, to);
+    }
+  }
+}
+
 function writeLocalGitConfig(repoDir: string): void {
   fs.appendFileSync(
     path.join(repoDir, ".git", "config"),
-    `[user]\n\temail = t@example.com\n\tname = T\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n`
+    `[user]\n\temail = t@example.com\n\tname = T\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n[gc]\n\tauto = 0\n`
   );
 }
 
@@ -51,7 +66,7 @@ export function copyTemplateRepo(
   const key = JSON.stringify({ mainBranch, files });
   let tpl = repoTemplates.get(key);
   if (!tpl) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-tpl-repo-"));
+    const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "acp-tpl-repo-"));
     createdRoots.push(root);
     tpl = path.join(root, "repo");
     fs.mkdirSync(tpl);
@@ -67,7 +82,7 @@ export function copyTemplateRepo(
     repoTemplates.set(key, tpl);
   }
   fs.mkdirSync(path.dirname(destDir), { recursive: true });
-  fs.cpSync(tpl, destDir, { recursive: true });
+  copyDirSync(tpl, destDir);
   if (opts.hooksPathLocal) {
     const hooksPath = path.join(destDir, ".git", "hooks").replace(/\\/g, "/");
     fs.appendFileSync(path.join(destDir, ".git", "config"), `[core]\n\thooksPath = ${hooksPath}\n`);
@@ -86,7 +101,7 @@ export function copyTemplateGithubRepos(
   const key = JSON.stringify(opts);
   let pair = githubTemplates.get(key);
   if (!pair) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-tpl-gh-"));
+    const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "acp-tpl-gh-"));
     createdRoots.push(root);
     const tplRepo = path.join(root, "repo");
     const tplBare = path.join(root, "origin.git");
@@ -108,8 +123,8 @@ export function copyTemplateGithubRepos(
     githubTemplates.set(key, pair);
   }
   fs.mkdirSync(path.dirname(repoDir), { recursive: true });
-  fs.cpSync(pair.repo, repoDir, { recursive: true });
-  fs.cpSync(pair.bare, bareDir, { recursive: true });
+  copyDirSync(pair.repo, repoDir);
+  copyDirSync(pair.bare, bareDir);
 }
 
 /**
