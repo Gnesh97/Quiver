@@ -103,6 +103,8 @@ const describeExecution = ({ membershipId, model, effort }: LeadExecution): stri
 
 export class LeadChatOrchestrator {
   private readonly activeBySession = new Map<string, ActiveTurn>();
+  /** Chat deletion holds this lock until its database row is removed. */
+  private readonly deletingSessions = new Set<string>();
   private readonly pendingAutoWake = new Map<string, Map<string, Task>>();
   private readonly bootstrapManager = new WorktreeBootstrapManager();
   private readonly resolveAdapter: (id: string) => AdapterContract;
@@ -120,6 +122,23 @@ export class LeadChatOrchestrator {
 
   get isActive(): boolean {
     return this.activeBySession.size > 0;
+  }
+
+  /** Reserve a chat for deletion, stop its lead process, and wait for every callback to finish. */
+  async prepareChatDeletion(sessionId: string): Promise<void> {
+    this.deletingSessions.add(sessionId);
+    this.pendingAutoWake.delete(sessionId);
+    try {
+      await this.stopSession(sessionId);
+    } catch (err: unknown) {
+      this.deletingSessions.delete(sessionId);
+      throw err;
+    }
+  }
+
+  /** Release a failed deletion reservation so the user can retry. */
+  releaseChatDeletion(sessionId: string): void {
+    this.deletingSessions.delete(sessionId);
   }
 
   createSession(workspace: Workspace, input: CreateChatSessionInput): ChatSession {
@@ -265,7 +284,7 @@ export class LeadChatOrchestrator {
 
   handleWorkerSettled(task: Task): void {
     const sessionId = task.chatSessionId;
-    if (this.stopping || !sessionId || !WAKE_STATUSES.has(task.status)) return;
+    if (this.stopping || !sessionId || this.deletingSessions.has(sessionId) || !WAKE_STATUSES.has(task.status)) return;
     const session = this.deps.repo.getChatSession(sessionId);
     if (!session?.autoWake) return;
     if (session.status === "awaiting_model" || this.isBusy(session)) {
@@ -376,6 +395,7 @@ export class LeadChatOrchestrator {
 
   private requireAvailableSession(sessionId: string, resuming: boolean): ChatSession {
     if (this.stopping) throw chatError("CONFLICT", "Daemon is shutting down");
+    if (this.deletingSessions.has(sessionId)) throw chatError("CONFLICT", "Chat session is being deleted");
     const session = this.requireSession(sessionId);
     if (this.isBusy(session)) throw chatError("CONFLICT", "Chat session is running");
     if ((session.status === "awaiting_model") !== resuming) {

@@ -139,6 +139,10 @@ export class SkillDb {
   /** `hash` is of the downloaded files, which must still be the same when the user approves them. */
   createInstall(input: Omit<SkillInstallRequest, "status" | "createdAt">, hash: string): SkillInstallRequest {
     const { id, workspaceId, chatSessionId, sourceUrl, commit, name, description, preview, files, hasScripts } = input;
+    // A download can finish after its chat was deleted.
+    if (chatSessionId && !this.db.prepare("SELECT 1 FROM chat_sessions WHERE id = ?").get(chatSessionId)) {
+      throw Object.assign(new Error("Chat not found."), { code: "NOT_FOUND" });
+    }
     const createdAt = new Date().toISOString();
     this.db
       .prepare(

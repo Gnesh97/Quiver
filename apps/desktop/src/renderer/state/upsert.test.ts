@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ChatSessionSchema, initialSelectionState, type ChatMessage, type InboxItem, type QuotaNoticeView } from "@acp/shared";
-import { mergeMessages, mergeQuotaNotices, upsertChatSession, upsertInboxItem, upsertNewest, upsertQuotaNotice } from "./upsert";
+import { liveTasks, mergeMessages, mergeQuotaNotices, withoutKey, upsertChatSession, upsertInboxItem, upsertNewest, upsertQuotaNotice, withoutId } from "./upsert";
 
 const inbox = (status: InboxItem["status"]) => ({ id: "i1", status }) as InboxItem;
 const message = (id: string, createdAt: string) => ({ id, createdAt }) as ChatMessage;
@@ -8,6 +8,14 @@ const notice: QuotaNoticeView = { id: "notice-1", accountId: "primary", window: 
   endsAt: "2026-01-09T00:00:00Z", revision: 0 };
 
 describe("upsert", () => {
+  it("removes deleted rows and task keyed state", () => {
+    expect(withoutId([{ id: "a" }, { id: "b" }], "a")).toEqual([{ id: "b" }]);
+    expect(withoutKey({ a: 1, b: 2 }, "a")).toEqual({ b: 2 });
+  });
+  it("filters late snapshots of deleted tasks and chats without losing new rows", () => {
+    const rows = [{ id: "a" }, { id: "b", chatSessionId: "gone" }, { id: "new" }];
+    expect(liveTasks(rows, new Set(["a"]), new Set(["gone"]))).toEqual([{ id: "new" }]);
+  });
   it("keeps a resolved inbox item when a late pending copy arrives", () => {
     expect(upsertInboxItem([inbox("approved")], inbox("pending"))).toEqual([inbox("approved")]);
   });

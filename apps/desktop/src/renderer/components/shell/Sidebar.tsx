@@ -1,12 +1,15 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { BookOpen, ChevronsUpDown, FileText, Plus, Settings } from "lucide-react";
 import type { ChatSession, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { taskStatusLabel } from "@/lib/copy";
 import { taskBadges } from "@/lib/spec";
 import { cn } from "@/lib/utils";
 import { SIDEBAR_WIDTH, sidebarRows } from "@/lib/view";
+import { deletionPrompt, renameAction, renameValue } from "@/lib/sidebar-actions";
 import { StatusDot } from "./StatusDot";
 
 export type View = "chat" | "task" | "specs" | "skills";
@@ -28,6 +31,9 @@ interface SidebarProps {
   onWrite: () => void;
   onSelectChat: (id: string) => void;
   onSelectTask: (task: Task) => void;
+  onRenameChat?: (id: string, title: string) => void;
+  onDeleteChat?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
+  onDeleteTask?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
   onOpenSpecs: () => void;
   onOpenSkills: () => void;
   onOpenSettings: () => void;
@@ -45,26 +51,42 @@ const selected = "bg-accent ring-1 ring-inset ring-selection/40";
 export function Sidebar(props: SidebarProps) {
   const workspace = props.workspaces.find((entry) => entry.id === props.workspaceId);
   const writing = useRef(false);
+  const [editingChat, setEditingChat] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const renameFinished = useRef(false);
+  const [pendingDelete, setPendingDelete] = useState<{ kind: "chat" | "task"; id: string; message: string; confirmation: { stopRunning?: boolean; discardChanges?: boolean } } | null>(null);
   const { chats, quickTasks } = sidebarRows(props.chats, props.tasks, props.workspaceId);
+
+  function askDeleteTask(task: Task) {
+    setPendingDelete({ kind: "task", id: task.id, ...deletionPrompt([task]) });
+  }
+
+  function askDeleteChat(chat: ChatSession, tasks: Task[]) {
+    setPendingDelete({ kind: "chat", id: chat.id, ...deletionPrompt(tasks, chat.status) });
+  }
 
   function taskRow(task: Task, nested: boolean) {
     const status = taskStatusLabel(task.status, props.taskWaitingForModel(task.id));
-    const active = task.id === props.selectedTaskId && (nested || props.view === "task");
+    const active = task.id === props.selectedTaskId && props.view === "task";
     const warning = props.warningFor(task);
     return (
-      <button key={task.id} type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
-        className={cn(row, "flex-wrap", nested && "pl-6", active && selected)}>
+      <ContextMenu key={task.id}>
+        <ContextMenuTrigger asChild><button type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
+          className={cn(row, "flex-wrap", nested && "pl-6", active && selected)}>
         <StatusDot tone={status.tone} label={status.label} />
         <span className="min-w-0 flex-1 truncate">{task.prompt}</span>
         {taskBadges(task, props.tasks).map((badge, index) => (
           <span key={index} className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-subtle-foreground">{badge}</span>
         ))}
         {warning && <span className="w-full truncate pl-4 text-xs text-attention">{warning}</span>}
-      </button>
+        </button></ContextMenuTrigger>
+        <ContextMenuContent><ContextMenuItem variant="destructive" onSelect={() => askDeleteTask(task)}>Delete</ContextMenuItem></ContextMenuContent>
+      </ContextMenu>
     );
   }
 
   return (
+    <>
     <nav aria-label="Projects and conversations" style={{ width: SIDEBAR_WIDTH }} className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto border-r bg-sidebar p-2">
       <div className="flex gap-1">
         <DropdownMenu>
@@ -108,15 +130,44 @@ export function Sidebar(props: SidebarProps) {
         {chats.length === 0 && <p className="px-2 text-xs text-muted-foreground">Start a chat from New.</p>}
         {chats.map(({ chat, tasks }) => {
           const active = props.view === "chat" && chat.id === props.selectedChatId;
+          const startRename = () => {
+            renameFinished.current = false;
+            setEditingChat(chat.id);
+            setEditTitle(chat.title);
+          };
+          const finishRename = (key: string) => {
+            const action = renameAction(key, renameFinished.current);
+            if (action === "none") return;
+            renameFinished.current = true;
+            setEditingChat(null);
+            const title = renameValue(editTitle, chat.title);
+            if (action === "save" && title) props.onRenameChat?.(chat.id, title);
+          };
           return (
             <div key={chat.id}>
-              <button type="button" title={chat.title} aria-pressed={active} onClick={() => props.onSelectChat(chat.id)}
-                className={cn(row, active && selected)}>
-                {chat.status === "running" && <StatusDot tone="working" label="Working" />}
-                {chat.status === "awaiting_model" && <StatusDot tone="attention" label="Waiting for a model" />}
-                {chat.status === "failed" && <StatusDot tone="failed" label="Failed" />}
-                <span className="truncate">{chat.title}</span>
-              </button>
+              <ContextMenu>
+                <ContextMenuTrigger asChild>
+                  {editingChat === chat.id ? <div className={cn(row, active && selected)} onDoubleClick={(event) => event.stopPropagation()}>
+                    <input autoFocus maxLength={120} value={editTitle} aria-label="Chat title" className="min-w-0 flex-1 bg-transparent outline-none" onChange={(event) => setEditTitle(event.target.value)}
+                      onBlur={() => finishRename("blur")} onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Enter" || event.key === "Escape") event.preventDefault();
+                        finishRename(event.key);
+                      }} />
+                  </div> : <button type="button" title={chat.title} aria-pressed={active} onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); startRename(); }} onClick={() => props.onSelectChat(chat.id)} className={cn(row, active && selected)}>
+                    {chat.status === "running" && <StatusDot tone="working" label="Working" />}
+                    {chat.status === "awaiting_model" && <StatusDot tone="attention" label="Waiting for a model" />}
+                    {chat.status === "failed" && <StatusDot tone="failed" label="Failed" />}
+                    <span className="truncate">{chat.title}</span>
+                  </button>}
+                </ContextMenuTrigger>
+                <ContextMenuContent>
+                  <ContextMenuItem onSelect={startRename}>Rename</ContextMenuItem>
+                  <ContextMenuItem variant="destructive" onSelect={() => askDeleteChat(chat, tasks)}>Delete</ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
               {chat.id === props.selectedChatId && tasks.map((task) => taskRow(task, true))}
             </div>
           );
@@ -135,6 +186,16 @@ export function Sidebar(props: SidebarProps) {
       </button>
       <div className="border-t pt-2">{props.accounts}</div>
       <Button variant="ghost" className="justify-start" onClick={props.onOpenSettings}><Settings aria-hidden="true" />Settings</Button>
-    </nav>
+      </nav>
+      <Dialog open={Boolean(pendingDelete)} onOpenChange={(open) => { if (!open) setPendingDelete(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Confirm deletion</DialogTitle><DialogDescription>{pendingDelete?.message}</DialogDescription></DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingDelete(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => { if (!pendingDelete) return; if (pendingDelete.kind === "chat") props.onDeleteChat?.(pendingDelete.id, pendingDelete.confirmation); else props.onDeleteTask?.(pendingDelete.id, pendingDelete.confirmation); setPendingDelete(null); }}>Delete</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

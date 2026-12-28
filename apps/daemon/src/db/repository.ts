@@ -424,6 +424,45 @@ const mapEvent = (r: EventRow): Event => ({
 });
 
 export class DaemonRepository {
+  private readonly deletingChats = new Set<string>();
+
+  beginChatDeletion(id: string): void {
+    if (this.deletingChats.has(id)) throw Object.assign(new Error("Chat deletion is already in progress."), { code: "CONFLICT" });
+    this.deletingChats.add(id);
+  }
+
+  endChatDeletion(id: string): void {
+    this.deletingChats.delete(id);
+  }
+
+  checkDeletionReferences(ids: string[], chatId?: string): void {
+    const removed = new Set(ids);
+    const conflict = (message: string) => Object.assign(new Error(message), { code: "CONFLICT" });
+    for (const task of this.listTasks()) {
+      if (removed.has(task.id)) {
+        if (task.specArtifactId) throw conflict("This task belongs to a spec plan. Deleting it would break the plan.");
+      } else if (task.dependsOn.some((id) => removed.has(id))) {
+        throw conflict(`Task ${task.id} depends on this work. Delete that task first.`);
+      }
+    }
+    const chat = chatId && this.getChatSession(chatId);
+    if (chat && this.listSpecArtifacts(chat.workspaceId).some((spec) => spec.payload.chatSessionId === chatId)) {
+      throw conflict("A spec plan uses this chat. Deleting it would break the plan.");
+    }
+  }
+
+  deleteRows(ids: string[], chatId?: string): void {
+    this.runInTransaction(() => {
+      this.checkDeletionReferences(ids, chatId);
+      const remove = this.db.prepare("DELETE FROM tasks WHERE id = ?");
+      for (const id of ids) remove.run(id);
+      if (chatId) {
+        this.db.prepare("UPDATE skill_installs SET chat_session_id = NULL WHERE chat_session_id = ?").run(chatId);
+        this.db.prepare("DELETE FROM chat_sessions WHERE id = ?").run(chatId);
+      }
+    });
+  }
+
   /** Account limits, run facts and repeated failures. */
   readonly insights: InsightStore;
   readonly skills: SkillDb;
@@ -613,6 +652,9 @@ export class DaemonRepository {
     dispatchKey?: string;
     queuedStart?: QueuedStart;
   }): Task {
+    if (input.chatSessionId && this.deletingChats.has(input.chatSessionId)) {
+      throw Object.assign(new Error("This chat is being deleted."), { code: "CONFLICT" });
+    }
     const now = new Date().toISOString();
     const id = `task_${crypto.randomUUID().slice(0, 8)}`;
     const selection = ModelSelectionSchema.optional().parse(input.selection);

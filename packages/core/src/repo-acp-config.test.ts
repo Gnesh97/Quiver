@@ -13,10 +13,10 @@ describe("the .acp.yaml of this repository", () => {
     expect(config?.env.denyPaths).toEqual(expect.arrayContaining([".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx"]));
   });
 
-  it("runs every test shard, and neither e2e tests nor packaging", () => {
+  it("uses pnpm run, runs every shard, and excludes e2e tests and packaging", () => {
     const run = (name: "build" | "lint" | "test") => config?.verify[name].map((c) => [c.command, ...c.args].join(" "));
-    expect(run("build")).toEqual(["pnpm build", "pnpm typecheck"]);
+    expect(run("build")).toEqual(["pnpm run verify:fast:typecheck"]);
     expect(run("lint")).toEqual([]);
-    expect(run("test")).toEqual([1, 2, 3, 4, 5].map((i) => `pnpm run test --shard=${i}/5`));
+    expect(run("test")).toEqual([1, 2, 3, 4, 5].map((i) => `pnpm run verify:fast:test --shard=${i}/5`));
   });
 });

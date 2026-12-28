@@ -127,6 +127,7 @@ describe("Daemon HTTP security & task lifecycle", () => {
     expect(preflightOk.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
     expect(preflightOk.headers.get("vary")).toBe("Origin");
     expect(preflightOk.headers.get("access-control-allow-methods")).toContain("OPTIONS");
+    expect(preflightOk.headers.get("access-control-allow-methods")).toContain("DELETE");
     expect(preflightOk.headers.get("access-control-allow-headers")).toContain("Authorization");
 
     // CORS preflight with disallowed Origin -> 403

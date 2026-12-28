@@ -71,6 +71,9 @@ export class MergeQueue {
 
   enqueue(taskId: string): Task {
     const { repo, orchestrator } = this.deps;
+    if (orchestrator.isTaskBeingDeleted(taskId)) {
+      throw Object.assign(new Error("The task is being deleted."), { code: "CONFLICT" });
+    }
     const task = repo.getTask(taskId);
     if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
     if (task.status !== "ready_to_merge" || !task.worktreePath || task.mergeQueuedAt) {
@@ -117,6 +120,10 @@ export class MergeQueue {
   private process(taskId: string): Promise<void> {
     const { repo, orchestrator } = this.deps;
     return orchestrator.runExclusive(taskId, async (stopRequested) => {
+      if (orchestrator.isTaskBeingDeleted(taskId)) {
+        repo.setMergeQueuedAt(taskId, null);
+        return;
+      }
       const task = repo.getTask(taskId)!;
       // Every path below ends with the flag cleared; it stays set while testing so reconcile can recognize a crash.
       if (task.status !== "ready_to_merge" || !task.mergeQueuedAt) {
