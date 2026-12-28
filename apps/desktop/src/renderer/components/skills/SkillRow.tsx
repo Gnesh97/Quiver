@@ -16,7 +16,7 @@ export function RowLayout({ name, tags, description, problem, children, footer }
   footer?: ReactNode;
 }) {
   return (
-    <li className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3 py-2.5">
+    <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3 py-2.5">
       <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 className="text-[13px] leading-6 font-medium [overflow-wrap:anywhere]">{name}</h3>
@@ -31,7 +31,7 @@ export function RowLayout({ name, tags, description, problem, children, footer }
         {problem && <p role="alert" className="text-xs leading-5 text-failed [overflow-wrap:anywhere]">{problem}</p>}
       </div>
       <div className="flex max-w-full flex-wrap items-center gap-1">{children}</div>
-    </li>
+    </div>
   );
 }
 
@@ -60,8 +60,11 @@ export function SkillSwitch({ label, checked, disabled, onChange, children }: {
   );
 }
 
-export function SkillRow({ entry, onOpen, onToggle, onDelete }: {
+export function SkillRow({ entry, actions, problem, onOpen, onToggle, onDelete }: {
   entry: SkillEntry;
+  /** More buttons for this skill, and why the last of them failed. */
+  actions?: ReactNode;
+  problem?: string | null;
   onOpen: () => void;
   /** These resolve to what went wrong, or null. */
   onToggle: (enabled: boolean) => Promise<string | null>;
@@ -82,8 +85,9 @@ export function SkillRow({ entry, onOpen, onToggle, onDelete }: {
   }
 
   return (
-    <RowLayout name={skill.name} tags={tags} description={skill.description} problem={failure ?? skill.error}
+    <RowLayout name={skill.name} tags={tags} description={skill.description} problem={failure ?? problem ?? skill.error}
       footer={(skill.error || folder) && <p className="font-mono text-xs leading-5 text-subtle-foreground [overflow-wrap:anywhere]">{skill.dir}</p>}>
+      {actions}
       {editable ? (<>
         <Button type="button" size="xs" variant="ghost" aria-label={`Edit ${label}`} disabled={deleting} onClick={onOpen}>Edit</Button>
         <Button type="button" size="xs" variant="ghost" aria-label={`Delete ${label}`} disabled={deleting} onClick={() => setConfirming(true)}>

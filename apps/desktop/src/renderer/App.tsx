@@ -47,6 +47,7 @@ import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSki
 import { openInstalls } from "./lib/skill-install";
 import type { SeenSkills } from "./lib/skills";
 import { pinnedSpecId } from "./lib/spec";
+import { cn } from "./lib/utils";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
 import { useDaemon } from "./state/useDaemon";
@@ -348,7 +349,8 @@ export function App() {
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
           />
         )}
-        <main className="mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-4">
+        {/* No scroll anchoring on Skills: a row that changes must not carry the view along. */}
+        <main className={cn("mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-4", view === "skills" && "[overflow-anchor:none]")}>
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
             <SpecPanel key={selectedWs} specs={workspaceSpecs} selectedId={selectedSpecId} onSelect={selectSpec}

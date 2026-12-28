@@ -23,7 +23,7 @@ export interface DiscoveredSkill extends CliSkill {
 }
 
 /** Where a skill is, before anything in it is read. */
-export type LocatedSkill = Omit<DiscoveredSkill, "name" | "description" | "error">;
+export type LocatedSkill = Omit<DiscoveredSkill, "name" | "description" | "error" | "hash">;
 
 /** `~` is expanded here because no shell reads providers.yaml. */
 export function resolveCliHome(dir: string, home: string): string {
@@ -93,8 +93,8 @@ export async function discoverCliSkills(roots: CliSkillRoot[]): Promise<Discover
   return Promise.all(
     (await locateCliSkills(roots)).map(async (located): Promise<DiscoveredSkill> => {
       try {
-        const { name, description } = await readSkillDir(located.realPath);
-        return { ...located, name, description: scrubSecretsAndPii(description).text, error: null };
+        const { name, description, hash } = await readSkillDir(located.realPath);
+        return { ...located, name, description: scrubSecretsAndPii(description).text, hash, error: null };
       } catch (err: unknown) {
         const error = scrubSecretsAndPii(err instanceof Error ? err.message : String(err)).text;
         return { ...located, name: path.basename(located.path), description: "", error };
