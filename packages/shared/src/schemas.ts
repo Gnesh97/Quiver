@@ -196,7 +196,9 @@ export const EvidenceBundlePayloadSchema = z.object({
     findings: z.array(AuditFindingSchema)
   }).nullable(),
   riskyFiles: z.array(z.string()),
-  diffLineCount: z.number().int().nonnegative()
+  diffLineCount: z.number().int().nonnegative(),
+  /** Set when the checks passed: what they ran on, so publishing the same content does not run them again. */
+  verified: z.string().optional()
 });
 export type EvidenceBundlePayload = z.infer<typeof EvidenceBundlePayloadSchema>;
 

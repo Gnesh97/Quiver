@@ -623,6 +623,16 @@ export class WorktreeManager {
       worktreePath, timeoutMs);
   }
 
+  /** Whether a submodule, nested ones included, holds edits, new files or another commit than the recorded one. */
+  async hasChangedSubmodules(worktreePath: string): Promise<boolean> {
+    const status = await runGit(["status", "--porcelain=v2", "--ignore-submodules=none", "-z"], worktreePath);
+    return splitNul(status).some((entry) => /^[12u] \S+ S/.test(entry));
+  }
+
+  async treeOf(worktreePath: string, commit: string): Promise<string> {
+    return (await runGit(["rev-parse", `${commit}^{tree}`], worktreePath)).trim();
+  }
+
   async headCommit(worktreePath: string): Promise<string> {
     return (await runGit(["rev-parse", "HEAD"], worktreePath)).trim();
   }

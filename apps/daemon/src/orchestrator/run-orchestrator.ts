@@ -68,6 +68,7 @@ import {
   spawnProcess,
   verifyCommitExists,
   WorktreeBootstrapManager,
+  worktreeTree,
   type RoutingConfigLoader,
   type WorktreeManager
 } from "@acp/core";
@@ -82,10 +83,11 @@ import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
-import type { Checkpoints } from "./checkpoints.js";
+import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
 import { activated, pickModel, workerChoice } from "./model-choice.js";
 import { codexEnv, codexHomeOf, type ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
+import { checkStamp } from "./prepare-branch.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
 
 export { clampCliPrompt } from "./verification-gate.js";
@@ -2799,12 +2801,31 @@ export class RunOrchestrator {
   private async collectEvidence(task: Task, workspace: Workspace, runId: string | null, membershipId: string | null, skipVerification: boolean, diff: string): Promise<{ artifact: Artifact; evidence: EvidenceBundlePayload }> {
     if (!this.deps.verificationGate || !task.worktreePath) throw new Error("Verification is unavailable for this task");
     const acpConfig = loadAcpConfig(workspace.rootPath);
+    const approved = verificationCommandsApproved(workspace, acpConfig);
+    const worktreePath = task.worktreePath;
+    // What a commit of the folder would hold. Unknown is fine: publishing then runs the checks itself.
+    // Excluded as for restore points, so that no copy of a denied file gets into the repository.
+    const stamp = async () => {
+      if (!acpConfig || !approved || skipVerification) return undefined;
+      try {
+        // A tree only names a submodule's commit, not what the checks saw inside it.
+        if (await this.deps.worktreeManager.hasChangedSubmodules(worktreePath)) return undefined;
+        return checkStamp(await worktreeTree(worktreePath, checkpointExclude(workspace.rootPath, worktreePath, [acpConfig])), acpConfig);
+      } catch {
+        return undefined;
+      }
+    };
+    const before = await stamp();
     const evidence = await this.deps.verificationGate.run({
-      task, workspace, worktreePath: task.worktreePath, acpConfig,
-      commandsApproved: verificationCommandsApproved(workspace, acpConfig), diff,
+      task, workspace, worktreePath, acpConfig,
+      commandsApproved: approved, diff,
       primaryMembershipId: membershipId, skipVerification, taskEnv: this.taskEnv(task.id),
       stopRequested: () => this.stopped || this.stopRequested.has(task.id)
     });
+    // Files that changed while the checks ran leave it open what passed.
+    if (before && evidence.checks.length > 0 && evidence.checks.every((check) => check.ok) && await stamp() === before) {
+      evidence.verified = before;
+    }
     const artifact = this.persistEvidence(task.id, runId, evidence);
     this.deps.playbooks?.record(task, evidence.checks);
     return { artifact, evidence };

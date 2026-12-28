@@ -1,4 +1,5 @@
 // Turning a task's work into commits that may leave its worktree: shared by the merge queue and by publishing.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,11 @@ export function pathRules(config: AcpProjectConfig, worktreePath?: string): Path
     bootstrapped,
     isEnvTarget: (rel) => normalize(rel) === envTarget
   };
+}
+
+/** Names what checks passed on: the files of a commit and everything .acp.yaml says about setting up and testing them. */
+export function checkStamp(treeSha: string, config: AcpProjectConfig): string {
+  return crypto.createHash("sha256").update(`${treeSha}\n${JSON.stringify(config)}`).digest("hex");
 }
 
 function sameFile(a: string, b: string): boolean {

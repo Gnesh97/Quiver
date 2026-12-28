@@ -12,6 +12,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { createDaemonApp } from "../server/app.js";
 import { GithubFlow } from "./github-flow.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
+import { VerificationGate } from "./verification-gate.js";
 
 const fixtures = fileURLToPath(new URL("../../../../packages/core/src/test-fixtures/", import.meta.url));
 export const token = "c".repeat(64);
@@ -104,7 +105,7 @@ export async function setup({ mainBranch = "main", files = { "feature.txt": "new
   runMigrations(db);
   repo = new DaemonRepository(db);
   worktreeManager = new WorktreeManager();
-  orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: path.join(dir, "data") });
+  orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: path.join(dir, "data"), verificationGate: new VerificationGate() });
   const workspace = repo.createWorkspace({ name: "app", rootPath: root, mainBranch, acpConfig: loadAcpConfig(root), allowBootstrapCommands: true });
   const githubFlow = new GithubFlow({ repo, orchestrator, worktreeManager, dataDir: path.join(dir, "data") });
   app = createDaemonApp({ repo, orchestrator, worktreeManager, token, dataDir: path.join(dir, "data"), githubFlow }).app;
