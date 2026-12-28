@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type VerifyCheckResult, type Workspace } from "@acp/shared";
 import {
   buildIssuePrompt, buildPrBody, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
   ProcessError, prTitle, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
@@ -176,7 +176,10 @@ export class GithubFlow {
     // Checks that passed on these very files with these very commands are not run a second time.
     const stamp = checkStamp(await worktreeManager.treeOf(worktreePath, tested), config);
     const earlier = this.latestEvidence(task.id);
-    const checks = earlier?.verified === stamp ? earlier.checks : await this.checkCommit(task, rootPath, tested, config);
+    const passed = earlier?.verified === stamp ? earlier.checks : undefined;
+    // Verification does not run the setup, which the task may have broken: that still gets its fresh checkout.
+    const checks = passed && config.bootstrap.prepareCommands.length === 0 ? passed
+      : await this.checkCommit(task, rootPath, tested, config, passed);
     const failed = checks.find((check) => !check.ok);
     if (failed) {
       throw codedError("CONFLICT", `${failed.name} failed: ${failed.command}\n\n${failed.outputTail.slice(-MAX_REPORT_TAIL)}`);
@@ -230,7 +233,8 @@ export class GithubFlow {
    * of its own. What the user saves meanwhile is not theirs, and nothing they write can pass a later check or get in
    * the way of a merge.
    */
-  private async checkCommit(task: Task & { worktreePath: string }, rootPath: string, commit: string, config: AcpProjectConfig) {
+  private async checkCommit(task: Task & { worktreePath: string }, rootPath: string, commit: string, config: AcpProjectConfig,
+    passed?: VerifyCheckResult[]) {
     const { orchestrator, worktreeManager, playbooks } = this.deps;
     const name = `${task.id}-check-${crypto.randomBytes(4).toString("hex")}`;
     const dir = orchestrator.checkDir(name);
@@ -242,6 +246,7 @@ export class GithubFlow {
       await onGithub("The project could not be set up for the checks", new WorktreeBootstrapManager().apply({
         repoPath: rootPath, worktreePath: dir, config, allowCommands: true, taskEnv: env
       }));
+      if (passed) return passed;
       const checks = await runVerifyCommands(config, dir, env);
       playbooks?.record({ ...task, worktreePath: dir }, checks);
       return checks;

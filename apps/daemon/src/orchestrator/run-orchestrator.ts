@@ -2725,6 +2725,8 @@ export class RunOrchestrator {
     const stamp = async () => {
       if (!acpConfig || !approved || skipVerification) return undefined;
       try {
+        // A tree only names a submodule's commit, not what the checks saw inside it.
+        if (await this.deps.worktreeManager.hasChangedSubmodules(worktreePath)) return undefined;
         return checkStamp(await worktreeTree(worktreePath, checkpointExclude(workspace.rootPath, worktreePath, [acpConfig])), acpConfig);
       } catch {
         return undefined;
