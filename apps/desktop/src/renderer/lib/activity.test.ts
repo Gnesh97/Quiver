@@ -27,6 +27,13 @@ describe("activityRows", () => {
     expect(row).toMatchObject({ kind: "command", text: "Ran pnpm test", ok: true, detail: "PASS" });
   });
 
+  it("shows Codex's warnings as warnings and keeps its errors as failures", () => {
+    const item = (extra: object) => JSON.stringify({ type: "item.completed", item: { type: "error", message: "multi_agent is deprecated", ...extra } });
+    expect(rows(item({ severity: "warning" }))).toMatchObject([{ kind: "other", text: "Warning: multi_agent is deprecated", ok: null, detail: "multi_agent is deprecated" }]);
+    for (const failed of [item({}), item({ severity: "error" })]) expect(rows(failed)).toMatchObject([{ kind: "error", ok: false }]);
+    expect(rows(JSON.stringify({ type: "turn.failed", error: { message: "usage limit" } }))).toMatchObject([{ kind: "error", text: "usage limit", ok: false }]);
+  });
+
   it("names the edited file and marks a failed tool from its result", () => {
     const use = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: "src/auth.ts" } }] } });
     const result = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "not found" }] } });
