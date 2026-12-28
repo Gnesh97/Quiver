@@ -21,11 +21,25 @@ export interface ResolveExecutableOptions {
   lookupBinary?: (command: string) => string[];
 }
 
+export function windowsSystem32Path(executable: string, env: NodeJS.ProcessEnv = process.env): string {
+  const lookup = (name: string) =>
+    Object.entries(env).find(([key, value]) => key.toUpperCase() === name && value)?.[1];
+  const root = env.SystemRoot || env.SYSTEMROOT || lookup("SYSTEMROOT")
+    || env.windir || env.WINDIR || lookup("WINDIR") || "C:\\Windows";
+  return path.win32.join(root, "System32", executable);
+}
+
+export function windowsPowerShellPath(env: NodeJS.ProcessEnv = process.env): string {
+  return windowsSystem32Path("WindowsPowerShell\\v1.0\\powershell.exe", env);
+}
+
 function defaultWhereLookup(command: string): string[] {
   try {
     // where.exe searches its own working directory first, so it gets one that only Windows can write to.
-    const system32 = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
-    const out = execFileSync(path.win32.join(system32, "where.exe"), [command], { cwd: system32, encoding: "utf8", shell: false, windowsHide: true });
+    const where = windowsSystem32Path("where.exe");
+    const out = execFileSync(where, [command], {
+      cwd: path.win32.dirname(where), encoding: "utf8", shell: false, windowsHide: true
+    });
     return out
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -82,18 +96,37 @@ export function resolveExecutable(
     throw new Error(`Cannot resolve shell-free JS entrypoint from Windows shim: ${shim}`);
   }
   // Never the bare name: a full path that cannot exist fails with ENOENT the way a missing program always has.
-  if (bare) return { command: path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "acp-not-on-path", command), args };
+  if (bare) return { command: windowsSystem32Path(path.win32.join("acp-not-on-path", command)), args };
 
   return { command, args };
 }
+
+export const HOST_LEAKED_ENV_VARS = [
+  "ELECTRON_RUN_AS_NODE",
+  "CLAUDECODE",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_HOST_SESSION_ID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_DESKTOP_APP_VERSION",
+  "CLAUDE_EFFORT",
+  "CLAUDE_PID",
+  "CLAUDE_AGENT_SDK_VERSION"
+] as const;
 
 /**
  * The environment for a program the daemon starts. The daemon's own ACP_* settings stay out: they would point another
  * daemon, such as one an agent runs while working on this repository, at the data and config of this one.
  */
 export function childEnv(extra?: Record<string, string>, drop?: Iterable<string>): NodeJS.ProcessEnv {
-  const excluded = new Set(Object.keys(extra ?? {}).map((name) => name.toUpperCase()));
+  const excluded = new Set<string>(HOST_LEAKED_ENV_VARS);
   for (const name of drop ?? []) excluded.add(name.toUpperCase());
+  excluded.delete("CLAUDE_CONFIG_DIR");
+  excluded.delete("CODEX_HOME");
+  for (const name of Object.keys(extra ?? {})) excluded.add(name.toUpperCase());
 
   const inherited = Object.entries(process.env).filter(([name]) => {
     const upperName = name.toUpperCase();
@@ -246,7 +279,7 @@ function canSignal(pid: number): boolean {
 export async function processStartTime(pid: number): Promise<number | null> {
   try {
     const [command, args] = process.platform === "win32"
-      ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      ? [windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command",
         `([DateTimeOffset](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate).ToUnixTimeMilliseconds()`]] as const
       : ["ps", ["-o", "lstart=", "-p", String(pid)]] as const;
     const { stdout } = await execFileAsync(command, args, {
@@ -285,7 +318,7 @@ async function killWindowsTree(pid: number): Promise<void> {
   let report = "";
   try {
     // Keep the parent alive until taskkill has identified its descendants. It is slow on a busy machine.
-    ({ stdout: report } = await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    ({ stdout: report } = await execFileAsync(windowsSystem32Path("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
       shell: false, windowsHide: true, timeout: 5000
     }));
   } catch (err) {
@@ -298,7 +331,7 @@ async function killWindowsTree(pid: number): Promise<void> {
 
 /** taskkill finds nothing once the parent is gone. Children of an earlier or later process with the same PID are not ours. */
 async function killOrphans(parentPid: number, from: number, until: number): Promise<void> {
-  const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+  const { stdout } = await execFileAsync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command",
     `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${parentPid}' | ForEach-Object { ` +
       "'{0} {1}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"],
   { shell: false, windowsHide: true, timeout: 15_000 });
