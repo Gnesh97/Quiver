@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { ParsedAdapterEvent } from "@acp/shared";
+import { readsSecretFile } from "./shell-secrets.js";
 
 export interface CriticalAction {
   kind: string;
@@ -61,18 +62,12 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
   const toolRecords = requests(event.data ?? {});
   // A dot file, or a file name ending in a secret's extension.
   const secretFile = /(?:\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
-  // In a command, `process.env` is a property read by code. After a path separator it is a file.
-  const secretInCommand = /(?:(?<!(?<![\\/])\b(?:process|import\.meta|Deno))\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
-  // One argument: quoted, where brackets and spaces belong to the name, or bare.
-  const argument = `(?:"[^"\\r\\n]*?|'[^'\\r\\n]*?|[^\\s"'<>(){};|&]*)`;
-  const rules: Array<[string, RegExp]> = [
-    ["destructive_delete", /\brm\s+-(?:rf|fr)\b/i],
-    ["destructive_sql", /\b(?:drop\s+table|truncate\s+table)\b/i],
-    ["force_push", /\bgit\s+push\b[^\r\n]*(?:--force\b|\s-f\b)/i],
-    ["external_network", /(?:\bcurl(?:\.exe)?\s+|\bwget(?:\.exe)?\s+|\binvoke-webrequest\b)/i],
-    // The secret must be the redirect's target or an argument of the reading command, not a word
-    // further along the line. The ">" of "=>" and "->" is not a redirect.
-    ["secret_access", new RegExp(`(?:(?<![=-])>{1,2}\\s*|\\b(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp|open)\\s+(?:[^\\r\\n;|&]*?[\\s=])?)${argument}${secretInCommand.source}`, "i")]
+  const rules: Array<[string, (value: string) => boolean]> = [
+    ["destructive_delete", (value) => /\brm\s+-(?:rf|fr)\b/i.test(value)],
+    ["destructive_sql", (value) => /\b(?:drop\s+table|truncate\s+table)\b/i.test(value)],
+    ["force_push", (value) => /\bgit\s+push\b[^\r\n]*(?:--force\b|\s-f\b)/i.test(value)],
+    ["external_network", (value) => /(?:\bcurl(?:\.exe)?\s+|\bwget(?:\.exe)?\s+|\binvoke-webrequest\b)/i.test(value)],
+    ["secret_access", (value) => readsSecretFile(value)]
   ];
   // Extract actual command arguments from nested adapter payloads. Session IDs,
   // tool IDs and execution status vary when an approved command is retried.
@@ -80,8 +75,8 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
     .flatMap(commandText))];
   const workingDirectories = [...new Set(toolRecords.flatMap((record) => [record.cwd, record.workdir, record.working_directory, record.Cwd])
     .filter((value): value is string => typeof value === "string"))];
-  for (const [kind, pattern] of rules) {
-    const detail = [...commandFields, event.summary].find((value) => pattern.test(value));
+  for (const [kind, matches] of rules) {
+    const detail = [...commandFields, event.summary].find(matches);
     if (detail) {
       const commands = commandFields.includes(detail) ? commandFields : [detail];
       return { kind, detail: [...commands, ...workingDirectories.map((cwd) => `Working directory: ${cwd}`)].join("\n"),

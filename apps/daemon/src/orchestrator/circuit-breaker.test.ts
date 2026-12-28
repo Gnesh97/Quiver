@@ -48,7 +48,7 @@ describe("detectCriticalAction", () => {
     for (const secret of ["cat .env", "Get-Content .env.local", "type certs\\server.key", "cat prod.env", "echo x > .env", "echo x >> keys/a.pem",
       "Get-Content -Path 'C:\\\\app\\\\.env'", "sed -n 1p .env",
       "open -a TextEdit .env", "cat 'config(prod)/.env'", "echo x > \"my (old) keys/a.pem\"", "cat certs/process.pem", "cat certs/process.env"]) {
-      expect(command(secret)).toBe("secret_access");
+      expect([secret, command(secret)]).toEqual([secret, "secret_access"]);
     }
   });
 
@@ -56,6 +56,18 @@ describe("detectCriticalAction", () => {
     expect(detectCriticalAction(event("run.tool", "shell", { command: ["bash", "-lc", "rm -rf ./x"] }))?.kind).toBe("destructive_delete");
     expect(detectCriticalAction(event("run.tool", "view_file", { step_update: { tool_info: { parameters: { AbsolutePath: "/w/.env" } } } }))?.kind).toBe("secret_access");
     expect(detectCriticalAction(event("run.tool", "query", { item: { arguments: { sql: "DROP TABLE users" } } }))?.kind).toBe("destructive_sql");
+  });
+
+  it("tells a command word and a whole file name from quoted text", () => {
+    const command = (value: string) => detectCriticalAction(event("run.tool", value, { item: { command: value } }))?.kind;
+    for (const harmless of ["echo 'Then open the .env file' > README.md", "echo Setup > \"Using .env in development.md\"",
+      "rg \"cat .env\" docs", "bash -lc \"echo 'cat .env'\""]) {
+      expect(command(harmless)).toBeUndefined();
+    }
+    for (const secret of ["cat 'config(prod)'/.env", "cat \"my dir\"/.env.local", "echo $(cat .env)", "Get-Content .env,.env.local",
+      "bash -lc \"cd app && cat .env\"", "\"C:\\\\Windows\\\\powershell.exe\" -NoProfile -Command \"Get-Content '.env'\"", "# don't\ncat .env"]) {
+      expect([secret, command(secret)]).toEqual([secret, "secret_access"]);
+    }
   });
 
   it("treats a file path as a file, whatever it is called", () => {
