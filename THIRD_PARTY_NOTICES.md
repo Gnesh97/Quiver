@@ -10,6 +10,9 @@ Quiver adapts the following utilities from `t3code` under the MIT License.
 | `apps/desktop/src/renderer/lib/time.ts` | `messageTimestamp.ts`, `orchestrationTiming.ts` | Message timestamp and rounded duration formatting |
 | `apps/desktop/src/renderer/lib/live-clock.ts` | `visibleClock.ts`, `tickTextContent.ts` | Visibility-aware clock and DOM-ref ticker |
 | `apps/desktop/src/renderer/lib/approval-text.ts` | `threadRequests.ts`, `ApprovalText.tsx` | Safe approval text rendering with named invisible/bidi characters and middle truncation |
+| `apps/desktop/src/renderer/lib/changed-file-kind.ts` | `packages/shared/src/changedFileKind.ts` | Changed-file classification and line-count summaries |
+| `apps/desktop/src/renderer/lib/diff-collapse.ts` | `apps/web/src/lib/diffCollapse.ts` | Bulk fold toggles and defaults for newly seen files |
+| `apps/desktop/src/renderer/lib/diff-model.ts` | `apps/web/src/lib/diffFileContents.ts` | Whitespace-insensitive hunk verification against file contents |
 
 ## t3code license
 
