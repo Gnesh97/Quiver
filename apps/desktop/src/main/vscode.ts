@@ -78,19 +78,31 @@ export function buildVsCodeFileArgs(filePath: string, opts?: OpenFileInVsCodeOpt
   return ["-g", column === undefined ? filePath + ":" + line : filePath + ":" + line + ":" + column];
 }
 
-export function openFileInVsCode(filePath: string, opts?: OpenFileInVsCodeOptions): void {
+export function openFileInVsCode(filePath: string, opts?: OpenFileInVsCodeOptions): Promise<void> {
   const args = buildVsCodeFileArgs(filePath, opts);
   if (!path.isAbsolute(filePath) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     throw new Error("Invalid file path");
   }
-  const child = spawn(resolveVsCodeExecutable(), args, {
-    shell: false,
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true
+  const exe = resolveVsCodeExecutable();
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(exe, args, {
+      shell: false,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    });
+    let settled = false;
+    child.once("spawn", () => {
+      if (settled) return;
+      settled = true;
+      child.unref();
+      resolve();
+    });
+    child.once("error", (error) => {
+      console.error("Failed to launch VS Code:", error);
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
   });
-  child.once("error", (error) => {
-    console.error("Failed to launch VS Code:", error);
-  });
-  child.unref();
 }

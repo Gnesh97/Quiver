@@ -104,6 +104,8 @@ export interface TaskDiffSummaryServiceDeps {
   worktreeManager: Pick<WorktreeManager, "getDiff">;
   maxEntries?: number;
   pathExists?: (targetPath: string) => boolean;
+  now?: () => number;
+  liveTtlMs?: number;
 }
 
 export interface TaskDiffSummaryService {
@@ -114,7 +116,9 @@ export function createTaskDiffSummaryService(deps: TaskDiffSummaryServiceDeps): 
   const requestedEntries = deps.maxEntries ?? 200;
   const maxEntries = Number.isFinite(requestedEntries) ? Math.max(0, Math.floor(requestedEntries)) : 200;
   const pathExists = deps.pathExists ?? fs.existsSync;
-  const cache = new Map<string, TaskDiffSummary>();
+  const now = deps.now ?? Date.now;
+  const liveTtlMs = deps.liveTtlMs ?? 5_000;
+  const cache = new Map<string, { summary: TaskDiffSummary; expiresAt: number }>();
 
   async function loadSummary(task: Task): Promise<{ summary: TaskDiffSummary; cacheable: boolean }> {
     if (task.worktreePath && pathExists(task.worktreePath)) {
@@ -164,14 +168,20 @@ export function createTaskDiffSummaryService(deps: TaskDiffSummaryServiceDeps): 
 
       const key = `${task.id}:${task.updatedAt}`;
       const cached = cache.get(key);
-      if (cached && (!cached.available || (task.worktreePath && pathExists(task.worktreePath)))) {
-        return cached;
+      if (
+        cached &&
+        (!cached.summary.available || (cached.expiresAt > now() && task.worktreePath && pathExists(task.worktreePath)))
+      ) {
+        return cached.summary;
       }
       if (cached) cache.delete(key);
 
       const { summary, cacheable } = await loadSummary(task);
       if (cacheable && maxEntries > 0) {
-        cache.set(key, summary);
+        cache.set(key, {
+          summary,
+          expiresAt: summary.available ? now() + liveTtlMs : Number.POSITIVE_INFINITY
+        });
         if (cache.size > maxEntries) {
           const oldest = cache.keys().next().value;
           if (oldest !== undefined) cache.delete(oldest);

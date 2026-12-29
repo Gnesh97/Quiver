@@ -12,9 +12,9 @@ function isSafeTagSuffix(suffix: string): boolean {
     } catch {
       return false;
     }
-    if (!decoded || decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\")) {
-      return false;
-    }
+    if (!decoded || decoded.includes("\\")) return false;
+    const parts = decoded.split("/");
+    if (parts.some((part) => !part || part === "." || part === "..")) return false;
   }
   return true;
 }

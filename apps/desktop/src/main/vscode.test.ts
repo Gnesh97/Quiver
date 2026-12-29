@@ -84,7 +84,29 @@ describe("buildVsCodeFileArgs", () => {
 });
 
 describe("openFileInVsCode", () => {
-  it("launches a detached process with a single location argument and handles errors", () => {
+  it("launches a detached process with a single location argument and resolves on spawn", async () => {
+    const root = createTempDir();
+    const file = path.join(root, "a b.md");
+    const exe = path.join(root, "Code.exe");
+    fs.writeFileSync(file, "");
+    fs.writeFileSync(exe, "");
+    vi.mocked(execFileSync).mockReturnValue(exe);
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
+
+    const promise = openFileInVsCode(file, { line: 4, column: 2 });
+    expect(spawn).toHaveBeenCalledWith(process.platform === "win32" ? exe : "code", ["-g", file + ":4:2"], {
+      shell: false,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    });
+    child.emit("spawn");
+    await promise;
+    expect(child.unref).toHaveBeenCalledOnce();
+  });
+
+  it("rejects and logs when launching fails", async () => {
     const root = createTempDir();
     const file = path.join(root, "a b.md");
     const exe = path.join(root, "Code.exe");
@@ -95,16 +117,10 @@ describe("openFileInVsCode", () => {
     vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
     const logError = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    openFileInVsCode(file, { line: 4, column: 2 });
-    expect(spawn).toHaveBeenCalledWith(process.platform === "win32" ? exe : "code", ["-g", file + ":4:2"], {
-      shell: false,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true
-    });
-    expect(child.unref).toHaveBeenCalledOnce();
+    const promise = openFileInVsCode(file, { line: 4, column: 2 });
     const error = new Error("Launch failed");
     child.emit("error", error);
+    await expect(promise).rejects.toBe(error);
     expect(logError).toHaveBeenCalledWith("Failed to launch VS Code:", error);
   });
 

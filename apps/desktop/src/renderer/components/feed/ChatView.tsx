@@ -92,10 +92,13 @@ export function ChatView(props: ChatViewProps) {
     [startMs, running, paused]
   );
 
+  const ENTITY_TTL_MS = 60_000;
   const attachedKey = attachedFolders?.join("\0") ?? "";
   const [resolvedRepo, setResolvedRepo] = useState<string | null>(null);
   const [entitySummaries, setEntitySummaries] = useState<Record<string, GithubEntitySummary>>({});
-  const fetchedEntityKeysRef = useRef<Set<string>>(new Set());
+  const [batchTick, setBatchTick] = useState(0);
+  const inFlightEntityKeysRef = useRef<Set<string>>(new Set());
+  const fetchedEntityAtRef = useRef<Map<string, number>>(new Map());
   const activeWorkspaceRef = useRef<string | null | undefined>(workspaceId);
   const mountedRef = useRef(true);
   activeWorkspaceRef.current = workspaceId;
@@ -108,7 +111,9 @@ export function ChatView(props: ChatViewProps) {
   useEffect(() => {
     setResolvedRepo(null);
     setEntitySummaries({});
-    fetchedEntityKeysRef.current.clear();
+    setBatchTick(0);
+    inFlightEntityKeysRef.current.clear();
+    fetchedEntityAtRef.current.clear();
   }, [workspaceId]);
 
   const entityContext = useMemo<EntityParseContext | undefined>(() => {
@@ -127,7 +132,7 @@ export function ChatView(props: ChatViewProps) {
     const refs: ReturnType<typeof extractGithubEntityRefs> = [];
     for (const message of messages) {
       if (message.role !== "assistant") continue;
-      for (const ref of extractGithubEntityRefs(message.content, resolvedRepo)) {
+      for (const ref of extractGithubEntityRefs(message.content, resolvedRepo, Number.POSITIVE_INFINITY)) {
         const key = githubEntityKey(ref, null);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -140,24 +145,36 @@ export function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (!conn || !workspaceId || running || Boolean(streamingText) || settledRefs.length === 0) return;
     const reqWorkspaceId = workspaceId;
+    const now = Date.now();
     const missing = settledRefs
-      .filter((ref) => !fetchedEntityKeysRef.current.has(`${reqWorkspaceId}:${githubEntityKey(ref, null)}`))
+      .filter((ref) => {
+        const key = `${reqWorkspaceId}:${githubEntityKey(ref, null)}`;
+        if (inFlightEntityKeysRef.current.has(key)) return false;
+        const fetchedAt = fetchedEntityAtRef.current.get(key);
+        return fetchedAt === undefined || now - fetchedAt >= ENTITY_TTL_MS;
+      })
       .slice(0, 15);
     if (missing.length === 0) return;
     const requestKeys = missing.map((ref) => `${reqWorkspaceId}:${githubEntityKey(ref, null)}`);
-    for (const key of requestKeys) fetchedEntityKeysRef.current.add(key);
+    for (const key of requestKeys) inFlightEntityKeysRef.current.add(key);
     void daemonApi.resolveGithubEntities(conn, reqWorkspaceId, { refs: missing })
       .then((res) => {
         if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspaceId) return;
+        const completedAt = Date.now();
+        for (const key of requestKeys) {
+          inFlightEntityKeysRef.current.delete(key);
+          fetchedEntityAtRef.current.set(key, completedAt);
+        }
         if (res.repo) setResolvedRepo((prev) => prev ?? res.repo);
         setEntitySummaries((prev) => ({ ...prev, ...res.entities }));
+        setBatchTick((tick) => tick + 1);
       })
       .catch(() => {
         if (activeWorkspaceRef.current === reqWorkspaceId) {
-          for (const key of requestKeys) fetchedEntityKeysRef.current.delete(key);
+          for (const key of requestKeys) inFlightEntityKeysRef.current.delete(key);
         }
       });
-  }, [conn, workspaceId, running, streamingText, settledRefs]);
+  }, [conn, workspaceId, running, streamingText, settledRefs, batchTick]);
 
   const parentSuffixByPath = useMemo(() => {
     if (!entityContext) return undefined;

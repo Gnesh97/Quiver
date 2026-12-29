@@ -6,7 +6,7 @@ const base = "https://github.com/a-b/c.d_e";
 describe("githubLink", () => {
   it("accepts the five supported forms and boundary lengths", () => {
     for (const suffix of [
-      "pull/5", "issues/12", "actions/runs/123", "releases/tag/v1/beta+2@a%20",
+      "pull/5", "issues/12", "actions/runs/123", "releases/tag/v1/beta+2@a%20", "releases/tag/storage%2Fv1.50.0",
       "releases/tag/a", "releases/tag/" + "a".repeat(128),
       "commit/Ab12cd3", "commit/" + "f".repeat(40)
     ]) {

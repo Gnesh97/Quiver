@@ -189,8 +189,7 @@ export function createGithubEntityResolver(deps: GithubEntityResolverDeps = {}):
 
   async function resolveBatch(cwd: string, repo: string, refs: NumberedRef[]): Promise<Entry[]> {
     const bases = refs.map(ref => fallback(ref, githubEntityKey(ref, repo), repo));
-    try {
-      const response: GraphResponse = JSON.parse(await exec(graphArgs(repo, refs), cwd));
+    const applyResponse = (response: GraphResponse): Entry[] => {
       const errors = response.errors ?? [];
       const available = !errors.some(error => unavailable(error.message));
       return bases.map((base, index) => {
@@ -199,7 +198,20 @@ export function createGithubEntityResolver(deps: GithubEntityResolverDeps = {}):
         const item = failed ? null : response.data?.repository?.[alias];
         return remember(graphSummary(base, item), available);
       });
+    };
+    try {
+      return applyResponse(JSON.parse(await exec(graphArgs(repo, refs), cwd)) as GraphResponse);
     } catch (error) {
+      if (error instanceof ProcessError && error.stdout.trim()) {
+        try {
+          const partial = JSON.parse(error.stdout) as GraphResponse;
+          if (partial && typeof partial === "object" && (partial.data || partial.errors)) {
+            return applyResponse(partial);
+          }
+        } catch {
+          // Non-JSON stdout falls back to the whole-batch error path below.
+        }
+      }
       return bases.map(base => remember(base, !unavailable(error)));
     }
   }

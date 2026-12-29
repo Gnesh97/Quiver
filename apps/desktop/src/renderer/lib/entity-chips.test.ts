@@ -133,6 +133,34 @@ describe("file references", () => {
     expect(tree.children[0]!.children![1]!.type).toBe("link");
   });
 
+  it("decodes encoded release URLs and skips non-GitHub links or subpages", () => {
+    const encoded = "https://github.com/demo/repo/releases/tag/storage%2Fv1.50.0";
+    expect(extractGithubEntityRefs(encoded)).toEqual([{ kind: "release", tag: "storage/v1.50.0", repo: "demo/repo" }]);
+    const tree = {
+      type: "root",
+      children: [{
+        type: "paragraph",
+        children: [
+          { type: "link", url: encoded, children: [{ type: "text", value: encoded }] },
+          { type: "link", url: "https://tracker.example/team/project/issues/12", children: [{ type: "text", value: "https://tracker.example/team/project/issues/12" }] },
+          { type: "link", url: `${base}/pull/76/files`, children: [{ type: "text", value: `${base}/pull/76/files` }] }
+        ]
+      }]
+    };
+    remarkEntityChips({})(tree);
+    expect(tree.children[0]!.children![0]!.type).toBe("quiverEntity");
+    expect(tree.children[0]!.children![1]!.type).toBe("link");
+    expect(tree.children[0]!.children![2]!.type).toBe("link");
+  });
+
+  it("matches Windows roots written with forward slashes", () => {
+    const ctx = { workspaceRoot: String.raw`C:\Repo`, vaultRoot: String.raw`C:\Vault` };
+    expect(entities("C:/Repo/src/app.ts:12 C:/Vault/Notes/Plan.md", ctx)).toMatchObject([
+      { kind: "file", isVault: false, line: 12 },
+      { kind: "file", isVault: true }
+    ]);
+  });
+
   it("handles file hash line anchors", () => {
     expect(matchInlineCodeEntity("src/app.ts#L18-L24", { workspaceRoot: "/repo" })).toMatchObject({
       kind: "file",

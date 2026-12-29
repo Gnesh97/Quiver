@@ -280,6 +280,30 @@ describe("createTaskDiffSummaryService", () => {
     expect(getDiff).toHaveBeenCalledTimes(1);
   });
 
+  it("expires cached live summaries after liveTtlMs", async () => {
+    let clock = 0;
+    const repo = {
+      getTask: vi.fn<TaskDiffSummaryServiceDeps["repo"]["getTask"]>().mockReturnValue(task),
+      getWorkspace: vi.fn().mockReturnValue(workspace),
+      listArtifactsByTask: vi.fn<TaskDiffSummaryServiceDeps["repo"]["listArtifactsByTask"]>().mockReturnValue([])
+    };
+    const getDiff = vi.fn<TaskDiffSummaryServiceDeps["worktreeManager"]["getDiff"]>().mockResolvedValue(singleFileDiff);
+    const service = createTaskDiffSummaryService({
+      repo,
+      worktreeManager: { getDiff },
+      pathExists: () => true,
+      now: () => clock,
+      liveTtlMs: 5_000
+    });
+    await service.getSummary(task.id);
+    clock = 4_999;
+    await service.getSummary(task.id);
+    expect(getDiff).toHaveBeenCalledTimes(1);
+    clock = 5_000;
+    await service.getSummary(task.id);
+    expect(getDiff).toHaveBeenCalledTimes(2);
+  });
+
   it("counts hunk lines that begin with +++ or --- as real additions and removals", () => {
     const diff = [
       "diff --git a/note.md b/note.md",

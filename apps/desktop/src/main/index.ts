@@ -282,7 +282,7 @@ async function boot() {
       if (typeof raw.column !== "number") throw new Error("Invalid column number");
       parsedOpts.column = raw.column;
     }
-    openFileInVsCode(realFile, parsedOpts);
+    return openFileInVsCode(realFile, parsedOpts);
   });
 
   ipcMain.handle("acp:open-in-obsidian", async (_evt, targetPath: unknown) => {

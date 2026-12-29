@@ -18,9 +18,10 @@ export type EntityChipData =
 
 export type EntitySegment = { type: "text"; value: string } | { type: "entity"; entity: EntityChipData };
 
-const tag = String.raw`(?!-)[a-z0-9._/+@-]{1,128}(?<!\.)(?![\w/+@-]|\.\w)`;
+const tag = String.raw`(?!-)(?:[a-z0-9._/+@-]|%[0-9a-f]{2}){1,128}(?<!\.)(?![\w/+@%-]|\.\w)`;
 const sha = String.raw`[a-f0-9]{7,40}\b`;
 const url = String.raw`\bhttps://github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:pull/\d+|issues/\d+|releases/tag/${tag}|actions/runs/\d{7,}|commit/${sha})(?![\w/])`;
+const exactUrl = new RegExp(String.raw`^https://github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:pull/\d+|issues/\d+|releases/tag/${tag}|actions/runs/\d{7,}|commit/${sha})$`, "i");
 const proseTag = String.raw`(?:v\d[\w.+-]*|\d+\.\d+[\w.+-]*)(?<!\.)`;
 const references = [
   `(?<url>${url})`,
@@ -31,14 +32,30 @@ const references = [
   String.raw`\bcommit[ \t]+(?<sha>${sha})`,
 ];
 
+function decodeReleaseTag(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (!decoded || decoded.startsWith("-") || decoded.includes("\\")) return null;
+    const parts = decoded.split("/");
+    if (parts.some((part) => !part || part === "." || part === "..")) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 function urlRef(value: string): GithubEntityRef | null {
+  if (!exactUrl.test(value)) return null;
   const [, , , owner, name, route, ...parts] = value.split("/");
   if (!owner || !name || !route || [owner, name].some((part) => part === "." || part === "..")) return null;
   const repo = owner + "/" + name;
   switch (route.toLowerCase()) {
     case "pull": return { kind: "pr", number: Number(parts[0]), repo };
     case "issues": return { kind: "issue", number: Number(parts[0]), repo };
-    case "releases": return { kind: "release", tag: parts.slice(1).join("/"), repo };
+    case "releases": {
+      const decoded = decodeReleaseTag(parts.slice(1).join("/"));
+      return decoded ? { kind: "release", tag: decoded, repo } : null;
+    }
     case "actions": return { kind: "run", id: Number(parts[1]), repo };
     case "commit": return { kind: "commit", sha: parts[0]!, repo };
     default: return null;
@@ -84,8 +101,11 @@ const extension = String.raw`\.(?:md|tsx?|jsx?|mjs|cjs|json|ya?ml|toml|css|html|
 const suffix = String.raw`${extension}(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L?\d+)?)?(?![\p{L}\p{N}_/\\:]|\.\w)`;
 
 function rootPrefix(root: string): string {
-  const prefix = root.replace(/[/\\]+$/, "").replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
-  return prefix + String.raw`[/\\]`;
+  const trimmed = root.replace(/[/\\]+$/, "");
+  const escaped = isWindowsPath(root)
+    ? trimmed.replace(/[.*+?^$()|[\]{}]/g, "\\$&").replace(/[/\\]/g, "[/\\\\]")
+    : trimmed.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+  return escaped + (isWindowsPath(root) ? String.raw`[/\\]` : "/");
 }
 
 function patterns(ctx: EntityParseContext): RegExp {
@@ -174,13 +194,17 @@ function withoutFences(markdown: string): string {
   }).join("\n");
 }
 
-export function extractGithubEntityRefs(markdown: string, defaultRepo?: string | null): GithubEntityRef[] {
+export function extractGithubEntityRefs(
+  markdown: string,
+  defaultRepo?: string | null,
+  limit = MAX_GITHUB_ENTITY_REFS
+): GithubEntityRef[] {
   const refs = new Map<string, GithubEntityRef>();
   for (const match of withoutFences(markdown).matchAll(patterns({}))) {
     for (const ref of matchedRefs(match.groups!).filter(validRef)) {
       const key = githubEntityKey(ref, defaultRepo);
       if (!refs.has(key)) refs.set(key, ref);
-      if (refs.size === MAX_GITHUB_ENTITY_REFS) return [...refs.values()];
+      if (refs.size >= limit) return [...refs.values()];
     }
   }
   return [...refs.values()];

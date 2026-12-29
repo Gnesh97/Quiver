@@ -52,10 +52,11 @@ describe("createGithubEntityResolver", () => {
 
   it("caches partial failures and successes independently until exactly 60 seconds", async () => {
     let now = 0;
-    const runGh = vi.fn().mockResolvedValue(JSON.stringify({
+    const partialStdout = JSON.stringify({
       data: { repository: { e0: { __typename: "Issue", state: "OPEN" }, e1: null } },
       errors: [{ path: ["repository", "e1"], message: "Not found" }]
-    }));
+    });
+    const runGh = vi.fn().mockRejectedValue(new ProcessError("api", "1", partialStdout, "Not found"));
     const resolver = createGithubEntityResolver({ runGh, now: () => now });
     const resolve = () => resolver.resolve(cwd, repo, [issue(1), issue(2)]);
     const first = await resolve();
