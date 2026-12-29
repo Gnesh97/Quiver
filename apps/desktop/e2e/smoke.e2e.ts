@@ -967,6 +967,7 @@ describe("first run to approved change", () => {
     await button("Options").click();
     await page.getByRole("button", { name: "Default task model" }).waitFor();
     await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Default task model" }).waitFor({ state: "detached" });
     expect(errors).toEqual([]);
   });
 

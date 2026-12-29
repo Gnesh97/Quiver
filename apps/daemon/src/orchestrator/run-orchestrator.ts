@@ -2147,9 +2147,10 @@ export class RunOrchestrator {
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
       const readOnly = context.profile === "cross_review";
+      const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
       // Read again: the user may have changed folder access or command approval since the task started.
       const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
-      const testCommands = readOnly || adapter.id === "codex-cli" ? []
+      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
         : approvedTestCommands(currentWorkspace);
       const coreHint = [
         adapter.id === "antigravity-cli" && AGY_HINT,
@@ -2193,17 +2194,16 @@ export class RunOrchestrator {
         const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
         shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
       }
-      const agyReadOnly = readOnly || context.permissionMode === "ask";
       const settings = buildCliSettingsPayload(adapter.id, deniedAbs,
         mcpBridge
           ? {
               serverName: mcpBridge.serverName,
-              readOnly: adapter.id === "antigravity-cli" ? agyReadOnly : readOnly,
-              ...(adapter.id === "antigravity-cli" && agyReadOnly
+              readOnly: agyReadOnly || readOnly,
+              ...(agyReadOnly
                 ? { deniedServers: readAgyMcpServerNames({ cwd: worktreePath, exclude: mcpBridge.serverName }) }
                 : {})
             }
-          : adapter.id === "antigravity-cli" && agyReadOnly ? { readOnly: true } : undefined,
+          : agyReadOnly ? { readOnly: true } : undefined,
         effectiveReadOnlyPaths, testCommands, shellGuardCommand);
       // A long prompt is cut at its end, so optional folder listings only appear if they fit beside task instructions.
       const attachedPrompt = formatAttachedFoldersPrompt(active, forceReadOnly);

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { WorktreeManager } from "@acp/core";
+import { loadAcpConfig, WorktreeManager } from "@acp/core";
 import type { AdapterContract, AdapterResumeInput, AdapterRunInput, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -407,24 +407,30 @@ it("writes mcp(*) for writable agy runs and read-only MCP rules for ask runs", a
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-agy-mcp-modes-"));
   const worktreePath = path.join(dataDir, "worktree");
   fs.mkdirSync(worktreePath);
+  fs.writeFileSync(path.join(dataDir, ".acp.yaml"), JSON.stringify({
+    version: 1,
+    verify: { test: [{ command: "npm", args: ["test"], timeoutSec: 60 }] }
+  }));
   const db = openDatabase(path.join(dataDir, "acp.sqlite"));
   runMigrations(db);
   const repo = new DaemonRepository(db);
-  const workspace = repo.createWorkspace({ name: "agy-modes", rootPath: dataDir });
+  const created = repo.createWorkspace({ name: "agy-modes", rootPath: dataDir });
+  const workspace = repo.updateWorkspaceAcpConfig(created.id, loadAcpConfig(dataDir), true)!;
   const worktreeManager = new WorktreeManager();
   vi.spyOn(worktreeManager, "isDirty").mockResolvedValue(false);
   vi.spyOn(worktreeManager, "createWorktree").mockResolvedValue({ worktreePath, branchName: "acp/test" });
   vi.spyOn(worktreeManager, "unstageSnapshot").mockResolvedValue(undefined);
   vi.spyOn(worktreeManager, "getDiff").mockResolvedValue("");
-  const seenSettings: Record<string, { permissions?: { allow?: string[]; deny?: string[] } }> = {};
+  const seen: Record<string, { prompt: string; permissions?: { allow?: string[]; deny?: string[] } }> = {};
   const resolveAdapter = (): AdapterContract => ({
     id: "antigravity-cli", binary: process.execPath,
     capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true,
       supportsMcpInjection: true, supportsEffortFlag: false, supportsApprovalHook: false },
     buildCommand: (input) => {
-      if (input.settingsFile) {
-        seenSettings[input.permissionMode ?? "default"] = JSON.parse(fs.readFileSync(input.settingsFile, "utf8"));
-      }
+      const permissions = input.settingsFile
+        ? (JSON.parse(fs.readFileSync(input.settingsFile, "utf8")) as { permissions?: { allow?: string[]; deny?: string[] } }).permissions
+        : undefined;
+      seen[input.permissionMode ?? "default"] = { prompt: input.prompt, permissions };
       return { command: process.execPath, args: ["-e", "process.exit(0)"], cwd: input.cwd };
     },
     buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", "process.exit(0)"], cwd }),
@@ -439,12 +445,14 @@ it("writes mcp(*) for writable agy runs and read-only MCP rules for ask runs", a
   try {
     const autoEdit = await orchestrator.startOrQueue(workspace, "write", { permissionMode: "auto_edit" });
     await vi.waitFor(() => expect(repo.getTaskRun(autoEdit.run!.id)?.status).toBe("completed"), { timeout: 10_000 });
-    expect(seenSettings.auto_edit?.permissions?.allow).toContain("mcp(*)");
+    expect(seen.auto_edit?.permissions?.allow).toEqual(expect.arrayContaining(["mcp(*)", "command(npm test)"]));
+    expect(seen.auto_edit?.prompt).toContain("npm test");
 
     const ask = await orchestrator.startOrQueue(workspace, "ask", { permissionMode: "ask" });
     await vi.waitFor(() => expect(repo.getTaskRun(ask.run!.id)?.status).toBe("completed"), { timeout: 10_000 });
-    expect(seenSettings.ask?.permissions?.allow).toContain("mcp(acp/*)");
-    expect(seenSettings.ask?.permissions?.deny).toEqual(expect.arrayContaining(["write_file(*)", "command(*)", "unsandboxed(*)"]));
+    expect(seen.ask?.permissions?.allow).toEqual(["mcp(acp/*)"]);
+    expect(seen.ask?.permissions?.deny).toEqual(expect.arrayContaining(["write_file(*)", "command(*)", "unsandboxed(*)"]));
+    expect(seen.ask?.prompt).not.toContain("# Tests");
   } finally {
     await orchestrator.stopAll();
     db.close();
