@@ -32,11 +32,15 @@ import {
 } from "@acp/shared";
 import {
   applyRoutingSuggestion,
+  bootstrappedPaths,
   detectProjectSetup,
+  effectiveDenyPaths,
   loadAcpConfig,
+  matchDenyPath,
   scrubSecretsAndPii,
   suggestRouting,
   writeAcpYamlExclusive,
+  validateDiffRelPath,
   type RoutingConfigLoader,
   type WorktreeManager
 } from "@acp/core";
@@ -503,6 +507,67 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       checkpoints: deps.checkpoints?.list(task.id) ?? [],
       mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
+  });
+
+  app.get("/api/tasks/:id/diff/file", async (c) => {
+    const task = deps.repo.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    const worktree = task.worktreePath;
+    if (!worktree) return c.json({ error: "Worktree not found" }, 404);
+    const workspace = deps.repo.getWorkspace(task.workspaceId);
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+
+    const current = validateDiffRelPath(c.req.query("path"));
+    const oldPath = c.req.query("oldPath");
+    const previous = oldPath === undefined ? undefined : validateDiffRelPath(oldPath);
+    if (current === null || previous === null) {
+      return c.json({ error: "Invalid file path." }, 400);
+    }
+    const protectedFile = () => c.json({ error: "This file is protected and cannot be expanded." }, 403);
+    try {
+      const config = loadAcpConfig(workspace.rootPath);
+      const denyPatterns = effectiveDenyPaths(config);
+      const envTarget = config?.env.template ? config.env.target : undefined;
+      const recorded = new Set(bootstrappedPaths(worktree).map((p) => path.resolve(worktree, p)));
+      const isProtected = (rel: string): boolean => {
+        const norm = process.platform === "win32" ? rel.replace(/\\/g, "/") : rel;
+        if (matchDenyPath(norm, denyPatterns)) return true;
+        const absolute = path.resolve(worktree, rel);
+        if (envTarget && path.relative(path.resolve(worktree, envTarget), absolute) === "") return true;
+        for (const entry of recorded) {
+          const relative = path.relative(entry, absolute);
+          if (relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep))) {
+            return true;
+          }
+        }
+        return false;
+      };
+      if (isProtected(current) || (previous && isProtected(previous))) return protectedFile();
+      const realRoot = await fs.promises.realpath(worktree);
+      const resolvedCurrent = await fs.promises.realpath(path.resolve(realRoot, current)).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
+      if (resolvedCurrent && (!resolvedCurrent.startsWith(realRoot + path.sep) || isProtected(path.relative(realRoot, resolvedCurrent)))) {
+        return protectedFile();
+      }
+      const pairs = await deps.worktreeManager.listDiffFilePairs(worktree, workspace.mainBranch);
+      const normalizePairPath = (value: string) => process.platform === "win32" ? value.replace(/\\/g, "/") : value;
+      const entry = pairs.find((pair) => normalizePairPath(pair.path) === normalizePairPath(current));
+      if (!entry) return c.json({ error: "File not found in this diff." }, 404);
+      if (previous !== undefined && normalizePairPath(previous) !== normalizePairPath(entry.oldPath)) {
+        return c.json({ error: "File pair does not match this diff." }, 404);
+      }
+      if (isProtected(entry.oldPath)) return protectedFile();
+      return c.json(await deps.worktreeManager.readDiffFileContents(
+        worktree, workspace.mainBranch, entry.path, entry.oldPath, { isProtected }
+      ));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "FORBIDDEN") return protectedFile();
+      if (code === "BAD_REQUEST") return codedError(c, err);
+      return c.json({ error: "Could not read diff file." }, 500);
+    }
   });
 
   app.patch("/api/tasks/:id/selection", async (c) => {

@@ -6,7 +6,102 @@ import { childEnv, killProcessTree, resolveExecutable, runProcess, spawnProcess 
 import { WorktreeBootstrapManager } from "./worktree-bootstrap.js";
 
 const execFileAsync = promisify(execFile);
+const MAX_INLINE_BYTES = 1_048_576;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function inlineTooLarge(): Error {
+  return Object.assign(new Error("File is too large to expand inline."), { code: "BAD_REQUEST" });
+}
+
+export function validateDiffRelPath(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value.includes("\0") ||
+      path.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return null;
+  const segments = value.split(process.platform === "win32" ? /[\\/]/ : "/");
+  return !segments[0] || segments.includes("..") ? null : value;
+}
+
+function diffPath(value: string): string {
+  const validated = validateDiffRelPath(value);
+  if (validated === null) {
+    throw Object.assign(new Error("Invalid file path."), { code: "BAD_REQUEST" });
+  }
+  return validated;
+}
+
+function checkInlineSize(size: number): void {
+  if (size > MAX_INLINE_BYTES) throw inlineTooLarge();
+}
+
+function decodeInline(buffer: Buffer): string {
+  checkInlineSize(buffer.length);
+  if (buffer.subarray(0, 8192).includes(0)) {
+    throw Object.assign(new Error("Binary file cannot be expanded inline."), { code: "BAD_REQUEST" });
+  }
+  return buffer.toString("utf8");
+}
+
+function forbiddenFile(): Error {
+  return Object.assign(new Error("File cannot be expanded."), { code: "FORBIDDEN" });
+}
+
+async function readCurrentFile(
+  worktreePath: string, relPath: string, isProtected?: (relPath: string) => boolean
+): Promise<string> {
+  if (isProtected?.(relPath)) throw forbiddenFile();
+  const realRoot = await fs.promises.realpath(worktreePath);
+  const candidate = path.resolve(realRoot, relPath);
+  const prefix = realRoot + path.sep;
+  if (!candidate.startsWith(prefix)) throw forbiddenFile();
+  try {
+    const target = await fs.promises.realpath(candidate);
+    if (!target.startsWith(prefix) || isProtected?.(path.relative(realRoot, target))) throw forbiddenFile();
+    const entry = await fs.promises.lstat(target, { bigint: true });
+    if (entry.isSymbolicLink()) throw forbiddenFile();
+    if (!entry.isFile()) {
+      throw Object.assign(new Error("Expected a regular file."), { code: "BAD_REQUEST" });
+    }
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const handle = await fs.promises.open(target, flags);
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino) throw forbiddenFile();
+      // O_NOFOLLOW only covers the final component. Recheck parent links after opening.
+      if (await fs.promises.realpath(target) !== target) throw forbiddenFile();
+      checkInlineSize(Number(stat.size));
+      const buffer = Buffer.alloc(MAX_INLINE_BYTES + 1);
+      let total = 0;
+      while (total < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+      }
+      return decodeInline(buffer.subarray(0, total));
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    if ((err as NodeJS.ErrnoException).code === "ELOOP") throw forbiddenFile();
+    throw err;
+  }
+}
+
+async function readBaseFile(worktreePath: string, base: string, previous: string): Promise<string> {
+  const gitPath = process.platform === "win32" ? previous.replace(/\\/g, "/") : previous;
+  const git = resolveExecutable("git", ["show", `${base}:${gitPath}`], { cwd: worktreePath });
+  try {
+    const { stdout } = await execFileAsync(git.command, git.args, {
+      cwd: worktreePath, shell: false, windowsHide: true, encoding: "buffer",
+      maxBuffer: 2 * MAX_INLINE_BYTES, timeout: 5_000
+    });
+    return decodeInline(stdout);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (typeof code === "number" && code !== 0) return "";
+    if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw inlineTooLarge();
+    throw err;
+  }
+}
 const DEFAULT_HOOK_TIMEOUT_MS = 10 * 60_000;
 // The end explains a failure, and reports to the inbox are cut at 4000 characters.
 const MAX_ERROR_OUTPUT = 3000;
@@ -319,11 +414,52 @@ export class WorktreeManager {
     return `${header}--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${lines.length} @@\n${body}\n${newlineMarker}`;
   }
 
-  /** Changes of the task itself: commits the worker made count, commits that came from the base branch do not. */
-  async getDiff(worktreePath: string, baseBranch?: string): Promise<string> {
-    const base = (await this.mergeInProgress(worktreePath))
+  async listDiffFilePairs(
+    worktreePath: string, mainBranch: string
+  ): Promise<Array<{ oldPath: string; path: string }>> {
+    const base = await this.resolveDiffBase(worktreePath, mainBranch);
+    const tokens = splitNul(await runGit(["diff", "--name-status", "-z", base], worktreePath));
+    const pairs: Array<{ oldPath: string; path: string }> = [];
+    for (let i = 0; i < tokens.length; ) {
+      const status = tokens[i++] ?? "";
+      if (!status) continue;
+      if (status.startsWith("R") || status.startsWith("C")) {
+        const oldPath = tokens[i++] ?? "";
+        const newPath = tokens[i++] ?? "";
+        if (newPath) pairs.push({ oldPath: oldPath || newPath, path: newPath });
+      } else {
+        const filePath = tokens[i++] ?? "";
+        if (filePath) pairs.push({ oldPath: filePath, path: filePath });
+      }
+    }
+    for (const rel of await this.listUntracked(worktreePath)) {
+      pairs.push({ oldPath: rel, path: rel });
+    }
+    return pairs;
+  }
+
+  async readDiffFileContents(
+    worktreePath: string, mainBranch: string, relPath: string, oldRelPath?: string,
+    opts?: { isProtected?: (relPath: string) => boolean }
+  ): Promise<{ oldContents: string; newContents: string }> {
+    const current = diffPath(relPath);
+    const previous = oldRelPath === undefined ? current : diffPath(oldRelPath);
+    if (opts?.isProtected?.(previous)) throw forbiddenFile();
+    const newContents = await readCurrentFile(worktreePath, current, opts?.isProtected);
+    const base = await this.resolveDiffBase(worktreePath, mainBranch);
+    const oldContents = await readBaseFile(worktreePath, base, previous);
+    return { oldContents, newContents };
+  }
+
+  private async resolveDiffBase(worktreePath: string, baseBranch?: string): Promise<string> {
+    return (await this.mergeInProgress(worktreePath))
       ? "MERGE_HEAD"
       : baseBranch ? (await runGit(["merge-base", "HEAD", `refs/heads/${baseBranch}`], worktreePath)).trim() : "HEAD";
+  }
+
+  /** Changes of the task itself: commits the worker made count, commits that came from the base branch do not. */
+  async getDiff(worktreePath: string, baseBranch?: string): Promise<string> {
+    const base = await this.resolveDiffBase(worktreePath, baseBranch);
     const trackedDiff = await runGit(["-c", "core.quotePath=false", "diff", base], worktreePath);
     const untrackedList = await this.listUntracked(worktreePath);
     if (untrackedList.length === 0) return trackedDiff;

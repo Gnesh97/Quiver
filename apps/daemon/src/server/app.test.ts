@@ -768,6 +768,66 @@ errorRules: {}
     f.db.close();
   });
 
+  it("serves diff file contents and protects both paths", async () => {
+    const f = createFixture();
+    try {
+      const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+      const { app } = createDaemonApp({ ...f, orchestrator });
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+      const get = (query: string, id = task.id) =>
+        app.request(`http://127.0.0.1:4000/api/tasks/${id}/diff/file?${query}`, { headers: f.headers });
+      expect((await get("path=a.txt", "missing")).status).toBe(404);
+      expect((await get("path=a.txt")).status).toBe(404);
+      const { worktreePath, branchName } = await f.worktreeManager.createWorktree({
+        repoPath: f.workspace.rootPath, baseBranch: "trunk", taskId: task.id, worktreeRoot: path.join(f.dataDir, "worktrees")
+      });
+      f.repo.setTaskWorktree(task.id, worktreePath, branchName);
+      fs.writeFileSync(path.join(worktreePath, "a.txt"), "changed\n");
+      const response = await get("path=a.txt");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ oldContents: "hello\n", newContents: "changed\n" });
+      fs.writeFileSync(path.join(worktreePath, " spaced.txt"), "spaced\n");
+      expect(await (await get("path=%20spaced.txt")).json()).toEqual({ oldContents: "", newContents: "spaced\n" });
+      for (const query of ["", "path=../a.txt", "path=a.txt&oldPath=../a.txt", "path=%00", "path=/a.txt"]) {
+        expect((await get(query)).status).toBe(400);
+      }
+      for (const query of ["path=.env", "path=a.txt&oldPath=.env.local", "path=cert.pem", "path=private.key"]) {
+        const denied = await get(query);
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toEqual({ error: "This file is protected and cannot be expanded." });
+      }
+      fs.writeFileSync(path.join(worktreePath, ".env.example"), "EXAMPLE=1\n");
+      fs.writeFileSync(path.join(worktreePath, ".env.test.example"), "EXAMPLE=2\n");
+      expect((await get("path=.env.example")).status).toBe(200);
+      expect((await get("path=.env.test.example")).status).toBe(200);
+      expect((await get("path=not-in-diff.txt")).status).toBe(404);
+      expect((await get("path=a.txt&oldPath=.env.example")).status).toBe(404);
+      fs.writeFileSync(path.join(f.workspace.rootPath, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [private.txt]\n");
+      expect((await get("path=a.txt&oldPath=private.txt")).status).toBe(403);
+      const secrets = path.join(worktreePath, "secrets");
+      fs.mkdirSync(secrets);
+      fs.writeFileSync(path.join(secrets, "private.txt"), "secret");
+      fs.symlinkSync(secrets, path.join(worktreePath, "alias"), "junction");
+      expect((await get("path=alias/private.txt")).status).toBe(403);
+      const configFile = path.join(f.workspace.rootPath, ".acp.yaml");
+      fs.writeFileSync(configFile, "version: 1\nenv:\n  template: sample.txt\n  target: secrets/custom.txt\n");
+      fs.writeFileSync(path.join(secrets, "custom.txt"), "injected");
+      for (const query of ["path=secrets/custom.txt", "path=alias/custom.txt", "path=a.txt&oldPath=secrets/custom.txt"]) {
+        expect((await get(query)).status).toBe(403);
+      }
+      const gitDir = fs.readFileSync(path.join(worktreePath, ".git"), "utf8").replace(/^gitdir:\s*/, "").trim();
+      fs.writeFileSync(path.resolve(worktreePath, gitDir, "acp-bootstrapped"), JSON.stringify(["secrets/custom.txt", "cache"]));
+      fs.writeFileSync(configFile, "version: 1\n");
+      expect((await get("path=secrets/custom.txt")).status).toBe(403);
+      expect((await get("path=alias/custom.txt")).status).toBe(403);
+      expect((await get("path=cache/data.txt")).status).toBe(403);
+      fs.symlinkSync(f.workspace.rootPath, path.join(worktreePath, "outside"), "junction");
+      expect((await get("path=outside/a.txt")).status).toBe(403);
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("creates, lists and updates diff comments", async () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
