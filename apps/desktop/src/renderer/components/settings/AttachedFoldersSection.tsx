@@ -3,6 +3,7 @@ import type { AttachedFolder, AttachedFolderAccess, AttachedFolderInput, Workspa
 import { AlertTriangle, FolderPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { applyDraftLabels, shouldApplyPickerResult, withAddedFolder, withRemovedFolder, withUpdatedFolder } from "@/lib/attached-folders";
+import { parentDir, pickFolder } from "@/lib/folder-picker";
 import { cn } from "@/lib/utils";
 
 const MAX_ATTACHED_FOLDERS = 12;
@@ -73,7 +74,9 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
       setLimitError(`You can attach up to ${MAX_ATTACHED_FOLDERS} folders.`);
       return;
     }
-    const chosen = await window.acpBridge.selectFolder();
+    const lastAttached = latestFoldersRef.current.at(-1)?.path;
+    const startPath = (lastAttached ? parentDir(lastAttached) : undefined) ?? parentDir(workspace.rootPath);
+    const chosen = await pickFolder(startPath);
     if (chosen === null || !shouldApplyPickerResult(openedWorkspaceId, latestWorkspaceIdRef.current, mountedRef.current)) return;
     if (latestFoldersRef.current.length >= MAX_ATTACHED_FOLDERS) {
       setLimitError(`You can attach up to ${MAX_ATTACHED_FOLDERS} folders.`);

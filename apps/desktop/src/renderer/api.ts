@@ -19,7 +19,7 @@ declare global {
       platform: NodeJS.Platform;
       stopServiceAndQuit(): Promise<void>;
       getDaemonConnection(): Promise<DaemonConnection>;
-      selectFolder(): Promise<string | null>;
+      selectFolder(defaultPath?: string): Promise<string | null>;
       /** A Markdown file. */
       selectSkillFile(): Promise<string | null>;
       openInVsCode(targetPath: string): Promise<void>;

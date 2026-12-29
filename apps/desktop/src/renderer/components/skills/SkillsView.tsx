@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { COMMIT_NOTE, folderName, groupSkills, markRead, readState, readVersions, skillFailure, untrustedSkills, type SeenSkills } from "@/lib/skills";
 import { filterSkills, mergeSkills, waitingSkills, type SkillFilter } from "@/lib/skills-view";
 import { importFailure, openInstalls, SCRIPTS_NOTE, type InstallScope } from "@/lib/skill-install";
+import { pickFolder } from "@/lib/folder-picker";
 import { cn } from "@/lib/utils";
 import type { SkillInstalls } from "@/state/useSkillInstalls";
 import { useSkills } from "@/state/useSkills";
@@ -209,7 +210,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
               <DropdownMenuItem onSelect={() => setAdding({ kind: "github" })}>Add from GitHub</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void pickLocal(() => window.acpBridge.selectFolder())}>Add from folder</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void pickLocal(() => pickFolder())}>Add from folder</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void pickLocal(() => window.acpBridge.selectSkillFile())}>Add from file</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

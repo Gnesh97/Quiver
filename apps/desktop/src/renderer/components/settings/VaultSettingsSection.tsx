@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { addSharedVaultFolder, removeSharedVaultFolder } from "@/lib/vault";
+import { pickFolder } from "@/lib/folder-picker";
 
 export interface VaultSettingsSectionProps {
   config: VaultConfig | null;
@@ -47,7 +48,7 @@ export function VaultSettingsSection({
 
   async function handlePick(kind: "vault" | "shared") {
     const epoch = ++pickerEpochRef.current;
-    const chosen = await window.acpBridge.selectFolder().catch(() => undefined);
+    const chosen = await pickFolder(rootPath ?? undefined).catch(() => undefined);
     if (!mountedRef.current || epoch !== pickerEpochRef.current || chosen === null) return;
     if (chosen === undefined) {
       setLocalError("Could not open the folder picker. Try again.");
