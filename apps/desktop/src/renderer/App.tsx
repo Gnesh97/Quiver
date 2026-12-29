@@ -13,7 +13,7 @@ import { ChecksTab } from "./components/inspector/ChecksTab";
 import { ComposerContextStrip } from "./components/composer/ComposerContextStrip";
 import { WorkerMenuPopover } from "./components/composer/WorkerMenuPopover";
 import { ModelPicker } from "./components/composer/ModelPicker";
-import { ChatWork, type ChatWorkDraft } from "./components/composer/ChatWork";
+import { ChatWork, emptyChatWorkDraft, type ChatWorkDraft } from "./components/composer/ChatWork";
 import { useModelDrafts } from "./state/useModelDrafts";
 import { activeWarning } from "./lib/active-quota";
 import { pendingQuota } from "./lib/approvals";
@@ -170,11 +170,31 @@ export function App() {
 
   const [issueOpen, setIssueOpen] = useState(false);
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
+  const [chatPermissionModes, setChatPermissionModes] = useState<Record<string, PermissionMode>>({});
+  const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
   const outdatedDaemon = Boolean(conn?.outdated);
   const permissionMode: PermissionMode = outdatedDaemon ? "auto_edit" : (permissionModes[selectedWs] ?? "auto_edit");
   const setPermissionMode = (next: PermissionMode) => {
     if (!selectedWs) return;
     setPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
+  };
+  const chatPermissionMode: PermissionMode = outdatedDaemon
+    ? "auto_edit"
+    : (activeChat
+      ? (chatWorkDrafts[activeChat.id]?.permissionMode ?? chatPermissionModes[selectedWs] ?? "auto_edit")
+      : (chatPermissionModes[selectedWs] ?? "auto_edit"));
+  const setChatPermissionMode = (next: PermissionMode) => {
+    if (!selectedWs) return;
+    setChatPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
+    if (activeChat) {
+      setChatWorkDrafts((prev) => ({
+        ...prev,
+        [activeChat.id]: {
+          ...(prev[activeChat.id] ?? emptyChatWorkDraft(next)),
+          permissionMode: next
+        }
+      }));
+    }
   };
   const clearPermissionMode = (workspaceId: string) => {
     setPermissionModes((prev) => {
@@ -535,7 +555,6 @@ export function App() {
     selectedTaskId ?? undefined,
     Boolean(selectedTaskId && taskFinished)
   );
-  const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
   const showTaskVaultCard = view === "task" && Boolean(taskVaultCard) && Boolean(
     (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
@@ -812,7 +831,11 @@ export function App() {
                   onChange={leadSelection => activeChat
                     ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
                     : lead.onChange(leadSelection)} />
-                <WorkerMenuPopover {...workerMenu}
+                <WorkerMenuPopover
+                  permissionMode={chatPermissionMode}
+                  onPermissionModeChange={setChatPermissionMode}
+                  outdatedDaemon={outdatedDaemon}
+                  providers={providers}
                   summary={describeModelChoice(modelCatalog, worker.value, accountLabels).text}
                   modelPicker={
                     <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
@@ -823,7 +846,7 @@ export function App() {
                   autoWake={activeChat?.autoWake}
                   onAutoWakeChange={activeChat ? (autoWake) => handleUpdateChat(activeChat.id, { autoWake }) : undefined}
                   actions={activeChat ? (
-                    <ChatWork key={activeChat.id} {...picker} inherited={worker.value} outdated={outdatedDaemon}
+                    <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
                       saved={chatWorkDrafts[activeChat.id]}
                       onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
                       onStart={async (kind, request, selection, permissionMode) => {
@@ -856,14 +879,15 @@ export function App() {
                   </>}
                 />
               </>) : undefined}
-              footer={
-                <ComposerContextStrip workspaces={workspaces} project={project} tasks={tasks}
-                  onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace} onSelectTask={selectSidebarTask}
-                  onReloadSettings={project ? () => handleSyncConfig() : undefined}
-                  onOpenVsCode={canOpenWorktree ? handleOpenVsCode : undefined} />
-              }
             />
           </>)}
+          <div className="mt-auto shrink-0">
+            <ComposerContextStrip workspaces={workspaces} project={project} tasks={tasks}
+              onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace} onSelectTask={selectSidebarTask}
+              onReloadSettings={project ? () => handleSyncConfig() : undefined}
+              onOpenVsCode={canOpenWorktree ? handleOpenVsCode : undefined}
+              showSendHint={view !== "specs" && view !== "skills" && !blocked} />
+          </div>
         </main>
         </div>
         <Inspector
@@ -1041,6 +1065,7 @@ export function App() {
         <CommandPalette
           workspaces={workspaces}
           onSelectWorkspace={selectWorkspace}
+          onAddWorkspace={handleAddWorkspace}
           onSelectProfile={pickProfile}
           onOpenVsCode={handleOpenVsCode}
           onToggleTerminal={view !== "specs" && view !== "skills" ? toggleTerminal : undefined}

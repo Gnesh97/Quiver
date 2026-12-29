@@ -968,6 +968,7 @@ describe("first run to approved change", () => {
 
     await button("Feature specs").click();
     await inspector.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: /^Project:/ }).waitFor({ state: "visible" });
     await button("Skills").click();
     await inspector.waitFor({ state: "hidden" });
     await page.getByRole("navigation", { name: "Projects and conversations" }).getByRole("button", { name: chatTitle, exact: true }).first().click();
@@ -995,6 +996,12 @@ describe("first run to approved change", () => {
   it("shows the Appearance preferences in Settings", async () => {
     await button("Settings").click();
     const settings = page.getByRole("dialog", { name: "Settings", includeHidden: true });
+    const accountsTab = settings.getByRole("tab", { name: "AI accounts", exact: true });
+    await accountsTab.click();
+    await page.keyboard.press("ArrowDown");
+    await settings.getByRole("tab", { name: "Project", exact: true, selected: true }).waitFor();
+    await page.keyboard.press("ArrowUp");
+    await settings.getByRole("tab", { name: "AI accounts", exact: true, selected: true }).waitFor();
     await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
     for (const name of ["Show Igor", "Follow cursor", "Reduce motion"]) {
       await settings.getByRole("switch", { name, exact: true }).waitFor();

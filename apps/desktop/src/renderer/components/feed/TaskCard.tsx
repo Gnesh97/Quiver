@@ -31,9 +31,22 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
             {githubLeftovers(task)}
           </DialogDescription>
         </DialogHeader>
-        <DialogFooter>
+        <DialogFooter className="sm:items-center">
+          <Button
+            type="button"
+            size="xs"
+            variant="link"
+            className="mr-auto text-muted-foreground hover:text-destructive"
+            onClick={() => { setOpen(false); onDiscard(); }}
+          >
+            {label}
+          </Button>
           <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
-          <Button type="button" variant="destructive" onClick={() => { setOpen(false); onDiscard(); }}>{label}</Button>
+          <HoldToDiscardButton
+            label={merged ? "Hold to clean up" : "Hold to discard"}
+            title={merged ? "Hold to delete the separate work folder" : "Hold to permanently delete all files in this task's work folder"}
+            onDiscard={() => { setOpen(false); onDiscard(); }}
+          />
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -77,13 +90,7 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
         {!awaitingModel && summarizable.has(task.status) && (
           <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onSummarize}>Summarize in chat</Button>
         )}
-        {!task.mergeQueuedAt && task.worktreePath && discardableStatus.has(task.status) && (
-          <HoldToDiscardButton
-            label={task.status === "done" ? "Hold to clean up" : "Hold to discard"}
-            title={task.status === "done" ? "Hold to delete the separate work folder" : "Hold to discard this task's changes"}
-            onDiscard={onDiscard}
-          />
-        )}
+        <DiscardTaskButton task={task} onDiscard={onDiscard} />
       </div>
     </div>
   );

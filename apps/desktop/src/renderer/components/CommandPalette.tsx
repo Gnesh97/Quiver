@@ -7,6 +7,7 @@ import type { TaskProfileId, Workspace } from "@acp/shared";
 export interface CommandPaletteProps {
   workspaces: Workspace[];
   onSelectWorkspace: (id: string) => void;
+  onAddWorkspace?: () => void;
   onSelectProfile: (id: TaskProfileId) => void;
   onOpenVsCode: () => void;
   onToggleTerminal?: () => void;
@@ -25,6 +26,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const actions = [
     ...(props.onNewChat ? [{ key: "new-chat", label: "New chat", run: props.onNewChat }] : []),
+    ...(props.onAddWorkspace ? [{ key: "add-project", label: "Add project", run: props.onAddWorkspace }] : []),
     ...props.workspaces.map((workspace) => ({
       key: `workspace:${workspace.id}`,
       label: `Project: ${workspace.name} (${workspace.rootPath})`,

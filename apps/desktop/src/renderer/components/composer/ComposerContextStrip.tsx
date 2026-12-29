@@ -15,6 +15,7 @@ export interface ComposerContextStripProps {
   onSelectTask?: (task: Task) => void;
   onReloadSettings?: () => void;
   onOpenVsCode?: () => void;
+  showSendHint?: boolean;
 }
 
 const press = "transition-[background-color,color,transform] active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]";
@@ -23,7 +24,7 @@ const item = `flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text
 const popover = "w-72 max-w-(--radix-popover-content-available-width) p-1";
 
 export function ComposerContextStrip({
-  workspaces, project, tasks, onSelectWorkspace, onAddWorkspace, onSelectTask, onReloadSettings, onOpenVsCode
+  workspaces, project, tasks, onSelectWorkspace, onAddWorkspace, onSelectTask, onReloadSettings, onOpenVsCode, showSendHint = true
 }: ComposerContextStripProps) {
   const projectName = project?.name ?? "Choose a project";
   const branches = project ? tasks.filter((task) =>
@@ -109,7 +110,7 @@ export function ComposerContextStrip({
       </div>
       <div className="hidden items-center gap-3 text-[11px] text-subtle-foreground sm:flex">
         <span className="inline-flex items-center gap-1"><Kbd>{keys("K")}</Kbd> Commands</span>
-        <span className="inline-flex items-center gap-1"><Kbd>Enter</Kbd> Send</span>
+        {showSendHint && <span className="inline-flex items-center gap-1"><Kbd>Enter</Kbd> Send</span>}
       </div>
     </div>
   );
