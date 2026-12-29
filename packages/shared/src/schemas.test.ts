@@ -749,6 +749,10 @@ describe("lead chat check proposals", () => {
     expect(ProposeCheckInputSchema.parse({ command: [" git ", "status"], reason: " Inspect changes " })).toEqual({
       command: ["git", "status"], reason: "Inspect changes"
     });
+    expect(ProposeCheckInputSchema.parse({ command: [" rg ", "  enabled:", ""], reason: " Find indented " })).toEqual({
+      command: ["rg", "  enabled:", ""], reason: "Find indented"
+    });
+    expect(ProposeCheckInputSchema.safeParse({ command: ["   ", "status"], reason: "blank exe" }).success).toBe(false);
     expect(ProposeCheckInputSchema.safeParse({ command: [], reason: "empty" }).success).toBe(false);
     expect(ProposeCheckInputSchema.safeParse({ command: Array(21).fill("x"), reason: "too many" }).success).toBe(false);
   });

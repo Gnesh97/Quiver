@@ -109,7 +109,7 @@ function workspaceAccess(rootPath: string, dataDir: string) {
 
 type WorkspaceAccess = ReturnType<typeof workspaceAccess>;
 
-function* files(access: WorkspaceAccess, dir: string): Generator<string> {
+function* files(access: WorkspaceAccess, dir: string, state?: { truncated: boolean }): Generator<string> {
   const queue = [normalizeRelative(dir)];
   let scanned = 0;
   for (const folder of queue) {
@@ -117,7 +117,10 @@ function* files(access: WorkspaceAccess, dir: string): Generator<string> {
     const entries = workspaceIo(() => fs.opendirSync(file));
     try {
       for (let entry = workspaceIo(() => entries.readSync()); entry; entry = workspaceIo(() => entries.readSync())) {
-        if (++scanned > MAX_SCAN_ENTRIES) return;
+        if (++scanned > MAX_SCAN_ENTRIES) {
+          if (state) state.truncated = true;
+          return;
+        }
         if (/[\\:]/.test(entry.name)) continue;
         const relative = path.posix.join(folder, entry.name);
         if (access.denied(relative) || access.denied(path.posix.join(canonical, entry.name))) continue;
@@ -210,7 +213,9 @@ async function searchCandidates(access: WorkspaceAccess, glob?: string) {
     if (error instanceof ProcessError && error.reason === "output too large") {
       return { paths: error.stdout.split("\0").slice(0, -1), truncated: true };
     }
-    return { paths: files(access, "."), truncated: false };
+    const state = { truncated: false };
+    const collected = Array.from(files(access, ".", state));
+    return { paths: collected, truncated: state.truncated };
   }
 }
 
@@ -335,9 +340,23 @@ export function registerInspectTools(
         const match = `${scrub(relative)}:${index + 1}:${line}`;
         const size = Buffer.byteLength(JSON.stringify(match)) + 1;
         if (size + bytes > budget) {
-          const remaining = Math.max(0, budget - bytes - 3);
-          const prefix = new TextDecoder().decode(Buffer.from(match).subarray(0, remaining), { stream: true });
-          if (prefix && Buffer.byteLength(JSON.stringify(prefix)) + 1 <= budget - bytes) matches.push(prefix);
+          const room = budget - bytes;
+          const head = `${scrub(relative)}:${index + 1}:`;
+          const clip = (candidate: string): string => {
+            let lo = 0;
+            let hi = candidate.length;
+            while (lo < hi) {
+              const mid = Math.ceil((lo + hi) / 2);
+              const slice = candidate.slice(0, mid);
+              if (Buffer.byteLength(JSON.stringify(slice)) + 1 <= room) lo = mid;
+              else hi = mid - 1;
+            }
+            return candidate.slice(0, lo);
+          };
+          const pos = line.indexOf(query);
+          const snippet = pos > 40 ? line.slice(Math.max(0, pos - 40)) : line;
+          const prefix = clip(`${head}${snippet}`) || clip(match);
+          if (prefix) matches.push(prefix);
           return finish(true);
         }
         matches.push(match);

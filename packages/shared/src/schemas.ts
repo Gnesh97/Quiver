@@ -1041,7 +1041,7 @@ export const CheckProposalSchema = z.object({
   id: z.string().min(1),
   chatSessionId: z.string().min(1),
   workspaceId: z.string().min(1),
-  command: z.array(z.string().min(1)).min(1),
+  command: z.array(z.string()).min(1).refine((args) => Boolean(args[0]?.trim()), "Executable name is required"),
   reason: z.string().min(1).max(500),
   status: CheckProposalStatusSchema,
   exitCode: z.number().int().nullable(),
@@ -1052,7 +1052,9 @@ export const CheckProposalSchema = z.object({
 export type CheckProposal = z.infer<typeof CheckProposalSchema>;
 
 export const ProposeCheckInputSchema = z.object({
-  command: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+  command: z.array(z.string().max(200)).min(1).max(20)
+    .refine((args) => Boolean(args[0]?.trim()), "Executable name is required")
+    .transform((args) => [(args[0] ?? "").trim(), ...args.slice(1)]),
   reason: z.string().trim().min(1).max(500)
 });
 export type ProposeCheckInput = z.infer<typeof ProposeCheckInputSchema>;
