@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess, spawnProcess, killedPids, waitForAllExits } from "./process-tree.js";
+import {
+  childEnv, isProcessAlive, killProcessTree, processStartTime, resolveExecutable, runProcess,
+  spawnProcess, killedPids, waitForAllExits, windowsPowerShellPath, windowsSystem32Path
+} from "./process-tree.js";
 
 const tmpDirs: string[] = [];
 
@@ -31,6 +34,35 @@ describe("processStartTime", () => {
 });
 
 describe("childEnv", () => {
+  it("strips inherited host settings case-insensitively and keeps account directories", () => {
+    const hostNames = [
+      "ELECTRON_RUN_AS_NODE", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_EFFORT", "claude_code_messaging_socket"
+    ];
+    try {
+      for (const name of hostNames) vi.stubEnv(name, "host");
+      vi.stubEnv("CLAUDE_CONFIG_DIR", "claude-profile");
+      vi.stubEnv("CODEX_HOME", "codex-profile");
+      const env = childEnv(undefined, ["claude_config_dir", "CODEX_HOME"]);
+      expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "claude-profile", CODEX_HOME: "codex-profile" });
+      const names = Object.keys(env).map((name) => name.toUpperCase());
+      for (const name of hostNames) expect(names).not.toContain(name.toUpperCase());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps explicit host settings even when dropped by name", () => {
+    vi.stubEnv("CLAUDECODE", "host");
+    try {
+      const env = childEnv({ claudeCode: "explicit" }, ["CLAUDECODE"]);
+      expect(Object.entries(env).filter(([name]) => name.toUpperCase() === "CLAUDECODE"))
+        .toEqual([["claudeCode", "explicit"]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps the daemon's own settings from what it starts, but not the values meant for it", async () => {
     vi.stubEnv("ACP_CONFIG_DIR", "daemon");
     vi.stubEnv("GNSH_OTHER", "inherited");
@@ -72,6 +104,20 @@ describe("childEnv", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("Windows system paths", () => {
+  it.each([
+    { env: { SystemRoot: "D:\\Windows", SYSTEMROOT: "E:\\Win", windir: "C:\\Windows" }, root: "D:\\Windows" },
+    { env: { SYSTEMROOT: "E:\\Win" }, root: "E:\\Win" },
+    { env: { windir: "F:\\Win" }, root: "F:\\Win" },
+    { env: { WINDIR: "G:\\Win" }, root: "G:\\Win" },
+    { env: { sYsTeMrOoT: "H:\\Win" }, root: "H:\\Win" },
+    { env: {}, root: "C:\\Windows" }
+  ])("resolves tools under $root", ({ env, root }) => {
+    expect(windowsSystem32Path("taskkill.exe", env)).toBe(root + "\\System32\\taskkill.exe");
+    expect(windowsPowerShellPath(env)).toBe(root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
   });
 });
 
