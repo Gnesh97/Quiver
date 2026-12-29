@@ -3,7 +3,9 @@ import type Database from "better-sqlite3";
 import {
   initialSelectionState, ModelSelectionSchema, type ModelSelection,
   AcpProjectConfigSchema,
+  AttachedFolderSchema,
   type AcpProjectConfig,
+  type AttachedFolder,
   type Artifact,
   type ArtifactKind,
   type ChatMessage,
@@ -46,6 +48,7 @@ interface WorkspaceRow {
   root_path: string;
   main_branch: string;
   acp_config_json: string | null;
+  attached_folders_json: string;
   allow_bootstrap_commands: number;
   created_at: string;
   updated_at: string;
@@ -256,6 +259,20 @@ const parseAcpConfig = (json: string | null): AcpProjectConfig | null => {
   }
 };
 
+const parseAttachedFolders = (json: string | null): AttachedFolder[] => {
+  if (!json) return [];
+  try {
+    const items: unknown = JSON.parse(json);
+    if (!Array.isArray(items)) return [];
+    return items.flatMap((item: unknown) => {
+      const parsed = AttachedFolderSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    });
+  } catch {
+    return [];
+  }
+};
+
 const mapWorkspace = (r: WorkspaceRow): Workspace => ({
   id: r.id,
   name: r.name,
@@ -263,6 +280,7 @@ const mapWorkspace = (r: WorkspaceRow): Workspace => ({
   mainBranch: r.main_branch,
   allowBootstrapCommands: Boolean(r.allow_bootstrap_commands),
   acpConfig: parseAcpConfig(r.acp_config_json),
+  attachedFolders: parseAttachedFolders(r.attached_folders_json),
   createdAt: r.created_at,
   updatedAt: r.updated_at
 });
@@ -530,6 +548,7 @@ export class DaemonRepository {
       mainBranch,
       allowBootstrapCommands,
       acpConfig,
+      attachedFolders: [],
       createdAt: now,
       updatedAt: now
     };
@@ -556,6 +575,14 @@ export class DaemonRepository {
         .run(json, Number(allowBootstrapCommands), now, id);
     }
     return this.getWorkspace(id);
+  }
+
+  updateWorkspaceAttachedFolders(workspaceId: string, folders: AttachedFolder[]): Workspace {
+    const row = this.db
+      .prepare("UPDATE workspaces SET attached_folders_json = ?, updated_at = ? WHERE id = ? RETURNING *")
+      .get(JSON.stringify(folders), new Date().toISOString(), workspaceId) as WorkspaceRow | undefined;
+    if (!row) throw new Error("Workspace not found");
+    return mapWorkspace(row);
   }
 
   createDiffComment(input: {

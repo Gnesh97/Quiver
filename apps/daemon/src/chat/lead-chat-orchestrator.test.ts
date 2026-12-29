@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import { processStartTime, ProvidersConfigLoader } from "@acp/core";
@@ -973,5 +973,64 @@ describe("LeadChatOrchestrator", () => {
     await expect(lead.sendMessage(session.id, "hi", [{ scope: "global", name: "gone" }])).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(repo.listChatMessages(session.id)).toEqual([]);
     expect(repo.getChatSession(session.id)?.status).toBe("idle");
+  });
+
+  function attachTempFolder(access: "read-only" | "read-write" = "read-only"): string {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "acp-lead-attached-"));
+    onTestFinished(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    const folder = fs.realpathSync.native(temp);
+    workspace = repo.updateWorkspaceAttachedFolders(workspace.id, [{ id: "docs", path: folder, label: "Docs", access }]);
+    return folder;
+  }
+
+  it("forces read-only access for a read-write attached folder", async () => {
+    createLead([["claude-a", "claude-code"]]);
+    const folder = attachTempFolder("read-write");
+    fs.writeFileSync(path.join(folder, ".env"), "PRIVATE=value");
+    let settings: unknown;
+    onCall = ({ input }) => { settings = JSON.parse(fs.readFileSync(input.settingsFile!, "utf8")); };
+
+    await lead.sendMessage(newSession().id, "Inspect the attached docs");
+
+    const { input } = calls[0]!;
+    expect(input.addDirs).toContain(folder);
+    expect(input.writableDirs ?? []).toEqual([]);
+    const claudePath = folder.replaceAll("\\", "/").replace(/^([A-Z]):\//i, (_, drive: string) => `/${drive.toLowerCase()}/`);
+    expect(settings).toMatchObject({ permissions: { deny: expect.arrayContaining([
+      `Edit(${claudePath})`, `Edit(${claudePath}/**)`,
+      ...[".obsidian", ".trash", ".git", ".env"].map((name) => `Read(${claudePath}/${name})`)
+    ]) } });
+    expect(input.prompt).toContain(`# Attached Folders\n- Docs (read-only): ${folder}`);
+  });
+
+  it("skips a deleted attached folder and still replies", async () => {
+    const folder = attachTempFolder();
+    fs.rmSync(folder, { recursive: true });
+
+    const result = await lead.sendMessage(newSession().id, "Inspect the workspace");
+
+    expect(result.message.role).toBe("assistant");
+    expect(calls[0]!.input.addDirs).not.toContain(folder);
+    expect(calls[0]!.input.prompt).not.toContain(folder);
+  });
+
+  it("preserves the complete user request under the attached folder prompt budget", async () => {
+    createLead([["claude-a", "claude-code"]]);
+    attachTempFolder();
+    const session = newSession();
+    repo.createChatMessage({ chatSessionId: session.id, role: "user", content: "h".repeat(800), linkedTaskIds: [], membershipId: null });
+    const overhead = promptCost(buildLeadHandoffPrompt({
+      messages: repo.listChatMessages(session.id), tasks: [], userMessage: "", reason: "Continuing an existing conversation"
+    }));
+    const ending = "\nReturn the final status verbatim.";
+    // The request and history fill the budget before the attached folder section is added.
+    const request = `${"q".repeat(MAX_PROMPT_CHARS - overhead - promptCost(ending))}${ending}`;
+
+    await lead.sendMessage(session.id, request);
+
+    const { prompt } = calls[0]!.input;
+    expect(prompt).toContain("# Attached Folders");
+    expect(prompt).toContain(request);
+    expect(prompt).not.toContain("prompt truncated");
   });
 });

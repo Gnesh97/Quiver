@@ -14,6 +14,7 @@ export interface AdapterRunInput {
   prompt: string;
   settingsFile?: string;
   addDirs?: string[];
+  writableDirs?: string[];
   mcpConfigFile?: string;
   mcpBridge?: AdapterMcpBridgeConfig;
   model?: string;
@@ -29,6 +30,7 @@ export interface AdapterResumeInput {
   prompt: string;
   settingsFile?: string;
   addDirs?: string[];
+  writableDirs?: string[];
   mcpConfigFile?: string;
   mcpBridge?: AdapterMcpBridgeConfig;
   model?: string;

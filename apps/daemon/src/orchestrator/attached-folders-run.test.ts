@@ -1,0 +1,95 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { cleanup, setup, warnings } from "./run-skills.test.setup.js";
+
+afterEach(cleanup);
+
+function fixture(adapter = "claude-code") {
+  const f = setup(adapter, { withSkills: false });
+  const drafts = path.join(f.home, "drafts");
+  const reference = path.join(f.home, "reference");
+  fs.mkdirSync(drafts);
+  fs.mkdirSync(reference);
+  const workspace = f.repo.updateWorkspaceAttachedFolders(f.ws.id, [
+    { id: "drafts", label: "Working notes", path: drafts, access: "read-write" },
+    { id: "reference", label: "Reference", path: reference, access: "read-only" }
+  ]);
+
+  async function launch(permissionMode: "auto_edit" | "ask") {
+    const { task, run } = await f.orchestrator.startOrQueue(workspace, "Review notes", { permissionMode });
+    expect(run).not.toBeNull();
+    expect(f.launches).toHaveLength(1);
+    const { input, deny } = f.launches[0]!;
+    if (adapter === "claude-code") expect(input.settingsFile).toBeTruthy();
+    return { input, deny, warnings: warnings(f, task.id) };
+  }
+
+  return { drafts, reference, launch };
+}
+
+function claudePath(file: string) {
+  return file.replaceAll("\\", "/").replace(/^([A-Z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`);
+}
+
+it.each(["auto_edit", "ask"] as const)("applies %s access to attached folders", async (mode) => {
+  const { drafts, reference, launch } = fixture();
+  const { input, deny } = await launch(mode);
+  const writable = mode === "auto_edit";
+  expect(input.addDirs).toEqual(expect.arrayContaining([drafts, reference]));
+  expect(input.writableDirs ?? []).toEqual(writable ? [drafts] : []);
+  expect(input.prompt).toContain([
+    "# Attached Folders",
+    `- Working notes (${writable ? "read-write" : "read-only"}): ${drafts}`,
+    `- Reference (read-only): ${reference}`
+  ].join("\n"));
+
+  for (const folder of [drafts, reference]) {
+    const root = claudePath(folder);
+    for (const target of [root, `${root}/**`]) {
+      if (writable && folder === drafts) expect(deny).not.toContain(`Edit(${target})`);
+      else expect(deny).toContain(`Edit(${target})`);
+    }
+  }
+});
+
+it("keeps a writable attachment read-only for Codex and warns", async () => {
+  const { drafts, launch } = fixture("codex-cli");
+  const { input, warnings } = await launch("auto_edit");
+  expect(input.addDirs).toContain(drafts);
+  expect(input.writableDirs).toBeUndefined();
+  expect(input.prompt).toContain(`- Working notes (read-only): ${drafts}`);
+  expect(warnings).toContain("Codex cannot enforce protected-path deny rules inside writable attached folders; keeping attached folders read-only for this run.");
+});
+
+it("denies reads and writes to protected paths inside a writable attachment", async () => {
+  const { drafts, launch } = fixture();
+  const protectedPaths = [".obsidian", ".trash", ".git"].map(name => path.join(drafts, name));
+  for (const directory of protectedPaths) fs.mkdirSync(directory);
+  const env = path.join(drafts, ".env");
+  fs.writeFileSync(env, "");
+
+  const { deny } = await launch("auto_edit");
+  for (const file of [...protectedPaths, env]) {
+    const target = claudePath(file);
+    expect(deny).toContain(`Read(${target})`);
+    expect(deny).toContain(`Edit(${target})`);
+  }
+  for (const directory of protectedPaths) {
+    const target = `${claudePath(directory)}/**`;
+    expect(deny).toContain(`Read(${target})`);
+    expect(deny).toContain(`Edit(${target})`);
+  }
+});
+
+it("warns and skips a deleted attachment while launching with the remaining folder", async () => {
+  const { drafts, reference, launch } = fixture();
+  fs.rmdirSync(drafts);
+
+  const { input, warnings } = await launch("auto_edit");
+  expect(input.addDirs).toContain(reference);
+  expect(input.addDirs).not.toContain(drafts);
+  expect(input.writableDirs ?? []).not.toContain(drafts);
+  expect(input.prompt).not.toContain(drafts);
+  expect(warnings).toContainEqual(expect.stringContaining("Working notes"));
+});

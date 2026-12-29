@@ -53,13 +53,17 @@ import {
   buildTaskEnv,
   bySkillScope,
   classifyEscalation,
+  collectAttachedDeniedPaths,
+  fitAttachedFoldersForArgv,
   compileContext,
   computeRoutingSignals,
+  formatAttachedFoldersPrompt,
   isProcessAlive,
   killLeftovers,
   killProcessTree,
   loadAcpConfig,
   removeFolder,
+  resolveActiveAttachedFolders,
   resolveExecutable,
   loadSkillRegistry,
   routeTask2D,
@@ -234,6 +238,7 @@ export interface RunOrchestratorDeps {
   repo: DaemonRepository;
   worktreeManager: WorktreeManager;
   dataDir: string;
+  configDir?: string;
   providerPool?: ProviderPool;
   getErrorRules?: () => ErrorRules;
   getMaxHandoffs?: () => number;
@@ -2098,10 +2103,29 @@ export class RunOrchestrator {
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
       const readOnly = context.profile === "cross_review";
-      // Read again: the user may have turned the approval off since the task started.
+      // Read again: the user may have changed folder access or command approval since the task started.
+      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
+      const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
+        workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
+      });
+      const { fitted: active, skipped, argvCost } = fitAttachedFoldersForArgv(resolvedActive);
+      for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
+      if (warnings.length > 0) this.warnOnce(taskId, warnings.join("\n"));
+      const codexReadOnlyDowngrade = adapter.id === "codex-cli" && !readOnly && context.permissionMode !== "ask" &&
+        active.some((f) => f.access === "read-write");
+      const forceReadOnly = readOnly || context.permissionMode === "ask" || adapter.id === "codex-cli";
+      if (codexReadOnlyDowngrade) {
+        this.warnOnce(taskId, "Codex cannot enforce protected-path deny rules inside writable attached folders; keeping attached folders read-only for this run.");
+      }
+      const attachedReadOnly = active.filter((folder) => forceReadOnly || folder.access === "read-only").map((folder) => folder.path);
+      const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly])];
+      const writableDirs = forceReadOnly ? [] : active.filter((folder) => folder.access === "read-write").map((folder) => folder.path);
       const testCommands = readOnly || adapter.id === "codex-cli" ? []
-        : approvedTestCommands(this.deps.repo.getWorkspace(workspace.id) ?? workspace);
-      const deniedAbs = [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths];
+        : approvedTestCommands(currentWorkspace);
+      const deniedAbs = [
+        ...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths,
+        ...collectAttachedDeniedPaths(active, context.acpConfig)
+      ];
       let shellGuardCommand: string | undefined;
       if (adapter.id === "claude-code" && !readOnly && context.permissionMode === "full_auto") {
         guardConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-guard.json`);
@@ -2112,14 +2136,19 @@ export class RunOrchestrator {
               ? item.payload.commandHashes.filter((h): h is string => typeof h === "string")
               : [])
           : [];
-        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, approvedCommandHashes });
+        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, readOnlyPaths: effectiveReadOnlyPaths, approvedCommandHashes });
         const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
         shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
       }
       const settings = buildCliSettingsPayload(adapter.id, deniedAbs,
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands, shellGuardCommand);
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly },
+        effectiveReadOnlyPaths, testCommands, shellGuardCommand);
       // A long prompt is cut at its end, so the room for the hint is taken off first.
-      const hint = [adapter.id === "antigravity-cli" && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
+      const hint = [
+        adapter.id === "antigravity-cli" && AGY_HINT,
+        testCommands.length > 0 && testHint(testCommands),
+        formatAttachedFoldersPrompt(active, forceReadOnly)
+      ]
         .filter(Boolean).map((block) => `\n\n${block}`).join("");
       const hintCost = [...hint].reduce((sum, character) => sum + promptCost(character), 0);
       if (settings) {
@@ -2133,8 +2162,11 @@ export class RunOrchestrator {
       }
       const input = {
         mcpConfigFile, mcpBridge,
-        cwd: worktreePath, prompt: clampCliPrompt(request.promptText, MAX_PROMPT_CHARS - hintCost) + hint, settingsFile,
-        addDirs: this.deps.skills && skillDirs(context.skills, offered),
+        cwd: worktreePath,
+        prompt: clampCliPrompt(request.promptText, Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost)) + hint,
+        settingsFile,
+        addDirs: [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path)])],
+        ...(writableDirs.length > 0 ? { writableDirs } : {}),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         permissionMode: context.permissionMode,
         readOnly

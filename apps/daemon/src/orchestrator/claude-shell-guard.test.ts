@@ -31,6 +31,48 @@ describe("evaluateShellGuard", () => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "node -e x /repo/secret.pem" } }, config).blocked).toBe(true);
   });
 
+  it("ignores Claude deny globs and still blocks concrete protected paths", () => {
+    const withGlobs = { ...config, deniedPaths: ["/repo/.git/**", "/repo/.git", "/repo/**/*.pem", "/repo/secret.pem"] };
+    const check = (command: string) => evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, withGlobs);
+    expect(check('rg --glob "/repo/**/*.pem" foo /repo/docs')).toEqual({ blocked: false });
+    expect(check("ls /repo/.git/objects").reason).toContain("protected path /repo/.git.");
+    expect(check("ls /repo/secret.pem").reason).toContain("protected path /repo/secret.pem.");
+    expect(check("cat /repo/secret.pem").blocked).toBe(true);
+  });
+
+  it.each([
+    "cat /repo/reference/copy.txt",
+    "ls /repo/reference 2>/dev/null",
+    "Get-Content /repo/reference/notes > $null",
+    "rg query /repo/reference",
+    "cp /repo/reference/notes ./local-notes.txt",
+    "Copy-Item /repo/reference/notes ./local-notes.txt",
+    "cp /repo/reference/notes ./out.txt && echo ok > ./log.txt"
+  ])("allows read-only inspection with %s", (command) => {
+    expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, {
+      ...config, readOnlyPaths: ["/repo/reference"]
+    })).toEqual({ blocked: false });
+  });
+
+  it.each([
+    "echo x >/repo/reference/notes",
+    "Set-Content /repo/reference/notes x",
+    "rm /repo/reference/notes 2>/dev/null",
+    "cp ./local.txt /repo/reference/notes",
+    "cp -t /repo/reference ./local.txt",
+    "Copy-Item ./local.txt -Destination /repo/reference/notes",
+    "tar -xf /repo/archive.tar -C /repo/reference",
+    "sed -i s/x/y/ /repo/reference/notes",
+    'node -e "fs.writeFileSync(\'/repo/reference/notes\', \'x\')"',
+    "git -C /repo/reference reset --hard"
+  ])("blocks writes to a read-only path with %s", (command) => {
+    expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, {
+      ...config, readOnlyPaths: ["/repo/reference"], approvedCommandHashes: [hashShellCommand(command)]
+    })).toEqual({
+      blocked: true, reason: "Blocked by Quiver: command may modify read-only path /repo/reference."
+    });
+  });
+
   it("enforces inspection and protected paths even for approved commands", () => {
     const inspect = (command: string) => evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, {
       ...config,
@@ -91,5 +133,14 @@ describe("claude-shell-guard CLI", () => {
     expect(run({ tool_name: "Bash", tool_input: { command: "git --version" } }).status).toBe(0);
     fs.writeFileSync(configFile, JSON.stringify({ ...settings, readOnlyOnly: "false" }));
     expect(run(payload).stderr).toContain("Invalid guard config");
+
+    fs.writeFileSync(configFile, JSON.stringify({ deniedPaths: [], approvedCommandHashes: [], readOnlyPaths: [dir] }));
+    expect(run({ tool_name: "Bash", tool_input: { command: `echo x > "${path.join(dir, "notes")}"` } }).status).toBe(2);
+    for (const readOnlyPaths of [dir, [dir, 1], null]) {
+      fs.writeFileSync(configFile, JSON.stringify({ deniedPaths: [], approvedCommandHashes: [], readOnlyPaths }));
+      const result = run(payload);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("Invalid guard config");
+    }
   });
 });

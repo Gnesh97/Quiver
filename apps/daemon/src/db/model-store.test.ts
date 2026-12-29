@@ -48,7 +48,7 @@ function fixture() {
 it("upgrades 013 twice without inferring a pin", () => {
   const { db, repo, task, chat } = fixture();
   runMigrations(db);
-  expect(db.pragma("user_version", { simple: true })).toBe(17);
+  expect(db.pragma("user_version", { simple: true })).toBe(18);
   expect(db.pragma("foreign_key_check")).toEqual([]);
   expect(repo.models.readTask(task.id).selection).toEqual({ mode: "auto" });
   expect(repo.models.readChat(chat.id).lead.selection).toEqual({ mode: "auto" });
