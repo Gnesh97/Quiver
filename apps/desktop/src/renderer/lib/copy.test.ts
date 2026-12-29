@@ -44,7 +44,8 @@ function visibleText(): { file: string; text: string }[] {
   const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/approval-text.ts", "lib/checks.ts",
     "lib/setup.ts", "lib/setup-helpers.ts", "lib/activity.ts", "lib/skills.ts", "lib/skills-view.ts",
     "lib/skill-install.ts", "lib/time.ts", "lib/live-clock.ts", "lib/attached-folders.ts", "lib/vault.ts",
-    "lib/changed-file-kind.ts", "lib/diff-collapse.ts", "lib/diff-model.ts", "lib/accounts-summary.ts"];
+    "lib/changed-file-kind.ts", "lib/diff-collapse.ts", "lib/diff-model.ts", "lib/accounts-summary.ts",
+    "lib/entity-chips.ts", "lib/file-links.ts"];
   const out = sources.flatMap((file) => textIn(readFileSync(new URL(file.replaceAll("\\", "/"), renderer), "utf8")).map((text) => ({ file, text })));
   // copy.ts is the dictionary itself: every string it can return is read.
   const copy = readFileSync(new URL("lib/copy.ts", renderer), "utf8");

@@ -1,9 +1,12 @@
-import { Children, isValidElement, memo, useState, type ReactNode } from "react";
+import { Children, createContext, isValidElement, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { GithubEntitySummary } from "@acp/shared";
 import { Button } from "@/components/ui/button";
+import { remarkEntityChips, type EntityChipData, type EntityParseContext } from "@/lib/entity-chips";
 import { splitMarkdownStreamBlocks } from "@/lib/markdown-stream-blocks";
 import { remarkKeepWindowsPaths } from "@/lib/markdown-windows-paths";
+import { EntityChip, type EntityChipProps } from "./EntityChip";
 
 function textOf(node: ReactNode): string {
   return Children.toArray(node).map((child) =>
@@ -29,7 +32,43 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-const components: Components = {
+interface MarkdownEntityContextValue {
+  entitySummaries?: Readonly<Record<string, GithubEntitySummary>>;
+  parentSuffixByPath?: ReadonlyMap<string, string>;
+  onOpenGithub?: EntityChipProps["onOpenGithub"];
+  onOpenFile?: EntityChipProps["onOpenFile"];
+  onOpenVaultNote?: EntityChipProps["onOpenVaultNote"];
+}
+
+const MarkdownEntityContext = createContext<MarkdownEntityContextValue>({});
+
+function parseEntity(raw: unknown): EntityChipData | null {
+  if (typeof raw !== "string") return null;
+  try {
+    return JSON.parse(raw) as EntityChipData;
+  } catch {
+    return null;
+  }
+}
+
+function QuiverEntityNode({ node }: { node?: { properties?: Record<string, unknown> } }) {
+  const ctx = useContext(MarkdownEntityContext);
+  const entity = parseEntity(node?.properties?.["data-entity"] ?? node?.properties?.dataEntity);
+  if (!entity) return null;
+  const summary = entity.kind === "file" ? null : ctx.entitySummaries?.[entity.key] ?? null;
+  return (
+    <EntityChip
+      entity={entity}
+      summary={summary}
+      parentSuffixByPath={ctx.parentSuffixByPath}
+      onOpenGithub={ctx.onOpenGithub}
+      onOpenFile={ctx.onOpenFile}
+      onOpenVaultNote={ctx.onOpenVaultNote}
+    />
+  );
+}
+
+const baseComponents: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{children}</code>,
   // The window blocks navigation, so an address is shown to be read and copied.
@@ -54,25 +93,86 @@ const components: Components = {
   hr: () => <hr className="my-4" />
 };
 
-const remarkPlugins = [remarkGfm, remarkKeepWindowsPaths];
+const entityComponents: Components = {
+  ...baseComponents,
+  "quiver-entity": QuiverEntityNode
+} as Components;
 
-const MarkdownBlock = memo(({ text }: { text: string }) => (
+const baseRemarkPlugins = [remarkGfm, remarkKeepWindowsPaths];
+
+type RemarkPlugins = NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
+
+const MarkdownBlock = memo(({ text, remarkPlugins, components }: {
+  text: string;
+  remarkPlugins: RemarkPlugins;
+  components: Components;
+}) => (
   <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
     {text}
   </ReactMarkdown>
 ));
 
+export interface MarkdownProps {
+  text: string;
+  entityContext?: EntityParseContext;
+  entitySummaries?: Readonly<Record<string, GithubEntitySummary>>;
+  parentSuffixByPath?: ReadonlyMap<string, string>;
+  onOpenGithub?: EntityChipProps["onOpenGithub"];
+  onOpenFile?: EntityChipProps["onOpenFile"];
+  onOpenVaultNote?: EntityChipProps["onOpenVaultNote"];
+}
+
 /** A reply as written: formatting only, nothing that loads or navigates. */
-export function Markdown({ text }: { text: string }) {
-  const split = splitMarkdownStreamBlocks(text);
-  return (
+export function Markdown({
+  text,
+  entityContext,
+  entitySummaries,
+  parentSuffixByPath,
+  onOpenGithub,
+  onOpenFile,
+  onOpenVaultNote
+}: MarkdownProps) {
+  const hasEntityContext = Boolean(entityContext);
+  const workspaceRoot = entityContext?.workspaceRoot ?? null;
+  const vaultRoot = entityContext?.vaultRoot ?? null;
+  const defaultRepo = entityContext?.defaultRepo ?? null;
+  const attachedKey = entityContext?.attachedFolders?.join("\0") ?? "";
+  const remarkPlugins = useMemo<RemarkPlugins>(() => {
+    if (!hasEntityContext) return baseRemarkPlugins;
+    return [
+      ...baseRemarkPlugins,
+      () => remarkEntityChips({
+        workspaceRoot,
+        vaultRoot,
+        defaultRepo,
+        attachedFolders: attachedKey ? attachedKey.split("\0") : []
+      })
+    ];
+  }, [hasEntityContext, workspaceRoot, vaultRoot, defaultRepo, attachedKey]);
+
+  const entityCtxValue = useMemo<MarkdownEntityContextValue>(
+    () => ({ entitySummaries, parentSuffixByPath, onOpenGithub, onOpenFile, onOpenVaultNote }),
+    [entitySummaries, parentSuffixByPath, onOpenGithub, onOpenFile, onOpenVaultNote]
+  );
+
+  const components = hasEntityContext ? entityComponents : baseComponents;
+  const split = useMemo(() => splitMarkdownStreamBlocks(text), [text]);
+  const body = (
     <div className="min-w-0 break-words text-sm leading-6 [&>:first-child]:mt-0 [&>:last-child]:mb-0">
       {split && split.finished.length > 0 ? (
         <>
-          {split.finished.map((block, index) => <MarkdownBlock key={index} text={block} />)}
-          {split.tail ? <MarkdownBlock key={split.finished.length} text={split.tail} /> : null}
+          {split.finished.map((block, index) => (
+            <MarkdownBlock key={index} text={block} remarkPlugins={remarkPlugins} components={components} />
+          ))}
+          {split.tail ? (
+            <MarkdownBlock key={split.finished.length} text={split.tail} remarkPlugins={remarkPlugins} components={components} />
+          ) : null}
         </>
-      ) : <MarkdownBlock key={0} text={text} />}
+      ) : <MarkdownBlock key={0} text={text} remarkPlugins={remarkPlugins} components={components} />}
     </div>
   );
+
+  return hasEntityContext
+    ? <MarkdownEntityContext.Provider value={entityCtxValue}>{body}</MarkdownEntityContext.Provider>
+    : body;
 }

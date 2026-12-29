@@ -70,4 +70,32 @@ describe("Markdown", () => {
     );
     expect(render(String.raw`C:\\Users\\me\\.quiver`)).not.toContain(String.raw`\\`);
   });
+
+  it("renders inline entity chips without touching fenced code or bare numbers", () => {
+    const html = renderToStaticMarkup(createElement(Markdown, {
+      text: "See PR #76 and bare #123 and `#18181c` and release notes.\n\n```ts\n// PR #99\n```\n\nFile apps/desktop/src/App.tsx:12",
+      entityContext: { workspaceRoot: String.raw`C:\repo`, vaultRoot: String.raw`C:\Vault`, defaultRepo: "demo/app" },
+      entitySummaries: {
+        "demo/app:pr:76": {
+          key: "demo/app:pr:76",
+          kind: "pr",
+          label: "PR #76",
+          title: "Capsule composer",
+          status: "merged",
+          url: "https://github.com/demo/app/pull/76",
+          meta: "Checks passed"
+        }
+      },
+      onOpenGithub: () => {},
+      onOpenFile: () => {}
+    }));
+    expect(html).toContain("PR #76");
+    expect(html).toContain("text-merged");
+    expect(html).toContain("App.tsx · L12");
+    expect(html).toContain("bare #123");
+    expect(html).toContain("#18181c");
+    expect(html).toContain("release notes");
+    expect(html).toContain("// PR #99");
+    expect(html).not.toContain("quiver-entity");
+  });
 });

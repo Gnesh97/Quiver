@@ -598,6 +598,11 @@ export function App() {
               <ChatView
                 key={activeChat.id}
                 paused={chatPaused} accountLabels={accountLabels}
+                conn={conn}
+                workspaceId={selectedWs}
+                workspaceRoot={project?.rootPath ?? null}
+                vaultRoot={vaultConfig?.rootPath ?? null}
+                attachedFolders={project?.attachedFolders?.map((folder) => folder.path)}
                 taskWaitingForModel={taskWaitingForModel}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 loading={!messagesByChat[activeChat.id]}

@@ -9,12 +9,13 @@ import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-
 import { resolveDialogDefaultPath } from "./dialog-path.js";
 import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
+import { buildObsidianOpenUrl, resolveAllowedLocalFile } from "./open-local.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
 import { APP_ID } from "./app-id.js";
 import { createNotifications } from "./notifications.js";
 import { createElectronEngine, createFeedEngine, createUpdater, FEED_URL, loopbackFeed, waitForWritable } from "./updater.js";
 import { userDataDir } from "./user-data.js";
-import { openDirectoryInVsCode } from "./vscode.js";
+import { openDirectoryInVsCode, openFileInVsCode } from "./vscode.js";
 import { windowChrome } from "./window-options.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -239,6 +240,55 @@ async function boot() {
 
   ipcMain.handle("acp:open-in-vscode", (_evt, targetPath: string) => {
     openDirectoryInVsCode(targetPath);
+  });
+
+  const fetchAllowedRoots = async (): Promise<{ allRoots: string[]; vaultRoot: string | null }> => {
+    const headers = { Authorization: `Bearer ${runtime.token}` };
+    const [wsRes, vaultRes] = await Promise.all([
+      fetch(`http://127.0.0.1:${runtime.port}/api/workspaces`, { headers }),
+      fetch(`http://127.0.0.1:${runtime.port}/api/vault/config`, { headers })
+    ]);
+    const allRoots: string[] = [];
+    let vaultRoot: string | null = null;
+    if (wsRes.ok) {
+      const data = await wsRes.json() as { workspaces?: { rootPath?: string; attachedFolders?: { path?: string }[] }[] };
+      for (const ws of data.workspaces ?? []) {
+        if (typeof ws.rootPath === "string" && ws.rootPath) allRoots.push(ws.rootPath);
+        for (const folder of ws.attachedFolders ?? []) {
+          if (typeof folder.path === "string" && folder.path) allRoots.push(folder.path);
+        }
+      }
+    }
+    if (vaultRes.ok) {
+      const data = await vaultRes.json() as { config?: { rootPath?: string | null } };
+      if (typeof data.config?.rootPath === "string" && data.config.rootPath) {
+        vaultRoot = data.config.rootPath;
+        allRoots.push(vaultRoot);
+      }
+    }
+    return { allRoots, vaultRoot };
+  };
+
+  ipcMain.handle("acp:open-file-in-vscode", async (_evt, targetPath: unknown, opts?: unknown) => {
+    const { allRoots } = await fetchAllowedRoots();
+    const realFile = resolveAllowedLocalFile(targetPath, allRoots);
+    const raw = (opts && typeof opts === "object") ? opts as { line?: unknown; column?: unknown } : {};
+    const parsedOpts: { line?: number; column?: number } = {};
+    if (raw.line !== undefined) {
+      if (typeof raw.line !== "number") throw new Error("Invalid line number");
+      parsedOpts.line = raw.line;
+    }
+    if (raw.column !== undefined) {
+      if (typeof raw.column !== "number") throw new Error("Invalid column number");
+      parsedOpts.column = raw.column;
+    }
+    return openFileInVsCode(realFile, parsedOpts);
+  });
+
+  ipcMain.handle("acp:open-in-obsidian", async (_evt, targetPath: unknown) => {
+    const { vaultRoot } = await fetchAllowedRoots();
+    const realFile = resolveAllowedLocalFile(targetPath, vaultRoot ? [vaultRoot] : []);
+    await shell.openExternal(buildObsidianOpenUrl(realFile));
   });
 
   ipcMain.handle("acp:open-on-github", (_evt, url: unknown) => shell.openExternal(githubLink(url)));

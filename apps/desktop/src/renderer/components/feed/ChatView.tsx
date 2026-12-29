@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import type { ChatMessage, Task } from "@acp/shared";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
+import { daemonApi, type DaemonConnection } from "@/api";
 import { chatMessageText } from "@/lib/copy";
+import { extractGithubEntityRefs, parseEntitySegments, type EntityParseContext } from "@/lib/entity-chips";
+import { disambiguateFilePaths } from "@/lib/file-links";
+import { viewOnGithub } from "@/lib/github";
 import { tickTextContent } from "@/lib/live-clock";
 import { deriveReplyDurationMs, formatDuration, formatFullTimestamp, formatLiveElapsed, formatMessageTimestamp, previousUserMessage } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -19,6 +24,11 @@ interface ChatViewProps {
   running: boolean;
   paused?: boolean;
   accountLabels?: Readonly<Record<string, string>>;
+  conn?: DaemonConnection | null;
+  workspaceId?: string | null;
+  workspaceRoot?: string | null;
+  vaultRoot?: string | null;
+  attachedFolders?: readonly string[];
   taskWaitingForModel?: (taskId: string) => boolean;
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
@@ -62,7 +72,7 @@ function messageTime(messages: ChatMessage[], index: number) {
 
 /** The conversation. Typing happens in the composer below it. */
 export function ChatView(props: ChatViewProps) {
-  const { messages, running, paused, requests, accountLabels = {} } = props;
+  const { messages, running, paused, requests, accountLabels = {}, conn, workspaceId, workspaceRoot, vaultRoot, attachedFolders } = props;
   const streamingText = paused ? "" : props.streamingText;
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -81,6 +91,140 @@ export function ChatView(props: ChatViewProps) {
     tickTextContent((nowMs) => `Thinking · ${formatLiveElapsed(nowMs - startMs)}`, Boolean(running && !paused)),
     [startMs, running, paused]
   );
+
+  const ENTITY_TTL_MS = 60_000;
+  const attachedKey = attachedFolders?.join("\0") ?? "";
+  const [resolvedRepo, setResolvedRepo] = useState<string | null>(null);
+  const [entitySummaries, setEntitySummaries] = useState<Record<string, GithubEntitySummary>>({});
+  const [batchTick, setBatchTick] = useState(0);
+  const inFlightEntityKeysRef = useRef<Set<string>>(new Set());
+  const fetchedEntityAtRef = useRef<Map<string, number>>(new Map());
+  const activeWorkspaceRef = useRef<string | null | undefined>(workspaceId);
+  const mountedRef = useRef(true);
+  activeWorkspaceRef.current = workspaceId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    setResolvedRepo(null);
+    setEntitySummaries({});
+    setBatchTick(0);
+    inFlightEntityKeysRef.current.clear();
+    fetchedEntityAtRef.current.clear();
+  }, [workspaceId]);
+
+  const entityContext = useMemo<EntityParseContext | undefined>(() => {
+    if (!workspaceRoot && !vaultRoot && !attachedKey) return undefined;
+    return {
+      workspaceRoot: workspaceRoot ?? null,
+      vaultRoot: vaultRoot ?? null,
+      attachedFolders: attachedKey ? attachedKey.split("\0") : [],
+      defaultRepo: resolvedRepo
+    };
+  }, [workspaceRoot, vaultRoot, attachedKey, resolvedRepo]);
+
+  const settledRefs = useMemo(() => {
+    if (!conn || !workspaceId || running || Boolean(streamingText)) return [];
+    const seen = new Set<string>();
+    const refs: ReturnType<typeof extractGithubEntityRefs> = [];
+    for (const message of messages) {
+      if (message.role !== "assistant") continue;
+      for (const ref of extractGithubEntityRefs(message.content, resolvedRepo, Number.POSITIVE_INFINITY)) {
+        const key = githubEntityKey(ref, null);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        refs.push(ref);
+      }
+    }
+    return refs;
+  }, [conn, workspaceId, running, streamingText, messages, resolvedRepo]);
+
+  useEffect(() => {
+    if (!conn || !workspaceId || running || Boolean(streamingText) || settledRefs.length === 0) return;
+    const reqWorkspaceId = workspaceId;
+    const now = Date.now();
+    const missing = settledRefs
+      .filter((ref) => {
+        const key = `${reqWorkspaceId}:${githubEntityKey(ref, null)}`;
+        if (inFlightEntityKeysRef.current.has(key)) return false;
+        const fetchedAt = fetchedEntityAtRef.current.get(key);
+        return fetchedAt === undefined || now - fetchedAt >= ENTITY_TTL_MS;
+      })
+      .slice(0, 15);
+    if (missing.length === 0) return;
+    const requestKeys = missing.map((ref) => `${reqWorkspaceId}:${githubEntityKey(ref, null)}`);
+    for (const key of requestKeys) inFlightEntityKeysRef.current.add(key);
+    void daemonApi.resolveGithubEntities(conn, reqWorkspaceId, { refs: missing })
+      .then((res) => {
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspaceId) return;
+        const completedAt = Date.now();
+        for (const key of requestKeys) {
+          inFlightEntityKeysRef.current.delete(key);
+          fetchedEntityAtRef.current.set(key, completedAt);
+        }
+        if (res.repo) setResolvedRepo((prev) => prev ?? res.repo);
+        setEntitySummaries((prev) => ({ ...prev, ...res.entities }));
+        setBatchTick((tick) => tick + 1);
+      })
+      .catch(() => {
+        if (activeWorkspaceRef.current === reqWorkspaceId) {
+          for (const key of requestKeys) inFlightEntityKeysRef.current.delete(key);
+        }
+      });
+  }, [conn, workspaceId, running, streamingText, settledRefs, batchTick]);
+
+  const parentSuffixByPath = useMemo(() => {
+    if (!entityContext) return undefined;
+    const paths: string[] = [];
+    for (const message of messages) {
+      if (message.role !== "assistant") continue;
+      for (const segment of parseEntitySegments(message.content, entityContext)) {
+        if (segment.type === "entity" && segment.entity.kind === "file") paths.push(segment.entity.path);
+      }
+    }
+    return paths.length > 0 ? disambiguateFilePaths(paths) : undefined;
+  }, [messages, entityContext]);
+
+  const [diffSummaries, setDiffSummaries] = useState<Record<string, { version: string; summary: TaskDiffSummary }>>({});
+  const fetchedDiffKeysRef = useRef<Set<string>>(new Set());
+
+  const linkedTasks = useMemo(() => {
+    const ids = new Set(messages.flatMap((m) => m.linkedTaskIds));
+    return props.tasks.filter((task) => ids.has(task.id));
+  }, [messages, props.tasks]);
+
+  useEffect(() => {
+    if (!conn || linkedTasks.length === 0) return;
+    for (const task of linkedTasks) {
+      const version = task.updatedAt;
+      const key = `${conn.baseUrl}:${task.id}:${version}`;
+      if (fetchedDiffKeysRef.current.has(key)) continue;
+      fetchedDiffKeysRef.current.add(key);
+      void daemonApi.getTaskDiffSummary(conn, task.id)
+        .then((summary) => {
+          if (!mountedRef.current) return;
+          setDiffSummaries((prev) => ({ ...prev, [task.id]: { version, summary } }));
+        })
+        .catch(() => {
+          fetchedDiffKeysRef.current.delete(key);
+        });
+    }
+  }, [conn, linkedTasks]);
+
+  const handleOpenFile = useCallback((filePath: string, opts?: { line?: number; column?: number }) => {
+    void window.acpBridge.openFileInVsCode(filePath, opts).catch(() => {
+      toast.error("Could not open file", { description: filePath });
+    });
+  }, []);
+
+  const handleOpenVaultNote = useCallback((filePath: string) => {
+    void window.acpBridge.openInObsidian(filePath).catch(() => {
+      toast.error("Could not open note", { description: filePath });
+    });
+  }, []);
 
   useEffect(() => {
     const el = feedRef.current;
@@ -128,7 +272,17 @@ export function ChatView(props: ChatViewProps) {
       {messages.map((message, index) => (
         <div key={message.id} className="flex flex-col gap-2">
           {message.role === "assistant"
-            ? <Markdown text={message.content} />
+            ? (
+              <Markdown
+                text={message.content}
+                entityContext={entityContext}
+                entitySummaries={entitySummaries}
+                parentSuffixByPath={parentSuffixByPath}
+                onOpenGithub={viewOnGithub}
+                onOpenFile={handleOpenFile}
+                onOpenVaultNote={handleOpenVaultNote}
+              />
+            )
             : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
           {messageTime(messages, index)}
           {message.linkedTaskIds.map((taskId) => {
@@ -136,6 +290,7 @@ export function ChatView(props: ChatViewProps) {
             return task && (
               <TaskCard key={task.id} task={task} warning={props.warningFor(task)} selected={task.id === props.selectedTaskId} busy={running || Boolean(paused)}
                 awaitingModel={props.taskWaitingForModel?.(task.id)}
+                diffSummary={diffSummaries[task.id]?.version === task.updatedAt ? diffSummaries[task.id]!.summary : null}
                 onOpen={() => props.onSelectTask(task.id)} onViewChanges={() => props.onViewChanges(task.id)}
                 onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
             );
