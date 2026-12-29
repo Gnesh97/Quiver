@@ -488,7 +488,8 @@ export function App() {
   const renderVaultCard = (
     sync: typeof inspectorVaultSync,
     scopedList: typeof workspaceVaultSyncs,
-    taskId?: string
+    taskId?: string,
+    allowPropose = true
   ) => {
     if (!vaultConnected || !project) return null;
     const currentSubpath = project.vaultSubpath;
@@ -500,7 +501,7 @@ export function App() {
         vaultSubpath={targetLabel}
         sync={sync}
         previousUndoable={previousUndoable}
-        canPropose={Boolean(currentSubpath)}
+        canPropose={Boolean(currentSubpath && allowPropose)}
         canApply={Boolean(currentSubpath && sync?.vaultSubpath === currentSubpath)}
         busy={vaultSyncBusy}
         disabled={!conn || outdatedDaemon}
@@ -513,8 +514,13 @@ export function App() {
       />
     );
   };
-  const inspectorVaultCard = renderVaultCard(inspectorVaultSync, workspaceVaultSyncs);
-  const taskVaultCard = renderVaultCard(taskVaultSync, taskScopedVaultSyncs, selectedTaskId && taskFinished ? selectedTaskId : undefined);
+  const inspectorVaultCard = renderVaultCard(inspectorVaultSync, workspaceVaultSyncs, undefined, true);
+  const taskVaultCard = renderVaultCard(
+    taskVaultSync,
+    taskScopedVaultSyncs,
+    selectedTaskId ?? undefined,
+    Boolean(selectedTaskId && taskFinished)
+  );
   const showTaskVaultCard = view === "task" && Boolean(taskVaultCard) && Boolean(
     (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
