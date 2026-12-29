@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
 import type { Artifact, AttachedFolderInput, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { CheckProposal, QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
+import type { UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -13,6 +14,7 @@ import { forget, notificationFor, remember, type SeenStatuses } from "../lib/not
 import { taskInput } from "../lib/plan";
 import { moveSkills, removeSkills } from "../lib/skill-input";
 import { upsertSpec } from "../lib/spec";
+import { upsertVaultSync } from "../lib/vault";
 import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
 import { useSkillInstalls } from "./useSkillInstalls";
@@ -29,6 +31,10 @@ function upsertCheck(checks: CheckProposal[], check: CheckProposal) {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function vaultUnavailable(error: unknown): boolean {
+  return error instanceof RequestError && (error.status === 404 || error.status === 503);
 }
 
 /** A short confirmation that goes away by itself. */
@@ -64,6 +70,23 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [savingAttachedFolders, setSavingAttachedFolders] = useState(false);
   const [attachedFoldersError, setAttachedFoldersError] = useState<string | null>(null);
   const clearAttachedFoldersError = useCallback(() => setAttachedFoldersError(null), []);
+  const [vaultConfig, setVaultConfig] = useState<VaultConfig | null>(null);
+  const vaultConfigRevisionRef = useRef(0);
+  const [savingVaultConfig, setSavingVaultConfig] = useState(false);
+  const [vaultConfigError, setVaultConfigError] = useState<string | null>(null);
+  const [savingWorkspaceVault, setSavingWorkspaceVault] = useState(false);
+  const [workspaceVaultError, setWorkspaceVaultError] = useState<string | null>(null);
+  const [vaultSyncsByWs, setVaultSyncsByWs] = useState<Record<string, VaultSyncRecord[]>>({});
+  const vaultSyncsRef = useRef(vaultSyncsByWs);
+  const [vaultSyncBusy, setVaultSyncBusy] = useState(false);
+  const vaultSyncPendingRef = useRef(false);
+  const [vaultSyncError, setVaultSyncError] = useState<string | null>(null);
+  const clearVaultConfigError = useCallback(() => setVaultConfigError(null), []);
+  const clearWorkspaceVaultError = useCallback(() => setWorkspaceVaultError(null), []);
+  const clearVaultSyncError = useCallback(() => setVaultSyncError(null), []);
+  const upsertSync = useCallback((sync: VaultSyncRecord) => {
+    setVaultSyncsByWs((prev) => ({ ...prev, [sync.workspaceId]: upsertVaultSync(prev[sync.workspaceId] ?? [], sync) }));
+  }, []);
   const [tasks, storeTasks] = useState<Task[]>([]);
   const [providers, setProviders] = useState<ProviderState[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>([]);
@@ -144,6 +167,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   // Kept per project and per task, so a switch cannot send text somewhere else.
   workspacesRef.current = workspaces;
+  vaultSyncsRef.current = vaultSyncsByWs;
   selectedWsRef.current = selectedWs;
   selectedChatIdRef.current = selectedChatId;
   const promptKey = draftKey({ mode: "newTask", workspaceId: selectedWs });
@@ -271,11 +295,24 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     let ws: WebSocket | null = null;
     let reconnect: ReturnType<typeof setTimeout> | undefined;
     let opened = false;
+    function refreshVaultConfig(c: DaemonConnection) {
+      const revision = ++vaultConfigRevisionRef.current;
+      daemonApi.getVaultConfig(c)
+        .then(({ config }) => {
+          if (!cancelled && revision === vaultConfigRevisionRef.current) setVaultConfig(config);
+        })
+        .catch((e: unknown) => {
+          if (!cancelled && revision === vaultConfigRevisionRef.current && !c.outdated && !vaultUnavailable(e)) {
+            setVaultConfigError(errorMessage(e));
+          }
+        });
+    }
     window.acpBridge
       .getDaemonConnection()
       .then(async (c) => {
         if (cancelled) return;
         setConn(c);
+        refreshVaultConfig(c);
         const [{ workspaces: wsList }, { tasks: taskList }, { providers: providerList }, { items: pendingInbox }] = await Promise.all([
           daemonApi.listWorkspaces(c),
           daemonApi.listTasks(c),
@@ -309,6 +346,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           setSkillsRevision((revision) => revision + 1);
           setProblemsRevision((revision) => revision + 1);
           setCatalogRevision((revision) => revision + 1);
+          refreshVaultConfig(c);
           daemonApi.getRebaseStatus(c)
             .then(({ items }) => { if (!cancelled) setRebaseStatus(items); })
             // A daemon from an older app version may not know this route yet.
@@ -329,6 +367,11 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
             const msg = WsServerMessageSchema.parse(JSON.parse(String(evt.data)));
             if (msg.kind === "workspace.updated") {
               setWorkspaces((prev) => prev.map((w) => (w.id === msg.workspace.id ? msg.workspace : w)));
+            } else if (msg.kind === "vault.config.updated") {
+              vaultConfigRevisionRef.current += 1;
+              setVaultConfig(msg.config);
+            } else if (msg.kind === "vault.sync.updated") {
+              upsertSync(msg.sync);
             } else if (msg.kind === "task.updated") {
               if (deletedTaskIdsRef.current.has(msg.task.id)) return;
               taskUpdatesRef.current[msg.task.id] = (taskUpdatesRef.current[msg.task.id] ?? 0) + 1;
@@ -425,7 +468,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       clearTimeout(reconnect);
       ws?.close();
     };
-  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage, setStreamingByChat, updateInstall, updateQuotaNotice, updateSpec, seedWorkspaceStatuses]);
+  }, [hydrateRun, rememberRun, selectTask, updateInbox, updateArtifact, addNotice, updateChatSession, addChatMessage, setStreamingByChat, updateInstall, updateQuotaNotice, updateSpec, seedWorkspaceStatuses, upsertSync]);
 
   useEffect(() => {
     if (!conn) return;
@@ -572,6 +615,27 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         setSpecs((prev) => current.reduce(upsertSpec, prev));
       })
       .catch((e: unknown) => { if (!cancelled) setError(errorMessage(e)); });
+    return () => { cancelled = true; };
+  }, [conn, selectedWs, liveRevision]);
+
+  useEffect(() => {
+    if (!conn || !selectedWs || conn.outdated) return;
+    let cancelled = false;
+    const before = vaultSyncsRef.current[selectedWs] ?? [];
+    daemonApi.listVaultSyncs(conn, selectedWs)
+      .then(({ syncs }) => {
+        if (cancelled) return;
+        setVaultSyncsByWs((prev) => ({
+          ...prev,
+          // The upsert keeps newer records. Prefer live updates during this fetch on timestamp ties.
+          [selectedWs]: syncs.reduce((items, sync) => {
+            const existing = items.find((item) => item.id === sync.id);
+            if (existing && existing.updatedAt === sync.updatedAt && !before.includes(existing)) return items;
+            return upsertVaultSync(items, sync);
+          }, prev[selectedWs] ?? [])
+        }));
+      })
+      .catch((e: unknown) => { if (!cancelled && !vaultUnavailable(e)) setVaultSyncError(errorMessage(e)); });
     return () => { cancelled = true; };
   }, [conn, selectedWs, liveRevision]);
 
@@ -873,6 +937,91 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     } finally {
       setSavingAttachedFolders(false);
     }
+  }
+
+  async function handleUpdateVaultConfig(input: UpdateVaultConfigInput): Promise<boolean> {
+    if (!conn || savingVaultConfig) return false;
+    setVaultConfigError(null);
+    setSavingVaultConfig(true);
+    try {
+      const { config } = await daemonApi.updateVaultConfig(conn, input);
+      vaultConfigRevisionRef.current += 1;
+      setVaultConfig(config);
+      setVaultConfigError(null);
+      return true;
+    } catch (e: unknown) {
+      setVaultConfigError(errorMessage(e));
+      return false;
+    } finally {
+      setSavingVaultConfig(false);
+    }
+  }
+
+  async function handleUpdateWorkspaceVault(workspaceId: string, vaultSubpath: string | null): Promise<boolean> {
+    if (!conn || savingWorkspaceVault) return false;
+    setWorkspaceVaultError(null);
+    setSavingWorkspaceVault(true);
+    try {
+      const { workspace } = await daemonApi.updateWorkspaceVault(conn, workspaceId, vaultSubpath);
+      setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
+      return true;
+    } catch (e: unknown) {
+      setWorkspaceVaultError(errorMessage(e));
+      return false;
+    } finally {
+      setSavingWorkspaceVault(false);
+    }
+  }
+
+  async function runVaultSyncAction(
+    action: (c: DaemonConnection) => Promise<{ sync: VaultSyncRecord }>,
+    message?: string,
+    workspaceId?: string
+  ): Promise<boolean> {
+    if (!conn || vaultSyncBusy || vaultSyncPendingRef.current) return false;
+    vaultSyncPendingRef.current = true;
+    setVaultSyncError(null);
+    setVaultSyncBusy(true);
+    try {
+      const { sync } = await action(conn);
+      upsertSync(sync);
+      setVaultSyncError(null);
+      if (message) saved(message);
+      return true;
+    } catch (e: unknown) {
+      setVaultSyncError(errorMessage(e));
+      const refreshWsId = workspaceId ?? selectedWsRef.current;
+      if (refreshWsId && !conn.outdated) {
+        void daemonApi.listVaultSyncs(conn, refreshWsId)
+          .then(({ syncs }) => {
+            setVaultSyncsByWs((prev) => ({
+              ...prev,
+              [refreshWsId]: syncs.reduce((list, item) => upsertVaultSync(list, item), prev[refreshWsId] ?? [])
+            }));
+          })
+          .catch(() => {});
+      }
+      return false;
+    } finally {
+      vaultSyncPendingRef.current = false;
+      setVaultSyncBusy(false);
+    }
+  }
+
+  function handleStartVaultSync(workspaceId: string, taskId?: string): Promise<boolean> {
+    return runVaultSyncAction((c) => daemonApi.startVaultSync(c, workspaceId, { taskId }), undefined, workspaceId);
+  }
+
+  function handleApplyVaultSync(syncId: string): Promise<boolean> {
+    return runVaultSyncAction((c) => daemonApi.applyVaultSync(c, syncId), "Vault notes updated");
+  }
+
+  function handleDiscardVaultSync(syncId: string): Promise<boolean> {
+    return runVaultSyncAction((c) => daemonApi.discardVaultSync(c, syncId));
+  }
+
+  function handleUndoVaultSync(syncId: string): Promise<boolean> {
+    return runVaultSyncAction((c) => daemonApi.undoVaultSync(c, syncId), "Vault notes restored");
   }
 
   async function handleSyncConfig(allowBootstrapCommands?: boolean) {
@@ -1285,6 +1434,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
+    vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,
+    savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
+    vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
+    handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
     handleSyncConfig, savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,

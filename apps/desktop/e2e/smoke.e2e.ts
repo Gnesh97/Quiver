@@ -892,6 +892,56 @@ describe("first run to approved change", () => {
     }
   });
 
+  it("configures an Obsidian vault, maps a project folder, previews, applies, and undoes note updates", async () => {
+    const vaultDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-e2e-vault-")));
+    const projectDir = path.join(vaultDir, "Notes", "Demo");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const summaryFile = path.join(projectDir, "Summary.md");
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const vaultSection = settings.getByRole("region", { name: "Obsidian vault" });
+    const projectVault = settings.getByRole("region", { name: "Project vault folder" });
+    try {
+      await app.evaluate(({ dialog }, target) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
+      }, vaultDir);
+      await button("Settings").click();
+      await settings.getByRole("tab", { name: "Notes" }).click();
+      await vaultSection.getByRole("button", { name: "Choose vault" }).click();
+      await vaultSection.getByText(vaultDir, { exact: true }).waitFor();
+
+      await app.evaluate(({ dialog }, target) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
+      }, projectDir);
+      await settings.getByRole("tab", { name: "Project" }).click();
+      await projectVault.getByRole("button", { name: "Choose" }).click();
+      await projectVault.getByRole("button", { name: "Clear" }).waitFor();
+      await page.keyboard.press("Escape");
+      await settings.waitFor({ state: "detached" });
+
+      const changesToggle = button("Changes");
+      if (await changesToggle.getAttribute("aria-pressed") !== "true") await changesToggle.click();
+      const inspector = page.getByRole("complementary", { name: "Changes" });
+      await inspector.getByRole("tab", { name: "Notes" }).click();
+      const card = inspector.getByRole("region", { name: "Vault notes" });
+      await card.getByRole("button", { name: "Update notes" }).click();
+      await card.getByText("Ready to review", { exact: true }).waitFor();
+      await card.getByText("Summary.md", { exact: true }).waitFor();
+      await card.getByRole("button", { name: "Apply" }).click();
+      await card.getByText("Saved", { exact: true }).waitFor();
+      expect(fs.readFileSync(summaryFile, "utf8")).toContain("# Summary");
+
+      await card.getByRole("button", { name: "Undo" }).click();
+      await card.getByText("Undone", { exact: true }).waitFor();
+      expect(fs.existsSync(summaryFile)).toBe(false);
+      expect(errors).toEqual([]);
+    } finally {
+      await app.evaluate(({ dialog }, repo) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
+      }, dirs.repo);
+      fs.rmSync(vaultDir, { recursive: true, force: true });
+    }
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

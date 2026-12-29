@@ -70,6 +70,11 @@ async function callTool(name, args) {
 if (lead) {
   await callTool("acp_dispatch_task", { prompt: "Add a license note to the README" });
   say("I started a task for that.\n\n- It adds one line to `README.md`\n- You review it before it is merged\n\n```bash\ngit log --oneline\n```");
+} else if (process.argv.some((arg) => arg.includes("Propose Markdown notes for "))) {
+  say(JSON.stringify({
+    summary: "Added project summary note.",
+    edits: [{ relPath: "Summary.md", action: "create", summary: "Create summary", content: "# Summary\n\nUpdated from task.\n" }]
+  }));
 } else if (process.argv.some((arg) => arg.includes("read-only"))) {
   // A review turn may only read, and this stand-in has no opinion.
   say("I could not review this.");

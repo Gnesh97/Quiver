@@ -319,8 +319,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const parsed = UpdateWorkspaceVaultInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const { vaultSubpath } = parsed.data;
-    if (vaultSubpath !== null && isForbiddenVaultRelPath(vaultSubpath)) {
-      return c.json({ error: "Protected vault folders cannot be mapped." }, 403);
+    if (vaultSubpath !== null) {
+      const segments = vaultSubpath.replace(/\\/g, "/").split("/").filter(Boolean);
+      if (segments.length === 0 || segments.every((seg) => seg === ".")) {
+        return c.json({ error: "Choose a folder inside your vault, not the vault root itself." }, 400);
+      }
+      if (isForbiddenVaultRelPath(vaultSubpath)) {
+        return c.json({ error: "Protected vault folders cannot be mapped." }, 403);
+      }
     }
     const updated = deps.repo.updateWorkspaceVaultSubpath(workspace.id, vaultSubpath);
     broadcast({ kind: "workspace.updated", workspace: updated });

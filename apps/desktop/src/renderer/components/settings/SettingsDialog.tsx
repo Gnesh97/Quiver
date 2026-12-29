@@ -9,7 +9,7 @@ import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, accountUsageText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, notes, usage, attachedFolders, projectSetup, showApprovalSwitch = true }: {
+export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, vaultSettings, notes, usage, attachedFolders, workspaceVault, projectSetup, showApprovalSwitch = true }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tab?: string;
@@ -25,9 +25,11 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
   onResetCooldown: (id: string) => void;
   connected: boolean;
   serviceOutdated: boolean;
+  vaultSettings?: React.ReactNode;
   notes: React.ReactNode;
   usage: React.ReactNode;
   attachedFolders?: React.ReactNode;
+  workspaceVault?: React.ReactNode;
   projectSetup?: React.ReactNode;
   showApprovalSwitch?: boolean;
 }) {
@@ -36,7 +38,8 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md"
         onEscapeKeyDown={(event) => {
-          if (event.target instanceof HTMLInputElement && event.target.hasAttribute("data-folder-name-editing")) {
+          if (event.target instanceof HTMLInputElement &&
+              (event.target.hasAttribute("data-folder-name-editing") || event.target.hasAttribute("data-unsaved"))) {
             event.preventDefault();
           }
         }}>
@@ -101,11 +104,15 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
                 </label>
               )}
               {attachedFolders}
+              {workspaceVault}
               {projectSetup}
             </>) : <p className="text-muted-foreground">Add a project to change its settings.</p>}
           </TabsContent>
           {/* Stays mounted, so a note being written survives a look at another tab. */}
-          <TabsContent value="notes" forceMount className="flex max-h-96 min-h-0 flex-col data-[state=inactive]:hidden">{notes}</TabsContent>
+          <TabsContent value="notes" forceMount className="flex max-h-[28rem] min-h-0 flex-col gap-3 overflow-y-auto data-[state=inactive]:hidden">
+            {vaultSettings}
+            {notes}
+          </TabsContent>
           <TabsContent value="usage" className="flex flex-col gap-3">{usage}</TabsContent>
           <TabsContent value="service" className="flex flex-col gap-3">
             <p>{!connected ? "Not connected." : serviceOutdated ? "Running, from another version of the app." : "Running."}</p>
