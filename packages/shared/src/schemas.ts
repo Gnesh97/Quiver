@@ -1034,6 +1034,31 @@ export const SavePlaybookInputSchema = z.object({
 });
 export type SavePlaybookInput = z.infer<typeof SavePlaybookInputSchema>;
 
+export const CheckProposalStatusSchema = z.enum(["pending", "running", "completed", "failed", "dismissed"]);
+export type CheckProposalStatus = z.infer<typeof CheckProposalStatusSchema>;
+
+export const CheckProposalSchema = z.object({
+  id: z.string().min(1),
+  chatSessionId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  command: z.array(z.string()).min(1).refine((args) => Boolean(args[0]?.trim()), "Executable name is required"),
+  reason: z.string().min(1).max(500),
+  status: CheckProposalStatusSchema,
+  exitCode: z.number().int().nullable(),
+  output: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  resolvedAt: z.string().datetime().nullable()
+});
+export type CheckProposal = z.infer<typeof CheckProposalSchema>;
+
+export const ProposeCheckInputSchema = z.object({
+  command: z.array(z.string().max(200)).min(1).max(20)
+    .refine((args) => Boolean(args[0]?.trim()), "Executable name is required")
+    .transform((args) => [(args[0] ?? "").trim(), ...args.slice(1)]),
+  reason: z.string().trim().min(1).max(500)
+});
+export type ProposeCheckInput = z.infer<typeof ProposeCheckInputSchema>;
+
 export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("task.deleted"), taskId: z.string().min(1) }),
   z.object({ kind: z.literal("chat.session.deleted"), chatSessionId: z.string().min(1) }),
@@ -1064,6 +1089,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("chat.session.updated"), session: ChatSessionSchema }),
   z.object({ kind: z.literal("chat.message.created"), message: ChatMessageSchema }),
   z.object({ kind: z.literal("chat.chunk"), chatSessionId: z.string(), text: z.string() }),
+  z.object({ kind: z.literal("chat.check.updated"), check: CheckProposalSchema }),
   z.object({ kind: z.literal("rebase.status"), taskId: z.string(), status: BranchRebaseStatusSchema.nullable() }),
   z.object({ kind: z.literal("skills.changed") }),
   z.object({ kind: z.literal("skill.install"), request: SkillInstallRequestSchema })

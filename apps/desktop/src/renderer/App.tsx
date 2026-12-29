@@ -20,6 +20,7 @@ import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { IssueDialog } from "./components/composer/IssueDialog";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
+import { CheckCard } from "./components/feed/CheckCard";
 import { EmptyState } from "./components/feed/EmptyState";
 import { DiscardTaskButton } from "./components/feed/TaskCard";
 import { MemoryPanel } from "./components/MemoryPanel";
@@ -78,6 +79,7 @@ export function App() {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId,
     conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
     setView(sidebarView(view, "removed"));
     dispatchInspector("newChat");
@@ -517,10 +519,18 @@ export function App() {
                 onSuggest={composerText ? undefined : writeComposer}
                 onDiscardTask={(taskId) => void handleDiscardTask(taskId)}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
-                requests={chatInstalls.map((request) => (
-                  <InstallCard key={request.id} conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
-                    onGone={() => document.querySelector<HTMLElement>("[role=log]")?.focus()} />
-                ))}
+                requests={[
+                  ...chatInstalls.map((request) => (
+                    <InstallCard key={request.id} conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
+                      onGone={() => document.querySelector<HTMLElement>("[role=log]")?.focus()} />
+                  )),
+                  ...activeChecks.filter((check) => check.status !== "dismissed").map((check) => (
+                    <CheckCard key={check.id} check={check}
+                      busy={activeChat.status === "running" || runningCheckId !== null}
+                      onRun={() => void handleRunCheck(check.id)}
+                      onDismiss={() => void handleDismissCheck(check.id)} />
+                  ))
+                ]}
               />
             </>
           ) : (

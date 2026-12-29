@@ -315,6 +315,23 @@ describe("Golden Trace Replay", () => {
     ]);
   });
 
+  it("requires both the inspection flag and settings for read-only Claude shell tools", () => {
+    const claude = getAdapter("claude-code");
+    const input = { cwd: "/repo", prompt: "hi", readOnly: true, mcpConfigFile: "/data/mcp.json" };
+    const settingsFile = "/data/settings.json";
+    for (const [options, tools] of [
+      [{ settingsFile }, "Read,Grep,Glob"],
+      [{ allowReadOnlyShell: true }, "Read,Grep,Glob"],
+      [{ allowReadOnlyShell: true, settingsFile }, "Read,Grep,Glob,Bash,PowerShell"]
+    ] as const) {
+      const turn = { ...input, ...options };
+      for (const { args } of [claude.buildCommand(turn), claude.buildResumeCommand({ ...turn, sessionId: "c1" })]) {
+        expect(args).toContain("--tools");
+        expect(args[args.indexOf("--tools") + 1]).toBe(tools);
+      }
+    }
+  });
+
   it("isolates read-only codex MCP turns from the user's config", () => {
     const bridge = { serverName: "acp", command: "node", args: ["bridge.js"], env: {} };
     const input = { cwd: "/repo", prompt: "p", mcpBridge: bridge };

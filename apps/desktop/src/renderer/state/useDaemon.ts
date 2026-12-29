@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
 import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
-import type { QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
+import type { CheckProposal, QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
@@ -17,6 +17,15 @@ import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
 import { useSkillInstalls } from "./useSkillInstalls";
 import { liveTasks, mergeMessages, mergeQuotaNotices, upsertById, upsertChatSession, upsertComment, upsertInboxItem, upsertProvider, upsertQuotaNotice, upsertTask, withoutId, withoutKey, type TaskDetail } from "./upsert";
+
+// A delayed list or action response can arrive after a live result.
+const checkProgress = { pending: 0, running: 1, completed: 2, failed: 2, dismissed: 2 };
+
+function upsertCheck(checks: CheckProposal[], check: CheckProposal) {
+  const current = checks.find((item) => item.id === check.id);
+  if (current && checkProgress[current.status] > checkProgress[check.status]) return checks;
+  return upsertById(checks, check);
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -63,6 +72,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
   const [verifyingTaskId, setVerifyingTaskId] = useState<string | null>(null);
+  const [checksByChat, setChecksByChat] = useState<Record<string, CheckProposal[]>>({});
+  const checkUpdatesRef = useRef<Record<string, Record<string, number>>>({});
+  const [runningCheckId, setRunningCheckId] = useState<string | null>(null);
   const [selectedWs, setSelectedWs] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const selectedWsRef = useRef("");
@@ -142,6 +154,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const workspaceChats = chats.filter((chat) => chat.workspaceId === selectedWs)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeChat = workspaceChats.find((chat) => chat.id === selectedChatId);
+  const activeChecks = activeChat ? checksByChat[activeChat.id] ?? [] : [];
   const activeTask = tasks.find((task) => task.id === selectedTaskId);
   // A new object after every config sync.
   const activeTaskWorkspace = workspaces.find((workspace) => workspace.id === activeTask?.workspaceId);
@@ -325,6 +338,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
               updateChatSession(msg.session);
             } else if (msg.kind === "chat.session.deleted") {
               removal.current.removeChat(msg.chatSessionId);
+            } else if (msg.kind === "chat.check.updated") {
+              updateCheck(msg.check);
             } else if (msg.kind === "chat.message.created") {
               if (!deletedChatIdsRef.current.has(msg.message.chatSessionId)) addChatMessage(msg.message);
             } else if (msg.kind === "chat.chunk") {
@@ -512,6 +527,35 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }, [conn, selectedWs, liveRevision, setChats]);
 
   useEffect(() => {
+    if (!conn || !activeChat) return;
+    const id = activeChat.id;
+    let cancelled = false;
+    const before = { ...(checkUpdatesRef.current[id] ?? {}) };
+    daemonApi.listChatChecks(conn, id)
+      .then(({ checks }) => {
+        if (cancelled || deletedChatIdsRef.current.has(id)) return;
+        const after = checkUpdatesRef.current[id] ?? {};
+        const snapshotIds = new Set(checks.map((item) => item.id));
+        setChecksByChat((prev) => {
+          const current = prev[id] ?? [];
+          // Keep checks that arrived or changed while the fetch was in flight; drop evicted ones.
+          const liveDuringFetch = current.filter((item) =>
+            !snapshotIds.has(item.id) && (after[item.id] ?? 0) > (before[item.id] ?? 0));
+          const merged = checks.reduce((acc, item) => {
+            if ((after[item.id] ?? 0) > (before[item.id] ?? 0)) {
+              const existing = current.find((entry) => entry.id === item.id);
+              if (existing) return upsertCheck(acc, existing);
+            }
+            return upsertCheck(acc, item);
+          }, liveDuringFetch);
+          return { ...prev, [id]: merged };
+        });
+      })
+      .catch(() => { /* Older versions may lack this route. */ });
+    return () => { cancelled = true; };
+  }, [conn, activeChat?.id, liveRevision]);
+
+  useEffect(() => {
     if (!conn || !selectedWs) return;
     let cancelled = false;
     const before = { ...specUpdatesRef.current };
@@ -593,6 +637,27 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   function selectProfile(id: TaskProfileId) {
     setProfile(id);
     invalidatePreview();
+  }
+
+  function updateCheck(check: CheckProposal) {
+    const id = check.chatSessionId;
+    if (deletedChatIdsRef.current.has(id)) return;
+    const perChat = checkUpdatesRef.current[id] ?? (checkUpdatesRef.current[id] = {});
+    perChat[check.id] = (perChat[check.id] ?? 0) + 1;
+    setChecksByChat((prev) => ({ ...prev, [id]: upsertCheck(prev[id] ?? [], check) }));
+  }
+
+  async function handleCheck(checkId: string, action: typeof daemonApi.runChatCheck) {
+    if (!conn || !activeChat || activeChat.status === "running" || runningCheckId !== null) return;
+    setRunningCheckId(checkId);
+    try {
+      await runAction(async () => {
+        const { check } = await action(conn, activeChat.id, checkId);
+        updateCheck(check);
+      });
+    } finally {
+      setRunningCheckId(null);
+    }
   }
 
   async function runAction(action: () => Promise<void>): Promise<boolean> {
@@ -975,6 +1040,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     for (const task of tasks) if (task.chatSessionId === chatId) removeTask(task.id);
     setChats((prev) => withoutId(prev, chatId));
     setMessagesByChat((prev) => withoutKey(prev, chatId));
+    setChecksByChat((prev) => withoutKey(prev, chatId));
+    delete checkUpdatesRef.current[chatId];
     setStreamingByChat((prev) => withoutKey(prev, chatId));
     const key = draftKey({ mode: "chat", chatId, workspaceId: selectedWsRef.current });
     setDrafts((prev) => withoutKey(prev, key));
@@ -1183,6 +1250,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   const skills = skillList?.workspaceId === selectedWs ? skillList.items : null;
   return {
+    activeChecks, runningCheckId,
+    handleRunCheck: (checkId: string) => handleCheck(checkId, daemonApi.runChatCheck),
+    handleDismissCheck: (checkId: string) => handleCheck(checkId, daemonApi.dismissChatCheck),
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     conn, skills, workspaces, tasks, providers, modelCatalog, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId,
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
