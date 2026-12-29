@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { InspectorTab } from "@/components/inspector/Inspector";
 import type { View } from "@/components/shell/Sidebar";
-import { clampPanelWidth, inspectorReducer, isOverlayWindow, type InspectorAction } from "@/lib/view";
+import { clampPanelWidth, DEFAULT_PANEL_WIDTH, inspectorReducer, isOverlayWindow, type InspectorAction } from "@/lib/view";
 
 const WIDTH_KEY = "acp.changes-width";
 
@@ -16,7 +16,7 @@ export function useUi() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  const [wantedWidth, setWantedWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || 460);
+  const [wantedWidth, setWantedWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_PANEL_WIDTH);
 
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);

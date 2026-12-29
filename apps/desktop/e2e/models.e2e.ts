@@ -4,7 +4,7 @@ import { choose, field, it, trigger } from "./model-fixture";
 it("keeps chat and task models separate across restart", async ({ device }) => {
   const { page } = device;
   await choose(page, "Chat model", "gpt-6.2-sol", true);
-  await trigger(page, "Options").click();
+  await trigger(page, "Worker").click();
   await choose(page, "Default task model", "gpt-6-luna", true);
   await page.keyboard.press("Escape");
   const box = page.getByRole("textbox", { name: "Chat message" });
@@ -19,7 +19,7 @@ it("keeps chat and task models separate across restart", async ({ device }) => {
   expect(await field(reopened, "Model").inputValue()).toBe("gpt-6.2-sol");
   expect(await field(reopened, "Backup Model").inputValue()).toBe("claude-haiku-5-5");
   await reopened.keyboard.press("Escape");
-  await trigger(reopened, "Options").click();
+  await trigger(reopened, "Worker").click();
   await trigger(reopened, "Default task model").click();
   expect(await field(reopened, "Model").inputValue()).toBe("gpt-6-luna");
   expect(await field(reopened, "Backup Model").inputValue()).toBe("claude-haiku-5-5");
@@ -38,7 +38,7 @@ it("keeps model controls usable at 900px and 200% zoom", async ({ device }) => {
     win.webContents.setZoomFactor(2);
   });
   await page.waitForFunction(() => window.innerWidth <= 450);
-  await trigger(page, "Options").click();
+  await trigger(page, "Worker").click();
   const picker = trigger(page, "Default task model");
   await picker.focus();
   await page.keyboard.press("Enter");
@@ -53,7 +53,7 @@ it("keeps model controls usable at 900px and 200% zoom", async ({ device }) => {
   await page.keyboard.type("/bug");
   await page.getByRole("listbox").first().waitFor();
   await page.keyboard.press("Escape");
-  for (const name of ["Chat model", "Options", "Send"]) {
+  for (const name of ["Chat model", "Worker", "Send"]) {
     const button = trigger(page, name);
     await button.scrollIntoViewIfNeeded();
     expect(await button.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth + 1)).toBe(true);

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { AnimatePresence, m, useIsPresent, useReducedMotion } from "motion/react";
+import { AnimatePresence, m, useIsPresent, useReducedMotionConfig } from "motion/react";
 import type { InboxItem, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { approvalTextParts } from "@/lib/approval-text";
@@ -24,7 +24,7 @@ function ApprovalCard({
   onInspect: (item: InboxItem) => void;
 }) {
   const isPresent = useIsPresent();
-  const reduced = useReducedMotion();
+  const reduced = useReducedMotionConfig();
   const view = approvalView(item);
   const detail = approvalTextParts(item.detail);
   const task = tasks.find((entry) => entry.id === item.taskId);

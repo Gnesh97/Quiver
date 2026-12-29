@@ -6,6 +6,14 @@
   flex-shrink: 1;
   padding-block: .25rem;
   text-align: start;
+  transition: color 140ms cubic-bezier(.23, 1, .32, 1),
+    background-color 140ms cubic-bezier(.23, 1, .32, 1),
+    border-color 140ms cubic-bezier(.23, 1, .32, 1),
+    transform 140ms cubic-bezier(.23, 1, .32, 1);
+}
+
+.model-picker-trigger:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .model-picker-trigger-content {
@@ -65,6 +73,32 @@
 
 .model-picker-fields > label {
   gap: .25rem;
+}
+
+.model-picker-efforts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+}
+
+.model-picker-effort {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: .125rem .5rem;
+  transition: color 140ms cubic-bezier(.23, 1, .32, 1),
+    background-color 140ms cubic-bezier(.23, 1, .32, 1),
+    border-color 140ms cubic-bezier(.23, 1, .32, 1),
+    transform 140ms cubic-bezier(.23, 1, .32, 1);
+}
+
+.model-picker-effort:not(:disabled):hover,
+.model-picker-effort[aria-pressed="true"] {
+  background-color: var(--secondary);
+  color: var(--foreground);
+}
+
+.model-picker-effort:focus-visible {
+  outline: 2px solid var(--ring);
 }
 
 .model-picker-fields > .model-picker-backup-toggle {

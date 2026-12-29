@@ -21,7 +21,7 @@ export function TitleBar({ onOpenPalette, onToggleSidebar, sidebarOpen, children
           </Hint>
         </div>
         <button type="button" onClick={onOpenPalette}
-          className="app-no-drag flex h-6 w-[min(22rem,40vw)] items-center justify-center gap-2 rounded-md border bg-surface surface-highlight border-white/[0.08] text-xs text-muted-foreground transition-[color,background-color,border-color,transform] duration-120 ease-out active:scale-[0.98] hover:border-white/[0.14] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          className="app-no-drag flex h-6 w-[min(22rem,40vw)] items-center justify-center gap-2 rounded-md border bg-surface surface-highlight border-white/[0.08] text-xs text-muted-foreground transition-[color,background-color,border-color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] active:scale-none! active:transform-[scale(0.97)] hover:border-white/[0.14] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
           <Search aria-hidden="true" className="size-3.5" />
           <span>Search or jump...</span>
           <Kbd>{keys("K")}</Kbd>

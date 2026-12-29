@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { GithubEntitySummary } from "@acp/shared";
 import {
   BookOpen,
@@ -14,6 +15,7 @@ import {
   XCircle,
   type LucideIcon
 } from "lucide-react";
+import { BlurSwap } from "@/components/ui/BlurSwap";
 import type { EntityChipData } from "@/lib/entity-chips";
 import { formatFileChipLabel } from "@/lib/file-links";
 import { cn } from "@/lib/utils";
@@ -27,8 +29,8 @@ export interface EntityChipProps {
   onOpenVaultNote?: (path: string) => void;
 }
 
-const baseChipClass = "inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 align-baseline font-mono text-[12px] leading-4 tabular-nums transition-colors duration-120 ease-out";
-const interactiveChipClass = "cursor-pointer active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring";
+const baseChipClass = "inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 align-baseline font-mono text-[12px] leading-4 tabular-nums";
+const interactiveChipClass = "cursor-pointer active:scale-[0.97] transition-[background-color,border-color,color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-none! active:transform-[scale(0.97)] focus-visible:outline-2 focus-visible:outline-ring";
 const emptyParentSuffixes: ReadonlyMap<string, string> = new Map();
 
 const neutral = "border-white/[0.10] bg-white/[0.04] text-foreground/85 hover:bg-white/[0.08]";
@@ -81,6 +83,13 @@ export function EntityChip({
   onOpenFile,
   onOpenVaultNote
 }: EntityChipProps) {
+  const [copy, setCopy] = useState<{ text: string } | null>(null);
+  useEffect(() => {
+    if (!copy) return;
+    const timer = setTimeout(() => setCopy(null), 1400);
+    return () => clearTimeout(timer);
+  }, [copy]);
+
   let label: string;
   let title: string;
   let appearance: Appearance;
@@ -109,12 +118,26 @@ export function EntityChip({
     }
   }
 
+  const copyText = entity.kind === "commit" && !onClick ? entity.sha || entity.label : null;
+  const copied = copy?.text === copyText;
+  if (copyText) {
+    onClick = () => void navigator.clipboard?.writeText(copyText).then(
+      () => setCopy({ text: copyText }),
+      () => {}
+    );
+    title = "Copy commit ID";
+  }
+
   const [Icon, color] = appearance;
   const className = cn(baseChipClass, color, onClick && interactiveChipClass);
   const content = (
     <>
       <Icon size={12} className="shrink-0" aria-hidden="true" />
-      <span className="truncate">{label}</span>
+      {copyText ? (
+        <BlurSwap className="min-w-0" valueKey={copied ? "copied" : "label"}>
+          <span className="truncate">{copied ? "Copied" : label}</span>
+        </BlurSwap>
+      ) : <span className="truncate">{label}</span>}
     </>
   );
 

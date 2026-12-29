@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { AnimatePresence, m, useReducedMotion } from "motion/react";
+import { useState, type ReactNode } from "react";
+import { AnimatePresence, m, useReducedMotionConfig } from "motion/react";
 import { Check, ChevronDown, Loader2 } from "lucide-react";
 import type { TaskDiffSummary } from "@acp/shared";
 import type { ActiveWorkersSummary, WorkerDisplayState } from "@/lib/active-workers";
@@ -10,6 +10,7 @@ export interface ActiveWorkersCardProps {
   summary: ActiveWorkersSummary;
   diffSummaries?: Readonly<Record<string, TaskDiffSummary>>;
   onOpenTask: (taskId: string) => void;
+  companion?: ReactNode;
   className?: string;
 }
 
@@ -29,7 +30,7 @@ const dotColors = {
 
 function WorkerStatusGlyph({ state }: { state: WorkerDisplayState }) {
   if (state === "working") {
-    return <Loader2 aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin text-working" />;
+    return <Loader2 aria-hidden="true" className="size-3.5 shrink-0 q-spin-fast text-working" />;
   }
   if (state === "done") {
     return <Check aria-hidden="true" className="size-3.5 shrink-0 text-ready" />;
@@ -41,9 +42,9 @@ function WorkerStatusGlyph({ state }: { state: WorkerDisplayState }) {
   );
 }
 
-export function ActiveWorkersCard({ summary, diffSummaries, onOpenTask, className }: ActiveWorkersCardProps) {
+export function ActiveWorkersCard({ summary, diffSummaries, onOpenTask, companion, className }: ActiveWorkersCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const reduced = useReducedMotion();
+  const reduced = useReducedMotionConfig();
 
   const topWorker = summary.items[0];
   if (!topWorker) return null;
@@ -57,9 +58,10 @@ export function ActiveWorkersCard({ summary, diffSummaries, onOpenTask, classNam
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex w-full min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left active:scale-[0.97] transition-[background-color,color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-none! active:transform-[scale(0.97)] focus-visible:outline-2 focus-visible:outline-ring"
       >
         <WorkerStatusGlyph state={topWorker.state} />
+        {companion}
         <span className="min-w-0 flex-1 truncate text-xs font-medium tabular-nums" title={summary.headline}>
           {summary.headline}
         </span>
@@ -77,7 +79,7 @@ export function ActiveWorkersCard({ summary, diffSummaries, onOpenTask, classNam
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={resolveTransition(TRANSITION_SURFACE, Boolean(reduced))}
-            className="max-h-56 overflow-y-auto border-t border-white/[0.08] p-1"
+            className="q-scroll max-h-56 overflow-y-auto border-t border-white/[0.08] p-1"
           >
             {summary.items.map((item) => {
               const diff = diffSummaries?.[item.task.id];
@@ -86,7 +88,7 @@ export function ActiveWorkersCard({ summary, diffSummaries, onOpenTask, classNam
                   key={item.task.id}
                   type="button"
                   onClick={() => onOpenTask(item.task.id)}
-                  className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-1.5 py-1 text-left hover:bg-accent/70 motion-safe:active:scale-[0.98] transition-colors duration-120 ease-out focus-visible:outline-2 focus-visible:outline-ring"
+                  className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-1.5 py-1 text-left hover:bg-accent/70 active:scale-[0.97] transition-[background-color,color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-none! active:transform-[scale(0.97)] focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <span className="shrink-0 rounded border border-white/[0.10] bg-white/[0.04] px-1 font-mono text-[10px] leading-4 text-muted-foreground" title={item.providerLabel ?? undefined}>
                     {item.providerShort}

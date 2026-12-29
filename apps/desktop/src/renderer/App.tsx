@@ -2,15 +2,18 @@ import { sidebarView } from "@/lib/sidebar-actions";
 import { attachedFoldersBadgeText, attachedFoldersTooltip } from "@/lib/attached-folders";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Folder, PanelRight } from "lucide-react";
+import { MotionConfig } from "motion/react";
 import { toast } from "sonner";
-import { PermissionModeSchema, SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
+import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
 import type { Artifact, AttachedFolder, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { ChecksTab } from "./components/inspector/ChecksTab";
+import { ComposerContextStrip } from "./components/composer/ComposerContextStrip";
+import { WorkerMenuPopover } from "./components/composer/WorkerMenuPopover";
 import { ModelPicker } from "./components/composer/ModelPicker";
-import { ChatWork, type ChatWorkDraft } from "./components/composer/ChatWork";
+import { ChatWork, emptyChatWorkDraft, type ChatWorkDraft } from "./components/composer/ChatWork";
 import { useModelDrafts } from "./state/useModelDrafts";
 import { activeWarning } from "./lib/active-quota";
 import { pendingQuota } from "./lib/approvals";
@@ -36,6 +39,7 @@ import { InstallCard } from "./components/skills/InstallCard";
 import { SkillsView } from "./components/skills/SkillsView";
 import { AddAccountDialog } from "./components/settings/AddAccountDialog";
 import { AttachedFoldersSection } from "./components/settings/AttachedFoldersSection";
+import { AppearanceSection } from "./components/settings/AppearanceSection";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
 import { VaultSettingsSection } from "./components/settings/VaultSettingsSection";
@@ -47,12 +51,13 @@ import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
 import { StatusDot } from "./components/shell/StatusDot";
 import { Button } from "./components/ui/button";
-import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { conflictWarning, permissionModeHint, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
+import { applyReduceMotionAttribute, loadAppearancePrefs, saveAppearancePrefs, type AppearancePrefs } from "./lib/appearance";
+import { describeModelChoice } from "./lib/model-picker";
+import { conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
@@ -67,7 +72,7 @@ import { useDaemon } from "./state/useDaemon";
 import { useUi } from "./state/useUi";
 
 const noMessages: ChatMessage[] = [];
-type SettingsTab = "accounts" | "project" | "notes" | "usage" | "service";
+type SettingsTab = "accounts" | "project" | "notes" | "usage" | "service" | "appearance";
 
 export function App() {
   const ui = useUi();
@@ -76,6 +81,13 @@ export function App() {
     paletteOpen, setPaletteOpen, wizardOpen, setWizardOpen, settingsOpen, setSettingsOpen
   } = ui;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("accounts");
+  const [appearance, setAppearance] = useState<AppearancePrefs>(() => loadAppearancePrefs());
+  function updateAppearance(next: AppearancePrefs) {
+    setAppearance(next);
+    saveAppearancePrefs(next);
+  }
+  useEffect(() => applyReduceMotionAttribute(appearance.reduceMotionOverride), [appearance.reduceMotionOverride]);
+
   const chatStore = useChatStore();
   const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
   const onTaskChange = useCallback(() => {
@@ -158,11 +170,31 @@ export function App() {
 
   const [issueOpen, setIssueOpen] = useState(false);
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
+  const [chatPermissionModes, setChatPermissionModes] = useState<Record<string, PermissionMode>>({});
+  const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
   const outdatedDaemon = Boolean(conn?.outdated);
   const permissionMode: PermissionMode = outdatedDaemon ? "auto_edit" : (permissionModes[selectedWs] ?? "auto_edit");
   const setPermissionMode = (next: PermissionMode) => {
     if (!selectedWs) return;
     setPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
+  };
+  const chatPermissionMode: PermissionMode = outdatedDaemon
+    ? "auto_edit"
+    : (activeChat
+      ? (chatWorkDrafts[activeChat.id]?.permissionMode ?? chatPermissionModes[selectedWs] ?? "auto_edit")
+      : (chatPermissionModes[selectedWs] ?? "auto_edit"));
+  const setChatPermissionMode = (next: PermissionMode) => {
+    if (!selectedWs) return;
+    setChatPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
+    if (activeChat) {
+      setChatWorkDrafts((prev) => ({
+        ...prev,
+        [activeChat.id]: {
+          ...(prev[activeChat.id] ?? emptyChatWorkDraft(next)),
+          permissionMode: next
+        }
+      }));
+    }
   };
   const clearPermissionMode = (workspaceId: string) => {
     setPermissionModes((prev) => {
@@ -523,11 +555,31 @@ export function App() {
     selectedTaskId ?? undefined,
     Boolean(selectedTaskId && taskFinished)
   );
-  const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
   const showTaskVaultCard = view === "task" && Boolean(taskVaultCard) && Boolean(
     (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
   const showInspector = isInspectorVisible(inspectorOpen, view);
+  const servicePort = (() => {
+    if (!conn?.baseUrl) return null;
+    try {
+      return new URL(conn.baseUrl).port || null;
+    } catch {
+      return null;
+    }
+  })();
+  const workerMenu = {
+    permissionMode,
+    onPermissionModeChange: (next: PermissionMode) => {
+      setPermissionMode(next);
+      invalidatePreview();
+    },
+    outdatedDaemon,
+    providers
+  };
+  function selectSidebarTask(task: Task) {
+    setView(sidebarView(view, "selectTask"));
+    openTask(task.id);
+  }
   const sessionStartedAtRef = useRef(Date.now());
   const prevChatStateRef = useRef<{ id: string | null; status: string | null }>({ id: null, status: null });
   const [chatJustFinishedId, setChatJustFinishedId] = useState<string | null>(null);
@@ -562,6 +614,7 @@ export function App() {
           : "idle";
 
   return (
+    <MotionConfig reducedMotion={appearance.reduceMotionOverride ? "always" : "user"}>
     <div className="relative flex h-screen flex-col overflow-hidden bg-frame font-sans text-sm text-foreground">
       <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
         {view !== "specs" && view !== "skills" && (
@@ -576,32 +629,26 @@ export function App() {
           The background service is from another version of the app. When running tasks are finished, open Settings, choose Stop background service and quit, then start the app again.
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1">
-        {sidebarOpen && (
-          <Sidebar
-            workspaces={workspaces} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
-            selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
-            onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace}
-            onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
-            onWrite={() => document.querySelector<HTMLElement>("[data-composer]")?.focus()} onSelectChat={showChat}
-            onSelectTask={(task) => {
-              setView(sidebarView(view, "selectTask"));
-              openTask(task.id);
-            }}
-            onRenameChat={(id, title) => handleUpdateChat(id, { title })}
-            onDeleteChat={handleDeleteChat}
-            onDeleteTask={handleDeleteTask}
-            onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={openSettings}
-            skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
-            warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
-            accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
-              onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
-              canAddAccount={Boolean(conn && !conn.outdated)}
-              addAccountHint={conn?.outdated ? "Restart the background service to add an account." : undefined} />}
-          />
-        )}
+      <div className="relative flex min-h-0 flex-1 px-2 pb-2">
+        <Sidebar
+          open={sidebarOpen} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
+          selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
+          onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
+          onWrite={() => document.querySelector<HTMLElement>("[data-composer]")?.focus()} onSelectChat={showChat}
+          onSelectTask={selectSidebarTask}
+          onRenameChat={(id, title) => handleUpdateChat(id, { title })}
+          onDeleteChat={handleDeleteChat}
+          onDeleteTask={handleDeleteTask}
+          onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={openSettings}
+          skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
+          warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
+          accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
+            onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
+            canAddAccount={Boolean(conn && !conn.outdated)}
+            addAccountHint={conn?.outdated ? "Restart the background service to add an account." : undefined} />}
+        />
         {/* No scroll anchoring on Skills: a row that changes must not carry the view along. */}
-        <div className="flex min-h-0 min-w-0 flex-1 p-1.5">
+        <div className="flex min-h-0 min-w-0 flex-1">
         <main className={cn("mx-auto flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto rounded-[10px] border border-white/[0.06] bg-canvas px-4 pt-3 pb-4 surface-highlight", view !== "specs" && view !== "skills" && "max-w-4xl", view === "skills" && "[overflow-anchor:none]")}>
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
@@ -777,66 +824,70 @@ export function App() {
               onStop={view === "chat"
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
-              controls={view === "chat" ? (
-                <ModelPicker key={lead.key} label="Chat model" {...picker} value={lead.value}
+              onAttachFolder={project ? openProjectSettings : undefined}
+              controls={view === "chat" ? (<>
+                <ModelPicker compact key={lead.key} label="Chat model" {...picker} value={lead.value}
                   appliesNextTurn={Boolean(leadState?.nextSelection)} disabled={activeChat?.status === "awaiting_model"}
                   onChange={leadSelection => activeChat
                     ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
                     : lead.onChange(leadSelection)} />
-              ) : mode === "guide" ? draftPicker("Note model", note) : (<>
-                <ComposerSelect
-                  label={outdatedDaemon ? "Restart Quiver to update the background service before changing permission mode." : "Permission mode"}
-                  value={permissionMode}
-                  disabled={outdatedDaemon}
-                  onChange={(value) => {
-                    setPermissionMode(value as PermissionMode);
-                    invalidatePreview();
-                  }}>
-                  {PermissionModeSchema.options.map((mode) => <option key={mode} value={mode}>{permissionModeLabel(mode)}</option>)}
-                </ComposerSelect>
-                {permissionMode === "full_auto" && (
-                  <span title={permissionModeHint("full_auto")} className="rounded-full border border-attention/40 bg-attention/10 px-2 py-0.5 text-[11px] font-medium text-attention">
-                    {permissionModeLabel(permissionMode)}
-                  </span>
-                )}
-                <ModelPicker key={quick.key} label="Task model" {...picker} value={taskSelection} onChange={setTaskSelection} />
-                <Button type="button" size="sm" variant="ghost" disabled={!quick.valid || !canStart || chipsProblem !== null} onClick={() => void handlePreview(quickTaskInput)}>
-                  {previewing ? "Previewing..." : "Preview plan"}
-                </Button>
-                {githubWs === selectedWs && (
-                  <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setIssueOpen(true); }}>From issue</Button>
-                )}
-              </>)}
-              options={view === "chat" ? (<>
-                <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
-                  onChange={workerSelection => activeChat
-                    ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
-                    : worker.onChange(workerSelection)} />
-                {activeChat && (<>
-                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} outdated={outdatedDaemon}
-                  saved={chatWorkDrafts[activeChat.id]}
-                  onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
-                  onStart={async (kind, request, selection, permissionMode) => {
-                  const options = { chatSessionId: activeChat.id, selection };
-                  if (kind === "task") return Boolean(await handleStartTask({
-                    workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
-                  }));
-                  const spec = await handleCreateSpec(request, undefined, options);
-                  if (spec) showCreatedSpec(spec);
-                  return Boolean(spec);
-                }} />
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
-                  <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
-                  Reply when finished
-                </label>
-                </>)}
-              </>) : mode === "newTask" ? (
-                <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
-                  {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-                </ComposerSelect>
-              ) : undefined}
+                <WorkerMenuPopover
+                  permissionMode={chatPermissionMode}
+                  onPermissionModeChange={setChatPermissionMode}
+                  outdatedDaemon={outdatedDaemon}
+                  providers={providers}
+                  summary={describeModelChoice(modelCatalog, worker.value, accountLabels).text}
+                  modelPicker={
+                    <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
+                      onChange={workerSelection => activeChat
+                        ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
+                        : worker.onChange(workerSelection)} />
+                  }
+                  autoWake={activeChat?.autoWake}
+                  onAutoWakeChange={activeChat ? (autoWake) => handleUpdateChat(activeChat.id, { autoWake }) : undefined}
+                  actions={activeChat ? (
+                    <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
+                      saved={chatWorkDrafts[activeChat.id]}
+                      onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
+                      onStart={async (kind, request, selection, permissionMode) => {
+                        const options = { chatSessionId: activeChat.id, selection };
+                        if (kind === "task") return Boolean(await handleStartTask({
+                          workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
+                        }));
+                        const spec = await handleCreateSpec(request, undefined, options);
+                        if (spec) showCreatedSpec(spec);
+                        return Boolean(spec);
+                      }} />
+                  ) : undefined}
+                />
+              </>) : mode === "guide" ? (
+                <ModelPicker compact key={note.key} label="Note model" {...picker} value={note.value} onChange={note.onChange} />
+              ) : mode === "newTask" ? (<>
+                <ModelPicker compact key={quick.key} label="Task model" {...picker} value={taskSelection} onChange={setTaskSelection} />
+                <WorkerMenuPopover {...workerMenu} summary={permissionModeLabel(permissionMode)}
+                  actions={<>
+                    <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
+                      {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+                    </ComposerSelect>
+                    <Button type="button" size="sm" variant="ghost" disabled={!quick.valid || !canStart || chipsProblem !== null}
+                      onClick={() => void handlePreview(quickTaskInput)}>
+                      {previewing ? "Previewing..." : "Preview plan"}
+                    </Button>
+                    {githubWs === selectedWs && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setIssueOpen(true); }}>From issue</Button>
+                    )}
+                  </>}
+                />
+              </>) : undefined}
             />
           </>)}
+          <div className="mt-auto shrink-0">
+            <ComposerContextStrip workspaces={workspaces} project={project} tasks={tasks}
+              onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace} onSelectTask={selectSidebarTask}
+              onReloadSettings={project ? () => handleSyncConfig() : undefined}
+              onOpenVsCode={canOpenWorktree ? handleOpenVsCode : undefined}
+              showSendHint={view !== "specs" && view !== "skills" && !blocked} />
+          </div>
         </main>
         </div>
         <Inspector
@@ -917,7 +968,8 @@ export function App() {
         tab={settingsTab} onTabChange={(next) => setSettingsTab(next as SettingsTab)}
         onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
         providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
-        serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)}
+        serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} servicePort={servicePort}
+        appearance={<AppearanceSection prefs={appearance} onChange={updateAppearance} />}
         vaultSettings={
           <VaultSettingsSection
             config={vaultConfig}
@@ -1013,6 +1065,7 @@ export function App() {
         <CommandPalette
           workspaces={workspaces}
           onSelectWorkspace={selectWorkspace}
+          onAddWorkspace={handleAddWorkspace}
           onSelectProfile={pickProfile}
           onOpenVsCode={handleOpenVsCode}
           onToggleTerminal={view !== "specs" && view !== "skills" ? toggleTerminal : undefined}
@@ -1026,5 +1079,6 @@ export function App() {
         />
       )}
     </div>
+    </MotionConfig>
   );
 }
