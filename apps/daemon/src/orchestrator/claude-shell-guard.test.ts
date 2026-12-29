@@ -31,6 +31,25 @@ describe("evaluateShellGuard", () => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "node -e x /repo/secret.pem" } }, config).blocked).toBe(true);
   });
 
+  it("enforces inspection and protected paths even for approved commands", () => {
+    const inspect = (command: string) => evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, {
+      ...config,
+      readOnlyOnly: true,
+      approvedCommandHashes: [hashShellCommand(command)]
+    });
+    for (const command of ["git --version", "node -v", "pnpm --version", "go version", "rg --version"]) {
+      expect(inspect(command)).toEqual({ blocked: false });
+    }
+    for (const command of ["git diff", "git status", "cat .env", "rg foo", "npm test", "node -v && ls", "git --version > file"]) {
+      expect(inspect(command).blocked).toBe(true);
+    }
+    expect(inspect("git branch -D old")).toEqual({
+      blocked: true, reason: "Blocked by Quiver: only read-only inspection commands are allowed in chat."
+    });
+    expect(inspect("ls /c/data/acp.sqlite").blocked).toBe(true);
+    expect(inspect("Get-Content C:\\data\\acp.sqlite").blocked).toBe(true);
+  });
+
   it("allows exact approved single-line and multi-line commands via SHA-256 hash", () => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "cat .env.approved" } }, config)).toEqual({ blocked: false });
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "head -n 1 .env.example\r\nnpm test" } }, config)).toEqual({ blocked: false });
@@ -63,5 +82,14 @@ describe("claude-shell-guard CLI", () => {
     const corrupt = path.join(dir, "corrupt.json");
     fs.writeFileSync(corrupt, "{bad json");
     expect(run({ tool_name: "Bash", tool_input: { command: "npm test" } }, corrupt).status).toBe(2);
+
+    const payload = { tool_name: "Bash", tool_input: { command: "npm test" } };
+    const settings = { deniedPaths: [], approvedCommandHashes: [], readOnlyOnly: true };
+    fs.writeFileSync(configFile, JSON.stringify(settings));
+    expect(run(payload).status).toBe(2);
+    expect(run({ tool_name: "Bash", tool_input: { command: "git status" } }).status).toBe(2);
+    expect(run({ tool_name: "Bash", tool_input: { command: "git --version" } }).status).toBe(0);
+    fs.writeFileSync(configFile, JSON.stringify({ ...settings, readOnlyOnly: "false" }));
+    expect(run(payload).stderr).toContain("Invalid guard config");
   });
 });

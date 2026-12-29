@@ -29,11 +29,12 @@ function claudePermissionMode(input: AdapterRunInput): string {
 
 function claudeMcpArgs(input: AdapterRunInput): string[] {
   if (!input.mcpConfigFile) return [];
+  const tools = input.allowReadOnlyShell && input.settingsFile ? "Read,Grep,Glob,Bash,PowerShell" : "Read,Grep,Glob";
   return [
     "--mcp-config", input.mcpConfigFile,
     ...(input.readOnly ? ["--strict-mcp-config"] : []),
     "--allowedTools", "mcp__acp__*",
-    ...(input.readOnly ? ["--tools", "Read,Grep,Glob"] : [])
+    ...(input.readOnly ? ["--tools", tools] : [])
   ];
 }
 

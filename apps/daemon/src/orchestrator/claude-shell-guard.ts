@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isReadOnlyInspectCommand } from "@acp/core";
 import { hashShellCommand, readsSecretFile } from "./shell-secrets.js";
 
 export interface ShellGuardConfig {
+  readOnlyOnly?: boolean;
   deniedPaths: string[];
   approvedCommandHashes: string[];
 }
@@ -59,7 +61,10 @@ function extractCommand(payload: unknown): string | null {
 export function evaluateShellGuard(payload: unknown, config: ShellGuardConfig): ShellGuardResult {
   const command = extractCommand(payload);
   if (!command) return { blocked: false };
-  if (config.approvedCommandHashes.includes(hashShellCommand(command))) {
+  if (config.readOnlyOnly && !isReadOnlyInspectCommand(command)) {
+    return { blocked: true, reason: "Blocked by Quiver: only read-only inspection commands are allowed in chat." };
+  }
+  if (!config.readOnlyOnly && config.approvedCommandHashes.includes(hashShellCommand(command))) {
     return { blocked: false };
   }
   if (readsSecretFile(command)) {
@@ -78,10 +83,12 @@ function runCli(): void {
   let config: ShellGuardConfig;
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as Partial<ShellGuardConfig>;
-    if (!Array.isArray(parsed.deniedPaths) || !Array.isArray(parsed.approvedCommandHashes)) {
+    if (!Array.isArray(parsed.deniedPaths) || !Array.isArray(parsed.approvedCommandHashes) ||
+        (parsed.readOnlyOnly !== undefined && typeof parsed.readOnlyOnly !== "boolean")) {
       throw new Error("Invalid guard config");
     }
     config = {
+      readOnlyOnly: parsed.readOnlyOnly,
       deniedPaths: parsed.deniedPaths.filter((entry): entry is string => typeof entry === "string"),
       approvedCommandHashes: parsed.approvedCommandHashes.filter((entry): entry is string => typeof entry === "string")
     };
