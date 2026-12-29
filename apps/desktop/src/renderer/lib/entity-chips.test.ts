@@ -153,6 +153,26 @@ describe("file references", () => {
     expect(tree.children[0]!.children![2]!.type).toBe("link");
   });
 
+  it("skips schema-invalid Unicode release tags from lookup without blocking valid refs or rendering", () => {
+    const unicodeUrl = "https://github.com/demo/repo/releases/tag/caf%C3%A9";
+    expect(extractGithubEntityRefs(`${unicodeUrl} and PR #42`)).toEqual([
+      { kind: "pr", number: 42 }
+    ]);
+    expect(parseEntitySegments(unicodeUrl, {})).toEqual([
+      {
+        type: "entity",
+        entity: {
+          kind: "release",
+          tag: "café",
+          repo: "demo/repo",
+          key: "demo/repo:release:café",
+          url: unicodeUrl,
+          label: "Release café"
+        }
+      }
+    ]);
+  });
+
   it("matches Windows roots written with forward slashes", () => {
     const ctx = { workspaceRoot: String.raw`C:\Repo`, vaultRoot: String.raw`C:\Vault` };
     expect(entities("C:/Repo/src/app.ts:12 C:/Vault/Notes/Plan.md", ctx)).toMatchObject([

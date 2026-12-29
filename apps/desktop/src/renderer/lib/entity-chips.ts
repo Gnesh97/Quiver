@@ -1,4 +1,4 @@
-import { githubEntityKey, MAX_GITHUB_ENTITY_REFS, type GithubEntityRef } from "@acp/shared";
+import { githubEntityKey, GithubEntityRefSchema, MAX_GITHUB_ENTITY_REFS, type GithubEntityRef } from "@acp/shared";
 import { isAbsoluteFilePath, isWindowsPath, parseFileLocation } from "./file-links";
 
 export interface EntityParseContext {
@@ -201,7 +201,7 @@ export function extractGithubEntityRefs(
 ): GithubEntityRef[] {
   const refs = new Map<string, GithubEntityRef>();
   for (const match of withoutFences(markdown).matchAll(patterns({}))) {
-    for (const ref of matchedRefs(match.groups!).filter(validRef)) {
+    for (const ref of matchedRefs(match.groups!).filter((item) => validRef(item) && GithubEntityRefSchema.safeParse(item).success)) {
       const key = githubEntityKey(ref, defaultRepo);
       if (!refs.has(key)) refs.set(key, ref);
       if (refs.size >= limit) return [...refs.values()];
