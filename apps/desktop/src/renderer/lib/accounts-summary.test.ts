@@ -75,8 +75,10 @@ describe("accountQuotaRatio", () => {
 describe("quotaTone", () => {
   it("marks quota at 85 percent as warning and at 95 percent as danger", () => {
     expect(quotaTone(null, "healthy")).toBe("neutral");
+    expect(quotaTone(0.84, "healthy")).toBe("neutral");
     expect(quotaTone(0.849, "healthy")).toBe("neutral");
     expect(quotaTone(0.85, "healthy")).toBe("warning");
+    expect(quotaTone(0.94, "healthy")).toBe("warning");
     expect(quotaTone(0.949, "healthy")).toBe("warning");
     expect(quotaTone(0.95, "healthy")).toBe("danger");
   });

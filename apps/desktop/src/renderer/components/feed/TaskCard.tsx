@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Task, TaskDiffSummary } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { HoldToDiscardButton } from "@/components/ui/HoldToDiscardButton";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { githubLeftovers, permissionModeLabel, taskStatusLabel } from "@/lib/copy";
 import { viewOnGithub } from "@/lib/github";
@@ -57,7 +58,7 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
   return (
     <div className={cn("flex flex-col gap-2 rounded-lg border bg-card p-3 text-[13px]", selected && "border-ring/60")}>
       <button type="button" onClick={onOpen} title={task.prompt} aria-pressed={selected}
-        className="flex min-w-0 items-start gap-2 rounded text-left focus-visible:outline-2 focus-visible:outline-ring">
+        className="flex min-w-0 items-start gap-2 rounded text-left active:scale-[0.97] transition-[color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-none! active:transform-[scale(0.97)] focus-visible:outline-2 focus-visible:outline-ring">
         <span className="min-w-0 flex-1 truncate font-medium">{task.prompt}</span>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <StatusDot tone={status.tone} label={status.label} />{status.label}
@@ -76,7 +77,13 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
         {!awaitingModel && summarizable.has(task.status) && (
           <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onSummarize}>Summarize in chat</Button>
         )}
-        <DiscardTaskButton task={task} onDiscard={onDiscard} />
+        {!task.mergeQueuedAt && task.worktreePath && discardableStatus.has(task.status) && (
+          <HoldToDiscardButton
+            label={task.status === "done" ? "Hold to clean up" : "Hold to discard"}
+            title={task.status === "done" ? "Hold to delete the separate work folder" : "Hold to discard this task's changes"}
+            onDiscard={onDiscard}
+          />
+        )}
       </div>
     </div>
   );

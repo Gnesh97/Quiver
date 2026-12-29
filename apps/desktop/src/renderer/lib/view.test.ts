@@ -41,14 +41,14 @@ describe("Changes panel", () => {
 
   it("keeps room for the sidebar and the conversation", () => {
     expect(clampPanelWidth(100, 1600)).toBe(360);
-    expect(clampPanelWidth(2000, 1600)).toBe(1600 - 260 - 480);
+    expect(clampPanelWidth(2000, 1600)).toBe(1600 - 248 - 480);
     expect(clampPanelWidth(500, 1600)).toBe(500);
   });
 
   it("lies over the conversation in a narrow window", () => {
-    expect(isOverlayWindow(1039)).toBe(true);
-    expect(isOverlayWindow(1040)).toBe(false);
-    expect(clampPanelWidth(2000, 900)).toBe(640);
+    expect(isOverlayWindow(1027)).toBe(true);
+    expect(isOverlayWindow(1028)).toBe(false);
+    expect(clampPanelWidth(2000, 900)).toBe(900 - 248);
   });
 });
 

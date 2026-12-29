@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import type { ProviderState } from "@acp/shared";
 import { ChevronsUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BlurSwap } from "@/components/ui/BlurSwap";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { accountQuotaRatio, effectiveWindowCount, nextQuotaExpiry, quotaTone, summarizeAccounts } from "@/lib/accounts-summary";
 import { accountState, limitText } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { StatusDot } from "./StatusDot";
 
+const press = "duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] active:scale-none! active:transform-[scale(0.97)]";
 const quotaBarClass = {
   neutral: "bg-foreground/45",
   warning: "bg-attention",
@@ -55,7 +57,7 @@ export function AccountsStrip({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={triggerLabel}
-          className="flex w-full items-center gap-2 rounded-lg border border-white/[0.06] bg-surface px-2.5 py-1.5 text-left text-xs transition-[background-color,border-color,transform] duration-120 ease-out hover:border-white/[0.12] hover:bg-elevated focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.98]">
+          className={cn("flex w-full items-center gap-2 rounded-lg border border-white/[0.06] bg-surface px-2.5 py-1.5 text-left text-xs transition-[background-color,border-color,transform] hover:border-white/[0.12] hover:bg-elevated focus-visible:outline-2 focus-visible:outline-ring", press)}>
           <StatusDot tone={summary.tone} label={summary.warningBadge ?? summary.pillLabel} />
           <span className="truncate tabular-nums">{summary.pillLabel}</span>
           {summary.warningBadge && (
@@ -71,12 +73,15 @@ export function AccountsStrip({
         className="w-72 border-white/[0.10] bg-(--bg-glass) p-2.5 backdrop-blur-md surface-highlight">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-medium">AI accounts</h2>
-          <Button type="button" variant="ghost" size="xs" disabled={checking} onClick={onCheckHealth}>
-            {checking ? "Checking..." : "Check again"}
+          <Button type="button" variant="ghost" size="xs" disabled={checking} onClick={onCheckHealth}
+            className={press} aria-label={checking ? "Checking..." : "Check again"}>
+            <BlurSwap valueKey={checking ? "checking" : "idle"}>
+              {checking ? "Checking..." : "Check again"}
+            </BlurSwap>
           </Button>
         </div>
         {providers.length > 0 && (
-          <ul className="mt-2 flex flex-col gap-2">
+          <ul className="mt-2 flex max-h-[50vh] flex-col gap-2 overflow-y-auto q-scroll">
             {providers.map((provider) => {
               const state = accountState(provider, now);
               const ratio = accountQuotaRatio(provider, now);
@@ -102,7 +107,7 @@ export function AccountsStrip({
                     <div className="flex items-center justify-between gap-2">
                       {caption && <span className="tabular-nums text-muted-foreground">{caption}</span>}
                       {isLimited && (
-                        <Button type="button" variant="ghost" size="xs" className="ml-auto"
+                        <Button type="button" variant="ghost" size="xs" className={cn("ml-auto", press)}
                           aria-label={`Reset limit for ${provider.label}`} onClick={() => onResetCooldown(provider.membershipId)}>
                           Reset limit
                         </Button>
@@ -116,7 +121,7 @@ export function AccountsStrip({
         )}
         {onAddAccount && (
           <div className="mt-2 border-t border-white/[0.10] pt-2">
-            <Button type="button" variant="ghost" size="xs" className="disabled:pointer-events-auto"
+            <Button type="button" variant="ghost" size="xs" className={cn("disabled:pointer-events-auto", press)}
               disabled={canAddAccount === false} title={addAccountHint} onClick={() => { setOpen(false); onAddAccount(); }}>
               Add account
             </Button>

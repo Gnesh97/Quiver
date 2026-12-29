@@ -166,8 +166,13 @@ describe("first run to approved change", () => {
 
   it("runs a quick task and shows its steps and changes", async () => {
     await button("Quick task").click();
+    const worker = page.getByRole("button", { name: /^Worker/ });
+    const workerMenu = page.getByRole("dialog", { name: "Worker settings", includeHidden: true });
     await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README");
+    await worker.click();
     await button("Preview plan").click();
+    await page.keyboard.press("Escape");
+    await workerMenu.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await page.getByText("Why this model?", { exact: true }).click();
     await page.getByText(/^Score \d+\/10/).waitFor();
@@ -175,7 +180,10 @@ describe("first run to approved change", () => {
     // A preview of another request closes by itself.
     await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README.");
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor({ state: "detached" });
+    await worker.click();
     await button("Preview plan").click();
+    await page.keyboard.press("Escape");
+    await workerMenu.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await button("Cancel").click();
     mark("plan previewed");
@@ -410,6 +418,7 @@ describe("first run to approved change", () => {
     await button("Chat").click();
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
+    await page.getByRole("button", { name: /^Worker/ }).click();
     await button("From issue").click();
     const dialog = page.getByRole("dialog", { name: "Start from a GitHub issue" });
     await dialog.getByRole("textbox", { name: "Issue link or number" }).fill("https://github.com/demo/project/issues/7");
@@ -732,8 +741,8 @@ describe("first run to approved change", () => {
   it("offers project setup for an unconfigured repository and saves .acp.yaml", async () => {
     const setupRepo = fs.mkdtempSync(path.join(os.tmpdir(), "acp-e2e-setup-"));
     const setupGit = (...args: string[]) => execFileSync("git", args, { cwd: setupRepo, stdio: "ignore" });
-    const original = button(path.basename(dirs.repo));
-    const project = button("setup-demo");
+    const original = button(`Project: ${path.basename(dirs.repo)}`);
+    const project = button("Project: setup-demo");
     const banner = page.getByRole("region", { name: "Project setup" });
     const newQuickTask = async () => {
       await button("New").click();
@@ -770,7 +779,7 @@ describe("first run to approved change", () => {
       await original.or(project).waitFor();
       if (await original.isVisible()) {
         await original.click();
-        await page.getByRole("menuitem", { name: /^setup-demo / }).click();
+        await page.getByRole("dialog", { name: "Projects" }).getByRole("button", { name: /^setup-demo/ }).click();
       }
       await project.waitFor();
       await button("Chat").click();
@@ -803,7 +812,7 @@ describe("first run to approved change", () => {
       try {
         if (await project.isVisible()) {
           await project.click();
-          await page.getByRole("menuitem", { name: /^demo-project / }).click();
+          await page.getByRole("dialog", { name: "Projects" }).getByRole("button", { name: /^demo-project/ }).click();
         }
         await original.waitFor();
         await newQuickTask();
@@ -954,7 +963,7 @@ describe("first run to approved change", () => {
     const chatTitle = (await page.locator("main header h1").textContent())!.trim();
     const changesToggle = button("Changes");
     if (await changesToggle.getAttribute("aria-pressed") !== "true") await changesToggle.click();
-    const inspector = page.getByRole("complementary", { name: "Changes" });
+    const inspector = page.getByRole("complementary", { name: "Changes", includeHidden: true });
     await inspector.waitFor({ state: "visible" });
 
     await button("Feature specs").click();
@@ -964,10 +973,37 @@ describe("first run to approved change", () => {
     await page.getByRole("navigation", { name: "Projects and conversations" }).getByRole("button", { name: chatTitle, exact: true }).first().click();
     await inspector.waitFor({ state: "visible" });
 
-    await button("Options").click();
+    await page.getByRole("button", { name: /^Worker/ }).click();
     await page.getByRole("button", { name: "Default task model" }).waitFor();
     await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Default task model" }).waitFor({ state: "detached" });
+
+    await page.getByRole("button", { name: /^Project:/ }).click();
+    const projects = page.getByRole("dialog", { name: "Projects", includeHidden: true });
+    await projects.getByRole("button", { name: "Add project", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await projects.waitFor({ state: "detached" });
+
+    await button("Add skill or folder").click();
+    const skills = page.getByRole("dialog", { name: "Add skill or folder", includeHidden: true });
+    await skills.waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+    await skills.waitFor({ state: "detached" });
     expect(errors).toEqual([]);
+  });
+
+  it("shows the Appearance preferences in Settings", async () => {
+    await button("Settings").click();
+    const settings = page.getByRole("dialog", { name: "Settings", includeHidden: true });
+    await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
+    for (const name of ["Show Igor", "Follow cursor", "Reduce motion"]) {
+      await settings.getByRole("switch", { name, exact: true }).waitFor();
+    }
+    for (const name of ["Team card", "Sidebar dock"]) {
+      await settings.getByRole("button", { name, exact: true }).waitFor();
+    }
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
   });
 
   it("fits a 900px window at 200% zoom", async () => {

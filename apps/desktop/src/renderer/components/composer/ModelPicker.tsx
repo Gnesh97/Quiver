@@ -1,6 +1,8 @@
 import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { EffortLevel, ModelCatalog, ModelSelection } from "@acp/shared";
+import { StatusDot } from "@/components/shell/StatusDot";
+import { BlurSwap } from "@/components/ui/BlurSwap";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { field } from "@/lib/field";
@@ -8,7 +10,11 @@ import {
   chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
   type ModelDraft, type ModelTargetDraft
 } from "@/lib/model-picker";
+import { cn } from "@/lib/utils";
 import "./ModelPicker.css";
+
+const QUICK_EFFORTS = ["low", "medium", "high"] as const;
+const press = "active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)]";
 
 interface ModelPickerProps {
   label: string;
@@ -20,11 +26,14 @@ interface ModelPickerProps {
   appliesNextTurn?: boolean;
   pinnedOnly?: boolean;
   hideSummary?: boolean;
+  compact?: boolean;
+  side?: "top" | "bottom";
+  align?: "start" | "end";
 }
 
 export function ModelPicker({
   label, value, catalog, onChange, accountLabels = {}, disabled = false, appliesNextTurn = false,
-  pinnedOnly = false, hideSummary = false
+  pinnedOnly = false, hideSummary = false, compact = false, side, align
 }: ModelPickerProps) {
   const [draft, setDraft] = useState<ModelDraft | null>(null);
   const headingId = useId();
@@ -43,20 +52,36 @@ export function ModelPicker({
   return (
     <Popover modal open={draft !== null} onOpenChange={openEditor}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" className="model-picker-trigger"
+        <Button type="button" variant={compact ? "ghost" : "outline"} size="sm"
+          className={compact
+            ? cn("h-7 min-w-0 max-w-full shrink rounded-full border border-white/[0.08] bg-white/[0.04] px-2 text-xs text-muted-foreground hover:bg-white/[0.08] hover:text-foreground dark:hover:bg-white/[0.08]", press)
+            : "model-picker-trigger"}
           disabled={disabled} aria-label={triggerLabel} title={triggerLabel}>
-          <span className="model-picker-trigger-content">
-            <span className="model-picker-trigger-main">
-              <span>{label}</span>
-              {showSummary && <span className="model-picker-value">{summary.text}</span>}
-            </span>
-            {summary.unavailable && <span className="model-picker-warning">Unavailable · Choose another model</span>}
-            {appliesNextTurn && <span className="model-picker-next">Applies next turn</span>}
-          </span>
-          <ChevronDown aria-hidden="true" />
+          {compact ? (
+            <>
+              <StatusDot tone={summary.unavailable ? "attention" : value.mode === "auto" ? "idle" : "ready"}
+                label={summary.unavailable ? "Unavailable" : value.mode === "auto" ? "Auto" : "Ready"} />
+              <BlurSwap valueKey={summary.text} className="min-w-0">
+                <span className="max-w-28 truncate">{value.mode === "pinned" ? value.primary.model : "Auto"}</span>
+              </BlurSwap>
+            </>
+          ) : (
+            <>
+              <span className="model-picker-trigger-content">
+                <span className="model-picker-trigger-main">
+                  <span>{label}</span>
+                  {showSummary && <span className="model-picker-value">{summary.text}</span>}
+                </span>
+                {summary.unavailable && <span className="model-picker-warning">Unavailable · Choose another model</span>}
+                {appliesNextTurn && <span className="model-picker-next">Applies next turn</span>}
+              </span>
+              <ChevronDown aria-hidden="true" />
+            </>
+          )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent aria-labelledby={headingId} className="model-picker-editor" collisionPadding={8}>
+      <PopoverContent side={side ?? "top"} align={align ?? "end"} sideOffset={8}
+        aria-labelledby={headingId} className="model-picker-editor" collisionPadding={8}>
         {draft && <>
           <h2 id={headingId} className="text-sm font-medium">{label}</h2>
           <fieldset disabled={disabled} className="model-picker-fields">
@@ -91,8 +116,8 @@ export function ModelPicker({
             </>}
           </fieldset>
           <div className="model-picker-actions">
-            <Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
-            <Button type="button" size="sm" disabled={disabled || !editorChoice} onClick={() => {
+            <Button type="button" size="sm" variant="ghost" className={press} onClick={() => setDraft(null)}>Cancel</Button>
+            <Button type="button" size="sm" className={press} disabled={disabled || !editorChoice} onClick={() => {
               if (!editorChoice) return;
               setDraft(null);
               onChange(editorChoice);
@@ -113,6 +138,7 @@ function TargetFields({ catalog, labels, target, backupFor, onChange }: {
 }) {
   const account = catalog.find(({ accountId }) => accountId === target.accountId);
   const model = account?.models.find((entry) => entry.model === target.model);
+  const quickEfforts = backupFor === undefined ? QUICK_EFFORTS.filter((effort) => model?.efforts.includes(effort)) : [];
   const backupIds = backupFor === undefined ? null : catalog.find(({ accountId }) => accountId === backupFor)?.backupAccountIds ?? [];
   const prefix = backupFor === undefined ? "" : "Backup ";
 
@@ -148,5 +174,14 @@ function TargetFields({ catalog, labels, target, backupFor, onChange }: {
         {model?.efforts.map((effort) => <option key={effort} value={effort}>{effortLabels[effort]}</option>)}
       </select>
     </label>
+    {quickEfforts.length > 0 && (
+      <div role="group" aria-label="Quick effort" className="model-picker-efforts">
+        {quickEfforts.map((effort) => (
+          <button key={effort} type="button" aria-pressed={target.reasoningEffort === effort}
+            className={cn("model-picker-effort", press)}
+            onClick={() => onChange({ reasoningEffort: effort })}>{effortLabels[effort]}</button>
+        ))}
+      </div>
+    )}
   </>;
 }
