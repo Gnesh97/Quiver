@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, AttachedFolderInput, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { CheckProposal, QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
@@ -61,6 +61,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   const [conn, setConn] = useState<DaemonConnection | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [savingAttachedFolders, setSavingAttachedFolders] = useState(false);
+  const [attachedFoldersError, setAttachedFoldersError] = useState<string | null>(null);
+  const clearAttachedFoldersError = useCallback(() => setAttachedFoldersError(null), []);
   const [tasks, storeTasks] = useState<Task[]>([]);
   const [providers, setProviders] = useState<ProviderState[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>([]);
@@ -324,7 +327,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           if (cancelled) return;
           try {
             const msg = WsServerMessageSchema.parse(JSON.parse(String(evt.data)));
-            if (msg.kind === "task.updated") {
+            if (msg.kind === "workspace.updated") {
+              setWorkspaces((prev) => prev.map((w) => (w.id === msg.workspace.id ? msg.workspace : w)));
+            } else if (msg.kind === "task.updated") {
               if (deletedTaskIdsRef.current.has(msg.task.id)) return;
               taskUpdatesRef.current[msg.task.id] = (taskUpdatesRef.current[msg.task.id] ?? 0) + 1;
               maybeNotify(msg);
@@ -629,6 +634,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   function selectWorkspace(id: string) {
     setSelectedWs(id);
+    setAttachedFoldersError(null);
     if (selectedTaskIdRef.current && !taskInWorkspace(tasks, selectedTaskIdRef.current, id)) selectTask(null);
     setMemoryFilter(emptyMemoryFilter);
     invalidatePreview();
@@ -848,6 +854,24 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       selectWorkspace(created.id);
     } catch (e: unknown) {
       setError(errorMessage(e));
+    }
+  }
+
+  async function handleUpdateAttachedFolders(workspaceId: string, folders: AttachedFolderInput[]): Promise<boolean> {
+    if (!conn || savingAttachedFolders) return false;
+    setAttachedFoldersError(null);
+    setSavingAttachedFolders(true);
+    try {
+      const { workspace } = await daemonApi.updateAttachedFolders(conn, workspaceId, folders);
+      setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
+      invalidatePreview();
+      saved("Attached folders updated");
+      return true;
+    } catch (e: unknown) {
+      setAttachedFoldersError(errorMessage(e));
+      return false;
+    } finally {
+      setSavingAttachedFolders(false);
     }
   }
 
@@ -1260,6 +1284,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
+    savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     handleSyncConfig, savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,

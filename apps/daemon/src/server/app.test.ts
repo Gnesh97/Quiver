@@ -328,6 +328,29 @@ describe("PUT /api/workspaces/:id/attached-folders", () => {
       f.db.close();
     }
   });
+
+  it("allows removing one deleted folder while another deleted folder stays attached", async () => {
+    const f = createFixture();
+    const first = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-del-a-")));
+    const second = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-del-b-")));
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const put = (folders: unknown[]) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${f.workspace.id}/attached-folders`, {
+        method: "PUT", headers: f.headers, body: JSON.stringify({ folders })
+      });
+    try {
+      expect((await put([{ path: first, label: "First" }, { path: second, label: "Second" }])).status).toBe(200);
+      fs.rmSync(first, { recursive: true, force: true });
+      fs.rmSync(second, { recursive: true, force: true });
+      const res = await put([{ path: second, label: "Second" }]);
+      expect(res.status).toBe(200);
+      expect(f.repo.getWorkspace(f.workspace.id)?.attachedFolders.map((entry) => entry.label)).toEqual(["Second"]);
+      // Upgrading a retained missing folder to read-write still revalidates and fails.
+      expect((await put([{ path: second, label: "Second", access: "read-write" }])).status).toBe(400);
+    } finally {
+      f.db.close();
+    }
+  });
 });
 
 describe("broadcastWithBackpressure", () => {
