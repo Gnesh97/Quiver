@@ -57,7 +57,11 @@ it("reopens a paused chat and task and continues each once", async ({ device }) 
     expect(await card(restored).count()).toBe(1);
     const resume = card(restored).getByRole("button", { name: "Continue", exact: true });
     expect(await resume.isDisabled()).toBe(true);
-    if (index === 0) await restored.getByTitle("Reset the limit for Codex Primary").click();
+    if (index === 0) {
+      await restored.getByRole("button", { name: /^AI accounts/ }).click();
+      await restored.getByRole("button", { name: "Reset limit for Codex Primary" }).click();
+      await restored.keyboard.press("Escape");
+    }
     await choose(restored, "Choose model", "gpt-6-luna", true);
     await trigger(restored, "Choose model").click();
     await field(restored, "Effort").selectOption("low");

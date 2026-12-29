@@ -13,7 +13,7 @@ export interface CommandPaletteProps {
   onCheckHealth: () => void;
   /** Absent while there is no project to chat about. */
   onNewChat?: () => void;
-  onToggleChanges: () => void;
+  onToggleChanges?: () => void;
   onToggleSidebar: () => void;
   onOpenSettings: () => void;
   canOpenWorktree: boolean;
@@ -39,7 +39,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       { label: "Open in VS Code", run: props.onOpenVsCode, key: "vscode" },
       { label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal", shortcut: keys("J") }
     ] : []),
-    { label: "Show or hide changes", run: props.onToggleChanges, key: "changes" },
+    ...(props.onToggleChanges ? [{ label: "Show or hide changes", run: props.onToggleChanges, key: "changes" }] : []),
     { label: "Show or hide the sidebar", run: props.onToggleSidebar, key: "sidebar", shortcut: keys("B") },
     { label: "Open settings", run: props.onOpenSettings, key: "settings" },
     { label: "Check AI accounts again", run: props.onCheckHealth, key: "health" }

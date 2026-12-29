@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 /** A shortcut as this system writes it. */
@@ -12,7 +13,7 @@ export function Hint({ label, shortcut, children }: { label: string; shortcut: s
     <TooltipProvider delayDuration={400}>
       <Tooltip>
         <TooltipTrigger asChild>{children}</TooltipTrigger>
-        <TooltipContent side="bottom">{label}<kbd data-slot="kbd" className="font-sans opacity-70">{shortcut}</kbd></TooltipContent>
+        <TooltipContent side="bottom">{label}<Kbd>{shortcut}</Kbd></TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );

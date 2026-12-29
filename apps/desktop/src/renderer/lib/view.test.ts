@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatSession, Task } from "@acp/shared";
-import { clampPanelWidth, inspectorReducer, isOverlayWindow, sidebarRows, toastFor , taskInWorkspace } from "./view";
+import { clampPanelWidth, inspectorReducer, isInspectorVisible, isOverlayWindow, sidebarRows, taskInWorkspace, toastFor } from "./view";
 
 const chat = (id: string, createdAt: string, workspaceId = "w") => ({ id, createdAt, workspaceId }) as ChatSession;
 const task = (id: string, createdAt: string, chatSessionId: string | null = null, workspaceId = "w") =>
@@ -19,6 +19,17 @@ describe("sidebarRows", () => {
 });
 
 describe("Changes panel", () => {
+  it.each([
+    [true, "chat", true],
+    [true, "task", true],
+    [true, "specs", false],
+    [true, "skills", false],
+    [false, "chat", false],
+    [false, "task", false],
+  ] as const)("with open=%s in %s, visibility is %s", (open, view, visible) => {
+    expect(isInspectorVisible(open, view)).toBe(visible);
+  });
+
   it("stays closed until the user asks for it", () => {
     const closed = { open: false };
     expect(inspectorReducer(closed, "appStart").open).toBe(false);
