@@ -391,12 +391,35 @@ describe("Golden Trace Replay", () => {
   it("gives agy MCP allow rules and keeps read-only MCP turns from writing", async () => {
     const { buildCliSettingsPayload } = await import("./index.js");
     expect(buildCliSettingsPayload("antigravity-cli", [], { serverName: "acp", readOnly: false })).toEqual({
-      permissions: { allow: ["mcp(acp/*)"] }
+      permissions: { allow: ["mcp(*)"] }
     });
     expect(buildCliSettingsPayload("antigravity-cli", [], { serverName: "acp", readOnly: true })).toEqual({
       permissions: { allow: ["mcp(acp/*)"], deny: ["write_file(*)", "command(*)", "unsandboxed(*)"] }
     });
+    expect(buildCliSettingsPayload("antigravity-cli", [], {
+      serverName: "acp", readOnly: true, deniedServers: ["codebase-memory-mcp", "acp", "gemini-notebook-mcp"]
+    })).toEqual({
+      permissions: {
+        allow: ["mcp(acp/*)"],
+        deny: ["write_file(*)", "command(*)", "unsandboxed(*)", "mcp(codebase-memory-mcp/*)", "mcp(gemini-notebook-mcp/*)"]
+      }
+    });
+    expect(buildCliSettingsPayload("antigravity-cli", [], { readOnly: true })).toEqual({
+      permissions: { deny: ["write_file(*)", "command(*)", "unsandboxed(*)", "mcp(*)"] }
+    });
     const agy = getAdapter("antigravity-cli");
+    expect(agy.parseLine(JSON.stringify({
+      event: "step_update",
+      step_update: { step_type: "tool", state: "ERROR", tool_name: "call_mcp_tool", tool_info: { error: { message: "denied" } } }
+    }), "stdout")).toMatchObject({ type: "run.error", summary: "denied" });
+    expect(agy.parseLine(JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "", denied_actions: [{ action: "mcp", display_name: "McpTool" }] }
+    }), "stdout")).toMatchObject({ type: "run.error", summary: "Headless permission denied: mcp" });
+    expect(agy.parseLine(JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "Done", denied_actions: [{ action: "mcp", display_name: "McpTool" }] }
+    }), "stdout")).toMatchObject({ type: "run.output", summary: "Done" });
     const input = { cwd: "c", prompt: "p", readOnly: true };
     const mcpBridge = { serverName: "acp", command: "node", args: [], env: {} };
     expect(agy.buildCommand(input).args).toContain("plan");

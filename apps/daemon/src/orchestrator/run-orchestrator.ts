@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -235,6 +236,41 @@ export function writeAgyMcpConfig(cwd: string, { serverName, command, args }: Ad
   };
 }
 
+/**
+ * Reads MCP server IDs that agy loads globally or from <cwd>/.agents/mcp_config.json.
+ * agy has no --strict-mcp-config flag, so read-only turns deny unrelated servers by name.
+ */
+export function readAgyMcpServerNames(options: { homeDir?: string; cwd?: string; exclude?: string } = {}): string[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const exclude = options.exclude?.trim();
+  const names = new Set<string>();
+  const addFile = (file: string, prefix?: string) => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers?: unknown };
+      if (!parsed || typeof parsed !== "object" || !parsed.mcpServers || typeof parsed.mcpServers !== "object" || Array.isArray(parsed.mcpServers)) return;
+      for (const raw of Object.keys(parsed.mcpServers)) {
+        const name = raw.trim();
+        if (!name || name === exclude) continue;
+        names.add(name);
+        if (prefix) names.add(`${prefix}_${name}`);
+      }
+    } catch {
+      // Missing or malformed optional config is ignored.
+    }
+  };
+  addFile(path.join(homeDir, ".gemini", "config", "mcp_config.json"));
+  const pluginsDir = path.join(homeDir, ".gemini", "config", "plugins");
+  try {
+    for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) addFile(path.join(pluginsDir, entry.name, "mcp_config.json"), entry.name);
+    }
+  } catch {
+    // Plugins folder is optional.
+  }
+  if (options.cwd) addFile(path.join(options.cwd, ".agents", "mcp_config.json"));
+  return Array.from(names);
+}
+
 export interface RunOrchestratorDeps {
   repo: DaemonRepository;
   worktreeManager: WorktreeManager;
@@ -372,6 +408,7 @@ interface ActiveRun {
   lastLogOffset: number | null;
   recentLines: string[];
   recentErrorLines: string[];
+  resultError?: string;
   context: RunContext;
 }
 
@@ -2156,8 +2193,17 @@ export class RunOrchestrator {
         const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
         shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
       }
+      const agyReadOnly = readOnly || context.permissionMode === "ask";
       const settings = buildCliSettingsPayload(adapter.id, deniedAbs,
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly },
+        mcpBridge
+          ? {
+              serverName: mcpBridge.serverName,
+              readOnly: adapter.id === "antigravity-cli" ? agyReadOnly : readOnly,
+              ...(adapter.id === "antigravity-cli" && agyReadOnly
+                ? { deniedServers: readAgyMcpServerNames({ cwd: worktreePath, exclude: mcpBridge.serverName }) }
+                : {})
+            }
+          : adapter.id === "antigravity-cli" && agyReadOnly ? { readOnly: true } : undefined,
         effectiveReadOnlyPaths, testCommands, shellGuardCommand);
       // A long prompt is cut at its end, so optional folder listings only appear if they fit beside task instructions.
       const attachedPrompt = formatAttachedFoldersPrompt(active, forceReadOnly);
@@ -2357,6 +2403,7 @@ export class RunOrchestrator {
         quota?.line(parsed.data);
         pushBounded(active.recentLines, line, MAX_RECENT_LINES);
         if (parsed.type === "run.error") {
+          if (parsed.data.event === "result" || parsed.data.type === "result") active.resultError = parsed.summary;
           pushBounded(active.recentErrorLines, parsed.summary, MAX_RECENT_ERROR_LINES);
         } else if (stream === "stderr") {
           pushBounded(active.recentErrorLines, line, MAX_RECENT_ERROR_LINES);
@@ -2451,7 +2498,7 @@ export class RunOrchestrator {
       return true;
     };
 
-    if (active.stopMode !== "none" || code === 0) {
+    if (active.stopMode !== "none" || (code === 0 && !active.resultError)) {
       releaseSlot();
       if (stopped()) return;
       this.deps.repo.finishTaskRun(runId, "completed", code);
@@ -2493,6 +2540,9 @@ export class RunOrchestrator {
         if (sameAccount && textLimit) {
           pool.markCooldown(membership.id, classified.retryAfterSec, failure.summary);
         }
+      }
+      if (!failure && active.resultError) {
+        failure = { errorClass: "unknown", summary: scrubSecretsAndPii(active.resultError).text };
       }
     } finally {
       // Cooldown and final quota observations arrive before freeing the slot for queued work.

@@ -1,4 +1,8 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
 import type {
   AcpCommandSpec,
@@ -10,7 +14,7 @@ import type {
   VerifyCheckResult,
   Workspace
 } from "@acp/shared";
-import { getAdapter } from "@acp/adapters";
+import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import { MAX_PROMPT_CHARS, NO_VERDICT_FINDING, promptCost } from "@acp/shared";
 import { childEnv, resolveExecutable, scrubSecretsAndPii } from "@acp/core";
 import { accountEnv, type ProviderPool } from "./provider-pool.js";
@@ -261,13 +265,21 @@ export class VerificationGate {
         if (!membership) break;
         const adapter = this.resolveAdapter(membership.adapter);
         pool.acquireSlot(membership.id);
+        let settingsFile: string | undefined;
         try {
+          if (adapter.id === "antigravity-cli") {
+            const settings = buildCliSettingsPayload("antigravity-cli", [], { readOnly: true });
+            if (settings) {
+              settingsFile = path.join(os.tmpdir(), `quiver-audit-${crypto.randomUUID()}.json`);
+              fs.writeFileSync(settingsFile, JSON.stringify(settings), { mode: 0o600 });
+            }
+          }
           const prompt = clampCliPrompt(scrubSecretsAndPii([
             "Review this worktree diff as a read-only independent auditor.",
             "Return concise JSON: {summary:string, findings:[{severity:'high'|'medium'|'low',filePath?:string,summary:string}]}.",
             "Task:", clampCliPrompt(opts.task.prompt, 6000), "Diff:", opts.diff
           ].join("\n")).text);
-          const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true });
+          const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true, settingsFile });
           const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args, { cwd: command.cwd });
           const env = accountEnv(membership);
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });
@@ -284,6 +296,7 @@ export class VerificationGate {
           limited.add(membership.id);
           if (opts.stopRequested?.()) break;
         } finally {
+          if (settingsFile) fs.rmSync(settingsFile, { force: true });
           pool.releaseSlot(membership.id);
         }
       }

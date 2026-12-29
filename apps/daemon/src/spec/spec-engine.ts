@@ -425,7 +425,7 @@ export class SpecEngine {
         ...daemonPrivatePaths(this.deps.dataDir), ...this.bootstrapManager.collectDeniedAbsPaths(cwd, cwd, acpConfig),
         ...collectAttachedDeniedPaths(active, acpConfig)
       ];
-      const settings = buildCliSettingsPayload(adapter.id, denied, undefined, attachedPaths);
+      const settings = buildCliSettingsPayload(adapter.id, denied, { readOnly: true }, attachedPaths);
       if (settings) {
         // The suffix lets startup reconciliation remove the file if the daemon crashes.
         settingsFile = path.join(this.deps.dataDir, "runs", `spec-${crypto.randomUUID().slice(0, 8)}-settings.json`);

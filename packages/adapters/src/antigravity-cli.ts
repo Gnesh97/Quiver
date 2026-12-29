@@ -83,7 +83,17 @@ export class AntigravityCliAdapter implements AdapterContract {
 
         if (eventName === "result" && result) {
           const response = typeof result.response === "string" ? result.response.trim() : "";
-          if (result.status === "SUCCESS") return event("run.output", response || "completed");
+          if (result.status === "SUCCESS") {
+            const denied = Array.isArray(result.denied_actions) ? result.denied_actions : [];
+            if (!response && denied.length > 0) {
+              const actions = Array.from(new Set(denied.map((item) => {
+                const entry = asRecord(item);
+                return String(entry?.action ?? entry?.display_name ?? "tool");
+              })));
+              return event("run.error", `Headless permission denied: ${actions.join(", ")}`);
+            }
+            return event("run.output", response || "completed");
+          }
           return event("run.error", String(result.error || result.status || "ERROR"));
         }
 
@@ -92,10 +102,10 @@ export class AntigravityCliAdapter implements AdapterContract {
           if (step.state === "ACTIVE") {
             return event("run.tool", String(step.tool_name ?? toolInfo?.name ?? "tool"), false);
           }
-          if (step.state === "DONE") {
+          if (step.state === "DONE" || step.state === "ERROR") {
             const toolError = toolInfo?.error;
-            if (toolError) {
-              return event("run.error", String(toolError.message ?? toolError.type ?? step.tool_name ?? "tool_error"));
+            if (toolError || step.state === "ERROR") {
+              return event("run.error", String(toolError?.message ?? toolError?.type ?? step.tool_name ?? toolInfo?.name ?? "tool_error"));
             }
             return event("run.tool", String(step.tool_name ?? toolInfo?.name ?? "tool"));
           }

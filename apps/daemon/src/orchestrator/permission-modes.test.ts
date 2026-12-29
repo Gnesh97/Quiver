@@ -356,3 +356,98 @@ it.each([
   expect(h.repo.getInboxItem(item.id)?.status).toBe("pending");
   expect(h.repo.getTask(task.id)?.permissionMode).toBe("ask");
 });
+
+it("fails a run that emits a terminal result error even when the CLI exits 0", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-agy-exit0-"));
+  const worktreePath = path.join(dataDir, "worktree");
+  fs.mkdirSync(worktreePath);
+  const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const workspace = repo.createWorkspace({ name: "agy-exit0", rootPath: dataDir });
+  const worktreeManager = new WorktreeManager();
+  vi.spyOn(worktreeManager, "isDirty").mockResolvedValue(false);
+  vi.spyOn(worktreeManager, "createWorktree").mockResolvedValue({ worktreePath, branchName: "acp/test" });
+  vi.spyOn(worktreeManager, "unstageSnapshot").mockResolvedValue(undefined);
+  vi.spyOn(worktreeManager, "getDiff").mockResolvedValue("");
+  const resultLine = JSON.stringify({
+    event: "result",
+    result: { status: "SUCCESS", response: "", denied_actions: [{ action: "mcp", display_name: "McpTool" }] }
+  });
+  const resolveAdapter = (id: string): AdapterContract => ({
+    id, binary: process.execPath,
+    capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true,
+      supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
+    buildCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", `console.log(${JSON.stringify(resultLine)});`], cwd }),
+    buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", `console.log(${JSON.stringify(resultLine)});`], cwd }),
+    parseLine: (line) => ({
+      type: "run.error",
+      summary: "Headless permission denied: mcp",
+      data: JSON.parse(line) as Record<string, unknown>,
+      highSignal: true
+    }),
+    healthCheck: async () => ({ ok: true, version: "test", error: null }),
+    classifyError: (summary) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary })
+  });
+  const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir, resolveAdapter });
+  try {
+    const { task, run } = await orchestrator.startOrQueue(workspace, "test", { permissionMode: "auto_edit" });
+    await vi.waitFor(() => expect(repo.getTaskRun(run!.id)?.status).toBe("failed"), { timeout: 10_000 });
+    expect(repo.getTask(task.id)?.status).toBe("failed");
+    expect(repo.getTaskRun(run!.id)?.exitCode).toBe(0);
+    expect(repo.getTaskRun(run!.id)?.summary).toContain("Headless permission denied: mcp");
+  } finally {
+    await orchestrator.stopAll();
+    db.close();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+it("writes mcp(*) for writable agy runs and read-only MCP rules for ask runs", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-agy-mcp-modes-"));
+  const worktreePath = path.join(dataDir, "worktree");
+  fs.mkdirSync(worktreePath);
+  const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const workspace = repo.createWorkspace({ name: "agy-modes", rootPath: dataDir });
+  const worktreeManager = new WorktreeManager();
+  vi.spyOn(worktreeManager, "isDirty").mockResolvedValue(false);
+  vi.spyOn(worktreeManager, "createWorktree").mockResolvedValue({ worktreePath, branchName: "acp/test" });
+  vi.spyOn(worktreeManager, "unstageSnapshot").mockResolvedValue(undefined);
+  vi.spyOn(worktreeManager, "getDiff").mockResolvedValue("");
+  const seenSettings: Record<string, { permissions?: { allow?: string[]; deny?: string[] } }> = {};
+  const resolveAdapter = (): AdapterContract => ({
+    id: "antigravity-cli", binary: process.execPath,
+    capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true,
+      supportsMcpInjection: true, supportsEffortFlag: false, supportsApprovalHook: false },
+    buildCommand: (input) => {
+      if (input.settingsFile) {
+        seenSettings[input.permissionMode ?? "default"] = JSON.parse(fs.readFileSync(input.settingsFile, "utf8"));
+      }
+      return { command: process.execPath, args: ["-e", "process.exit(0)"], cwd: input.cwd };
+    },
+    buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", "process.exit(0)"], cwd }),
+    parseLine: (line) => ({ type: "run.output", summary: line, data: {}, highSignal: false }),
+    healthCheck: async () => ({ ok: true, version: "test", error: null }),
+    classifyError: (summary) => ({ errorClass: "unknown", retryAfterSec: null, matchedRule: null, summary })
+  });
+  const orchestrator = new RunOrchestrator({
+    repo, worktreeManager, dataDir, resolveAdapter,
+    getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:0", token: "tok" })
+  });
+  try {
+    const autoEdit = await orchestrator.startOrQueue(workspace, "write", { permissionMode: "auto_edit" });
+    await vi.waitFor(() => expect(repo.getTaskRun(autoEdit.run!.id)?.status).toBe("completed"), { timeout: 10_000 });
+    expect(seenSettings.auto_edit?.permissions?.allow).toContain("mcp(*)");
+
+    const ask = await orchestrator.startOrQueue(workspace, "ask", { permissionMode: "ask" });
+    await vi.waitFor(() => expect(repo.getTaskRun(ask.run!.id)?.status).toBe("completed"), { timeout: 10_000 });
+    expect(seenSettings.ask?.permissions?.allow).toContain("mcp(acp/*)");
+    expect(seenSettings.ask?.permissions?.deny).toEqual(expect.arrayContaining(["write_file(*)", "command(*)", "unsandboxed(*)"]));
+  } finally {
+    await orchestrator.stopAll();
+    db.close();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
