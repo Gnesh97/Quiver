@@ -213,8 +213,10 @@ async function searchCandidates(access: WorkspaceAccess, glob?: string) {
       return { paths: error.stdout.split("\0").slice(0, -1), truncated: true };
     }
     const state = { truncated: false };
-    const collected = Array.from(files(access, ".", state));
-    return { paths: collected, truncated: state.truncated };
+    return {
+      paths: files(access, ".", state),
+      get truncated() { return state.truncated; }
+    };
   }
 }
 
