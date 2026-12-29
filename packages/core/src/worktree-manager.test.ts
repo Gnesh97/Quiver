@@ -2,13 +2,125 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DENY_PATHS } from "@acp/shared";
 import { matchDenyPath } from "./worktree-bootstrap.js";
 import { WorktreeManager } from "./worktree-manager.js";
 import { tmpDirs, initTempRepo, cleanup, manager, git, write, read, head, repoWithWorktree, commitMain } from "./worktree-manager.test.setup.js";
 
 afterEach(cleanup);
+
+describe("readDiffFileContents", () => {
+  it("reads modified, new, deleted and renamed files against main", async () => {
+    const repo = initTempRepo();
+    write(repo, "README.md", "updated\n");
+    write(repo, "new.txt", "yeni\n");
+    expect(await manager.readDiffFileContents(repo, "main", "README.md"))
+      .toEqual({ oldContents: "initial\n", newContents: "updated\n" });
+    expect(await manager.readDiffFileContents(repo, "main", "new.txt"))
+      .toEqual({ oldContents: "", newContents: "yeni\n" });
+    fs.unlinkSync(path.join(repo, "README.md"));
+    expect(await manager.readDiffFileContents(repo, "main", "README.md"))
+      .toEqual({ oldContents: "initial\n", newContents: "" });
+    expect(await manager.readDiffFileContents(repo, "main", "new.txt", "README.md"))
+      .toEqual({ oldContents: "initial\n", newContents: "yeni\n" });
+  });
+
+  it("rejects traversal on either side and directories", async () => {
+    const repo = initTempRepo();
+    for (const [file, oldFile] of [
+      ["../outside"], ["README.md", "dir/../outside"], ["\0"], ["/absolute"], ["C:relative"], [".git"]
+    ]) {
+      await expect(manager.readDiffFileContents(repo, "main", file!, oldFile))
+        .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+  });
+
+  it("preserves exact Git filenames on both sides", async () => {
+    const repo = initTempRepo();
+    const names = process.platform === "win32" ? [" spaced.txt"] : [" spaced.txt", "a\\b.txt "];
+    for (const name of names) {
+      commitMain(repo, name, "before\n");
+      write(repo, name, "after\n");
+      expect(await manager.readDiffFileContents(repo, "main", name))
+        .toEqual({ oldContents: "before\n", newContents: "after\n" });
+    }
+    if (process.platform === "win32") {
+      await expect(manager.readDiffFileContents(repo, "main", "README.md", "..\\outside"))
+        .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+  });
+
+  it("reads the displayed merge base after main advances on the same file", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    commitMain(repo, "README.md", "advanced\n");
+    write(wt, "README.md", "task\n");
+    expect(await manager.getDiff(wt, "main")).toContain("-initial\n+task\n");
+    expect(await manager.readDiffFileContents(wt, "main", "README.md"))
+      .toEqual({ oldContents: "initial\n", newContents: "task\n" });
+  });
+
+  it("checks resolved targets and previous paths before reading", async () => {
+    const repo = initTempRepo();
+    fs.symlinkSync(repo, path.join(repo, "alias"), "junction");
+    const opts = { isProtected: (rel: string) => rel === "README.md" };
+    for (const file of ["README.md", "alias/README.md"]) {
+      await expect(manager.readDiffFileContents(repo, "main", file, undefined, opts))
+        .rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    await expect(manager.readDiffFileContents(repo, "main", "new.txt", "README.md", opts))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it.each([
+    { contents: Buffer.alloc(1_048_577, "x"), message: "File is too large to expand inline." },
+    { contents: Buffer.from("a\0b"), message: "Binary file cannot be expanded inline." }
+  ])("rejects unsafe contents on both sides with $message", async ({ contents, message }) => {
+    const repo = initTempRepo();
+    fs.writeFileSync(path.join(repo, "data"), contents);
+    await expect(manager.readDiffFileContents(repo, "main", "data"))
+      .rejects.toMatchObject({ code: "BAD_REQUEST", message });
+    git(repo, "add", "data");
+    git(repo, "commit", "-m", "data");
+    write(repo, "data", "text");
+    await expect(manager.readDiffFileContents(repo, "main", "data"))
+      .rejects.toMatchObject({ code: "BAD_REQUEST", message });
+  });
+
+  it("accepts exactly 1 MiB with a NUL after the first 8192 bytes", async () => {
+    const repo = initTempRepo();
+    const contents = Buffer.alloc(1_048_576, "x");
+    contents[8192] = 0;
+    fs.writeFileSync(path.join(repo, "data"), contents);
+    const result = await manager.readDiffFileContents(repo, "main", "data");
+    expect(result.newContents).toBe(contents.toString("utf8"));
+  });
+
+  it("rejects a file replaced between lstat and open", async () => {
+    const repo = initTempRepo();
+    const file = path.join(repo, "README.md");
+    const open = fs.promises.open;
+    const spy = vi.spyOn(fs.promises, "open").mockImplementationOnce(async (...args) => {
+      fs.renameSync(file, path.join(repo, "original.txt"));
+      write(repo, "README.md", "replacement");
+      return open(...args);
+    });
+    try {
+      await expect(manager.readDiffFileContents(repo, "main", "README.md"))
+        .rejects.toMatchObject({ code: "FORBIDDEN" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rejects a directory link escaping the worktree", async () => {
+    const repo = initTempRepo();
+    const outside = initTempRepo();
+    fs.symlinkSync(outside, path.join(repo, "link"), "junction");
+    await expect(manager.readDiffFileContents(repo, "main", "link/README.md"))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
 
 describe("WorktreeManager", () => {
   it("blocks dirty repos, creates isolated worktree, computes diff, and cleans up", async () => {
@@ -102,6 +214,20 @@ describe("WorktreeManager", () => {
     const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "acp-nongit-"));
     tmpDirs.push(nonGit);
     await expect(mgr.validateRepo(nonGit)).rejects.toThrow();
+  });
+
+  it("forces a/b prefixes and preserves blank context lines despite user diff config", async () => {
+    const repo = initTempRepo();
+    const mgr = new WorktreeManager();
+    fs.writeFileSync(path.join(repo, "blank.txt"), "one\n\ntwo\n", "utf8");
+    execFileSync("git", ["add", "blank.txt"], { cwd: repo });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "blank"], { cwd: repo });
+    execFileSync("git", ["config", "diff.noprefix", "true"], { cwd: repo });
+    execFileSync("git", ["config", "diff.suppressBlankEmpty", "true"], { cwd: repo });
+    fs.writeFileSync(path.join(repo, "blank.txt"), "one\n\nthree\n", "utf8");
+    const diff = await mgr.getDiff(repo);
+    expect(diff).toContain("diff --git a/blank.txt b/blank.txt");
+    expect(diff).toContain("\n one\n \n-two\n+three");
   });
 });
 

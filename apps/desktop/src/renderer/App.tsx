@@ -687,6 +687,9 @@ export function App() {
               <DiffViewer
                 key={selectedTaskId}
                 diff={activeDetail?.diff ?? ""}
+                onLoadFileContents={conn && selectedTaskId
+                  ? (filePath, oldPath) => daemonApi.getTaskDiffFile(conn, selectedTaskId, filePath, oldPath)
+                  : undefined}
                 loading={detailLoading}
                 canOpenWorktree={canOpenWorktree}
                 terminalOpen={terminalOpen && canOpenWorktree}

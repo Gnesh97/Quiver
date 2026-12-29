@@ -178,6 +178,11 @@ export const daemonApi = {
     req<{ artifacts: Artifact[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}/artifacts`),
   verifyTask: (c: DaemonConnection, taskId: string) =>
     req<{ artifact: Artifact }>(c, `/api/tasks/${encodeURIComponent(taskId)}/verify`, { method: "POST" }),
+  getTaskDiffFile: (c: DaemonConnection, taskId: string, filePath: string, oldPath?: string) => {
+    const query = new URLSearchParams({ path: filePath });
+    if (oldPath !== undefined && oldPath !== filePath) query.set("oldPath", oldPath);
+    return req<{ oldContents: string; newContents: string }>(c, `/api/tasks/${encodeURIComponent(taskId)}/diff/file?${query}`);
+  },
   createDiffComment: (c: DaemonConnection, taskId: string, body: CreateDiffCommentInput) =>
     req<{ comment: DiffComment; run: TaskRun | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}/comments`, {
       method: "POST",
