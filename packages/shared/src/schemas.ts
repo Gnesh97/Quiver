@@ -1,18 +1,9 @@
 import { z } from "zod";
 import { ModelEffortsSchema, ModelSelectionInputSchema } from "./model-catalog.js";
 import { EffortLevelSchema, ModelSelectionSchema, SelectionStateSchema } from "./model-selection.js";
+import { SafeRelPathSchema, VaultConfigSchema, VaultSyncRecordSchema } from "./vault.js";
+export { SafeRelPathSchema };
 export { EffortLevelSchema, type EffortLevel } from "./model-selection.js";
-
-export const SafeRelPathSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(500)
-  .refine((p) => {
-    const norm = p.replace(/\\/g, "/");
-    if (norm.startsWith("/") || /^[a-zA-Z]:/.test(norm)) return false;
-    return !norm.split("/").some((seg) => seg === "..");
-  }, "Path must stay relative inside the repository");
 
 /** For the YAML files: unlike zod 4's `.int()`, it also takes integers beyond 2^53, which they always could hold. */
 const fileInt = () => z.number().refine(Number.isInteger, "Expected an integer");
@@ -318,6 +309,7 @@ export const WorkspaceSchema = z.object({
   allowBootstrapCommands: z.boolean().default(false),
   acpConfig: AcpProjectConfigSchema.nullable().default(null),
   attachedFolders: z.array(AttachedFolderSchema).default([]),
+  vaultSubpath: z.string().nullable().default(null),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -1117,7 +1109,9 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("chat.check.updated"), check: CheckProposalSchema }),
   z.object({ kind: z.literal("rebase.status"), taskId: z.string(), status: BranchRebaseStatusSchema.nullable() }),
   z.object({ kind: z.literal("skills.changed") }),
-  z.object({ kind: z.literal("skill.install"), request: SkillInstallRequestSchema })
+  z.object({ kind: z.literal("skill.install"), request: SkillInstallRequestSchema }),
+  z.object({ kind: z.literal("vault.config.updated"), config: VaultConfigSchema }),
+  z.object({ kind: z.literal("vault.sync.updated"), sync: VaultSyncRecordSchema })
 ]);
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;
 

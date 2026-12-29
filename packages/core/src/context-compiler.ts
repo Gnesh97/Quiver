@@ -39,8 +39,17 @@ const STOPWORDS = new Set([
 ]);
 
 export function scrubSecretsAndPii(text: string): { text: string; maskedCount: number } {
+  return scrub(text, true);
+}
+
+export function scrubSecretsOnly(text: string): { text: string; maskedCount: number } {
+  return scrub(text, false);
+}
+
+function scrub(text: string, includeEmail: boolean): { text: string; maskedCount: number } {
   let maskedCount = 0;
   for (const [pattern, replacement] of REDACTIONS) {
+    if (!includeEmail && replacement === "[REDACTED_EMAIL]") continue;
     text = text.replace(pattern, (_match, kept: unknown) => {
       maskedCount++;
       // "$1" is the part that stays, such as the name of the value. Without a group, the second argument is a number.
