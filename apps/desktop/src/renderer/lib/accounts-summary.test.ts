@@ -1,6 +1,6 @@
 import type { ProviderState } from "@acp/shared";
 import { describe, expect, it } from "vitest";
-import { accountQuotaRatio, nextQuotaExpiry, quotaTone, summarizeAccounts } from "./accounts-summary";
+import { accountQuotaRatio, effectiveWindowCount, nextQuotaExpiry, quotaTone, summarizeAccounts } from "./accounts-summary";
 
 const observedAt = "2026-01-01T00:00:00Z";
 const now = Date.parse(observedAt);
@@ -155,8 +155,21 @@ describe("summarizeAccounts", () => {
 
   it("resets stale local window counts after 5 hours", () => {
     const provider = account({ windowCount: 10, windowLimit: 10, windowStartedAt: "2025-12-31T18:00:00Z" });
+    expect(effectiveWindowCount(provider, now)).toBe(0);
     expect(accountQuotaRatio(provider, now)).toBe(0);
     expect(summarizeAccounts([provider], now)).toMatchObject({ tone: "ready", warningBadge: null });
+  });
+
+  it("uses configured windowDurationSec shorter and longer than 5 hours", () => {
+    const oneHour = account({ windowCount: 10, windowLimit: 10, windowDurationSec: 3600, windowStartedAt: "2025-12-31T22:00:00Z" });
+    expect(effectiveWindowCount(oneHour, now)).toBe(0);
+    expect(accountQuotaRatio(oneHour, now)).toBe(0);
+    expect(nextQuotaExpiry([oneHour], now)).toBeNull();
+
+    const oneDay = account({ windowCount: 10, windowLimit: 10, windowDurationSec: 86400, windowStartedAt: "2025-12-31T12:00:00Z" });
+    expect(effectiveWindowCount(oneDay, now)).toBe(10);
+    expect(accountQuotaRatio(oneDay, now)).toBe(1);
+    expect(nextQuotaExpiry([oneDay], now)).toBe(Date.parse("2026-01-01T12:00:00Z"));
   });
 
   it("returns the earliest future quota expiry for timer scheduling", () => {

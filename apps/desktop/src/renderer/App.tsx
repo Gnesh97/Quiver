@@ -967,13 +967,13 @@ export function App() {
           onSelectWorkspace={selectWorkspace}
           onSelectProfile={pickProfile}
           onOpenVsCode={handleOpenVsCode}
-          onToggleTerminal={toggleTerminal}
+          onToggleTerminal={view !== "specs" && view !== "skills" ? toggleTerminal : undefined}
           onCheckHealth={handleCheckHealth}
           onNewChat={conn && selectedWs ? newChat : undefined}
           onToggleChanges={view !== "specs" && view !== "skills" ? () => dispatchInspector("toggle") : undefined}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSettings={openSettings}
-          canOpenWorktree={canOpenWorktree && view !== "specs" && view !== "skills"}
+          canOpenWorktree={canOpenWorktree}
           onClose={() => setPaletteOpen(false)}
         />
       )}

@@ -3,7 +3,7 @@ import type { ProviderState } from "@acp/shared";
 import { ChevronsUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { accountQuotaRatio, nextQuotaExpiry, quotaTone, summarizeAccounts } from "@/lib/accounts-summary";
+import { accountQuotaRatio, effectiveWindowCount, nextQuotaExpiry, quotaTone, summarizeAccounts } from "@/lib/accounts-summary";
 import { accountState, limitText } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { StatusDot } from "./StatusDot";
@@ -81,7 +81,7 @@ export function AccountsStrip({
               const state = accountState(provider, now);
               const ratio = accountQuotaRatio(provider, now);
               const caption = limitText(provider, now) ?? (provider.windowLimit > 0
-                ? `${provider.windowCount} of ${provider.windowLimit} runs used` : null);
+                ? `${effectiveWindowCount(provider, now)} of ${provider.windowLimit} runs used` : null);
               const isLimited = provider.enabled && provider.healthStatus === "cooldown";
 
               return (

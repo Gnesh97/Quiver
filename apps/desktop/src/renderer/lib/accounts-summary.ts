@@ -25,11 +25,18 @@ function hasActiveWarning(provider: ProviderState, now: number): boolean {
   return (provider.quota ?? []).some((limit) => quotaExpiry(limit) > now && limit.status === "warning");
 }
 
-function localWindowActive(provider: ProviderState, now: number): boolean {
-  if (provider.windowLimit <= 0) return false;
-  if (!provider.windowStartedAt) return true;
+function localWindowDurationMs(provider: ProviderState): number {
+  return provider.windowDurationSec && provider.windowDurationSec > 0
+    ? provider.windowDurationSec * 1000
+    : FIVE_HOUR_MS;
+}
+
+export function effectiveWindowCount(provider: ProviderState, now: number): number {
+  if (provider.windowLimit <= 0) return 0;
+  if (!provider.windowStartedAt) return provider.windowCount;
   const startedMs = Date.parse(provider.windowStartedAt);
-  return !Number.isFinite(startedMs) || startedMs + FIVE_HOUR_MS > now;
+  if (!Number.isFinite(startedMs)) return provider.windowCount;
+  return startedMs + localWindowDurationMs(provider) > now ? provider.windowCount : 0;
 }
 
 export function nextQuotaExpiry(providers: ProviderState[], now: number): number | null {
@@ -41,7 +48,7 @@ export function nextQuotaExpiry(providers: ProviderState[], now: number): number
       if (expiresAt > now && (next === null || expiresAt < next)) next = expiresAt;
     }
     if (provider.windowStartedAt && provider.windowCount > 0 && provider.windowLimit > 0) {
-      const expiresAt = Date.parse(provider.windowStartedAt) + FIVE_HOUR_MS;
+      const expiresAt = Date.parse(provider.windowStartedAt) + localWindowDurationMs(provider);
       if (Number.isFinite(expiresAt) && expiresAt > now && (next === null || expiresAt < next)) next = expiresAt;
     }
   }
@@ -61,8 +68,7 @@ export function accountQuotaRatio(provider: ProviderState, now: number): number 
 
   if (maxRatio !== null) return maxRatio;
   if (provider.windowLimit <= 0) return null;
-  if (!localWindowActive(provider, now)) return 0;
-  return Math.min(1, Math.max(0, provider.windowCount / provider.windowLimit));
+  return Math.min(1, Math.max(0, effectiveWindowCount(provider, now) / provider.windowLimit));
 }
 
 export function quotaTone(ratio: number | null, healthStatus: ProviderState["healthStatus"]): QuotaTone {

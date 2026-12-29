@@ -9,7 +9,7 @@ export interface CommandPaletteProps {
   onSelectWorkspace: (id: string) => void;
   onSelectProfile: (id: TaskProfileId) => void;
   onOpenVsCode: () => void;
-  onToggleTerminal: () => void;
+  onToggleTerminal?: () => void;
   onCheckHealth: () => void;
   /** Absent while there is no project to chat about. */
   onNewChat?: () => void;
@@ -37,7 +37,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     })),
     ...(props.canOpenWorktree ? [
       { label: "Open in VS Code", run: props.onOpenVsCode, key: "vscode" },
-      { label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal", shortcut: keys("J") }
+      ...(props.onToggleTerminal ? [{ label: "Show or hide the terminal", run: props.onToggleTerminal, key: "terminal", shortcut: keys("J") }] : [])
     ] : []),
     ...(props.onToggleChanges ? [{ label: "Show or hide changes", run: props.onToggleChanges, key: "changes" }] : []),
     { label: "Show or hide the sidebar", run: props.onToggleSidebar, key: "sidebar", shortcut: keys("B") },
