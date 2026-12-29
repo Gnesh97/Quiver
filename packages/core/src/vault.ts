@@ -285,7 +285,7 @@ export async function findVaultCommitBySyncId(
     const committed = (await git(vaultRoot, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha], opts))
       .split("\0")
       .filter(Boolean);
-    if (committed.length !== expected.size || committed.some(name => !expected.has(name))) return null;
+    if (committed.length === 0 || committed.some(name => !expected.has(name))) return null;
   }
   return sha;
 }
@@ -312,19 +312,45 @@ export async function unstageMatchingCommitPaths(
     const [mode, , hash] = record.slice(0, tab).split(" ");
     if (mode && hash) commitEntries.set(record.slice(tab + 1), `${mode}:${hash}`);
   }
-  const stageOut = await git(topLevel, ["ls-files", "--full-name", "--stage", "-z", "--", ...pathspecs], opts);
-  const matching: string[] = [];
-  for (const record of stageOut.split("\0").filter(Boolean)) {
-    const tab = record.indexOf("\t");
-    if (tab < 0) continue;
-    const [mode, hash, stage] = record.slice(0, tab).split(" ");
-    const name = record.slice(tab + 1);
-    if (stage === "0" && commitEntries.get(name) === `${mode}:${hash}`) {
-      matching.push(":(top,literal)" + name);
-    }
+  const gitDir = path.resolve(topLevel, await git(topLevel, ["rev-parse", "--git-dir"], opts));
+  const indexPath = path.join(gitDir, "index");
+  const lockPath = path.join(gitDir, "index.lock");
+  let lockFd: number;
+  try {
+    lockFd = fs.openSync(lockPath, "wx");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw err;
   }
-  if (matching.length) {
-    await git(topLevel, ["reset", "-q", "HEAD", "--", ...matching], opts);
+  fs.closeSync(lockFd);
+  const tmpIndex = path.join(gitDir, `.quiver-index-${randomUUID()}`);
+  try {
+    if (!fs.existsSync(indexPath)) return;
+    fs.copyFileSync(indexPath, tmpIndex);
+    const gitWithIndex = async (args: string[]) => {
+      const { stdout } = await runProcess("git", ["-c", "core.quotePath=false", "-c", "color.ui=false", ...args], {
+        cwd: topLevel, env: childEnv({ GIT_INDEX_FILE: tmpIndex }), timeoutMs: opts?.timeoutMs ?? 30_000, signal: opts?.signal
+      });
+      return stdout.trim();
+    };
+    const stageOut = await gitWithIndex(["ls-files", "--full-name", "--stage", "-z", "--", ...pathspecs]);
+    const matching: string[] = [];
+    for (const record of stageOut.split("\0").filter(Boolean)) {
+      const tab = record.indexOf("\t");
+      if (tab < 0) continue;
+      const [mode, hash, stage] = record.slice(0, tab).split(" ");
+      const name = record.slice(tab + 1);
+      if (stage === "0" && commitEntries.get(name) === `${mode}:${hash}`) {
+        matching.push(":(top,literal)" + name);
+      }
+    }
+    if (matching.length) {
+      await gitWithIndex(["reset", "-q", "HEAD", "--", ...matching]);
+      fs.renameSync(tmpIndex, indexPath);
+    }
+  } finally {
+    fs.rmSync(tmpIndex, { force: true });
+    fs.rmSync(lockPath, { force: true });
   }
 }
 

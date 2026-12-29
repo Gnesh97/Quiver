@@ -416,9 +416,25 @@ describe("VaultSyncService", () => {
   }
 
   it("rechecks vault configuration when a queued proposal starts", async () => {
+    const origRunProcess = core.runProcess;
+    let releaseFirst!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const spy = vi.spyOn(core, "runProcess").mockImplementationOnce(async (cmd, args, opts) => {
+      markStarted();
+      await gate;
+      return origRunProcess(cmd, args, opts);
+    });
     const first = propose();
     const second = propose();
-    await service.updateConfig({ rootPath: null });
+    try {
+      await started;
+      await service.updateConfig({ rootPath: null });
+    } finally {
+      releaseFirst();
+      spy.mockRestore();
+    }
     await first;
     await expect(second).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });

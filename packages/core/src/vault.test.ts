@@ -335,6 +335,7 @@ it("captures short hashes under core.abbrev=5, finds Quiver-Sync commits, and ke
   expect(sha).toMatch(/^[0-9a-f]{40}$/);
   git("commit", "--allow-empty", "-m", "Later commit");
   expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [note])).toBe(sha);
+  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [note, path.join(app, "unchanged.md")])).toBe(sha);
   expect(await findVaultCommitBySyncId(app, "vs_missing")).toBeNull();
 
   // Amended commit adding an unrelated file must be rejected even if the trailer survives.
@@ -348,12 +349,20 @@ it("captures short hashes under core.abbrev=5, finds Quiver-Sync commits, and ke
   git("commit", "--amend", "--no-edit");
   expect(await findVaultCommitBySyncId(app, "vs_amend01", undefined, [amended])).toBeNull();
 
-  // Interrupted undo after update-ref: unstage only entries still matching the sync commit.
+  // Interrupted undo after update-ref: skip cleanly when index.lock is held, otherwise unstage matching entries.
   const stagedSync = path.join(app, "interrupted.md");
   fs.writeFileSync(stagedSync, "added by sync");
   const interruptedSha = await commitVaultFiles(app, [stagedSync], "Added by sync");
   git("update-ref", "HEAD", `${interruptedSha}^1`, interruptedSha!);
   expect(git("diff", "--cached", "--name-only")).toContain("interrupted.md");
+  const lockFile = path.join(root, ".git", "index.lock");
+  fs.writeFileSync(lockFile, "");
+  try {
+    await unstageMatchingCommitPaths(app, interruptedSha!, [stagedSync]);
+    expect(git("diff", "--cached", "--name-only")).toContain("interrupted.md");
+  } finally {
+    fs.rmSync(lockFile, { force: true });
+  }
   await unstageMatchingCommitPaths(app, interruptedSha!, [stagedSync]);
   expect(git("diff", "--cached", "--name-only")).not.toContain("interrupted.md");
 
