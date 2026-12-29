@@ -325,10 +325,12 @@ describe("first run to approved change", () => {
     const folders = () => fs.readdirSync(path.join(dirs.data, "worktrees"), { recursive: true, encoding: "utf8" })
       .filter((entry) => /^[^\\/]+[\\/]task_[^\\/.]+$/.test(entry)).length;
     const before = folders();
-    await button("Delete task changes").click();
+    await button("Delete task changes").focus();
+    await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Delete task changes" });
     await dialog.getByText("The files this task changed will be deleted. This cannot be undone.").waitFor();
     await dialog.getByText("Anything you added or edited in its work folder is deleted too.").waitFor();
+    await vi.waitFor(async () => expect(await dialog.getByRole("button", { name: "Cancel" }).evaluate((el) => el === document.activeElement)).toBe(true));
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.waitFor({ state: "detached" });
     expect(folders()).toBe(before);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Task, TaskDiffSummary } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,13 +16,14 @@ const discardableStatus: ReadonlySet<Task["status"]> = new Set(["failed", "needs
 /** Deletes what the task changed, after a confirmation. Renders nothing while there is nothing to delete. */
 export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: () => void }) {
   const [open, setOpen] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   if (!task.worktreePath || task.mergeQueuedAt || !discardableStatus.has(task.status)) return null;
   const merged = task.status === "done";
   const label = merged ? "Clean up work folder" : "Delete task changes";
   return (<>
     <Button type="button" size="xs" variant="ghost" onClick={() => setOpen(true)}>{label}</Button>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent showCloseButton={false}>
+      <DialogContent showCloseButton={false} onOpenAutoFocus={(event) => { event.preventDefault(); cancelRef.current?.focus(); }}>
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
           <DialogDescription>
@@ -41,7 +42,7 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
           >
             {label}
           </Button>
-          <DialogClose asChild><Button type="button" variant="outline">Cancel</Button></DialogClose>
+          <DialogClose asChild><Button ref={cancelRef} type="button" variant="outline">Cancel</Button></DialogClose>
           <HoldToDiscardButton
             label={merged ? "Hold to clean up" : "Hold to discard"}
             title={merged ? "Hold to delete the separate work folder" : "Hold to permanently delete all files in this task's work folder"}
