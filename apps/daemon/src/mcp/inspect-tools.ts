@@ -94,7 +94,6 @@ function workspaceAccess(rootPath: string, dataDir: string) {
     for (const part of relative.split("/")) {
       const next = path.join(file, part);
       if (fs.lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        requireAllowed(path.resolve(file, fs.readlinkSync(next)));
         file = fs.realpathSync.native(next);
         requireAllowed(file);
       } else {
