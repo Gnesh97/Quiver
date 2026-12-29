@@ -6,6 +6,7 @@ import electronUpdater from "electron-updater";
 import { DaemonConnectionInfoSchema, type DaemonConnectionInfo } from "@acp/shared";
 import { buildDynamicCsp } from "./csp.js";
 import { ensureDaemonRunning, stopDaemon, type ConnectionStore } from "./daemon-launcher.js";
+import { resolveDialogDefaultPath } from "./dialog-path.js";
 import { githubLink } from "./external-link.js";
 import { loginShellPath } from "./login-path.js";
 import { persistentSidecar, removeOldSidecars } from "./sidecar.js";
@@ -214,9 +215,16 @@ async function boot() {
     outdated: runtime.outdated
   }));
 
-  ipcMain.handle("acp:select-folder", async () => {
-    const res = await dialog.showOpenDialog({ properties: ["openDirectory"] });
-    return res.canceled ? null : (res.filePaths[0] ?? null);
+  let lastSelectedFolder: string | undefined;
+  ipcMain.handle("acp:select-folder", async (_evt, requestedPath?: unknown, fallbackPath?: unknown) => {
+    const defaultPath = resolveDialogDefaultPath(requestedPath, lastSelectedFolder, fallbackPath);
+    const options: Electron.OpenDialogOptions = defaultPath
+      ? { properties: ["openDirectory"], defaultPath }
+      : { properties: ["openDirectory"] };
+    const res = await dialog.showOpenDialog(options);
+    const chosen = res.canceled ? null : (res.filePaths[0] ?? null);
+    if (chosen !== null) lastSelectedFolder = chosen;
+    return chosen;
   });
 
   ipcMain.handle("acp:select-skill-file", async () => {

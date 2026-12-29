@@ -3,6 +3,7 @@ import { SafeRelPathSchema, type Workspace } from "@acp/shared";
 import { FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { relativeSubpathInsideVault } from "@/lib/vault";
+import { joinFolderPath, pickFolder } from "@/lib/folder-picker";
 
 export interface WorkspaceVaultSectionProps {
   workspace: Workspace;
@@ -58,7 +59,8 @@ export function WorkspaceVaultSection({
   async function handlePick() {
     if (!vaultRoot) return;
     const epoch = ++pickerEpochRef.current;
-    const chosen = await window.acpBridge.selectFolder().catch(() => undefined);
+    const startPath = workspace.vaultSubpath ? joinFolderPath(vaultRoot, workspace.vaultSubpath) : vaultRoot;
+    const chosen = await pickFolder(startPath).catch(() => undefined);
     if (!mountedRef.current || latestWorkspaceIdRef.current !== workspace.id ||
         epoch !== pickerEpochRef.current || chosen === null) return;
     if (chosen === undefined) {

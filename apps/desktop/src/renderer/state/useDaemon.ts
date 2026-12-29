@@ -15,6 +15,7 @@ import { taskInput } from "../lib/plan";
 import { moveSkills, removeSkills } from "../lib/skill-input";
 import { upsertSpec } from "../lib/spec";
 import { upsertVaultSync } from "../lib/vault";
+import { parentDir, pickFolder } from "../lib/folder-picker";
 import { taskInWorkspace } from "../lib/view";
 import type { ChatStore } from "./useChats";
 import { useSkillInstalls } from "./useSkillInstalls";
@@ -908,7 +909,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     if (!conn) return;
     setError(null);
     try {
-      const folder = await window.acpBridge.selectFolder();
+      const activeWs = workspaces.find((ws) => ws.id === selectedWs);
+      const startPath = activeWs ? parentDir(activeWs.rootPath) : undefined;
+      const folder = await pickFolder(startPath);
       if (!folder) return;
       const name = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? "workspace";
       const samePath = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
