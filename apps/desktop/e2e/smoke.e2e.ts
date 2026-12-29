@@ -958,7 +958,8 @@ describe("first run to approved change", () => {
     await inspector.waitFor({ state: "hidden" });
     await button("Skills").click();
     await inspector.waitFor({ state: "hidden" });
-    await button("Chat").click();
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New chat" }).click();
     await inspector.waitFor({ state: "visible" });
 
     await button("Options").click();

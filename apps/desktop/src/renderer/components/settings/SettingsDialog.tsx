@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NotificationSection } from "@/components/settings/NotificationSection";
 import { UpdateSection } from "@/components/settings/UpdateSection";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { accountQuotaRatio, nextQuotaExpiry, quotaTone } from "@/lib/accounts-summary";
+import { accountQuotaRatio, effectiveWindowCount, nextQuotaExpiry, quotaTone } from "@/lib/accounts-summary";
 import { accountState, accountUsageText } from "@/lib/copy";
 import { SPRING_TAB } from "@/lib/motion";
 import { toastFor } from "@/lib/view";
@@ -131,7 +131,9 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
                       <span className="truncate font-medium" title={provider.label}>{provider.label}</span>
                       <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{state.label}</span>
                     </div>
-                    <p className="text-xs tabular-nums text-muted-foreground">{accountUsageText(provider, now)}</p>
+                    <p className="text-xs tabular-nums text-muted-foreground">
+                      {accountUsageText({ ...provider, windowCount: effectiveWindowCount(provider, now) }, now)}
+                    </p>
                     {ratio !== null && (
                       <div
                         className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]"
