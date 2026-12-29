@@ -864,7 +864,7 @@ describe("first run to approved change", () => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
       }, attachedDir);
 
-      await button("Chat").click();
+      await page.getByRole("button", { name: /Correct the README/ }).first().click();
       await button("Settings").click();
       await settings.getByRole("tab", { name: "Project" }).click();
       await folders.getByRole("button", { name: "Add folder" }).click();

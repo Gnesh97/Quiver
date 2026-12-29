@@ -1,9 +1,11 @@
 import type { AttachedFolder } from "@acp/shared";
 import { describe, expect, it } from "vitest";
 import {
+  applyDraftLabels,
   attachedFoldersBadgeText,
   attachedFoldersTooltip,
   defaultFolderLabel,
+  shouldApplyPickerResult,
   toAttachedFolderInputs,
   withAddedFolder,
   withRemovedFolder,
@@ -64,5 +66,20 @@ describe("attached folders", () => {
 
   it("removes only the matching folder", () => {
     expect(withRemovedFolder(folders, "a")).toEqual([notesInput]);
+  });
+
+  it("preserves pending draft labels across another row's access toggle or removal", () => {
+    const drafted = applyDraftLabels(folders, { a: "  Project docs  " });
+    expect(withUpdatedFolder(drafted, "b", { access: "read-only" })).toEqual([
+      { ...docsInput, label: "Project docs" }, { ...notesInput, access: "read-only" }
+    ]);
+    expect(withRemovedFolder(drafted, "b")).toEqual([{ ...docsInput, label: "Project docs" }]);
+    expect(applyDraftLabels(folders, { a: "   " })).toEqual([docs, notes]);
+  });
+
+  it("discards folder picker results after unmount or project switch", () => {
+    expect(shouldApplyPickerResult("ws-1", "ws-1", true)).toBe(true);
+    expect(shouldApplyPickerResult("ws-1", "ws-2", true)).toBe(false);
+    expect(shouldApplyPickerResult("ws-1", "ws-1", false)).toBe(false);
   });
 });

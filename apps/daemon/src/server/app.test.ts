@@ -331,8 +331,8 @@ describe("PUT /api/workspaces/:id/attached-folders", () => {
 
   it("allows removing one deleted folder while another deleted folder stays attached", async () => {
     const f = createFixture();
-    const first = fs.mkdtempSync(path.join(os.tmpdir(), "acp-del-a-"));
-    const second = fs.mkdtempSync(path.join(os.tmpdir(), "acp-del-b-"));
+    const first = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-del-a-")));
+    const second = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-del-b-")));
     const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
     const put = (folders: unknown[]) =>
       app.request(`http://127.0.0.1:4000/api/workspaces/${f.workspace.id}/attached-folders`, {

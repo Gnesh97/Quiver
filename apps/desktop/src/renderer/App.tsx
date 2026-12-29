@@ -809,7 +809,7 @@ export function App() {
         error={setupErrorWorkspaceId ? null : error} syncing={syncingConfig} onSync={handleSyncConfig}
         showApprovalSwitch={setupProposal?.exists !== false}
         attachedFolders={project ? (
-          <AttachedFoldersSection workspace={project} saving={savingAttachedFolders} disabled={!conn || Boolean(conn.outdated)}
+          <AttachedFoldersSection key={project.id} workspace={project} saving={savingAttachedFolders} disabled={!conn || Boolean(conn.outdated)}
             disabledHint={conn?.outdated ? "Restart the background service to change attached folders." : undefined}
             error={attachedFoldersError} onClearError={clearAttachedFoldersError}
             onSave={(folders) => handleUpdateAttachedFolders(project.id, folders)} />

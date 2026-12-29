@@ -41,3 +41,23 @@ export function withUpdatedFolder(
 export function withRemovedFolder(folders: readonly AttachedFolder[], id: string): AttachedFolderInput[] {
   return toAttachedFolderInputs(folders.filter((folder) => folder.id !== id));
 }
+
+export function applyDraftLabels(
+  folders: readonly AttachedFolder[],
+  drafts: Readonly<Record<string, string>>
+): AttachedFolder[] {
+  return folders.map((folder) => {
+    const draft = drafts[folder.id];
+    if (draft === undefined) return folder;
+    const trimmed = draft.trim();
+    return trimmed ? { ...folder, label: trimmed } : folder;
+  });
+}
+
+export function shouldApplyPickerResult(
+  openedWorkspaceId: string,
+  currentWorkspaceId: string,
+  mounted: boolean
+): boolean {
+  return mounted && openedWorkspaceId === currentWorkspaceId;
+}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AttachedFolder, AttachedFolderAccess, AttachedFolderInput, Workspace } from "@acp/shared";
 import { AlertTriangle, FolderPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { withAddedFolder, withRemovedFolder, withUpdatedFolder } from "@/lib/attached-folders";
+import { applyDraftLabels, shouldApplyPickerResult, withAddedFolder, withRemovedFolder, withUpdatedFolder } from "@/lib/attached-folders";
 import { cn } from "@/lib/utils";
 
 const MAX_ATTACHED_FOLDERS = 12;
@@ -19,15 +19,37 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
   onSave: (folders: AttachedFolderInput[]) => Promise<boolean>;
 }) {
   const folders = workspace.attachedFolders ?? noFolders;
+  const mountedRef = useRef(true);
+  const latestWorkspaceIdRef = useRef(workspace.id);
   const latestFoldersRef = useRef(folders);
-  latestFoldersRef.current = folders;
   const [draftLabels, setDraftLabels] = useState<Record<string, string>>({});
+  const latestDraftsRef = useRef(draftLabels);
   const [limitError, setLimitError] = useState<string | null>(null);
+  latestWorkspaceIdRef.current = workspace.id;
+  latestFoldersRef.current = folders;
+  latestDraftsRef.current = draftLabels;
   const controlsDisabled = saving || disabled;
   const atLimit = folders.length >= MAX_ATTACHED_FOLDERS;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
     setDraftLabels({});
+    setLimitError(null);
+  }, [workspace.id]);
+
+  useEffect(() => {
+    setDraftLabels((current) => {
+      const savedById = new Map(folders.map((folder) => [folder.id, folder.label]));
+      const nextEntries = Object.entries(current).filter(([id, value]) => {
+        const saved = savedById.get(id);
+        return saved !== undefined && value !== saved;
+      });
+      return nextEntries.length === Object.keys(current).length ? current : Object.fromEntries(nextEntries);
+    });
     if (folders.length < MAX_ATTACHED_FOLDERS) setLimitError(null);
   }, [folders]);
 
@@ -35,24 +57,31 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
     setDraftLabels((current) => ({ ...current, [id]: label }));
   }
 
-  function pendingLabel(folder: AttachedFolder): string {
-    return (draftLabels[folder.id] ?? folder.label).trim() || folder.label;
+  function mergedFolders(extra?: { id: string; label: string }): AttachedFolder[] {
+    const drafts = extra ? { ...latestDraftsRef.current, [extra.id]: extra.label } : latestDraftsRef.current;
+    return applyDraftLabels(latestFoldersRef.current, drafts);
+  }
+
+  async function saveAndClearDrafts(next: AttachedFolderInput[]) {
+    const ok = await onSave(next);
+    if (ok && mountedRef.current) setDraftLabels({});
   }
 
   async function handleAdd() {
+    const openedWorkspaceId = workspace.id;
     if (latestFoldersRef.current.length >= MAX_ATTACHED_FOLDERS) {
       setLimitError(`You can attach up to ${MAX_ATTACHED_FOLDERS} folders.`);
       return;
     }
     const chosen = await window.acpBridge.selectFolder();
-    if (chosen === null) return;
+    if (chosen === null || !shouldApplyPickerResult(openedWorkspaceId, latestWorkspaceIdRef.current, mountedRef.current)) return;
     if (latestFoldersRef.current.length >= MAX_ATTACHED_FOLDERS) {
       setLimitError(`You can attach up to ${MAX_ATTACHED_FOLDERS} folders.`);
       return;
     }
     setLimitError(null);
     onClearError();
-    await onSave(withAddedFolder(latestFoldersRef.current, chosen));
+    await saveAndClearDrafts(withAddedFolder(mergedFolders(), chosen));
   }
 
   function commitLabel(folder: AttachedFolder, value: string) {
@@ -61,19 +90,20 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
     if (next !== value) setDraftLabel(folder.id, next);
     if (next === folder.label) return;
     onClearError();
-    void onSave(withUpdatedFolder(latestFoldersRef.current, folder.id, { label: next }));
+    void saveAndClearDrafts(withUpdatedFolder(mergedFolders({ id: folder.id, label: next }), folder.id, { label: next }));
   }
 
   function changeAccess(folder: AttachedFolder, access: AttachedFolderAccess) {
-    const label = pendingLabel(folder);
-    if (folder.access === access && label === folder.label) return;
+    const merged = mergedFolders();
+    const target = merged.find((entry) => entry.id === folder.id);
+    if (folder.access === access && (!target || target.label === folder.label)) return;
     onClearError();
-    void onSave(withUpdatedFolder(latestFoldersRef.current, folder.id, { label, access }));
+    void saveAndClearDrafts(withUpdatedFolder(merged, folder.id, { access }));
   }
 
   function removeFolder(folder: AttachedFolder) {
     onClearError();
-    void onSave(withRemovedFolder(latestFoldersRef.current, folder.id));
+    void saveAndClearDrafts(withRemovedFolder(mergedFolders(), folder.id));
   }
 
   const shownError = limitError ?? error;
