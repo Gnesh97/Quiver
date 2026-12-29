@@ -949,6 +949,9 @@ describe("first run to approved change", () => {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Check again" }).waitFor({ state: "detached" });
 
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New chat" }).click();
+    const chatTitle = (await page.locator("main header h1").textContent())!.trim();
     const changesToggle = button("Changes");
     if (await changesToggle.getAttribute("aria-pressed") !== "true") await changesToggle.click();
     const inspector = page.getByRole("complementary", { name: "Changes" });
@@ -958,8 +961,7 @@ describe("first run to approved change", () => {
     await inspector.waitFor({ state: "hidden" });
     await button("Skills").click();
     await inspector.waitFor({ state: "hidden" });
-    await button("New").click();
-    await page.getByRole("menuitem", { name: "New chat" }).click();
+    await page.getByRole("navigation", { name: "Projects and conversations" }).getByRole("button", { name: chatTitle, exact: true }).first().click();
     await inspector.waitFor({ state: "visible" });
 
     await button("Options").click();
