@@ -1,6 +1,7 @@
 import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
+import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -120,6 +121,23 @@ export const daemonApi = {
     req<{ workspace: Workspace }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/attached-folders`, {
       method: "PUT", body: JSON.stringify({ folders })
     }),
+  getVaultConfig: (c: DaemonConnection) => req<{ config: VaultConfig }>(c, "/api/vault/config"),
+  updateVaultConfig: (c: DaemonConnection, body: UpdateVaultConfigInput) =>
+    req<{ config: VaultConfig }>(c, "/api/vault/config", { method: "PUT", body: JSON.stringify(body) }),
+  updateWorkspaceVault: (c: DaemonConnection, workspaceId: string, vaultSubpath: string | null) =>
+    req<{ workspace: Workspace }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/vault`, {
+      method: "PUT", body: JSON.stringify({ vaultSubpath })
+    }),
+  listVaultSyncs: (c: DaemonConnection, workspaceId: string) =>
+    req<{ syncs: VaultSyncRecord[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/vault/syncs`),
+  startVaultSync: (c: DaemonConnection, workspaceId: string, body: StartVaultSyncInput = {}) =>
+    req<{ sync: VaultSyncRecord }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/vault/sync`, { method: "POST", body: JSON.stringify(body) }),
+  applyVaultSync: (c: DaemonConnection, syncId: string) =>
+    req<{ sync: VaultSyncRecord }>(c, `/api/vault/syncs/${encodeURIComponent(syncId)}/apply`, { method: "POST" }),
+  discardVaultSync: (c: DaemonConnection, syncId: string) =>
+    req<{ sync: VaultSyncRecord }>(c, `/api/vault/syncs/${encodeURIComponent(syncId)}/discard`, { method: "POST" }),
+  undoVaultSync: (c: DaemonConnection, syncId: string) =>
+    req<{ sync: VaultSyncRecord }>(c, `/api/vault/syncs/${encodeURIComponent(syncId)}/undo`, { method: "POST" }),
   syncWorkspaceConfig: (c: DaemonConnection, workspaceId: string, allowBootstrapCommands?: boolean) =>
     req<{ workspace: Workspace; acpConfig: AcpProjectConfig | null }>(
       c,
