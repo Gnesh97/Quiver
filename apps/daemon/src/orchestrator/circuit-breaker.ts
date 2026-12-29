@@ -56,10 +56,11 @@ function commandText(value: unknown): string[] {
   return Array.isArray(value) && value.every((part) => typeof part === "string") ? [value.join(" ")] : [];
 }
 
-/** Finds commands that must be approved before the run can continue. */
-export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction | null {
-  if (event.type !== "run.tool") return null;
+/** Finds all commands/actions that must be approved before the run can continue. */
+export function detectCriticalActions(event: ParsedAdapterEvent): CriticalAction[] {
+  if (event.type !== "run.tool") return [];
   const toolRecords = requests(event.data ?? {});
+  const hits: CriticalAction[] = [];
   // A dot file, or a file name ending in a secret's extension.
   const secretFile = /(?:\.env(?:\.[\w.-]+)?|\.pem|\.key)(?=$|[^\w.-])/i;
   const rules: Array<[string, (value: string) => boolean]> = [
@@ -79,8 +80,8 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
     const detail = [...commandFields, event.summary].find(matches);
     if (detail) {
       const commands = commandFields.includes(detail) ? commandFields : [detail];
-      return { kind, detail: [...commands, ...workingDirectories.map((cwd) => `Working directory: ${cwd}`)].join("\n"),
-        fingerprint: fingerprint(kind, JSON.stringify([commands, workingDirectories])) };
+      hits.push({ kind, detail: [...commands, ...workingDirectories.map((cwd) => `Working directory: ${cwd}`)].join("\n"),
+        fingerprint: fingerprint(kind, JSON.stringify([commands, workingDirectories])) });
     }
   }
   for (const record of toolRecords) {
@@ -90,15 +91,21 @@ export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction 
       const name = String(record.name ?? record.tool ?? event.summary);
       const action = JSON.stringify([name, target, workingDirectories, record.content, record.text, record.new_string,
         record.old_string, record.newText, record.ReplacementContent]);
-      return { kind: "secret_access", detail: `${name} ${target}`, fingerprint: fingerprint("secret_access", action) };
+      hits.push({ kind: "secret_access", detail: `${name} ${target}`, fingerprint: fingerprint("secret_access", action) });
+      break;
     }
   }
   const toolName = /\b(?:write|read|open|edit|update|create|replace)(?:[_-]?(?:file|text))?\b/i;
   // A tool that names its target in its title only. A command was judged by the rules above.
   if (commandFields.length === 0 && toolName.test(event.summary) && secretFile.test(event.summary)) {
-    return { kind: "secret_access", detail: event.summary, fingerprint: fingerprint("secret_access", event.summary) };
+    hits.push({ kind: "secret_access", detail: event.summary, fingerprint: fingerprint("secret_access", event.summary) });
   }
-  return null;
+  return hits;
+}
+
+/** Finds commands that must be approved before the run can continue. */
+export function detectCriticalAction(event: ParsedAdapterEvent): CriticalAction | null {
+  return detectCriticalActions(event)[0] ?? null;
 }
 
 export interface CircuitBreakerOptions {

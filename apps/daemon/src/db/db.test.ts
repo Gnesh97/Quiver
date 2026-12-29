@@ -20,6 +20,26 @@ afterEach(() => {
 });
 
 describe("SQLite WAL connection & repository", () => {
+  it("persists task permission modes and queued launch options", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-"));
+    tmpDirs.push(dir);
+    const db = openDatabase(path.join(dir, "acp.sqlite"));
+    databases.push(db);
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const { id: workspaceId } = repo.createWorkspace({ name: "demo", rootPath: dir });
+    const ask = repo.createTask({ workspaceId, prompt: "Ask", permissionMode: "ask", queuedStart: { permissionMode: "ask" } });
+    const auto = repo.createTask({ workspaceId, prompt: "Full auto", permissionMode: "full_auto" });
+
+    expect(repo.getTask(ask.id)?.permissionMode).toBe("ask");
+    expect(repo.getTask(auto.id)?.permissionMode).toBe("full_auto");
+    expect(repo.models.queuedStart(ask.id)?.permissionMode).toBe("ask");
+    expect(repo.setTaskPermissionMode(ask.id, "full_auto")).toMatchObject({ id: ask.id, permissionMode: "full_auto" });
+    expect(repo.getTask(ask.id)?.permissionMode).toBe("full_auto");
+    expect(repo.setTaskPermissionMode("missing", "full_auto")).toBeNull();
+    expect(() => db.prepare("UPDATE tasks SET permission_mode = ? WHERE id = ?").run("invalid", ask.id)).toThrow(/CHECK/);
+  });
+
   it("applies required pragmas, runs idempotent migration, and persists CRUD records", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-db-"));
     tmpDirs.push(dir);
@@ -33,7 +53,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(16);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(17);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -71,7 +91,7 @@ describe("SQLite WAL connection & repository", () => {
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir, mainBranch: "main" });
     const task = repo.createTask({ workspaceId: ws.id, prompt: "Hello" });
-    expect(task).toMatchObject({ profile: "quick_fix", runCount: 0, handoffCount: 0 });
+    expect(task).toMatchObject({ profile: "quick_fix", permissionMode: "auto_edit", runCount: 0, handoffCount: 0 });
     expect(repo.getTask(task.id)).toEqual(task);
     expect(repo.listTasks()).toEqual([task]);
     const run = repo.createTaskRun({
@@ -215,10 +235,10 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
-      prompt: "Old task", profile: "quick_fix", runCount: 1, handoffCount: 0
+      prompt: "Old task", profile: "quick_fix", permissionMode: "auto_edit", runCount: 1, handoffCount: 0
     });
     expect(repo.getTaskRun("run-old")).toMatchObject({
       provider: "codex-cli", membershipId: null, externalSessionId: null, handoffFromRunId: null,
@@ -317,7 +337,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -703,7 +723,7 @@ describe("GitHub columns", () => {
 
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     expect(new DaemonRepository(db).getTask("t")).toMatchObject({ issueNumber: null, prNumber: null, prUrl: null, branchPushed: false });
     const comment = db.prepare(
       "INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, body, status, created_at, external_id) VALUES (?, 't', 'a', 1, 1, 'b', 'open', ?, ?)"

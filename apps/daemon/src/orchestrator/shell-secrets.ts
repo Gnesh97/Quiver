@@ -3,7 +3,7 @@
 // reads, and an extra question costs less than a missed one.
 
 // The ">" of "=>" and "->" is not a redirect.
-const READER = /(?<![=-])>|(?<![\w.-])(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp|open)(?:\.exe)?(?=\s|<)/i;
+const READER = /(?<![=-])>|(?<![\w.-])(?:tee|set-content|out-file|cat|type|get-content|read-file|head|tail|sed|copy|cp|open|curl|wget|invoke-webrequest)(?:\.exe)?(?=\s|<)/i;
 // `process.env` is a property read by code; after a path separator it is a file.
 const SECRET = /(?<!(?<![\\/])\b(?:process|import\.meta|Deno))\.env(?![\w-])|\.(?:pem|key)(?![\w.(-])/i;
 

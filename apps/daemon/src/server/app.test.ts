@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
-import type { AdapterContract, ModelSelection } from "@acp/shared";
+import type { AdapterContract, InboxItem, ModelSelection } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
@@ -299,9 +299,42 @@ describe("Daemon Phase 1A routes", () => {
       const response = await send({ decision: "approved", selection: choice, note: "resume" });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ item: { id: item.id, status: "approved" }, task: { id: task.id } });
-      expect(resume).toHaveBeenCalledWith(item.id, "approved", "resume", choice);
+      expect(resume).toHaveBeenCalledWith(item.id, "approved", "resume", choice, undefined);
       expect((await send({ decision: "approved", selection: choice })).status).toBe(409);
       expect(resume).toHaveBeenCalledTimes(1);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("upgrades a task when approving permission and rejects upgrades for other resolutions", async () => {
+    const f = createFixture();
+    try {
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p", permissionMode: "ask" });
+      f.repo.setTaskWorktree(task.id, f.workspace.rootPath, "acp/test");
+      const orchestrator = new RunOrchestrator(f);
+      const { app } = createDaemonApp({ ...f, orchestrator });
+      vi.spyOn(orchestrator as unknown as { continueInboxRun: (item: InboxItem) => Promise<void> }, "continueInboxRun")
+        .mockResolvedValue(undefined);
+      const permission = orchestrator.openInbox(task.id, null, "permission", "Permission required", "", {});
+      const other = orchestrator.openInbox(task.id, null, "doom_loop", "Circuit breaker tripped", "", {});
+      const send = (item: InboxItem, decision: "approved" | "rejected") =>
+        app.request(`http://127.0.0.1:4000/api/inbox/${item.id}/resolve`, {
+          method: "POST", headers: f.headers, body: JSON.stringify({ decision, switchToFullAuto: true })
+        });
+
+      expect((await send(permission, "rejected")).status).toBe(400);
+      expect((await send(other, "approved")).status).toBe(400);
+      expect(f.repo.getInboxItem(permission.id)?.status).toBe("pending");
+      expect(f.repo.getInboxItem(other.id)?.status).toBe("pending");
+      expect(f.repo.getTask(task.id)?.permissionMode).toBe("ask");
+
+      const response = await send(permission, "approved");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        item: { id: permission.id, status: "approved" }, task: { id: task.id, permissionMode: "full_auto" }
+      });
+      expect((await send(permission, "approved")).status).toBe(409);
     } finally {
       f.db.close();
     }

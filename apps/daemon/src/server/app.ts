@@ -379,8 +379,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ error: "Inbox item is already resolved" }, 409);
     }
     try {
-      const { decision, note, selection } = parsed.data;
-      const result = await deps.orchestrator.resolveInboxItem(item.id, decision, note, selection);
+      const { decision, note, selection, switchToFullAuto } = parsed.data;
+      const result = await deps.orchestrator.resolveInboxItem(item.id, decision, note, selection, switchToFullAuto);
       return c.json(result);
     } catch (err: unknown) {
       return codedError(c, err, 400);
