@@ -32,6 +32,9 @@ export function relativeSubpathInsideVault(
   if (!matches(chosen.slice(0, prefix.length), prefix)) return outside;
 
   const subpath = chosen.slice(prefix.length);
+  if (subpath !== subpath.trim()) {
+    return { ok: false, error: "Rename the folder to remove leading or trailing spaces." };
+  }
   const segments = subpath.split("/");
   if (segments.includes("..")) {
     return { ok: false, error: "Choose a valid folder inside the vault." };
@@ -111,4 +114,8 @@ export function pickDisplayedVaultSync(syncs: VaultSyncRecord[], taskId: string 
 
 export function canUndoVaultSync(sync: VaultSyncRecord): boolean {
   return sync.status === "applied" && sync.edits.length > 0;
+}
+
+export function previousUndoableVaultSync(syncs: VaultSyncRecord[], displayedId: string | null): VaultSyncRecord | null {
+  return syncs.toSorted(newestFirst).find((sync) => sync.id !== displayedId && canUndoVaultSync(sync)) ?? null;
 }

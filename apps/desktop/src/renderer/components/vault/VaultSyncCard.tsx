@@ -8,6 +8,9 @@ import { canUndoVaultSync, vaultSyncStatusLabel } from "@/lib/vault";
 export interface VaultSyncCardProps {
   vaultSubpath: string;
   sync: VaultSyncRecord | null;
+  previousUndoable?: VaultSyncRecord | null;
+  canPropose?: boolean;
+  canApply?: boolean;
   busy: boolean;
   disabled: boolean;
   error: string | null;
@@ -21,7 +24,8 @@ export interface VaultSyncCardProps {
 const btnClass = "transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97]";
 
 export function VaultSyncCard({
-  vaultSubpath, sync, busy, disabled, error, onClearError, onPropose, onApply, onDiscard, onUndo
+  vaultSubpath, sync, previousUndoable = null, canPropose = true, canApply = true,
+  busy, disabled, error, onClearError, onPropose, onApply, onDiscard, onUndo
 }: VaultSyncCardProps) {
   const status = sync?.status;
   const badge = status ? vaultSyncStatusLabel(status) : null;
@@ -55,14 +59,14 @@ export function VaultSyncCard({
         {!inFlight && (
           <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
             {(!sync || status === "undone" || status === "discarded" || status === "failed") && (
-              <Button type="button" size="xs" variant="outline" disabled={controlsDisabled} className={btnClass} onClick={propose}>
+              <Button type="button" size="xs" variant="outline" disabled={controlsDisabled || !canPropose} className={btnClass} onClick={propose}>
                 <RefreshCw className="size-3" aria-hidden="true" />
                 {status === "failed" ? "Try again" : "Update notes"}
               </Button>
             )}
             {sync?.status === "pending_review" && (
               <>
-                <Button type="button" size="xs" disabled={controlsDisabled} className={btnClass} onClick={() => {
+                <Button type="button" size="xs" disabled={controlsDisabled || !canApply} className={btnClass} onClick={() => {
                   onClearError();
                   void onApply(sync.id);
                 }}>
@@ -89,7 +93,7 @@ export function VaultSyncCard({
                     Undo
                   </Button>
                 )}
-                <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled} className={btnClass} onClick={propose}>
+                <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled || !canPropose} className={btnClass} onClick={propose}>
                   Update notes
                 </Button>
               </>
@@ -132,6 +136,20 @@ export function VaultSyncCard({
       )}
       {(sync?.status === "applied" || sync?.status === "undone") && sync.undoNotice && (
         <p className="mt-1.5 text-muted-foreground">{sync.undoNotice}</p>
+      )}
+      {previousUndoable && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-muted-foreground">
+          <span className="min-w-0 truncate">
+            Earlier update in <span className="font-mono text-[11px]">{previousUndoable.vaultSubpath}</span>
+          </span>
+          <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled} className={btnClass} onClick={() => {
+            onClearError();
+            void onUndo(previousUndoable.id);
+          }}>
+            <RotateCcw className="size-3" aria-hidden="true" />
+            Undo earlier
+          </Button>
+        </div>
       )}
     </section>
   );

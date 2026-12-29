@@ -57,7 +57,7 @@ import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSki
 import { openInstalls } from "./lib/skill-install";
 import type { SeenSkills } from "./lib/skills";
 import { pinnedSpecId } from "./lib/spec";
-import { pickDisplayedVaultSync } from "./lib/vault";
+import { pickDisplayedVaultSync, previousUndoableVaultSync } from "./lib/vault";
 import { cn } from "./lib/utils";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
@@ -477,31 +477,46 @@ export function App() {
     </div>
   ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>;
 
-  const vaultMapped = Boolean(vaultConfig?.rootPath && project?.vaultSubpath);
+  const vaultConnected = Boolean(vaultConfig?.rootPath && project);
   const taskFinished = activeTask?.status === "ready_to_merge" || activeTask?.status === "done";
-  const activeVaultSync = pickDisplayedVaultSync(
-    selectedWs ? (vaultSyncsByWs[selectedWs] ?? []) : [],
-    view === "task" ? selectedTaskId : null
-  );
-  const vaultSyncCard = vaultMapped && project?.vaultSubpath ? (
-    <VaultSyncCard
-      vaultSubpath={project.vaultSubpath}
-      sync={activeVaultSync}
-      busy={vaultSyncBusy}
-      disabled={!conn || outdatedDaemon}
-      error={vaultSyncError}
-      onClearError={clearVaultSyncError}
-      onPropose={() => handleStartVaultSync(project.id, view === "task" && selectedTaskId && taskFinished ? selectedTaskId : undefined)}
-      onApply={handleApplyVaultSync}
-      onDiscard={handleDiscardVaultSync}
-      onUndo={handleUndoVaultSync}
-    />
-  ) : null;
-  const showTaskVaultCard = view === "task" && Boolean(vaultSyncCard) && Boolean(
-    taskFinished ||
-    activeVaultSync?.status === "running" || activeVaultSync?.status === "applying" ||
-    activeVaultSync?.status === "pending_review" || activeVaultSync?.status === "undoing" ||
-    (activeVaultSync?.status === "applied" && activeVaultSync.taskId === selectedTaskId)
+  const workspaceVaultSyncs = selectedWs ? (vaultSyncsByWs[selectedWs] ?? []) : [];
+  const taskScopedVaultSyncs = selectedTaskId
+    ? workspaceVaultSyncs.filter((sync) => sync.taskId === selectedTaskId)
+    : [];
+  const inspectorVaultSync = pickDisplayedVaultSync(workspaceVaultSyncs, null);
+  const taskVaultSync = selectedTaskId ? pickDisplayedVaultSync(taskScopedVaultSyncs, selectedTaskId) : null;
+  const renderVaultCard = (
+    sync: typeof inspectorVaultSync,
+    scopedList: typeof workspaceVaultSyncs,
+    taskId?: string
+  ) => {
+    if (!vaultConnected || !project) return null;
+    const currentSubpath = project.vaultSubpath;
+    if (!currentSubpath && !sync) return null;
+    const targetLabel = currentSubpath ?? sync?.vaultSubpath ?? "";
+    const previousUndoable = previousUndoableVaultSync(scopedList, sync?.id ?? null);
+    return (
+      <VaultSyncCard
+        vaultSubpath={targetLabel}
+        sync={sync}
+        previousUndoable={previousUndoable}
+        canPropose={Boolean(currentSubpath)}
+        canApply={Boolean(currentSubpath && sync?.vaultSubpath === currentSubpath)}
+        busy={vaultSyncBusy}
+        disabled={!conn || outdatedDaemon}
+        error={vaultSyncError}
+        onClearError={clearVaultSyncError}
+        onPropose={() => handleStartVaultSync(project.id, taskId)}
+        onApply={handleApplyVaultSync}
+        onDiscard={handleDiscardVaultSync}
+        onUndo={handleUndoVaultSync}
+      />
+    );
+  };
+  const inspectorVaultCard = renderVaultCard(inspectorVaultSync, workspaceVaultSyncs);
+  const taskVaultCard = renderVaultCard(taskVaultSync, taskScopedVaultSyncs, selectedTaskId && taskFinished ? selectedTaskId : undefined);
+  const showTaskVaultCard = view === "task" && Boolean(taskVaultCard) && Boolean(
+    (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
 
   return (
@@ -656,7 +671,7 @@ export function App() {
               ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
             }} />
           {showTaskVaultCard && (
-            <div className="max-h-[35vh] min-w-0 shrink-0 overflow-y-auto">{vaultSyncCard}</div>
+            <div className="max-h-[35vh] min-w-0 shrink-0 overflow-y-auto">{taskVaultCard}</div>
           )}
           {showSetupBanner && project && setupProposal && (
             <div className="max-h-[35vh] min-w-0 shrink-0 overflow-auto">
@@ -824,7 +839,7 @@ export function App() {
               }} />,
             notes: (
               <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-                {vaultSyncCard}
+                {inspectorVaultCard}
                 <div className="min-w-0 shrink-0">{notesPanel}</div>
               </div>
             )

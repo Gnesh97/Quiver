@@ -79,6 +79,13 @@ export function WorkspaceVaultSection({
       setLocalError("Enter a folder path inside the vault, such as Projects/MyApp.");
       return;
     }
+    if (value) {
+      const segments = value.replace(/\\/g, "/").split("/").filter(Boolean);
+      if (segments.length === 0 || segments.every((segment) => segment === ".")) {
+        setLocalError("Choose a folder inside your vault, not the vault root itself.");
+        return;
+      }
+    }
     if (value && /(?:^|[\\/])\.(git|obsidian|trash)(?:[\\/]|$)/i.test(value)) {
       setLocalError("Protected folders cannot be used here.");
       return;

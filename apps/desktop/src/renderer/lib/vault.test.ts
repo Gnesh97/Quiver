@@ -4,6 +4,7 @@ import {
   addSharedVaultFolder,
   canUndoVaultSync,
   pickDisplayedVaultSync,
+  previousUndoableVaultSync,
   relativeSubpathInsideVault,
   removeSharedVaultFolder,
   upsertVaultSync,
@@ -167,4 +168,8 @@ it("rejects backslashes in POSIX vault folder picks and keeps undoable/undone st
 
   const projectUndone = { ...newerNoop, id: "vs_3", status: "undone" as const, undoNotice: "Newer commits kept.", createdAt: "2026-12-29T10:02:00.000Z", updatedAt: "2026-12-29T10:02:00.000Z" };
   expect(pickDisplayedVaultSync([projectUndone, olderUndoable], null)).toMatchObject({ id: "vs_3", undoNotice: "Newer commits kept." });
+  expect(previousUndoableVaultSync([projectUndone, newerNoop, olderUndoable], "vs_3")?.id).toBe("vs_1");
+  expect(relativeSubpathInsideVault("/vault", "/vault/Client ")).toEqual({
+    ok: false, error: "Rename the folder to remove leading or trailing spaces."
+  });
 });
