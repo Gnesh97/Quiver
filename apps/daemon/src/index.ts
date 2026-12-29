@@ -14,6 +14,7 @@ import { CheckpointStore } from "./db/checkpoint-store.js";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
+import { CheckProposalService } from "./mcp/check-proposals.js";
 import { Checkpoints } from "./orchestrator/checkpoints.js";
 import { GithubFlow } from "./orchestrator/github-flow.js";
 import { DagScheduler } from "./orchestrator/dag-scheduler.js";
@@ -100,6 +101,12 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       routingConfigLoader: routingLoader,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
     });
+    const checkProposals = new CheckProposalService({
+      getWorkspace: (id) => repo.getWorkspace(id),
+      isChatRunning: (id) => leadChat.isChatRunning(id),
+      shareResult: (id, summary) => leadChat.queueCheckResult(id, summary),
+      onBroadcast: (msg) => broadcast(msg)
+    });
     const checkpoints = new Checkpoints({ store: new CheckpointStore(db) });
     const playbooks = new Playbooks({ repo, store: repo.insights, onBroadcast: (msg) => broadcast(msg) });
     const orchestrator = new RunOrchestrator({
@@ -141,6 +148,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       routingConfigLoader: routingLoader,
       ptyManager,
       leadChat,
+      checkProposals,
       specEngine,
       scheduler,
       mergeQueue,
@@ -203,7 +211,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       // scheduler and mergeQueue go first: they must block new work before the running work is stopped.
       void Promise.allSettled([
         scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), rebaseWatcher.stop(), orchestrator.stopAll(), specEngine.stop(),
-        accountLogins.stopAll()
+        accountLogins.stopAll(), checkProposals.shutdown()
       ])
         .finally(() => {
           server?.close();

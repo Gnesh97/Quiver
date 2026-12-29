@@ -10,6 +10,7 @@ import {
   InboxItemSchema,
   InboxItemStatusSchema,
   MemoryKindSchema,
+  ProposeCheckInputSchema,
   ProposeSkillInputSchema,
   RoutingOverrideSchema,
   RuntimeInfoSchema,
@@ -29,6 +30,8 @@ import type { SkillPin } from "../db/skill-db.js";
 import type { SkillInstaller } from "../skills/skill-install.js";
 import type { SkillService } from "../skills/skill-service.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
+import type { CheckProposalService } from "./check-proposals.js";
+import { registerInspectTools } from "./inspect-tools.js";
 import { registerSkillTools } from "./skill-tools.js";
 
 export interface McpServerDeps {
@@ -44,6 +47,7 @@ export interface McpServerDeps {
   skills?: Pick<SkillService, "named">;
   installer?: Pick<SkillInstaller, "propose">;
   specEngine?: SpecEngine;
+  checkProposals?: CheckProposalService;
 }
 
 // zod is not a daemon dependency, so tool inputs are composed from @acp/shared schemas.
@@ -215,6 +219,22 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
   // Worker evidence is untrusted text, so a report turn gets read-only tools.
   const report = deps.isReportTurn?.(chatSessionId) ?? false;
   registerMemoryTools(server, deps, workspaceId, report ? ["memory_search"] : undefined, requireAttempt);
+  registerInspectTools(server, () => requireWorkspace(deps, workspaceId).rootPath, deps.dataDir, requireAttempt);
+
+  const { checkProposals } = deps;
+  if (!report && checkProposals) server.registerTool(
+    "acp_propose_check",
+    {
+      title: "Propose a Workspace Check",
+      description: "Suggest a command as separate arguments for the user to review and run in the workspace.",
+      inputSchema: ProposeCheckInputSchema.strict(),
+      annotations: WRITE
+    },
+    async (input) => {
+      requireAttempt();
+      return jsonResult({ check: checkProposals.propose(chatSessionId, workspaceId, input) });
+    }
+  );
 
   server.registerTool(
     "acp_preview_task",
@@ -374,6 +394,23 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
       });
     }
   );
+
+  server.registerTool("acp_list_tasks", {
+    title: "List Workspace Tasks",
+    description: "List up to 50 recently updated workspace tasks with short prompt summaries.",
+    inputSchema: {},
+    annotations: READ_ONLY
+  }, async () => {
+    requireAttempt();
+    const tasks = deps.repo.listTasks()
+      .filter((task) => task.workspaceId === workspaceId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 50)
+      .map(({ id, prompt, status, updatedAt }) => ({
+        id, title: scrub(prompt).slice(0, 120), status, updatedAt
+      }));
+    return jsonResult({ tasks });
+  });
 
   server.registerTool(
     "acp_list_inbox",

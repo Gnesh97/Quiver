@@ -12,6 +12,7 @@ import { WebSocket } from "ws";
 import type { AdapterContract, InboxItem, ModelSelection } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
+import { CheckProposalService } from "../mcp/check-proposals.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import { SpecEngine } from "../spec/spec-engine.js";
 import { openDatabase } from "../db/connection.js";
@@ -891,20 +892,61 @@ function createLeadFixture(script: () => string) {
   const leadChat = new LeadChatOrchestrator({
     repo: f.repo, providerPool, dataDir: f.dataDir, resolveAdapter: () => adapter
   });
+  const checkProposals = new CheckProposalService({
+    getWorkspace: (id) => f.repo.getWorkspace(id),
+    isChatRunning: (id) => leadChat.isChatRunning(id),
+    shareResult: (id, summary) => leadChat.queueCheckResult(id, summary),
+    onBroadcast: (msg) => daemon.broadcast(msg)
+  });
   const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
   const daemon = createDaemonApp({
-    ...f, orchestrator, providerPool, leadChat, mcpTokens: { worker: "w".repeat(48), lead: "l".repeat(48) }
+    ...f, orchestrator, providerPool, leadChat, checkProposals, mcpTokens: { worker: "w".repeat(48), lead: "l".repeat(48) }
   });
+  leadChat.setOnBroadcast(daemon.broadcast);
   const send = async (method: string, url: string, body?: unknown) =>
     daemon.app.request(`http://127.0.0.1:4000${url}`, {
       method,
       headers: f.headers,
       body: body === undefined ? undefined : JSON.stringify(body)
     });
-  return { ...f, ...daemon, adapter, leadChat, send };
+  return { ...f, ...daemon, adapter, leadChat, checkProposals, send };
 }
 
 describe("Daemon Phase 3A routes", () => {
+  it("lists, runs, dismisses and clears chat checks with scoped 404 and 409 responses", async () => {
+    const f = createLeadFixture(() => "");
+    const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const other = f.repo.createChatSession({ workspaceId: f.workspace.id });
+    const url = `/api/chats/${chat.id}/checks`;
+    const input = { command: [process.execPath, "-e", "console.log('check output')"], reason: "Check the output" };
+    const runnable = f.checkProposals.propose(chat.id, f.workspace.id, input);
+    const dismissible = f.checkProposals.propose(chat.id, f.workspace.id, input);
+    try {
+      expect(await (await f.send("GET", url)).json()).toEqual({ checks: [runnable, dismissible] });
+      expect((await f.send("GET", "/api/chats/missing/checks")).status).toBe(404);
+      expect((await f.send("POST", `/api/chats/missing/checks/${runnable.id}/run`)).status).toBe(404);
+      expect((await f.send("POST", `/api/chats/${other.id}/checks/${runnable.id}/run`)).status).toBe(404);
+      expect((await f.send("POST", `${url}/missing/dismiss`)).status).toBe(404);
+      f.repo.updateChatSession(chat.id, { status: "running" });
+      expect((await f.send("POST", `${url}/${runnable.id}/run`)).status).toBe(409);
+      f.repo.updateChatSession(chat.id, { status: "idle" });
+      const run = await f.send("POST", `${url}/${runnable.id}/run`);
+      expect(run.status).toBe(200);
+      expect(await run.json()).toMatchObject({ check: { id: runnable.id, status: "completed", output: "check output\n" } });
+      expect(f.repo.listChatMessages(chat.id)).toMatchObject([{ role: "system", content: expect.stringContaining("check output") }]);
+      expect((await f.send("POST", `${url}/${runnable.id}/run`)).status).toBe(409);
+      const dismiss = await f.send("POST", `${url}/${dismissible.id}/dismiss`);
+      expect(dismiss.status).toBe(200);
+      expect(await dismiss.json()).toMatchObject({ check: { id: dismissible.id, status: "dismissed" } });
+      expect((await f.send("POST", `${url}/${dismissible.id}/dismiss`)).status).toBe(409);
+      expect((await f.send("DELETE", `/api/chats/${chat.id}`)).status).toBe(200);
+      expect(f.checkProposals.list(chat.id)).toEqual([]);
+      expect((await f.send("GET", url)).status).toBe(404);
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("requires a Bearer token on both MCP endpoints and isolates scoped MCP tokens", async () => {
     const f = createLeadFixture(() => "");
     for (const scope of ["worker", "lead"]) {
@@ -1034,7 +1076,7 @@ describe("Daemon Phase 3A routes", () => {
       });
       expect(init.result).toMatchObject({ serverInfo: { name: "acp-lead-mcp-server" } });
       const listed = await rpc(2, "tools/list", {});
-      expect((listed.result.tools as unknown[]).length).toBe(8);
+      expect((listed.result.tools as unknown[]).length).toBe(16);
       await rpc(3, "tools/call", { name: "memory_add", arguments: { kind: "note", title: "via bridge", content: "c" } });
       expect(f.repo.listMemoryItems(f.workspace.id).map((i) => i.title)).toEqual(["via bridge"]);
       const rawList = (url: URL) => f.app.request(url, {

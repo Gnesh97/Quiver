@@ -43,6 +43,7 @@ import {
 import type { AccountLogins } from "../accounts/account-logins.js";
 import type { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import type { DaemonRepository } from "../db/repository.js";
+import type { CheckProposalService } from "../mcp/check-proposals.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-server.js";
 import { workerChoice } from "../orchestrator/model-choice.js";
 import type { ProviderPool } from "../orchestrator/provider-pool.js";
@@ -134,6 +135,7 @@ export interface DaemonAppDeps {
   routingConfigLoader?: RoutingConfigLoader;
   ptyManager?: PtyTerminalManager;
   leadChat?: LeadChatOrchestrator;
+  checkProposals?: CheckProposalService;
   specEngine?: SpecEngine;
   scheduler?: DagScheduler;
   mergeQueue?: MergeQueue;
@@ -651,7 +653,10 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       for (const id of ids) await orchestrator.prepareTaskDeletion(id, parsed.data);
       for (const chat of repo.deleteRows(ids, chatId)) broadcast({ kind: "chat.session.updated", session: chat });
       for (const taskId of ids) broadcast({ kind: "task.deleted", taskId });
-      if (chatId) broadcast({ kind: "chat.session.deleted", chatSessionId: chatId });
+      if (chatId) {
+        deps.checkProposals?.clearChat(chatId);
+        broadcast({ kind: "chat.session.deleted", chatSessionId: chatId });
+      }
       return c.json({ ok: true });
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -850,7 +855,28 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     });
   }
 
-  const { specEngine } = deps;
+  const { checkProposals, specEngine } = deps;
+  if (checkProposals) {
+    app.get("/api/chats/:id/checks", (c) => {
+      const chatId = c.req.param("id");
+      if (!deps.repo.getChatSession(chatId)) return c.json({ error: "Chat session not found" }, 404);
+      return c.json({ checks: checkProposals.list(chatId) });
+    });
+
+    for (const action of ["run", "dismiss"] as const) {
+      app.post(`/api/chats/:id/checks/:checkId/${action}`, async (c) => {
+        const { id: chatId, checkId } = c.req.param();
+        if (!deps.repo.getChatSession(chatId)) return c.json({ error: "Chat session not found" }, 404);
+        if (deps.repo.isChatBeingDeleted(chatId)) return c.json({ error: "Chat session is being deleted" }, 409);
+        try {
+          return c.json({ check: await checkProposals[action](chatId, checkId) });
+        } catch (error) {
+          return codedError(c, error);
+        }
+      });
+    }
+  }
+
   if (specEngine) {
     app.get("/api/workspaces/:id/specs", (c) => {
       const workspaceId = c.req.param("id");
@@ -921,7 +947,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   const installer = deps.skills && new SkillInstaller({ repo: deps.repo, skills: deps.skills, onBroadcast: broadcast });
   void installer?.removeOrphans();
-  const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine,
+  const mcpDeps = { repo: deps.repo, dataDir: deps.dataDir, orchestrator: deps.orchestrator, onBroadcast: broadcast, specEngine, checkProposals,
     isReportTurn: (id: string) => leadChat?.isReportTurn(id) ?? false,
     attemptId: (id: string) => leadChat?.attemptId(id),
     turnId: (id: string) => leadChat?.turnId(id),

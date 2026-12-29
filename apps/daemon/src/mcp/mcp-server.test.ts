@@ -6,10 +6,12 @@ import type { ModelSelection, Task, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
+import { CheckProposalService } from "./check-proposals.js";
 import { handleMcpHttpRequest, type McpServerDeps } from "./mcp-server.js";
 
 const SECRET = "sk-1234567890abcdef123456";
 const MEMORY_TOOLS = ["memory_add", "memory_search", "memory_supersede"];
+const INSPECT_TOOLS = ["repo_git_diff", "repo_git_log", "repo_git_status", "repo_list_files", "repo_read_file", "repo_search"];
 const workerSelection = {
   mode: "pinned",
   primary: { accountId: "worker", model: "gpt-6.2-sol", reasoningEffort: "medium" },
@@ -125,16 +127,59 @@ describe("MCP HTTP server", () => {
       "acp_dispatch_task",
       "acp_get_evidence",
       "acp_list_inbox",
+      "acp_list_tasks",
       "acp_preview_task",
       "acp_steer_task",
-      ...MEMORY_TOOLS
+      ...MEMORY_TOOLS,
+      ...INSPECT_TOOLS
     ]);
     expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual([
       "acp_get_evidence",
       "acp_list_inbox",
+      "acp_list_tasks",
       "acp_preview_task",
-      "memory_search"
+      "memory_search",
+      ...INSPECT_TOOLS
     ]);
+  });
+
+  it("lists only the 50 most recently updated workspace tasks with scrubbed titles", async () => {
+    const tasks = Array.from({ length: 51 }, (_, i) => repo.createTask({ workspaceId: wsA, prompt: `Task ${i} ${SECRET}` }));
+    repo.createTask({ workspaceId: wsB, prompt: "foreign" });
+    db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run("2099-01-01T00:00:00.000Z", tasks[0]!.id);
+    const latest = repo.getTask(tasks[0]!.id)!;
+    const result = await call("lead", "acp_list_tasks", {});
+    expect(result.data.tasks).toHaveLength(50);
+    expect(result.data.tasks[0]).toEqual({
+      id: latest.id, title: "Task 0 [REDACTED_SECRET]", status: latest.status, updatedAt: latest.updatedAt
+    });
+    expect(result.text).not.toContain("foreign");
+    expect(result.text).not.toContain(SECRET);
+    deps.attemptId = () => "current";
+    const stale = await post("lead", { workspaceId: wsA, chatSessionId: chatA, runId: "stale" }, "tools/call", {
+      name: "acp_list_tasks", arguments: {}
+    });
+    expect(stale.status).toBe(401);
+  });
+
+  it("offers check proposals only to the current interactive Lead attempt", async () => {
+    deps.checkProposals = new CheckProposalService({
+      getWorkspace: (id) => repo.getWorkspace(id), isChatRunning: () => true, shareResult: vi.fn(),
+      onBroadcast: deps.onBroadcast
+    });
+    deps.attemptId = () => "attempt";
+    expect((await listTools("lead")).find(({ name }) => name === "acp_propose_check")?.annotations?.readOnlyHint).toBe(false);
+    expect((await listTools("worker")).map(({ name }) => name)).not.toContain("acp_propose_check");
+    const input = { command: ["git", "status"], reason: "Check local changes" };
+    const stale = await post("lead", { workspaceId: wsA, chatSessionId: chatA, runId: "stale" }, "tools/call", {
+      name: "acp_propose_check", arguments: input
+    });
+    expect(stale.status).toBe(401);
+    const proposal = await call("lead", "acp_propose_check", input);
+    expect(proposal.data).toMatchObject({ check: { ...input, status: "pending", chatSessionId: chatA, workspaceId: wsA } });
+    expect(broadcasts).toContainEqual({ kind: "chat.check.updated", check: proposal.data.check });
+    deps.isReportTurn = () => true;
+    expect((await listTools("lead")).map(({ name }) => name)).not.toContain("acp_propose_check");
   });
 
   it("scrubs secrets, broadcasts, and isolates memory by workspace", async () => {
@@ -333,14 +378,14 @@ describe("MCP HTTP server", () => {
     expect((await post("lead", oldQuery, "tools/list")).status).toBe(401);
     expect((await post("lead", { workspaceId: wsA, chatSessionId: chatA }, "tools/list")).status).toBe(401);
     expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
-      "acp_get_evidence", "acp_list_inbox", "acp_preview_task", "memory_search"
+      "acp_get_evidence", "acp_list_inbox", "acp_list_tasks", "acp_preview_task", "memory_search", ...INSPECT_TOOLS
     ]);
   });
 
   it("only offers read-only tools during a worker report turn", async () => {
     deps.isReportTurn = () => true;
     expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
-      "acp_get_evidence", "acp_list_inbox", "acp_preview_task", "memory_search"
+      "acp_get_evidence", "acp_list_inbox", "acp_list_tasks", "acp_preview_task", "memory_search", ...INSPECT_TOOLS
     ]);
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
     expect(result.isError).toBe(true);
