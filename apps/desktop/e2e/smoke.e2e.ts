@@ -852,6 +852,46 @@ describe("first run to approved change", () => {
     expect(errors).toEqual([]);
   });
 
+  it("attaches, switches access, and removes a folder from Project settings", async () => {
+    const attachedDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-e2e-attached-")));
+    const label = path.basename(attachedDir);
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const folders = settings.getByRole("region", { name: "Attached folders" });
+    const access = folders.getByRole("group", { name: `Access for ${label}` });
+    const badge = button("1 folder attached");
+    try {
+      await app.evaluate(({ dialog }, folder) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+      }, attachedDir);
+
+      await button("Chat").click();
+      await button("Settings").click();
+      await settings.getByRole("tab", { name: "Project" }).click();
+      await folders.getByRole("button", { name: "Add folder" }).click();
+      await access.getByRole("button", { name: "Read-only", pressed: true }).waitFor();
+      await access.getByRole("button", { name: "Read & write" }).click();
+      await access.getByRole("button", { name: "Read & write", pressed: true }).waitFor();
+      await folders.getByText("Tasks in Auto-edit or Full auto can edit files here with Claude or Antigravity.").waitFor();
+
+      await page.keyboard.press("Escape");
+      await settings.waitFor({ state: "detached" });
+      await badge.waitFor();
+      await badge.click();
+      await settings.getByRole("tab", { name: "Project", selected: true }).waitFor();
+      await folders.getByRole("button", { name: `Remove ${label}` }).click();
+      await folders.getByText("Give agents access to folders outside this project").waitFor();
+      await page.keyboard.press("Escape");
+      await settings.waitFor({ state: "detached" });
+      await badge.waitFor({ state: "detached" });
+      expect(errors).toEqual([]);
+    } finally {
+      await app.evaluate(({ dialog }, repo) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
+      }, dirs.repo);
+      fs.rmSync(attachedDir, { recursive: true, force: true });
+    }
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

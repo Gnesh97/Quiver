@@ -1,9 +1,10 @@
 import { sidebarView } from "@/lib/sidebar-actions";
+import { attachedFoldersBadgeText, attachedFoldersTooltip } from "@/lib/attached-folders";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PanelRight } from "lucide-react";
+import { Folder, PanelRight } from "lucide-react";
 import { toast } from "sonner";
 import { PermissionModeSchema, SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { Artifact, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
+import type { Artifact, AttachedFolder, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -34,6 +35,7 @@ import { Inspector } from "./components/inspector/Inspector";
 import { InstallCard } from "./components/skills/InstallCard";
 import { SkillsView } from "./components/skills/SkillsView";
 import { AddAccountDialog } from "./components/settings/AddAccountDialog";
+import { AttachedFoldersSection } from "./components/settings/AttachedFoldersSection";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
@@ -59,6 +61,7 @@ import { useDaemon } from "./state/useDaemon";
 import { useUi } from "./state/useUi";
 
 const noMessages: ChatMessage[] = [];
+type SettingsTab = "accounts" | "project" | "notes" | "usage" | "service";
 
 export function App() {
   const ui = useUi();
@@ -66,6 +69,7 @@ export function App() {
     view, setView, sidebarOpen, setSidebarOpen, inspectorOpen, dispatchInspector, terminalOpen, setTerminalOpen,
     paletteOpen, setPaletteOpen, wizardOpen, setWizardOpen, settingsOpen, setSettingsOpen
   } = ui;
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("accounts");
   const chatStore = useChatStore();
   const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
   const onTaskChange = useCallback(() => {
@@ -78,6 +82,7 @@ export function App() {
   const {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId,
+    savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
     , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
@@ -165,6 +170,30 @@ export function App() {
   const [setupRevision, setSetupRevision] = useState(0);
   const [dismissedSetupIds, setDismissedSetupIds] = useState<Set<string>>(() => loadDismissedSetupIds());
   const project = workspaces.find((entry) => entry.id === selectedWs);
+  const activeTaskWorkspace = workspaces.find((entry) => entry.id === activeTask?.workspaceId);
+
+  function openSettings() {
+    setSettingsTab("accounts");
+    setSettingsOpen(true);
+  }
+
+  function openProjectSettings() {
+    clearAttachedFoldersError();
+    setSettingsTab("project");
+    setSettingsOpen(true);
+  }
+
+  function folderBadge(folders: AttachedFolder[]) {
+    const badgeText = attachedFoldersBadgeText(folders);
+    if (!badgeText) return null;
+    return (
+      <button type="button" onClick={openProjectSettings} title={attachedFoldersTooltip(folders)}
+        className="inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.97]">
+        <Folder className="size-3 shrink-0" aria-hidden="true" /><span className="truncate">{badgeText}</span>
+      </button>
+    );
+  }
+
   const mode = composerMode({ view: view === "task" ? "task" : "chat", chatStatus: activeChat?.status, taskStatus: activeTask?.status });
   const setupProposal = setupState?.workspaceId === selectedWs ? setupState.proposal : null;
   const activeSetupDraft = project && setupProposal
@@ -468,7 +497,7 @@ export function App() {
             onRenameChat={(id, title) => handleUpdateChat(id, { title })}
             onDeleteChat={handleDeleteChat}
             onDeleteTask={handleDeleteTask}
-            onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={openSettings}
             skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
             warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
             accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
@@ -498,7 +527,10 @@ export function App() {
           {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} workspaces={workspaces} revision={skillsRevision} onRefresh={refreshSkills} installs={skillInstalls} seen={seenSkills} onSeen={setSeenSkills} />}
           {view === "chat" && (activeChat && conn ? (
             <>
-              <h1 className="truncate px-1 text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
+              <header className="flex flex-wrap items-center gap-2 px-1">
+                <h1 className="min-w-0 max-w-full truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
+                {folderBadge(project?.attachedFolders ?? [])}
+              </header>
               <ChatView
                 key={activeChat.id}
                 paused={chatPaused} accountLabels={accountLabels}
@@ -542,14 +574,16 @@ export function App() {
           ))}
           {view === "task" && (activeTask ? (
             <>
-              <header className="flex items-start gap-2 px-1">
-                <div className="min-w-0 flex-1">
+              <header className="flex flex-wrap items-start gap-2 px-1">
+                <div className="min-w-0 flex-1 basis-32">
                   <h1 className="line-clamp-2 text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
                   {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
                 </div>
-                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  <StatusDot tone={taskStatusLabel(activeTask.status, Boolean(taskPause)).tone} label={taskStatusLabel(activeTask.status, Boolean(taskPause)).label} />
-                  {taskStatusLabel(activeTask.status, Boolean(taskPause)).label}
+                <span className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <StatusDot tone={taskStatusLabel(activeTask.status, Boolean(taskPause)).tone} label={taskStatusLabel(activeTask.status, Boolean(taskPause)).label} />
+                    {taskStatusLabel(activeTask.status, Boolean(taskPause)).label}
+                  </span>
                   {activeTask.permissionMode === "full_auto" && (
                     <span className="rounded-full border border-attention/40 bg-attention/10 px-2 py-0.5 text-[11px] font-medium text-attention">
                       {permissionModeLabel(activeTask.permissionMode)}
@@ -560,6 +594,7 @@ export function App() {
                       {permissionModeLabel(activeTask.permissionMode)}
                     </span>
                   )}
+                  {folderBadge(activeTaskWorkspace?.attachedFolders ?? [])}
                 </span>
                 <DiscardTaskButton key={activeTask.id} task={activeTask} onDiscard={() => void handleDiscardTask(activeTask.id)} />
               </header>
@@ -759,13 +794,26 @@ export function App() {
         />
       </div>
       <SettingsDialog open={settingsOpen} workspace={project}
+        tab={settingsTab} onTabChange={(next) => setSettingsTab(next as SettingsTab)}
         onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
         providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
         serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
         usage={conn ? <UsagePanel conn={conn} providers={providers} /> : <p className="text-muted-foreground">Not connected.</p>}
-        onOpenChange={(open) => { setSettingsOpen(open); if (!open) setError(null); }}
+        onOpenChange={(open) => {
+          setSettingsOpen(open);
+          if (!open) {
+            setError(null);
+            clearAttachedFoldersError();
+          }
+        }}
         error={setupErrorWorkspaceId ? null : error} syncing={syncingConfig} onSync={handleSyncConfig}
         showApprovalSwitch={setupProposal?.exists !== false}
+        attachedFolders={project ? (
+          <AttachedFoldersSection workspace={project} saving={savingAttachedFolders} disabled={!conn || Boolean(conn.outdated)}
+            disabledHint={conn?.outdated ? "Restart the background service to change attached folders." : undefined}
+            error={attachedFoldersError} onClearError={clearAttachedFoldersError}
+            onSave={(folders) => handleUpdateAttachedFolders(project.id, folders)} />
+        ) : null}
         projectSetup={project && setupProposal ? (
           <ProjectSetupCard key={project.id} mode="settings" proposal={setupProposal} projectName={project.name}
             saving={savingSetup} error={setupError} onSave={saveSetup}
@@ -822,7 +870,7 @@ export function App() {
           onNewChat={conn && selectedWs ? newChat : undefined}
           onToggleChanges={() => dispatchInspector("toggle")}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={openSettings}
           canOpenWorktree={canOpenWorktree}
           onClose={() => setPaletteOpen(false)}
         />

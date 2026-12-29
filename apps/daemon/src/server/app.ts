@@ -28,6 +28,8 @@ import {
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
   UpdateSelectionInputSchema,
+  type AttachedFolder,
+  type AttachedFolderInput,
   type InboxItemStatus,
   type WsServerMessage
 } from "@acp/shared";
@@ -241,9 +243,45 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const parsed = UpdateAttachedFoldersInputSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     try {
-      const folders = validateAttachedFolders(parsed.data.folders, {
-        workspaceRoot: workspace.rootPath, dataDir: deps.dataDir, configDir: deps.configDir
-      });
+      const normalize = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+      const existingByPath = new Map(workspace.attachedFolders.map((folder) => [normalize(folder.path), folder]));
+      const kept: AttachedFolder[] = [];
+      const toValidate: AttachedFolderInput[] = [];
+      const slots: Array<{ kind: "kept"; index: number } | { kind: "validated"; index: number }> = [];
+      const seenKeys = new Set<string>();
+      for (const input of parsed.data.folders) {
+        const key = normalize(input.path);
+        const existing = existingByPath.get(key);
+        const access = input.access ?? "read-only";
+        if (existing && !(existing.access === "read-only" && access === "read-write")) {
+          if (seenKeys.has(key)) throw Object.assign(new Error("Attached folders must be distinct and must not overlap."), { code: "BAD_REQUEST" });
+          seenKeys.add(key);
+          slots.push({ kind: "kept", index: kept.length });
+          kept.push({ ...existing, label: input.label?.trim() || existing.label, access });
+        } else {
+          slots.push({ kind: "validated", index: toValidate.length });
+          toValidate.push(input);
+        }
+      }
+      const validated = toValidate.length > 0
+        ? validateAttachedFolders(toValidate, {
+          workspaceRoot: workspace.rootPath, dataDir: deps.dataDir, configDir: deps.configDir
+        })
+        : [];
+      for (const entry of validated) {
+        const entryKey = normalize(entry.path);
+        if (kept.some((retained) => {
+          const retainedKey = normalize(retained.path);
+          const relA = path.relative(retainedKey, entryKey);
+          const relB = path.relative(entryKey, retainedKey);
+          const insideA = relA !== ".." && !relA.startsWith(`..${path.sep}`) && !path.isAbsolute(relA);
+          const insideB = relB !== ".." && !relB.startsWith(`..${path.sep}`) && !path.isAbsolute(relB);
+          return insideA || insideB;
+        })) {
+          throw Object.assign(new Error("Attached folders must be distinct and must not overlap."), { code: "BAD_REQUEST" });
+        }
+      }
+      const folders = slots.map((slot) => (slot.kind === "kept" ? kept[slot.index]! : validated[slot.index]!));
       const updated = deps.repo.updateWorkspaceAttachedFolders(workspace.id, folders);
       broadcast({ kind: "workspace.updated", workspace: updated });
       return c.json({ workspace: updated });

@@ -9,9 +9,11 @@ import { StatusDot } from "@/components/shell/StatusDot";
 import { accountState, accountUsageText } from "@/lib/copy";
 import { toastFor } from "@/lib/view";
 
-export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, notes, usage, projectSetup, showApprovalSwitch = true }: {
+export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, notes, usage, attachedFolders, projectSetup, showApprovalSwitch = true }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  tab?: string;
+  onTabChange?: (tab: string) => void;
   workspace: Workspace | undefined;
   error: string | null;
   syncing: boolean;
@@ -25,13 +27,19 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
   serviceOutdated: boolean;
   notes: React.ReactNode;
   usage: React.ReactNode;
+  attachedFolders?: React.ReactNode;
   projectSetup?: React.ReactNode;
   showApprovalSwitch?: boolean;
 }) {
   const failure = error ? toastFor(error) : null;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md"
+        onEscapeKeyDown={(event) => {
+          if (event.target instanceof HTMLInputElement && event.target.hasAttribute("data-folder-name-editing")) {
+            event.preventDefault();
+          }
+        }}>
         <DialogHeader>
           <DialogTitle>Settings</DialogTitle>
           <DialogDescription>AI accounts, this project and the background service.</DialogDescription>
@@ -43,7 +51,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
             {failure.details && <details><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{failure.details}</p></details>}
           </div>
         )}
-        <Tabs defaultValue="accounts" className="min-w-0 gap-3">
+        <Tabs value={tab} defaultValue="accounts" onValueChange={onTabChange} className="min-w-0 gap-3">
           <TabsList className="h-auto w-full flex-wrap">
             <TabsTrigger value="accounts">AI accounts</TabsTrigger>
             <TabsTrigger value="project">Project</TabsTrigger>
@@ -92,6 +100,7 @@ export function SettingsDialog({ open, onOpenChange, workspace, error, syncing, 
                   </span>
                 </label>
               )}
+              {attachedFolders}
               {projectSetup}
             </>) : <p className="text-muted-foreground">Add a project to change its settings.</p>}
           </TabsContent>
