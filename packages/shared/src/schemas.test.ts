@@ -29,6 +29,7 @@ import {
   EventTypeSchema,
   InboxItemSchema,
   PendingTurnSchema,
+  PermissionModeSchema,
   QuotaNoticeViewSchema,
   ResolveInboxInputSchema,
   RoutingDecisionSchema,
@@ -704,4 +705,19 @@ it("rejects unsupported model efforts on new requests before account lookup", ()
   expect(CreateTaskInputSchema.safeParse({ workspaceId: "ws", prompt: "check", selection }).success).toBe(false);
   expect(UpdateChatSessionInputSchema.safeParse({ leadSelection: selection, revision: 0 }).success).toBe(false);
   expect(SteerTaskInputSchema.safeParse({ instruction: "check", selection }).success).toBe(false);
+});
+
+describe("permission modes", () => {
+  it("validates permissionMode values and switchToFullAuto on inbox resolution", () => {
+    for (const mode of ["ask", "auto_edit", "full_auto"]) {
+      expect(PermissionModeSchema.parse(mode)).toBe(mode);
+      expect(CreateTaskInputSchema.parse({ workspaceId: "ws", prompt: "fix", permissionMode: mode }).permissionMode).toBe(mode);
+    }
+    expect(CreateTaskInputSchema.parse({ workspaceId: "ws", prompt: "fix" }).permissionMode).toBeUndefined();
+    expect(PermissionModeSchema.safeParse("bypass").success).toBe(false);
+    expect(CreateTaskInputSchema.safeParse({ workspaceId: "ws", prompt: "fix", permissionMode: "bypass" }).success).toBe(false);
+    expect(ResolveInboxInputSchema.parse({ decision: "approved", switchToFullAuto: true }).switchToFullAuto).toBe(true);
+    expect(ResolveInboxInputSchema.parse({ decision: "approved" }).switchToFullAuto).toBeUndefined();
+    expect(ResolveInboxInputSchema.safeParse({ decision: "approved", switchToFullAuto: "yes" }).success).toBe(false);
+  });
 });
