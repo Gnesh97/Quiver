@@ -1,5 +1,5 @@
 import type { AcpProjectConfig, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
-import type { AccountLoginStartResponse, StartAccountLoginInput } from "@acp/shared";
+import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
@@ -245,6 +245,12 @@ export const daemonApi = {
     req<{ session: ChatSession }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/chats`, { method: "POST", body: JSON.stringify(body) }),
   getChatDetail: (c: DaemonConnection, chatId: string) =>
     req<{ session: ChatSession; messages: ChatMessage[]; tasks: Task[] }>(c, `/api/chats/${encodeURIComponent(chatId)}`),
+  listChatChecks: (c: DaemonConnection, chatId: string) =>
+    req<{ checks: CheckProposal[] }>(c, `/api/chats/${encodeURIComponent(chatId)}/checks`),
+  runChatCheck: (c: DaemonConnection, chatId: string, checkId: string) =>
+    req<{ check: CheckProposal }>(c, `/api/chats/${encodeURIComponent(chatId)}/checks/${encodeURIComponent(checkId)}/run`, { method: "POST" }),
+  dismissChatCheck: (c: DaemonConnection, chatId: string, checkId: string) =>
+    req<{ check: CheckProposal }>(c, `/api/chats/${encodeURIComponent(chatId)}/checks/${encodeURIComponent(checkId)}/dismiss`, { method: "POST" }),
   updateChat: (c: DaemonConnection, chatId: string, body: UpdateChatSessionInput) =>
     req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteChat: (c: DaemonConnection, chatId: string, confirmation: { stopRunning?: boolean; discardChanges?: boolean } = {}) =>
