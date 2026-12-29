@@ -1,0 +1,116 @@
+import type { ProviderState, Task } from "@acp/shared";
+
+export type WorkerDisplayState = "needs_approval" | "working" | "queued" | "failed" | "done";
+
+export interface ActiveWorkerItem {
+  task: Task;
+  state: WorkerDisplayState;
+  providerLabel: string | null;
+  providerShort: string;
+}
+
+export interface ActiveWorkersSummary {
+  items: ActiveWorkerItem[];
+  counts: {
+    waiting: number;
+    working: number;
+    queued: number;
+    failed: number;
+    done: number;
+  };
+  headline: string;
+}
+
+export interface SelectActiveWorkersOptions {
+  providers?: readonly ProviderState[];
+  sessionStartedAtMs?: number;
+  sessionTaskIds?: ReadonlySet<string>;
+  waitingForModel?: (taskId: string) => boolean;
+}
+
+const priority: Record<WorkerDisplayState, number> = {
+  needs_approval: 0,
+  working: 1,
+  queued: 2,
+  failed: 3,
+  done: 4,
+};
+
+function displayState(task: Task, opts: SelectActiveWorkersOptions): WorkerDisplayState | null {
+  if (task.status === "needs_approval" || opts.waitingForModel?.(task.id)) return "needs_approval";
+  if (task.status === "running" || task.status === "verifying") return "working";
+  if (task.status === "queued") return "queued";
+
+  const inSession = opts.sessionTaskIds?.has(task.id) ||
+    (opts.sessionStartedAtMs !== undefined && Date.parse(task.updatedAt) >= opts.sessionStartedAtMs);
+  if (!inSession) return null;
+  if (task.status === "failed") return "failed";
+  if (task.status === "done" || task.status === "ready_to_merge") return "done";
+  return null;
+}
+
+function providerShort(adapter: string): string {
+  if (/claude/i.test(adapter)) return "CC";
+  if (/codex/i.test(adapter)) return "CX";
+  if (/antigravity|agy/i.test(adapter)) return "AG";
+  return "AI";
+}
+
+function workerItem(
+  task: Task & { selectedMembershipId?: string | null; selectedProvider?: string | null },
+  state: WorkerDisplayState,
+  providers: readonly ProviderState[],
+): ActiveWorkerItem {
+  const selection = task.selectionState?.selection;
+  const accountId = selection?.mode === "pinned"
+    ? selection[task.selectionState?.activeSlot ?? "primary"]?.accountId
+    : undefined;
+  const id = task.selectedMembershipId ?? accountId;
+  const name = task.selectedProvider?.toLowerCase();
+  const provider = providers.find((p) => p.membershipId === id)
+    ?? providers.find((p) => p.membershipId === task.selectedProvider)
+    ?? providers.find((p) => p.adapter.toLowerCase() === name);
+
+  return {
+    task,
+    state,
+    providerLabel: provider?.label ?? null,
+    providerShort: providerShort(provider?.adapter ?? name ?? ""),
+  };
+}
+
+export function selectActiveWorkers(
+  tasks: readonly Task[],
+  workspaceId: string | null | undefined,
+  opts: SelectActiveWorkersOptions = {},
+): ActiveWorkersSummary {
+  if (!workspaceId) {
+    return {
+      items: [],
+      counts: { waiting: 0, working: 0, queued: 0, failed: 0, done: 0 },
+      headline: "",
+    };
+  }
+
+  const items = tasks.flatMap((task) => {
+    if (task.workspaceId !== workspaceId) return [];
+    const state = displayState(task, opts);
+    return state ? [workerItem(task, state, opts.providers ?? [])] : [];
+  }).sort((a, b) =>
+    priority[a.state] - priority[b.state] || Date.parse(b.task.updatedAt) - Date.parse(a.task.updatedAt)
+  );
+
+  const count = (state: WorkerDisplayState) => items.filter((item) => item.state === state).length;
+  const counts = {
+    waiting: count("needs_approval"),
+    working: count("working"),
+    queued: count("queued"),
+    failed: count("failed"),
+    done: count("done"),
+  };
+  const headline = Object.entries(counts)
+    .filter(([, total]) => total > 0)
+    .map(([label, total]) => `${total} ${label}`)
+    .join(" · ");
+  return { items, counts, headline };
+}

@@ -42,6 +42,7 @@ import { VaultSettingsSection } from "./components/settings/VaultSettingsSection
 import { WorkspaceVaultSection } from "./components/settings/WorkspaceVaultSection";
 import { VaultSyncCard } from "./components/vault/VaultSyncCard";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
+import { LeadStatusMark, type LeadVisualState } from "./components/shell/LeadStatusMark";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
 import { StatusDot } from "./components/shell/StatusDot";
@@ -49,6 +50,7 @@ import { Button } from "./components/ui/button";
 import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
+import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { conflictWarning, permissionModeHint, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
@@ -526,6 +528,38 @@ export function App() {
     (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
   const showInspector = isInspectorVisible(inspectorOpen, view);
+  const sessionStartedAtRef = useRef(Date.now());
+  const prevChatStateRef = useRef<{ id: string | null; status: string | null }>({ id: null, status: null });
+  const [chatJustFinishedId, setChatJustFinishedId] = useState<string | null>(null);
+  const activeChatId = activeChat?.id ?? null;
+  const activeChatStatus = activeChat?.status ?? null;
+  const isChatRunning = activeChatStatus === "running";
+  useEffect(() => {
+    const prev = prevChatStateRef.current;
+    let timer: number | undefined;
+    if (prev.id && prev.id === activeChatId && prev.status === "running" && activeChatStatus === "idle") {
+      setChatJustFinishedId(activeChatId);
+      timer = window.setTimeout(() => setChatJustFinishedId((current) => (current === activeChatId ? null : current)), 220);
+    } else if (prev.id !== activeChatId || isChatRunning || activeChatStatus === "failed") {
+      setChatJustFinishedId(null);
+    }
+    prevChatStateRef.current = { id: activeChatId, status: activeChatStatus };
+    return () => { if (timer !== undefined) window.clearTimeout(timer); };
+  }, [activeChatId, activeChatStatus, isChatRunning]);
+
+  const activeWorkers = selectActiveWorkers(tasks, selectedWs, {
+    providers,
+    sessionStartedAtMs: sessionStartedAtRef.current,
+    waitingForModel: taskWaitingForModel
+  });
+  const leadVisualState: LeadVisualState =
+    activeChatStatus === "awaiting_model"
+      ? "waiting_approval"
+      : isChatRunning
+        ? "working"
+        : activeChatId && chatJustFinishedId === activeChatId
+          ? "done"
+          : "idle";
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-frame font-sans text-sm text-foreground">
@@ -592,6 +626,7 @@ export function App() {
           {view === "chat" && (activeChat && conn ? (
             <>
               <header className="flex items-center gap-2 px-1">
+                <LeadStatusMark state={leadVisualState} />
                 <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
                 {folderBadge(project?.attachedFolders ?? [])}
               </header>
@@ -603,6 +638,7 @@ export function App() {
                 workspaceRoot={project?.rootPath ?? null}
                 vaultRoot={vaultConfig?.rootPath ?? null}
                 attachedFolders={project?.attachedFolders?.map((folder) => folder.path)}
+                activeWorkers={activeWorkers}
                 taskWaitingForModel={taskWaitingForModel}
                 messages={messagesByChat[activeChat.id] ?? noMessages}
                 loading={!messagesByChat[activeChat.id]}
