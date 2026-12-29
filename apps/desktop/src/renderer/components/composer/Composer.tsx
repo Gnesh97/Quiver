@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Hint } from "@/components/Hint";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
 import { skillScopeLabel } from "@/lib/copy";
+import { matchSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
 import { ChosenSkills, SkillMenu, useSkillMenu } from "./SkillPicker";
 
@@ -72,6 +73,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   });
 
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const usableSkills = matchSkills(skills, "");
   const problemId = useId();
   return (
     <form
@@ -84,13 +86,13 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
         <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
           <PopoverTrigger asChild>
             <Button type="button" size="icon-xs" variant="ghost" aria-label="Add skill" className="mb-1 shrink-0 active:scale-[0.98]"
-              disabled={!hasProject || skills.length === 0}>
+              disabled={!hasProject || usableSkills.length === 0}>
               <Plus className="size-4" aria-hidden="true" />
             </Button>
           </PopoverTrigger>
           <PopoverContent side="top" align="start" sideOffset={8} aria-label="Add skill"
-            className="max-h-64 w-72 overflow-y-auto p-1">
-            {skills.map((skill) => (
+            className="max-h-[min(16rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1">
+            {usableSkills.map((skill) => (
               <button key={`${skill.scope}:${skill.name}`} type="button"
                 onClick={() => {
                   onAddSkill({ scope: skill.scope, name: skill.name });

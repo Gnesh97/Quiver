@@ -126,10 +126,10 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, al
   }
 
   return (
-    <AnimatePresence initial={false} mode="wait">
+    <AnimatePresence initial={false}>
       {blocked || !item ? null : (
         <ApprovalCard
-          key={item.id}
+          key="approval-bar"
           item={item}
           at={at}
           total={pending.length}

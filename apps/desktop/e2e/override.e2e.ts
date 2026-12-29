@@ -82,5 +82,6 @@ it("overrides one task, one spec and one note", async ({ device }) => {
 
   await page.getByTitle(chat, { exact: true }).click();
   expect(await trigger(page, "Chat model").getAttribute("aria-label")).toContain("claude-opus-5-6");
+  await button(page, "Options").click();
   expect(await trigger(page, "Default task model").getAttribute("aria-label")).toContain("gpt-5.6-luna");
 });
