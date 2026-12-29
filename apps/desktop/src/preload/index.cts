@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld("acpBridge", {
   selectFolder: (defaultPath?: string, fallbackPath?: string) => ipcRenderer.invoke("acp:select-folder", defaultPath, fallbackPath) as Promise<string | null>,
   selectSkillFile: () => ipcRenderer.invoke("acp:select-skill-file") as Promise<string | null>,
   openInVsCode: (targetPath: string) => ipcRenderer.invoke("acp:open-in-vscode", targetPath) as Promise<void>,
+  openFileInVsCode: (filePath: string, opts?: { line?: number; column?: number }) =>
+    ipcRenderer.invoke("acp:open-file-in-vscode", filePath, opts) as Promise<void>,
+  openInObsidian: (filePath: string) => ipcRenderer.invoke("acp:open-in-obsidian", filePath) as Promise<void>,
   openOnGithub: (url: string) => ipcRenderer.invoke("acp:open-on-github", url) as Promise<void>,
   notifications: {
     notify: (input: NotificationRequest) => ipcRenderer.invoke("acp:notifications:notify", input) as Promise<void>,

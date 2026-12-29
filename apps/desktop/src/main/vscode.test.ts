@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openDirectoryInVsCode, resolveVsCodeExecutable } from "./vscode.js";
+import { buildVsCodeFileArgs, openDirectoryInVsCode, openFileInVsCode, resolveVsCodeExecutable } from "./vscode.js";
 
 vi.mock("node:child_process", () => ({
   execFileSync: vi.fn(),
@@ -61,6 +61,59 @@ describe("resolveVsCodeExecutable", () => {
   it("throws if no Windows executable exists", () => {
     vi.stubEnv("LOCALAPPDATA", createTempDir());
     expect(() => resolveVsCodeExecutable({ platform: "win32", lookupCode: () => [] })).toThrow("Code.exe");
+  });
+});
+
+describe("buildVsCodeFileArgs", () => {
+  const file = "C:\\Notes\\a b.md";
+
+  it("keeps the path and optional position in one argument", () => {
+    expect(buildVsCodeFileArgs(file)).toEqual([file]);
+    expect(buildVsCodeFileArgs(file, { line: 2 })).toEqual(["-g", file + ":2"]);
+    expect(buildVsCodeFileArgs(file, { line: 2, column: 3 })).toEqual(["-g", file + ":2:3"]);
+  });
+
+  it("rejects invalid positions and paths", () => {
+    for (const n of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => buildVsCodeFileArgs(file, { line: n })).toThrow();
+      expect(() => buildVsCodeFileArgs(file, { line: 1, column: n })).toThrow();
+    }
+    expect(() => buildVsCodeFileArgs(file, { column: 1 })).toThrow();
+    for (const invalid of ["", "a\0b"]) expect(() => buildVsCodeFileArgs(invalid)).toThrow();
+  });
+});
+
+describe("openFileInVsCode", () => {
+  it("launches a detached process with a single location argument and handles errors", () => {
+    const root = createTempDir();
+    const file = path.join(root, "a b.md");
+    const exe = path.join(root, "Code.exe");
+    fs.writeFileSync(file, "");
+    fs.writeFileSync(exe, "");
+    vi.mocked(execFileSync).mockReturnValue(exe);
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    openFileInVsCode(file, { line: 4, column: 2 });
+    expect(spawn).toHaveBeenCalledWith(process.platform === "win32" ? exe : "code", ["-g", file + ":4:2"], {
+      shell: false,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    });
+    expect(child.unref).toHaveBeenCalledOnce();
+    const error = new Error("Launch failed");
+    child.emit("error", error);
+    expect(logError).toHaveBeenCalledWith("Failed to launch VS Code:", error);
+  });
+
+  it("rejects relative paths, missing files and directories before launch", () => {
+    const root = createTempDir();
+    for (const file of ["note.md", path.join(root, "missing"), root]) {
+      expect(() => openFileInVsCode(file)).toThrow();
+    }
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
 

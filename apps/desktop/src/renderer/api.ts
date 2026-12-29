@@ -2,6 +2,7 @@ import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact,
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
+import type { ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -23,6 +24,8 @@ declare global {
       /** A Markdown file. */
       selectSkillFile(): Promise<string | null>;
       openInVsCode(targetPath: string): Promise<void>;
+      openFileInVsCode(filePath: string, opts?: { line?: number; column?: number }): Promise<void>;
+      openInObsidian(filePath: string): Promise<void>;
       openOnGithub(url: string): Promise<void>;
       notifications: {
         notify(input: NotificationRequest): Promise<void>;
@@ -157,6 +160,12 @@ export const daemonApi = {
     ),
   getGithubState: (c: DaemonConnection, workspaceId: string) =>
     req<{ state: "ready" | "gh_missing" | "signed_out" | "no_remote"; repo: string | null }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/github`),
+  resolveGithubEntities: (c: DaemonConnection, workspaceId: string, body: ResolveGithubEntitiesInput) =>
+    req<ResolveGithubEntitiesResponse>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/github-entities`, {
+      method: "POST", body: JSON.stringify(body)
+    }),
+  getTaskDiffSummary: (c: DaemonConnection, taskId: string) =>
+    req<TaskDiffSummary>(c, `/api/tasks/${encodeURIComponent(taskId)}/diff-summary`),
   previewIssue: (c: DaemonConnection, workspaceId: string, body: IssuePreviewInput) =>
     req<IssuePreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/issues/preview`, { method: "POST", body: JSON.stringify(body) }),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),

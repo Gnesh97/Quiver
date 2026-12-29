@@ -1,11 +1,12 @@
 import { useState } from "react";
-import type { Task } from "@acp/shared";
+import type { Task, TaskDiffSummary } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { githubLeftovers, permissionModeLabel, taskStatusLabel } from "@/lib/copy";
 import { viewOnGithub } from "@/lib/github";
 import { cn } from "@/lib/utils";
+import { InlineChangesCard } from "./InlineChangesCard";
 
 const summarizable: ReadonlySet<Task["status"]> = new Set(["ready_to_merge", "done", "failed", "needs_approval"]);
 
@@ -39,13 +40,14 @@ export function DiscardTaskButton({ task, onDiscard }: { task: Task; onDiscard: 
 }
 
 /** A task the lead started, as it appears under the message that started it. */
-export function TaskCard({ task, warning, selected, busy, awaitingModel, onOpen, onViewChanges, onSummarize, onDiscard }: {
+export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSummary, onOpen, onViewChanges, onSummarize, onDiscard }: {
   task: Task;
   warning: string | null;
   selected: boolean;
   /** The chat is writing or waiting for a model, so it cannot be asked for a summary. */
   busy: boolean;
   awaitingModel?: boolean;
+  diffSummary?: TaskDiffSummary | null;
   onOpen: () => void;
   onViewChanges: () => void;
   onSummarize: () => void;
@@ -67,6 +69,7 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, onOpen,
         </span>
       </button>
       {warning && <p className="text-xs text-attention">{warning}</p>}
+      {diffSummary && <InlineChangesCard summary={diffSummary} onViewChanges={onViewChanges} />}
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>
         {task.prUrl && <Button type="button" size="xs" variant="ghost" onClick={() => viewOnGithub(task.prUrl!)}>View pull request</Button>}
