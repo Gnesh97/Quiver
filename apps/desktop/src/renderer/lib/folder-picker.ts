@@ -3,7 +3,7 @@ export const LAST_SELECTED_FOLDER_KEY = "quiver.lastSelectedFolder";
 type FolderStorage = Pick<Storage, "getItem" | "setItem">;
 
 export interface PickFolderDeps {
-  selectFolder?: (defaultPath?: string) => Promise<string | null>;
+  selectFolder?: (defaultPath?: string, fallbackPath?: string) => Promise<string | null>;
   storage?: FolderStorage;
 }
 
@@ -51,8 +51,17 @@ export function parentDir(folderPath: string): string | undefined {
   return idx <= 0 ? undefined : clean.slice(0, idx);
 }
 
-export function joinFolderPath(base: string, subpath: string): string {
-  const sep = base.includes("\\") ? "\\" : "/";
+export function joinFolderPath(base: string, subpath: string, platform?: NodeJS.Platform): string {
+  const isWin = platform === "win32" || /^[a-zA-Z]:[\\/]|^\\\\/.test(base);
+  if (!isWin) {
+    const cleanSub = subpath.replace(/[\\/]+/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!cleanSub) return base;
+    const trimmedBase = base.replace(/\/+$/, "");
+    const rootPrefix = trimmedBase || (base.startsWith("/") ? "/" : "");
+    if (!rootPrefix) return cleanSub;
+    return rootPrefix.endsWith("/") ? `${rootPrefix}${cleanSub}` : `${rootPrefix}/${cleanSub}`;
+  }
+  const sep = base.includes("/") && !base.includes("\\") ? "/" : "\\";
   const cleanSub = subpath.replace(/[\\/]+/g, sep).replace(new RegExp(`^[${sep === "\\" ? "\\\\" : "/"}]+|[${sep === "\\" ? "\\\\" : "/"}]+$`, "g"), "");
   if (!cleanSub) return base;
   const trimmedBase = trimTrailingSeps(base);
@@ -96,9 +105,12 @@ export function writeLastSelectedFolder(folderPath: string, storage?: FolderStor
 }
 
 export async function pickFolder(preferredPath?: string, deps?: PickFolderDeps): Promise<string | null> {
-  const defaultPath = preferredPath?.trim() || readLastSelectedFolder(deps?.storage);
-  const select = deps?.selectFolder ?? ((path?: string) => window.acpBridge.selectFolder(path));
-  const chosen = await select(defaultPath);
+  const preferred = preferredPath?.trim() || undefined;
+  const remembered = readLastSelectedFolder(deps?.storage);
+  const select = deps?.selectFolder ?? ((defaultPath?: string, fallbackPath?: string) => window.acpBridge.selectFolder(defaultPath, fallbackPath));
+  const chosen = preferred && remembered && preferred !== remembered
+    ? await select(preferred, remembered)
+    : await select(preferred ?? remembered);
   if (chosen !== null) writeLastSelectedFolder(chosen, deps?.storage);
   return chosen;
 }

@@ -33,6 +33,10 @@ function findExistingDir(value: unknown): string | undefined {
   }
 }
 
-export function resolveDialogDefaultPath(requested?: unknown, fallback?: unknown): string | undefined {
-  return findExistingDir(requested) ?? findExistingDir(fallback);
+export function resolveDialogDefaultPath(...candidates: unknown[]): string | undefined {
+  for (const candidate of candidates) {
+    const resolved = findExistingDir(candidate);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
 }

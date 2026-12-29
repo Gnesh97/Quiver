@@ -89,4 +89,16 @@ describe("resolveDialogDefaultPath", () => {
 
     expect(resolveDialogDefaultPath(raw)).toBe(path.normalize(target));
   });
+
+  it("prefers in-memory fallback over persisted fallback, and uses persisted fallback when both earlier paths fail", () => {
+    const inMemory = makeTempDir("quiver-mem-");
+    const persisted = makeTempDir("quiver-persisted-");
+    const root = path.parse(inMemory).root;
+    const missingReq = path.join(root, `quiver-missing-req-${Date.now()}`);
+    const missingMem = path.join(root, `quiver-missing-mem-${Date.now()}`);
+
+    expect(resolveDialogDefaultPath(missingReq, inMemory, persisted)).toBe(path.normalize(inMemory));
+    expect(resolveDialogDefaultPath(missingReq, missingMem, persisted)).toBe(path.normalize(persisted));
+    expect(resolveDialogDefaultPath(missingReq, undefined, persisted)).toBe(path.normalize(persisted));
+  });
 });

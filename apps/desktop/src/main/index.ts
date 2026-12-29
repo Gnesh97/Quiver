@@ -216,8 +216,8 @@ async function boot() {
   }));
 
   let lastSelectedFolder: string | undefined;
-  ipcMain.handle("acp:select-folder", async (_evt, requestedPath?: unknown) => {
-    const defaultPath = resolveDialogDefaultPath(requestedPath, lastSelectedFolder);
+  ipcMain.handle("acp:select-folder", async (_evt, requestedPath?: unknown, fallbackPath?: unknown) => {
+    const defaultPath = resolveDialogDefaultPath(requestedPath, lastSelectedFolder, fallbackPath);
     const options: Electron.OpenDialogOptions = defaultPath
       ? { properties: ["openDirectory"], defaultPath }
       : { properties: ["openDirectory"] };

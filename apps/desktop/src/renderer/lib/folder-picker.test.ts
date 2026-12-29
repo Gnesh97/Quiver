@@ -36,6 +36,7 @@ describe("parentDir", () => {
   it("handles POSIX paths", () => {
     expect(parentDir("/Users/me/app")).toBe("/Users/me");
     expect(parentDir("/Users/me/app/")).toBe("/Users/me");
+    expect(parentDir("/home/ava/Notes\\Archive/Projects")).toBe("/home/ava/Notes\\Archive");
     expect(parentDir("/Users")).toBe("/");
     expect(parentDir("/")).toBe("/");
   });
@@ -53,20 +54,22 @@ describe("joinFolderPath", () => {
     expect(joinFolderPath("C:\\Vault\\", "/sub/dir")).toBe("C:\\Vault\\sub\\dir");
   });
 
-  it("joins POSIX base paths using forward slashes", () => {
+  it("joins POSIX base paths using forward slashes and preserves literal backslashes", () => {
     expect(joinFolderPath("/Users/me/Vault", "Projects/app")).toBe("/Users/me/Vault/Projects/app");
     expect(joinFolderPath("/Users/me/Vault/", "/Projects/app/")).toBe("/Users/me/Vault/Projects/app");
+    expect(joinFolderPath("/home/ava/Notes\\Archive", "Projects/App")).toBe("/home/ava/Notes\\Archive/Projects/App");
+    expect(joinFolderPath("/home/ava/Notes\\", "Projects/App")).toBe("/home/ava/Notes\\/Projects/App");
   });
 });
 
 describe("pickFolder", () => {
-  it("passes preferredPath to selectFolder and saves the chosen folder", async () => {
+  it("passes preferredPath and remembered fallback to selectFolder and saves the chosen folder", async () => {
     const storage = makeMemoryStorage({ [LAST_SELECTED_FOLDER_KEY]: "C:\\Old" });
     const selectFolder = vi.fn(async () => "C:\\Vault\\Projects");
 
     const chosen = await pickFolder("C:\\Vault", { selectFolder, storage });
 
-    expect(selectFolder).toHaveBeenCalledWith("C:\\Vault");
+    expect(selectFolder).toHaveBeenCalledWith("C:\\Vault", "C:\\Old");
     expect(chosen).toBe("C:\\Vault\\Projects");
     expect(storage.setItem).toHaveBeenCalledWith(LAST_SELECTED_FOLDER_KEY, "C:\\Vault\\Projects");
   });
