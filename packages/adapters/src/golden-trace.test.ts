@@ -408,6 +408,14 @@ describe("Golden Trace Replay", () => {
     expect(allow("codex-cli")).toBeNull();
   });
 
+  it("attaches a blocking PreToolUse shell guard hook for Claude only when requested", async () => {
+    const { buildCliSettingsPayload } = await import("./index.js");
+    expect(buildCliSettingsPayload("claude-code", [], undefined, [], [], "node guard.js")).toEqual({
+      hooks: { PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: "node guard.js" }] }] }
+    });
+    expect(buildCliSettingsPayload("codex-cli", [], undefined, [], [], "node guard.js")).toBeNull();
+  });
+
   it("gives claude one --add-dir per extra folder, on new and resumed runs", () => {
     const claude = getAdapter("claude-code");
     const input = { cwd: "/repo", prompt: "hi", addDirs: ["/a", "/b c"] };

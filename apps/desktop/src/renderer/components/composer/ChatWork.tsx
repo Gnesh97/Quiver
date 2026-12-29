@@ -7,10 +7,11 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { ModelPicker } from "./ModelPicker";
 
 /** Opening a task here links it to this chat. Quick task stays independent. */
-export function ChatWork({ catalog, accountLabels, inherited, onStart }: {
+export function ChatWork({ catalog, accountLabels, inherited, outdated, onStart }: {
   catalog: ModelCatalog;
   accountLabels: Record<string, string>;
   inherited: ModelSelection;
+  outdated?: boolean;
   onStart: (kind: "task" | "spec", request: string, selection?: ModelSelection, permissionMode?: PermissionMode) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
@@ -27,7 +28,8 @@ export function ChatWork({ catalog, accountLabels, inherited, onStart }: {
     if (busy || !valid) return;
     setBusy(true);
     try {
-      if (await onStart(kind, draft.text.trim(), draft.selection, kind === "task" ? permissionMode : undefined)) {
+      const nextPermission = kind === "task" && !outdated ? permissionMode : undefined;
+      if (await onStart(kind, draft.text.trim(), draft.selection, nextPermission)) {
         setDrafts(prev => ({ ...prev, [kind]: { text: "" } }));
         if (kind === "task") setPermissionMode("auto_edit");
         setOpen(false);
@@ -51,11 +53,14 @@ export function ChatWork({ catalog, accountLabels, inherited, onStart }: {
           accountLabels={accountLabels} disabled={busy} onChange={selection => setDrafts({ ...drafts, [kind]: { ...draft, selection } })} />
         {kind === "task" && (
           <div className="space-y-1">
-            <ComposerSelect label="Permission mode" value={permissionMode} disabled={busy}
+            <ComposerSelect
+              label={outdated ? "Restart Quiver to update the background service before changing permission mode." : "Permission mode"}
+              value={outdated ? "auto_edit" : permissionMode}
+              disabled={busy || Boolean(outdated)}
               onChange={(value) => setPermissionMode(value as PermissionMode)}>
               {PermissionModeSchema.options.map((mode) => <option key={mode} value={mode}>{permissionModeLabel(mode)}</option>)}
             </ComposerSelect>
-            {permissionMode === "full_auto" && <p className="text-xs text-attention">{permissionModeHint(permissionMode)}</p>}
+            {!outdated && permissionMode === "full_auto" && <p className="text-xs text-attention">{permissionModeHint(permissionMode)}</p>}
           </div>
         )}
         <Button disabled={busy || !valid} onClick={() => void start()}>{kind === "task" ? "Start task" : "Write spec"}</Button>

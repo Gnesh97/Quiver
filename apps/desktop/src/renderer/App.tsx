@@ -140,8 +140,22 @@ export function App() {
   }
 
   const [issueOpen, setIssueOpen] = useState(false);
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto_edit");
-  const quickTaskInput = { ...input, permissionMode };
+  const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
+  const outdatedDaemon = Boolean(conn?.outdated);
+  const permissionMode: PermissionMode = outdatedDaemon ? "auto_edit" : (permissionModes[selectedWs] ?? "auto_edit");
+  const setPermissionMode = (next: PermissionMode) => {
+    if (!selectedWs) return;
+    setPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
+  };
+  const clearPermissionMode = (workspaceId: string) => {
+    setPermissionModes((prev) => {
+      if (!(workspaceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[workspaceId];
+      return next;
+    });
+  };
+  const quickTaskInput = outdatedDaemon ? input : { ...input, permissionMode };
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [setupState, setSetupState] = useState<{ workspaceId: string; proposal: SetupProposal } | null>(null);
   const [setupDrafts, setSetupDrafts] = useState<Record<string, SetupDraft>>({});
@@ -370,8 +384,14 @@ export function App() {
     }
   }
 
+  async function startQuickTask(taskInput: typeof quickTaskInput) {
+    const started = await handleStartTask(taskInput);
+    if (started) clearPermissionMode(taskInput.workspaceId);
+    return started;
+  }
+
   async function submitComposer() {
-    if (mode === "newTask") return void handleStartTask(quickTaskInput);
+    if (mode === "newTask") return void startQuickTask(quickTaskInput);
     if (mode === "guide") {
       if (await handleSteerTask(note.override)) note.clear();
       return;
@@ -548,7 +568,7 @@ export function App() {
           ))}
           {view === "chat" && activeChat && quotaCard("chat", activeChat.id, leadState, chatPaused ? activeChat.pauseId : undefined)}
           {view === "task" && activeTask && quotaCard("task", activeTask.id, savedTask, taskPause?.id)}
-          <ApprovalBar blocked={blocked} items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
+          <ApprovalBar blocked={blocked} allowFullAutoUpgrade={!outdatedDaemon} items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
             onResolve={handleResolveInbox}
             onInspect={(item) => {
               setView("task");
@@ -583,7 +603,7 @@ export function App() {
             {mode === "newTask" && view === "task" && preview && (
               <div className="min-h-0 overflow-auto">
                 <PlanDrawer key={preview.revision} input={preview.input} preview={preview.result} providers={providers}
-                  starting={starting} onCancel={invalidatePreview} onRun={(planned) => void handleStartTask(planned)} />
+                  starting={starting} onCancel={invalidatePreview} onRun={(planned) => void startQuickTask(planned)} />
               </div>
             )}
             <Composer
@@ -615,7 +635,7 @@ export function App() {
                     ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
                     : worker.onChange(workerSelection)} />
                 {activeChat && (<>
-                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} onStart={async (kind, request, selection, permissionMode) => {
+                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} outdated={outdatedDaemon} onStart={async (kind, request, selection, permissionMode) => {
                   const options = { chatSessionId: activeChat.id, selection };
                   if (kind === "task") return Boolean(await handleStartTask({
                     workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
@@ -633,10 +653,14 @@ export function App() {
                 <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
                   {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </ComposerSelect>
-                <ComposerSelect label="Permission mode" value={permissionMode} onChange={(value) => {
-                  setPermissionMode(value as PermissionMode);
-                  invalidatePreview();
-                }}>
+                <ComposerSelect
+                  label={outdatedDaemon ? "Restart Quiver to update the background service before changing permission mode." : "Permission mode"}
+                  value={permissionMode}
+                  disabled={outdatedDaemon}
+                  onChange={(value) => {
+                    setPermissionMode(value as PermissionMode);
+                    invalidatePreview();
+                  }}>
                   {PermissionModeSchema.options.map((mode) => <option key={mode} value={mode}>{permissionModeLabel(mode)}</option>)}
                 </ComposerSelect>
                 {permissionMode === "full_auto" && (

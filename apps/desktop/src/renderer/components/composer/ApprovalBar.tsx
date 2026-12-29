@@ -5,12 +5,13 @@ import { Button } from "@/components/ui/button";
 import { approvalTextParts } from "@/lib/approval-text";
 import { approvalView, pendingApprovals, shownIndex } from "@/lib/approvals";
 
-export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, onResolve, onInspect }: {
+export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, allowFullAutoUpgrade = true, onResolve, onInspect }: {
   items: InboxItem[];
   tasks: Task[];
   workspaces: Workspace[];
   resolvingId: string | null;
   blocked?: boolean;
+  allowFullAutoUpgrade?: boolean;
   onResolve: (id: string, decision: "approved" | "rejected", opts?: { switchToFullAuto?: boolean }) => Promise<void>;
   onInspect: (item: InboxItem) => void;
 }) {
@@ -30,7 +31,7 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, on
   const detail = approvalTextParts(item.detail);
   const task = tasks.find((entry) => entry.id === item.taskId);
   const project = workspaces.find((entry) => entry.id === task?.workspaceId)?.name;
-  const canSwitchToFullAuto = item.kind === "permission" && task?.permissionMode !== "full_auto" && item.payload.externalComment !== true;
+  const canSwitchToFullAuto = allowFullAutoUpgrade && item.kind === "permission" && task?.permissionMode !== "full_auto" && item.payload.externalComment !== true;
 
   return (
     <section aria-label="Waiting for your approval" className="shrink-0 rounded-xl border border-attention/40 bg-card p-3">

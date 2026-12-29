@@ -107,6 +107,12 @@ export interface McpEndpoint {
   token: string;
 }
 
+function resolveShellGuardEntry(): string {
+  const sameDir = fileURLToPath(new URL("./claude-shell-guard.js", import.meta.url));
+  if (fs.existsSync(sameDir)) return sameDir;
+  return fileURLToPath(new URL("../../dist/orchestrator/claude-shell-guard.js", import.meta.url));
+}
+
 function resolveMcpBridgeEntry(): string {
   try {
     return fileURLToPath(import.meta.resolve("@acp/mcp-bridge/cli"));
@@ -1033,7 +1039,8 @@ export class RunOrchestrator {
             const adapter = this.resolveAdapter(destination.adapter);
             routing = scored?.route(adapter.id);
             if (alternate) routing = this.pinnedRouting(alternate.target, routing, { ...options, prompt });
-            context = this.withWorkerModel({ ...context, adapter, membership: destination,
+            const permissionMode = this.downgradeForClaudeFallback(context.taskId, context.adapter.id, destination.adapter, context.permissionMode);
+            context = this.withWorkerModel({ ...context, adapter, membership: destination, permissionMode,
               model: routing?.model ?? null, effort: routing?.effort ?? null,
               triedMemberships: new Set([...(excluded ?? context.triedMemberships), destination.id]) }, state, pick);
             reservation = this.reserveWorker(destination);
@@ -1886,16 +1893,26 @@ export class RunOrchestrator {
     return switched;
   }
 
+  private downgradeForClaudeFallback(
+    taskId: string,
+    fromAdapterId: string | undefined,
+    toAdapterId: string,
+    mode: PermissionMode
+  ): PermissionMode {
+    if (mode !== "full_auto" || fromAdapterId === "claude-code" || toAdapterId !== "claude-code") return mode;
+    const updated = this.deps.repo.setTaskPermissionMode(taskId, "auto_edit");
+    if (updated) this.broadcast({ kind: "task.updated", task: updated });
+    this.warnOnce(taskId, "Switched to Auto-edit because Claude Full auto runs without a filesystem sandbox.");
+    return "auto_edit";
+  }
+
   private switchMembership(context: RunContext, next: ProviderMembershipConfig): RunContext {
-    const stepDown = context.permissionMode === "full_auto" && context.adapter.id !== "claude-code" && next.adapter === "claude-code";
-    if (stepDown) {
-      this.warnOnce(context.taskId, "Switched to Auto-edit because Claude Full auto runs without a filesystem sandbox.");
-    }
+    const permissionMode = this.downgradeForClaudeFallback(context.taskId, context.adapter.id, next.adapter, context.permissionMode);
     return {
       ...context,
       adapter: this.resolveAdapter(next.adapter),
       membership: next,
-      permissionMode: stepDown ? "auto_edit" : context.permissionMode,
+      permissionMode,
       model: next.adapter === context.adapter.id ? context.model : this.deps.routingConfigLoader?.getConfig().tierModels[next.adapter]?.[context.tier] ?? null,
       attemptHandoffs: context.attemptHandoffs + 1,
       triedMemberships: new Set([...context.triedMemberships, next.id])
@@ -2016,6 +2033,7 @@ export class RunOrchestrator {
 
     let settingsFile: string | undefined;
     let mcpConfigFile: string | undefined;
+    let guardConfigFile: string | undefined;
     let restoreAgyMcp: (() => void) | undefined;
     const removeSettingsFile = () => {
       try {
@@ -2024,7 +2042,7 @@ export class RunOrchestrator {
         console.error("[acp-daemon] restoring agy MCP config failed:", err);
       }
       restoreAgyMcp = undefined;
-      for (const file of [settingsFile, mcpConfigFile]) {
+      for (const file of [settingsFile, mcpConfigFile, guardConfigFile]) {
         if (!file) continue;
         try {
           fs.unlinkSync(file);
@@ -2083,8 +2101,22 @@ export class RunOrchestrator {
       // Read again: the user may have turned the approval off since the task started.
       const testCommands = readOnly || adapter.id === "codex-cli" ? []
         : approvedTestCommands(this.deps.repo.getWorkspace(workspace.id) ?? workspace);
-      const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands);
+      const deniedAbs = [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths];
+      let shellGuardCommand: string | undefined;
+      if (adapter.id === "claude-code" && !readOnly && context.permissionMode === "full_auto") {
+        guardConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-guard.json`);
+        const approvedCommands = context.approvedActions.size > 0
+          ? repo.listInboxItems({ taskId, status: "approved" })
+            .filter((item) => item.kind === "permission" && typeof item.payload.fingerprint === "string" && context.approvedActions.has(item.payload.fingerprint))
+            .map((item) => item.detail.split(/\r?\n/)[0] ?? "")
+            .filter(Boolean)
+          : [];
+        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, approvedCommands });
+        const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
+        shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
+      }
+      const settings = buildCliSettingsPayload(adapter.id, deniedAbs,
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands, shellGuardCommand);
       // A long prompt is cut at its end, so the room for the hint is taken off first.
       const hint = [adapter.id === "antigravity-cli" && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
         .filter(Boolean).map((block) => `\n\n${block}`).join("");
@@ -2112,7 +2144,11 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const env = accountEnv(membership, { ...this.taskEnv(taskId), ...mcpBridge?.env });
+      const env = accountEnv(membership, {
+        ...this.taskEnv(taskId),
+        ...mcpBridge?.env,
+        ...(guardConfigFile ? { QUIVER_SHELL_GUARD_CONFIG: guardConfigFile } : {})
+      });
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       spawnedAt = Date.now();
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
@@ -2447,8 +2483,10 @@ export class RunOrchestrator {
       if (pick) {
         const reservation = this.reserveWorker(pick.membership);
         slotOwnedHere = true;
+        const permissionMode = this.downgradeForClaudeFallback(taskId, from.context.adapter.id, pick.membership.adapter, from.context.permissionMode);
         const context = this.withWorkerModel({
           ...from.context,
+          permissionMode,
           membership: pick.membership,
           adapter: this.resolveAdapter(pick.membership.adapter),
           skills: await this.quotaSkills(from.context)
@@ -2740,7 +2778,12 @@ export class RunOrchestrator {
       skipVerification: started?.payload.skipVerification === true,
       model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
-      permissionMode: comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit"),
+      permissionMode: (() => {
+        const base = comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit");
+        return previous && previous.provider !== adapter.id
+          ? this.downgradeForClaudeFallback(taskId, previous.provider, adapter.id, base)
+          : base;
+      })(),
       adapter, membership, acpConfig,
       deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),
       approvedActions: this.approvedActions(taskId), circuitBreaker: null, pauseReason: undefined
