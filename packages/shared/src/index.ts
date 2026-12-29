@@ -6,3 +6,4 @@ export * from "./profiles.js";
 export * from "./prompt-cost.js";
 export * from "./notifications.js";
 export * from "./vault.js";
+export * from "./github-entities.js";

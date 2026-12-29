@@ -13,6 +13,7 @@ import {
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
   IssuePreviewInputSchema,
+  ResolveGithubEntitiesInputSchema,
   ReviewCommentsInputSchema,
   MemoryKindSchema,
   ResolveInboxInputSchema,
@@ -64,6 +65,7 @@ import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
 import type { Checkpoints } from "../orchestrator/checkpoints.js";
 import { SPEC_ISSUE_CHARS, type GithubFlow } from "../orchestrator/github-flow.js";
+import { createTaskDiffSummaryService } from "../orchestrator/diff-summary.js";
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
@@ -567,6 +569,14 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json(await githubFlow.state(workspace));
     });
 
+    app.post("/api/workspaces/:id/github-entities", async (c) => {
+      const parsed = ResolveGithubEntitiesInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      return c.json(await githubFlow.resolveEntities(workspace, parsed.data));
+    });
+
     app.post("/api/workspaces/:id/issues/preview", async (c) => {
       const parsed = IssuePreviewInputSchema.safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
@@ -648,6 +658,17 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       checkpoints: deps.checkpoints?.list(task.id) ?? [],
       mergeBlocker: task.status === "ready_to_merge" ? deps.mergeQueue?.blocker(task.workspaceId) ?? null : null
     });
+  });
+
+  const diffSummaryService = createTaskDiffSummaryService({
+    repo: deps.repo,
+    worktreeManager: deps.worktreeManager
+  });
+
+  app.get("/api/tasks/:id/diff-summary", async (c) => {
+    const summary = await diffSummaryService.getSummary(c.req.param("id"));
+    if (!summary) return c.json({ error: "Task not found" }, 404);
+    return c.json(summary);
   });
 
   app.get("/api/tasks/:id/diff/file", async (c) => {

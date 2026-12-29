@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type SpecPayload, type Task, type VerifyCheckResult, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type IssuePreviewInput, type DiffComment, type IssueSelection, type ResolveGithubEntitiesInput, type ResolveGithubEntitiesResponse, type SpecPayload, type Task, type VerifyCheckResult, type Workspace } from "@acp/shared";
 import {
-  buildIssuePrompt, buildPrBody, createDraftPullRequest, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
-  ProcessError, prTitle, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
+  buildIssuePrompt, buildPrBody, createDraftPullRequest, createGithubEntityResolver, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
+  ProcessError, prTitle, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import type { Playbooks } from "./playbooks.js";
@@ -49,10 +49,19 @@ async function onGithub<T>(failure: string, action: Promise<T>): Promise<T> {
 
 /** What the app does with GitHub, through the gh of this machine. */
 export class GithubFlow {
+  private readonly entityResolver = createGithubEntityResolver();
+
   constructor(private readonly deps: GithubFlowDeps) {}
 
   state(workspace: Workspace): Promise<GithubState> {
     return githubState(workspace.rootPath);
+  }
+
+  async resolveEntities(workspace: Workspace, input: ResolveGithubEntitiesInput): Promise<ResolveGithubEntitiesResponse> {
+    const remoteUrl = await runProcess("git", ["remote", "get-url", "origin"], { cwd: workspace.rootPath, timeoutMs: 15_000 })
+      .then(({ stdout }) => stdout.trim(), () => "");
+    const defaultRepo = githubRepoOf(remoteUrl);
+    return this.entityResolver.resolve(workspace.rootPath, defaultRepo, input.refs);
   }
 
   async preview(workspace: Workspace, input: IssuePreviewInput, maxChars?: number) {
