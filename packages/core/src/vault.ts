@@ -269,8 +269,13 @@ export async function commitVaultFiles(
   return git(vaultRoot, ["rev-parse", "--verify", "--end-of-options", `${match[1]}^{commit}`], opts);
 }
 
+export interface ExpectedVaultCommitFile {
+  file: string;
+  content: string;
+}
+
 export async function findVaultCommitBySyncId(
-  vaultRoot: string, syncId: string, opts?: VaultGitOptions, expectedFiles?: string[]
+  vaultRoot: string, syncId: string, opts?: VaultGitOptions, expectedFiles?: ExpectedVaultCommitFile[]
 ): Promise<string | null> {
   if (!/^vs_[0-9a-f-]+$/i.test(syncId)) return null;
   const out = await git(vaultRoot, [
@@ -281,11 +286,26 @@ export async function findVaultCommitBySyncId(
   if (expectedFiles) {
     const topLevel = await gitRepoTopLevel(vaultRoot, opts);
     if (!topLevel) return null;
-    const expected = new Set(gitPaths(topLevel, expectedFiles).map(file => file.name));
-    const committed = (await git(vaultRoot, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha], opts))
+    const expected = new Map(gitPaths(topLevel, expectedFiles.map(e => e.file)).map((p, i) => [p.name, expectedFiles[i]!.content]));
+    const committed = (await git(topLevel, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha], opts))
       .split("\0")
       .filter(Boolean);
     if (committed.length === 0 || committed.some(name => !expected.has(name))) return null;
+    const pathspecs = committed.map(name => ":(top,literal)" + name);
+    const treeOut = await git(topLevel, ["ls-tree", "-r", "-z", sha, "--", ...pathspecs], opts);
+    const treeBlobs = new Map<string, string>();
+    for (const record of treeOut.split("\0").filter(Boolean)) {
+      const tab = record.indexOf("\t");
+      if (tab < 0) continue;
+      const [, , hash] = record.slice(0, tab).split(" ");
+      if (hash) treeBlobs.set(record.slice(tab + 1), hash);
+    }
+    for (const name of committed) {
+      const { stdout } = await runProcess("git", ["hash-object", `--path=${name}`, "--stdin"], {
+        cwd: topLevel, env: childEnv(), stdin: expected.get(name)!, timeoutMs: opts?.timeoutMs ?? 30_000, signal: opts?.signal
+      });
+      if (treeBlobs.get(name) !== stdout.trim()) return null;
+    }
   }
   return sha;
 }

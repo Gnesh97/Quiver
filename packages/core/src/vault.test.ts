@@ -334,8 +334,12 @@ it("captures short hashes under core.abbrev=5, finds Quiver-Sync commits, and ke
   const sha = await commitVaultFiles(app, [note], "notes: update app\n\nQuiver-Sync: vs_abc12345");
   expect(sha).toMatch(/^[0-9a-f]{40}$/);
   git("commit", "--allow-empty", "-m", "Later commit");
-  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [note])).toBe(sha);
-  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [note, path.join(app, "unchanged.md")])).toBe(sha);
+  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [{ file: note, content: "v1" }])).toBe(sha);
+  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [
+    { file: note, content: "v1" }, { file: path.join(app, "unchanged.md"), content: "same" }
+  ])).toBe(sha);
+  // Same path subset with modified committed content must be rejected.
+  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [{ file: note, content: "tampered" }])).toBeNull();
   expect(await findVaultCommitBySyncId(app, "vs_missing")).toBeNull();
 
   // Amended commit adding an unrelated file must be rejected even if the trailer survives.
@@ -347,7 +351,7 @@ it("captures short hashes under core.abbrev=5, finds Quiver-Sync commits, and ke
   await commitVaultFiles(app, [amended], "notes: update app\n\nQuiver-Sync: vs_amend01");
   git("add", "unrelated.md");
   git("commit", "--amend", "--no-edit");
-  expect(await findVaultCommitBySyncId(app, "vs_amend01", undefined, [amended])).toBeNull();
+  expect(await findVaultCommitBySyncId(app, "vs_amend01", undefined, [{ file: amended, content: "v1" }])).toBeNull();
 
   // Interrupted undo after update-ref: skip cleanly when index.lock is held, otherwise unstage matching entries.
   const stagedSync = path.join(app, "interrupted.md");

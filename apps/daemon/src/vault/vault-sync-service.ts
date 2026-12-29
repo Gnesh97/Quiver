@@ -753,7 +753,8 @@ export class VaultSyncService {
             if (allKnown) {
               let gitNotice: string | null = null;
               if (sync.commitSha && await isVaultGitRepo(vaultRoot, this.gitOpts)) {
-                const stillThere = await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts, absFiles);
+                const expectedCommitFiles = absFiles.map((file, i) => ({ file, content: sync.edits[i]!.content }));
+                const stillThere = await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts, expectedCommitFiles);
                 if (stillThere === sync.commitSha) {
                   gitNotice = (await undoVaultCommit(vaultRoot, sync.commitSha, absFiles, this.gitOpts)).notice;
                 } else {
@@ -794,9 +795,10 @@ export class VaultSyncService {
           let commitSha = sync.commitSha;
           if (!commitSha) {
             const expectedFiles = sync.edits.map(edit => {
-              try { return resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath); } catch { return ""; }
+              try { return { file: resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath), content: edit.content }; } catch { return null; }
             });
-            commitSha = expectedFiles.every(Boolean) && await isVaultGitRepo(vaultRoot, this.gitOpts).catch(() => false)
+            commitSha = expectedFiles.every((entry): entry is { file: string; content: string } => entry !== null) &&
+                await isVaultGitRepo(vaultRoot, this.gitOpts).catch(() => false)
               ? await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts, expectedFiles).catch(() => null)
               : null;
           }
