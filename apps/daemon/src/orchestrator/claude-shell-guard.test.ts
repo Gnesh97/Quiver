@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateShellGuard } from "./claude-shell-guard.js";
+import { hashShellCommand } from "./shell-secrets.js";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -11,7 +12,11 @@ afterEach(() => {
 });
 
 describe("evaluateShellGuard", () => {
-  const config = { deniedPaths: ["C:\\data\\acp.sqlite", "/repo/secret.pem"], approvedCommands: ["cat .env.approved"] };
+  const multiline = "head -n 1 .env.example\nnpm test";
+  const config = {
+    deniedPaths: ["C:\\data\\acp.sqlite", "/repo/secret.pem"],
+    approvedCommandHashes: [hashShellCommand("cat .env.approved"), hashShellCommand(multiline)]
+  };
 
   it("allows non-shell tools and ordinary commands", () => {
     expect(evaluateShellGuard({ tool_name: "Read", tool_input: { file_path: ".env" } }, config)).toEqual({ blocked: false });
@@ -26,8 +31,10 @@ describe("evaluateShellGuard", () => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "node -e x /repo/secret.pem" } }, config).blocked).toBe(true);
   });
 
-  it("allows an exact approved command", () => {
+  it("allows exact approved single-line and multi-line commands via SHA-256 hash", () => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "cat .env.approved" } }, config)).toEqual({ blocked: false });
+    expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "head -n 1 .env.example\r\nnpm test" } }, config)).toEqual({ blocked: false });
+    expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "head -n 1 .env.example" } }, config).blocked).toBe(true);
   });
 });
 
@@ -37,7 +44,10 @@ describe("claude-shell-guard CLI", () => {
     tmpDirs.push(dir);
     const configFile = path.join(dir, "guard.json");
     const entry = path.resolve("apps/daemon/dist/orchestrator/claude-shell-guard.js");
-    fs.writeFileSync(configFile, JSON.stringify({ deniedPaths: [path.join(dir, "private.key")], approvedCommands: ["cat .env.ok"] }));
+    fs.writeFileSync(configFile, JSON.stringify({
+      deniedPaths: [path.join(dir, "private.key")],
+      approvedCommandHashes: [hashShellCommand("cat .env.ok")]
+    }));
 
     const run = (payload: unknown, cfg = configFile) => spawnSync(process.execPath, [entry], {
       input: JSON.stringify(payload),

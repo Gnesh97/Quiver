@@ -271,6 +271,60 @@ it("downgrades and persists auto_edit on pinned quota failover from Codex to Cla
   }
 });
 
+it("keeps full_auto stored when a fallback spawn into Claude fails", async () => {
+  const { ProviderPool } = await import("./provider-pool.js");
+  type ProvidersConfigLoader = ConstructorParameters<typeof ProviderPool>[1];
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-failed-fallback-"));
+  const worktreePath = path.join(dataDir, "worktree");
+  fs.mkdirSync(worktreePath);
+  const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+  runMigrations(db);
+  const repo = new DaemonRepository(db);
+  const workspace = repo.createWorkspace({ name: "fallback-fail", rootPath: dataDir });
+  const worktreeManager = new WorktreeManager();
+  vi.spyOn(worktreeManager, "isDirty").mockResolvedValue(false);
+  vi.spyOn(worktreeManager, "createWorktree").mockResolvedValue({ worktreePath, branchName: "acp/test" });
+  const memberships = [
+    { id: "codex-a", adapter: "codex-cli", label: "Codex A", binary: process.execPath, priority: 1, concurrencyLimit: 1, windowLimit: 50, windowDurationSec: 18000, enabled: true },
+    { id: "claude-missing", adapter: "claude-code", label: "Claude Missing", binary: path.join(dataDir, "missing-claude"), priority: 2, concurrencyLimit: 1, windowLimit: 50, windowDurationSec: 18000, enabled: true }
+  ];
+  const configLoader = {
+    getConfig: () => ({
+      version: 1 as const, defaultCooldownSec: 300, maxHandoffs: 2, quota: { criticalRatio: 0.85, minHeadroomGain: 0.2 },
+      memberships, errorRules: { rate_limit: ["429"], auth: [], transient: [] }
+    }),
+    getMembership: (id: string) => memberships.find((m) => m.id === id)
+  } as unknown as ProvidersConfigLoader;
+  const pool = new ProviderPool(repo, configLoader);
+  const makeAdapter = (id: string): AdapterContract => ({
+    id, binary: id === "claude-code" ? path.join(dataDir, "missing-claude") : process.execPath,
+    capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true,
+      supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
+    buildCommand: ({ cwd }) => id === "claude-code"
+      ? { command: path.join(dataDir, "missing-claude"), args: [], cwd }
+      : { command: process.execPath, args: ["-e", `console.error("429 rate limit"); process.exit(1);`], cwd },
+    buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }),
+    parseLine: (line, stream) => ({ type: stream === "stderr" ? "run.error" : "run.output", summary: line, data: {}, highSignal: stream === "stderr" }),
+    healthCheck: async () => ({ ok: true, version: "test", error: null }),
+    classifyError: (summary) => ({ errorClass: summary.includes("429") ? "rate_limit" : "unknown", retryAfterSec: null, matchedRule: null, summary })
+  });
+  const orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir, providerPool: pool, resolveAdapter: makeAdapter });
+  try {
+    const selection = {
+      mode: "pinned" as const,
+      primary: { accountId: "codex-a", model: "gpt-6.2-sol", reasoningEffort: "high" as const },
+      fallback: { accountId: "claude-missing", model: "claude-sonnet-5-6", reasoningEffort: "high" as const }
+    };
+    const { task } = await orchestrator.startOrQueue(workspace, "test", { permissionMode: "full_auto", selection });
+    await vi.waitFor(() => expect(repo.listInboxItems({ taskId: task.id, status: "pending" }).some((i) => i.kind === "quota_reached")).toBe(true), { timeout: 10_000 });
+    expect(repo.getTask(task.id)?.permissionMode).toBe("full_auto");
+  } finally {
+    await orchestrator.stopAll();
+    db.close();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 it("persists and broadcasts the Full auto upgrade before resuming an Ask run", async () => {
   const h = setup(["session", "TOOL:rm -rf ./example"]);
   const { task, run } = await h.orchestrator.startOrQueue(h.workspace, "test", { permissionMode: "ask" });

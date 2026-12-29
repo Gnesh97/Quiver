@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 // Whether a shell command reads a secret file or writes into one. Deliberately coarse: a line that names
 // a reader and then a secret file asks, however it is quoted. Following a shell's quoting rules missed
 // reads, and an extra question costs less than a missed one.
@@ -12,4 +14,9 @@ export function readsSecretFile(command: string): boolean {
     const reader = READER.exec(line);
     return reader !== null && SECRET.test(line.slice(reader.index));
   });
+}
+
+/** Stable SHA-256 identity of a shell command independent of redaction or truncation. */
+export function hashShellCommand(command: string): string {
+  return crypto.createHash("sha256").update(command.trim().replace(/\r\n?/g, "\n")).digest("hex");
 }

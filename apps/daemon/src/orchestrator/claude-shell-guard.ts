@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readsSecretFile } from "./shell-secrets.js";
+import { hashShellCommand, readsSecretFile } from "./shell-secrets.js";
 
 export interface ShellGuardConfig {
   deniedPaths: string[];
-  approvedCommands: string[];
+  approvedCommandHashes: string[];
 }
 
 export interface ShellGuardResult {
@@ -59,8 +59,7 @@ function extractCommand(payload: unknown): string | null {
 export function evaluateShellGuard(payload: unknown, config: ShellGuardConfig): ShellGuardResult {
   const command = extractCommand(payload);
   if (!command) return { blocked: false };
-  const trimmed = command.trim();
-  if (config.approvedCommands.some((approved) => approved.trim() === trimmed)) {
+  if (config.approvedCommandHashes.includes(hashShellCommand(command))) {
     return { blocked: false };
   }
   if (readsSecretFile(command)) {
@@ -79,12 +78,12 @@ function runCli(): void {
   let config: ShellGuardConfig;
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as Partial<ShellGuardConfig>;
-    if (!Array.isArray(parsed.deniedPaths) || !Array.isArray(parsed.approvedCommands)) {
+    if (!Array.isArray(parsed.deniedPaths) || !Array.isArray(parsed.approvedCommandHashes)) {
       throw new Error("Invalid guard config");
     }
     config = {
       deniedPaths: parsed.deniedPaths.filter((entry): entry is string => typeof entry === "string"),
-      approvedCommands: parsed.approvedCommands.filter((entry): entry is string => typeof entry === "string")
+      approvedCommandHashes: parsed.approvedCommandHashes.filter((entry): entry is string => typeof entry === "string")
     };
   } catch (err: unknown) {
     process.stderr.write(`Blocked by Quiver: could not read shell guard config (${err instanceof Error ? err.message : String(err)}).\n`);

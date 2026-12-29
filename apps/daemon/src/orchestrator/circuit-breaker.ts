@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import type { ParsedAdapterEvent } from "@acp/shared";
-import { readsSecretFile } from "./shell-secrets.js";
+import { hashShellCommand, readsSecretFile } from "./shell-secrets.js";
 
 export interface CriticalAction {
   kind: string;
   detail: string;
   fingerprint: string;
+  commandHashes?: string[];
 }
 
 function fingerprint(kind: string, detail: string): string {
@@ -80,8 +81,9 @@ export function detectCriticalActions(event: ParsedAdapterEvent): CriticalAction
     const detail = [...commandFields, event.summary].find(matches);
     if (detail) {
       const commands = commandFields.includes(detail) ? commandFields : [detail];
+      const commandHashes = commands.map(hashShellCommand);
       hits.push({ kind, detail: [...commands, ...workingDirectories.map((cwd) => `Working directory: ${cwd}`)].join("\n"),
-        fingerprint: fingerprint(kind, JSON.stringify([commands, workingDirectories])) });
+        fingerprint: fingerprint(kind, JSON.stringify([commands, workingDirectories])), commandHashes });
     }
   }
   for (const record of toolRecords) {

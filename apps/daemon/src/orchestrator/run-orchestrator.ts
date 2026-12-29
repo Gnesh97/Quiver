@@ -309,6 +309,8 @@ interface RunContext {
   rawPrompt: string;
   profile: TaskProfileId;
   permissionMode: PermissionMode;
+  /** Set when a fallback into Claude lowered Full auto to Auto-edit; persisted only after spawn commits. */
+  permissionDowngraded?: boolean;
   workspace: Workspace;
   worktreePath: string;
   branchName: string;
@@ -1039,8 +1041,8 @@ export class RunOrchestrator {
             const adapter = this.resolveAdapter(destination.adapter);
             routing = scored?.route(adapter.id);
             if (alternate) routing = this.pinnedRouting(alternate.target, routing, { ...options, prompt });
-            const permissionMode = this.downgradeForClaudeFallback(context.taskId, context.adapter.id, destination.adapter, context.permissionMode);
-            context = this.withWorkerModel({ ...context, adapter, membership: destination, permissionMode,
+            const fallback = this.claudeFallbackMode(context.adapter.id, destination.adapter, context.permissionMode);
+            context = this.withWorkerModel({ ...context, adapter, membership: destination, ...fallback,
               model: routing?.model ?? null, effort: routing?.effort ?? null,
               triedMemberships: new Set([...(excluded ?? context.triedMemberships), destination.id]) }, state, pick);
             reservation = this.reserveWorker(destination);
@@ -1893,26 +1895,24 @@ export class RunOrchestrator {
     return switched;
   }
 
-  private downgradeForClaudeFallback(
-    taskId: string,
+  private claudeFallbackMode(
     fromAdapterId: string | undefined,
     toAdapterId: string,
     mode: PermissionMode
-  ): PermissionMode {
-    if (mode !== "full_auto" || fromAdapterId === "claude-code" || toAdapterId !== "claude-code") return mode;
-    const updated = this.deps.repo.setTaskPermissionMode(taskId, "auto_edit");
-    if (updated) this.broadcast({ kind: "task.updated", task: updated });
-    this.warnOnce(taskId, "Switched to Auto-edit because Claude Full auto runs without a filesystem sandbox.");
-    return "auto_edit";
+  ): { permissionMode: PermissionMode; permissionDowngraded: boolean } {
+    if (mode !== "full_auto" || fromAdapterId === "claude-code" || toAdapterId !== "claude-code") {
+      return { permissionMode: mode, permissionDowngraded: false };
+    }
+    return { permissionMode: "auto_edit", permissionDowngraded: true };
   }
 
   private switchMembership(context: RunContext, next: ProviderMembershipConfig): RunContext {
-    const permissionMode = this.downgradeForClaudeFallback(context.taskId, context.adapter.id, next.adapter, context.permissionMode);
+    const fallback = this.claudeFallbackMode(context.adapter.id, next.adapter, context.permissionMode);
     return {
       ...context,
       adapter: this.resolveAdapter(next.adapter),
       membership: next,
-      permissionMode,
+      ...fallback,
       model: next.adapter === context.adapter.id ? context.model : this.deps.routingConfigLoader?.getConfig().tierModels[next.adapter]?.[context.tier] ?? null,
       attemptHandoffs: context.attemptHandoffs + 1,
       triedMemberships: new Set([...context.triedMemberships, next.id])
@@ -2105,13 +2105,14 @@ export class RunOrchestrator {
       let shellGuardCommand: string | undefined;
       if (adapter.id === "claude-code" && !readOnly && context.permissionMode === "full_auto") {
         guardConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-guard.json`);
-        const approvedCommands = context.approvedActions.size > 0
+        const approvedCommandHashes = context.approvedActions.size > 0
           ? repo.listInboxItems({ taskId, status: "approved" })
             .filter((item) => item.kind === "permission" && typeof item.payload.fingerprint === "string" && context.approvedActions.has(item.payload.fingerprint))
-            .map((item) => item.detail.split(/\r?\n/)[0] ?? "")
-            .filter(Boolean)
+            .flatMap((item) => Array.isArray(item.payload.commandHashes)
+              ? item.payload.commandHashes.filter((h): h is string => typeof h === "string")
+              : [])
           : [];
-        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, approvedCommands });
+        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, approvedCommandHashes });
         const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
         shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
       }
@@ -2226,6 +2227,7 @@ export class RunOrchestrator {
         repo.setMergeQueuedAt(taskId, null);
         if (request.isInitial) repo.models.setQueuedStart(taskId, null);
         const comment = context.diffCommentId ? repo.setDiffCommentRun(context.diffCommentId, tempRun.id) : undefined;
+        if (context.permissionDowngraded) repo.setTaskPermissionMode(taskId, "auto_edit");
         const task = repo.updateTaskStatus(taskId, "running")!;
         const started = repo.appendEvent({ taskId, runId: tempRun.id, type: "run.started", logOffset: 0,
           payload: { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification } });
@@ -2253,6 +2255,9 @@ export class RunOrchestrator {
 
     if (committed.comment) this.broadcast({ kind: "diff.comment.updated", comment: committed.comment });
     this.broadcast({ kind: "task.updated", task: committed.task });
+    if (context.permissionDowngraded) {
+      this.warnOnce(taskId, "Switched to Auto-edit because Claude Full auto runs without a filesystem sandbox.");
+    }
     this.broadcast({ kind: "event", event: committed.started });
     if (committed.item) this.publishInboxResolved(committed.item);
     if (request.quotaHandoff) this.publishQuotaHandoff(request.quotaHandoff.from, run, request.quotaHandoff.reason);
@@ -2483,10 +2488,10 @@ export class RunOrchestrator {
       if (pick) {
         const reservation = this.reserveWorker(pick.membership);
         slotOwnedHere = true;
-        const permissionMode = this.downgradeForClaudeFallback(taskId, from.context.adapter.id, pick.membership.adapter, from.context.permissionMode);
+        const fallback = this.claudeFallbackMode(from.context.adapter.id, pick.membership.adapter, from.context.permissionMode);
         const context = this.withWorkerModel({
           ...from.context,
-          permissionMode,
+          ...fallback,
           membership: pick.membership,
           adapter: this.resolveAdapter(pick.membership.adapter),
           skills: await this.quotaSkills(from.context)
@@ -2547,6 +2552,7 @@ export class RunOrchestrator {
       this.pauseRun(active, { kind: "permission", title: `Permission required: ${hit.kind}`,
         detail: hit.detail, fingerprint: hit.fingerprint }, {
         fingerprint: hit.fingerprint, kind: hit.kind,
+        ...(hit.commandHashes?.length ? { commandHashes: hit.commandHashes } : {}),
         ...(externalComment ? { externalComment: true } : {})
       });
       return;
@@ -2778,11 +2784,11 @@ export class RunOrchestrator {
       skipVerification: started?.payload.skipVerification === true,
       model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
-      permissionMode: (() => {
+      ...(() => {
         const base = comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit");
         return previous && previous.provider !== adapter.id
-          ? this.downgradeForClaudeFallback(taskId, previous.provider, adapter.id, base)
-          : base;
+          ? this.claudeFallbackMode(previous.provider, adapter.id, base)
+          : { permissionMode: base, permissionDowngraded: false };
       })(),
       adapter, membership, acpConfig,
       deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),
