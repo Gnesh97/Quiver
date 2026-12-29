@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { SKILL_BUDGET_LIMIT, skillBudget, type SkillSummary } from "@acp/shared";
 import { describe, expect, it } from "vitest";
-import { activeSkill, addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills, slashQuery, takeSlash } from "./skill-input";
+import { activeSkill, addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills, slashQuery, takeSlash, usableSkills } from "./skill-input";
 
 const skill = (name: string, over: Partial<SkillSummary> = {}): SkillSummary => ({
   scope: "global", name, description: "", dir: name, hash: "h", enabled: true, trusted: true,
@@ -47,6 +47,34 @@ describe("matchSkills", () => {
     const list = [skill("x", { scope: "builtin" }), skill("x", { scope: "cli" }), skill("x", { scope: "project" }), skill("x"),
       skill("y", { scope: "project", enabled: false }), skill("y", { scope: "cli" })];
     expect(names(matchSkills(list, ""))).toEqual(["project:x", "cli:y"]);
+  });
+});
+
+describe("usableSkills", () => {
+  const names = (list: SkillSummary[]) => list.map((s) => `${s.scope}:${s.name}`);
+
+  it("leaves out disabled, untrusted and broken skills", () => {
+    const list = [skill("a", { enabled: false }), skill("b", { trusted: false }), skill("c", { error: "bad" }), skill("d")];
+    expect(names(usableSkills(list))).toEqual(["global:d"]);
+  });
+
+  it("keeps every usable scope for same-named skills in precedence order and deduplicates identical scope and name", () => {
+    const list = [
+      skill("review", { scope: "builtin" }),
+      skill("review", { scope: "cli" }),
+      skill("review", { scope: "global" }),
+      skill("review", { scope: "project" }),
+      skill("review", { scope: "global" }),
+      skill("alpha", { scope: "global" }),
+      skill("alpha", { scope: "project", enabled: false })
+    ];
+    expect(names(usableSkills(list))).toEqual([
+      "global:alpha",
+      "project:review",
+      "global:review",
+      "cli:review",
+      "builtin:review"
+    ]);
   });
 });
 

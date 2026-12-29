@@ -30,6 +30,20 @@ export function matchSkills(skills: SkillSummary[], query: string): SkillSummary
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
+/** Every usable skill, one per scope and name, sorted by name then scope precedence. */
+export function usableSkills(skills: SkillSummary[]): SkillSummary[] {
+  const seen = new Set<string>();
+  return skills
+    .filter(isUsable)
+    .sort((a, b) => a.name.localeCompare(b.name) || PRECEDENCE.indexOf(a.scope) - PRECEDENCE.indexOf(b.scope))
+    .filter((skill) => {
+      const key = `${skill.scope}:${skill.name}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
 /**
  * The match that Enter takes, or -1: then Enter is not for the menu. Only a name that starts with the query is taken
  * by itself, as the word may just be text. `moved` is where the arrow keys went.

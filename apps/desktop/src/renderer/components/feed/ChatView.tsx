@@ -144,7 +144,7 @@ export function ChatView(props: ChatViewProps) {
       ))}
       {streamingText && <div aria-busy="true"><Markdown text={streamingText} /></div>}
       {running && !paused && !streamingText && (
-        <p className="self-start text-xs tabular-nums text-muted-foreground motion-safe:animate-pulse" title={formatFullTimestamp(startMs)}>
+        <p className="self-start text-xs tabular-nums text-muted-foreground thinking-shimmer" title={formatFullTimestamp(startMs)}>
           <span className="sr-only">Thinking</span>
           <span ref={thinkingRef} aria-hidden="true" />
         </p>

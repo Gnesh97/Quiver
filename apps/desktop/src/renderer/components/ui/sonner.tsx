@@ -25,15 +25,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }}
       style={
         {
-          "--normal-bg": "var(--popover)",
+          "--normal-bg": "var(--bg-glass)",
           "--normal-text": "var(--popover-foreground)",
-          "--normal-border": "var(--border)",
+          "--normal-border": "var(--border-default)",
           "--border-radius": "var(--radius)",
         } as React.CSSProperties
       }
       toastOptions={{
         classNames: {
-          toast: "cn-toast",
+          toast: "cn-toast backdrop-blur-md surface-highlight shadow-[0_10px_28px_rgba(0,0,0,0.45)] not-focus-visible:[box-shadow:var(--highlight-top),var(--tw-shadow)]!",
         },
       }}
       {...props}
