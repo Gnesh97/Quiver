@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { selectionSchema, type ModelCatalog, type ModelSelection } from "@acp/shared";
+import { PermissionModeSchema, selectionSchema, type ModelCatalog, type ModelSelection, type PermissionMode } from "@acp/shared";
+import { permissionModeHint, permissionModeLabel } from "@/lib/copy";
+import { ComposerSelect } from "./Composer";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ModelPicker } from "./ModelPicker";
@@ -9,10 +11,11 @@ export function ChatWork({ catalog, accountLabels, inherited, onStart }: {
   catalog: ModelCatalog;
   accountLabels: Record<string, string>;
   inherited: ModelSelection;
-  onStart: (kind: "task" | "spec", request: string, selection?: ModelSelection) => Promise<boolean>;
+  onStart: (kind: "task" | "spec", request: string, selection?: ModelSelection, permissionMode?: PermissionMode) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"task" | "spec">("task");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto_edit");
   const [drafts, setDrafts] = useState<Record<typeof kind, { text: string; selection?: ModelSelection }>>({
     task: { text: "" }, spec: { text: "" }
   });
@@ -24,8 +27,9 @@ export function ChatWork({ catalog, accountLabels, inherited, onStart }: {
     if (busy || !valid) return;
     setBusy(true);
     try {
-      if (await onStart(kind, draft.text.trim(), draft.selection)) {
+      if (await onStart(kind, draft.text.trim(), draft.selection, kind === "task" ? permissionMode : undefined)) {
         setDrafts(prev => ({ ...prev, [kind]: { text: "" } }));
+        if (kind === "task") setPermissionMode("auto_edit");
         setOpen(false);
       }
     } finally { setBusy(false); }
@@ -45,6 +49,15 @@ export function ChatWork({ catalog, accountLabels, inherited, onStart }: {
           disabled={busy} value={draft.text} onChange={e => setDrafts({ ...drafts, [kind]: { ...draft, text: e.target.value } })} />
         <ModelPicker key={kind} label={kind === "task" ? "Task model" : "Spec model"} value={value} catalog={catalog}
           accountLabels={accountLabels} disabled={busy} onChange={selection => setDrafts({ ...drafts, [kind]: { ...draft, selection } })} />
+        {kind === "task" && (
+          <div className="space-y-1">
+            <ComposerSelect label="Permission mode" value={permissionMode} disabled={busy}
+              onChange={(value) => setPermissionMode(value as PermissionMode)}>
+              {PermissionModeSchema.options.map((mode) => <option key={mode} value={mode}>{permissionModeLabel(mode)}</option>)}
+            </ComposerSelect>
+            {permissionMode === "full_auto" && <p className="text-xs text-attention">{permissionModeHint(permissionMode)}</p>}
+          </div>
+        )}
         <Button disabled={busy || !valid} onClick={() => void start()}>{kind === "task" ? "Start task" : "Write spec"}</Button>
       </DialogContent>
     </Dialog>

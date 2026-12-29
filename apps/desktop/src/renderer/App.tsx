@@ -2,8 +2,8 @@ import { sidebarView } from "@/lib/sidebar-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { toast } from "sonner";
-import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { Artifact, ChatMessage, CreateMemoryInput, NotificationTarget, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
+import { PermissionModeSchema, SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
+import type { Artifact, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -44,7 +44,7 @@ import { Switch } from "./components/ui/switch";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { conflictWarning, skillsProblem, taskStatusLabel } from "./lib/copy";
+import { conflictWarning, permissionModeHint, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
@@ -140,6 +140,8 @@ export function App() {
   }
 
   const [issueOpen, setIssueOpen] = useState(false);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto_edit");
+  const quickTaskInput = { ...input, permissionMode };
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [setupState, setSetupState] = useState<{ workspaceId: string; proposal: SetupProposal } | null>(null);
   const [setupDrafts, setSetupDrafts] = useState<Record<string, SetupDraft>>({});
@@ -369,7 +371,7 @@ export function App() {
   }
 
   async function submitComposer() {
-    if (mode === "newTask") return void handleStartTask();
+    if (mode === "newTask") return void handleStartTask(quickTaskInput);
     if (mode === "guide") {
       if (await handleSteerTask(note.override)) note.clear();
       return;
@@ -518,6 +520,16 @@ export function App() {
                 <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <StatusDot tone={taskStatusLabel(activeTask.status, Boolean(taskPause)).tone} label={taskStatusLabel(activeTask.status, Boolean(taskPause)).label} />
                   {taskStatusLabel(activeTask.status, Boolean(taskPause)).label}
+                  {activeTask.permissionMode === "full_auto" && (
+                    <span className="rounded-full border border-attention/40 bg-attention/10 px-2 py-0.5 text-[11px] font-medium text-attention">
+                      {permissionModeLabel(activeTask.permissionMode)}
+                    </span>
+                  )}
+                  {activeTask.permissionMode === "ask" && (
+                    <span className="rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground">
+                      {permissionModeLabel(activeTask.permissionMode)}
+                    </span>
+                  )}
                 </span>
                 <DiscardTaskButton key={activeTask.id} task={activeTask} onDiscard={() => void handleDiscardTask(activeTask.id)} />
               </header>
@@ -603,10 +615,10 @@ export function App() {
                     ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
                     : worker.onChange(workerSelection)} />
                 {activeChat && (<>
-                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} onStart={async (kind, request, selection) => {
+                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} onStart={async (kind, request, selection, permissionMode) => {
                   const options = { chatSessionId: activeChat.id, selection };
                   if (kind === "task") return Boolean(await handleStartTask({
-                    workspaceId: selectedWs, profile: "quick_fix", prompt: request, ...options
+                    workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
                   }));
                   const spec = await handleCreateSpec(request, undefined, options);
                   if (spec) showCreatedSpec(spec);
@@ -621,8 +633,19 @@ export function App() {
                 <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
                   {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                 </ComposerSelect>
+                <ComposerSelect label="Permission mode" value={permissionMode} onChange={(value) => {
+                  setPermissionMode(value as PermissionMode);
+                  invalidatePreview();
+                }}>
+                  {PermissionModeSchema.options.map((mode) => <option key={mode} value={mode}>{permissionModeLabel(mode)}</option>)}
+                </ComposerSelect>
+                {permissionMode === "full_auto" && (
+                  <span title={permissionModeHint("full_auto")} className="rounded-full border border-attention/40 bg-attention/10 px-2 py-0.5 text-[11px] font-medium text-attention">
+                    {permissionModeLabel(permissionMode)}
+                  </span>
+                )}
                 <ModelPicker key={quick.key} label="Task model" {...picker} value={taskSelection} onChange={setTaskSelection} />
-                <Button type="button" size="sm" variant="ghost" disabled={!quick.valid || !canStart || chipsProblem !== null} onClick={handlePreview}>
+                <Button type="button" size="sm" variant="ghost" disabled={!quick.valid || !canStart || chipsProblem !== null} onClick={() => void handlePreview(quickTaskInput)}>
                   {previewing ? "Previewing..." : "Preview plan"}
                 </Button>
                 {githubWs === selectedWs && (
@@ -724,7 +747,7 @@ export function App() {
           pinnedModel={issueChoice.value.mode === "pinned"} conn={conn} workspaceId={selectedWs} initialInstructions={prompt} busy={starting} error={error}
           onStartTask={async (instructions, issue) => {
             setError(null);
-            return Boolean(await handleStartTask({ ...input, prompt: instructions, issue, selection: issueChoice.value }));
+            return Boolean(await handleStartTask({ ...quickTaskInput, permissionMode: "auto_edit", prompt: instructions, issue, selection: issueChoice.value }));
           }}
           onWriteSpec={async (instructions, issue) => {
             setError(null);
