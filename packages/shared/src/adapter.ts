@@ -19,6 +19,7 @@ export interface AdapterRunInput {
   model?: string;
   effort?: EffortLevel;
   readOnly?: boolean;
+  allowReadOnlyShell?: boolean;
   permissionMode?: PermissionMode;
 }
 
@@ -33,6 +34,7 @@ export interface AdapterResumeInput {
   model?: string;
   effort?: EffortLevel;
   readOnly?: boolean;
+  allowReadOnlyShell?: boolean;
   permissionMode?: PermissionMode;
 }
 

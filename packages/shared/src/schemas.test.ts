@@ -24,7 +24,10 @@ import {
   ContextSummarySchema,
   ContinueModelInputSchema,
   CreateSpecInputSchema,
+  CheckProposalSchema,
+  CheckProposalStatusSchema,
   CreateTaskInputSchema,
+  ProposeCheckInputSchema,
   EvidenceBundlePayloadSchema,
   EventTypeSchema,
   InboxItemSchema,
@@ -719,5 +722,34 @@ describe("permission modes", () => {
     expect(ResolveInboxInputSchema.parse({ decision: "approved", switchToFullAuto: true }).switchToFullAuto).toBe(true);
     expect(ResolveInboxInputSchema.parse({ decision: "approved" }).switchToFullAuto).toBeUndefined();
     expect(ResolveInboxInputSchema.safeParse({ decision: "approved", switchToFullAuto: "yes" }).success).toBe(false);
+  });
+});
+
+describe("lead chat check proposals", () => {
+  it("validates check proposals, input bounds, and chat.check.updated messages", () => {
+    const check = {
+      id: "chk_1",
+      chatSessionId: "chat_1",
+      workspaceId: "ws_1",
+      command: ["pnpm", "test"],
+      reason: "Check whether existing tests pass.",
+      status: "pending",
+      exitCode: null,
+      output: null,
+      createdAt: "2026-12-29T09:00:00.000Z",
+      resolvedAt: null
+    };
+    for (const status of ["pending", "running", "completed", "failed", "dismissed"]) {
+      expect(CheckProposalStatusSchema.parse(status)).toBe(status);
+      const parsed = CheckProposalSchema.parse({ ...check, status });
+      expect(WsServerMessageSchema.parse({ kind: "chat.check.updated", check: parsed })).toEqual({
+        kind: "chat.check.updated", check: parsed
+      });
+    }
+    expect(ProposeCheckInputSchema.parse({ command: [" git ", "status"], reason: " Inspect changes " })).toEqual({
+      command: ["git", "status"], reason: "Inspect changes"
+    });
+    expect(ProposeCheckInputSchema.safeParse({ command: [], reason: "empty" }).success).toBe(false);
+    expect(ProposeCheckInputSchema.safeParse({ command: Array(21).fill("x"), reason: "too many" }).success).toBe(false);
   });
 });
