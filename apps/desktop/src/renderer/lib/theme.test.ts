@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("../index.css", import.meta.url), "utf8").toUpperCase();
-const surfaces = ["#171717", "#0A0A0A", "#262626"];
-const texts = ["#FAFAFA", "#A1A1A1", "#969696"];
-const others = ["#FFFFFF1A", "#FFFFFF26", "#E5E5E5", "#737373", "#51A2FF", "#FFB900", "#00D492", "#FF6467"];
+const surfaces = ["#09090B", "#101013", "#131316", "#18181C", "#202026"];
+const texts = ["#F4F4F5", "#A1A1AA", "#90909A"];
+const others = ["#E5E5E5", "#171717", "#737373", "#22C55E", "#A855F7", "#F59E0B", "#EF4444", "#3B82F6", "#60A5FA", "#F87171", "#C084FC"];
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -28,6 +28,6 @@ describe("theme tokens", () => {
     for (const text of texts) for (const surface of surfaces) expect(contrast(text, surface)).toBeGreaterThanOrEqual(4.5);
     expect(contrast("#171717", "#E5E5E5")).toBeGreaterThanOrEqual(4.5);
     // State colors are also used as text.
-    for (const tone of ["#51A2FF", "#FFB900", "#00D492", "#FF6467"]) for (const surface of surfaces) expect(contrast(tone, surface)).toBeGreaterThanOrEqual(4.5);
+    for (const tone of ["#60A5FA", "#F59E0B", "#22C55E", "#F87171", "#C084FC"]) for (const surface of surfaces) expect(contrast(tone, surface)).toBeGreaterThanOrEqual(4.5);
   });
 });

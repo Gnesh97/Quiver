@@ -1,4 +1,5 @@
 import type { ChatSession, Task } from "@acp/shared";
+import type { View } from "@/components/shell/Sidebar";
 import { errorText } from "./copy";
 
 export const SIDEBAR_WIDTH = 260;
@@ -25,6 +26,10 @@ export type InspectorAction = "appStart" | "userSelectsTask" | "toggle" | "newCh
 export function inspectorReducer(state: { open: boolean }, action: InspectorAction): { open: boolean } {
   if (action === "toggle") return { open: !state.open };
   return { open: action === "userSelectsTask" };
+}
+
+export function isInspectorVisible(open: boolean, view: View): boolean {
+  return open && view !== "specs" && view !== "skills";
 }
 
 /** Below this the panel cannot sit beside the sidebar and a readable conversation. */

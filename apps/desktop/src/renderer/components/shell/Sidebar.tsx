@@ -45,7 +45,7 @@ interface SidebarProps {
   taskWaitingForModel: (id: string) => boolean;
 }
 
-const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
+const row = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] transition-[background-color,color,transform] duration-120 ease-out hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.98]";
 const selected = "bg-accent ring-1 ring-inset ring-selection/40";
 
 export function Sidebar(props: SidebarProps) {
@@ -88,7 +88,7 @@ export function Sidebar(props: SidebarProps) {
 
   return (
     <>
-    <nav aria-label="Projects and conversations" style={{ width: SIDEBAR_WIDTH }} className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto border-r bg-sidebar p-2">
+    <nav aria-label="Projects and conversations" style={{ width: SIDEBAR_WIDTH }} className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto border-r border-white/[0.06] bg-sidebar p-2">
       <div className="flex gap-1">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

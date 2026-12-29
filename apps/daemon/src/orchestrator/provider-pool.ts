@@ -264,13 +264,15 @@ export class ProviderPool {
 
   private overlayActive(state: ProviderState): ProviderState {
     const activeRuns = this.activeCounts.get(state.membershipId) ?? 0;
+    const windowDurationSec = this.configLoader.getConfig().memberships.find((m) => m.id === state.membershipId)?.windowDurationSec;
+    const withWindow = windowDurationSec !== undefined ? { windowDurationSec } : {};
     const expired = state.cooldownUntil && Date.parse(state.cooldownUntil) <= Date.now();
     if (expired) {
       this.repo.resetProviderCooldown(state.membershipId);
       const refreshed = this.repo.getProviderState(state.membershipId);
-      if (refreshed) return { ...refreshed, activeRuns };
+      if (refreshed) return { ...refreshed, ...withWindow, activeRuns };
     }
-    return { ...state, activeRuns };
+    return { ...state, ...withWindow, activeRuns };
   }
 
   listStates(): ProviderState[] {

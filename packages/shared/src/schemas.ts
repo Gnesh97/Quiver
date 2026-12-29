@@ -843,6 +843,7 @@ export const ProviderStateSchema = z.object({
   concurrencyLimit: fileInt().positive(),
   windowCount: z.number().int().nonnegative(),
   windowLimit: fileInt().positive(),
+  windowDurationSec: fileInt().positive().optional(),
   windowStartedAt: z.string().datetime().nullable(),
   cooldownUntil: z.string().datetime().nullable(),
   lastError: z.string().nullable(),

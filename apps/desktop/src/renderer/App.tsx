@@ -59,7 +59,7 @@ import type { SeenSkills } from "./lib/skills";
 import { pinnedSpecId } from "./lib/spec";
 import { pickDisplayedVaultSync, previousUndoableVaultSync } from "./lib/vault";
 import { cn } from "./lib/utils";
-import { toastFor } from "./lib/view";
+import { isInspectorVisible, toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
 import { useDaemon } from "./state/useDaemon";
 import { useUi } from "./state/useUi";
@@ -322,7 +322,7 @@ export function App() {
   }, []);
 
   function toggleTerminal() {
-    if (!canOpenWorktree) return;
+    if (!canOpenWorktree || view === "specs" || view === "skills") return;
     // Behind a closed panel an open terminal is only shown, not closed.
     if (!inspectorOpen) {
       dispatchInspector("toggle");
@@ -524,13 +524,16 @@ export function App() {
   const showTaskVaultCard = view === "task" && Boolean(taskVaultCard) && Boolean(
     (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
+  const showInspector = isInspectorVisible(inspectorOpen, view);
 
   return (
-    <div className="relative flex h-screen flex-col overflow-hidden bg-background font-sans text-sm text-foreground">
+    <div className="relative flex h-screen flex-col overflow-hidden bg-frame font-sans text-sm text-foreground">
       <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
-        <Button variant={inspectorOpen ? "secondary" : "ghost"} size="xs" aria-pressed={inspectorOpen} onClick={() => dispatchInspector("toggle")}>
-          <PanelRight aria-hidden="true" />Changes
-        </Button>
+        {view !== "specs" && view !== "skills" && (
+          <Button variant={showInspector ? "secondary" : "ghost"} size="xs" aria-pressed={showInspector} onClick={() => dispatchInspector("toggle")}>
+            <PanelRight aria-hidden="true" />Changes
+          </Button>
+        )}
       </TitleBar>
       <UpdateBanner />
       {conn?.outdated && (
@@ -556,11 +559,15 @@ export function App() {
             onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={openSettings}
             skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
             warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
-            accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown} />}
+            accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
+              onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
+              canAddAccount={Boolean(conn && !conn.outdated)}
+              addAccountHint={conn?.outdated ? "Restart the background service to add an account." : undefined} />}
           />
         )}
         {/* No scroll anchoring on Skills: a row that changes must not carry the view along. */}
-        <main className={cn("mx-auto flex min-h-0 min-w-0 max-w-3xl flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-4", view === "skills" && "[overflow-anchor:none]")}>
+        <div className="flex min-h-0 min-w-0 flex-1 p-1.5">
+        <main className={cn("mx-auto flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto rounded-[10px] border border-white/[0.06] bg-canvas px-4 pt-3 pb-4 surface-highlight", view !== "specs" && view !== "skills" && "max-w-4xl", view === "skills" && "[overflow-anchor:none]")}>
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
           <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
             <SpecPanel key={selectedWs} specs={workspaceSpecs} selectedId={selectedSpecId} onSelect={selectSpec}
@@ -583,8 +590,8 @@ export function App() {
           {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} workspaces={workspaces} revision={skillsRevision} onRefresh={refreshSkills} installs={skillInstalls} seen={seenSkills} onSeen={setSeenSkills} />}
           {view === "chat" && (activeChat && conn ? (
             <>
-              <header className="flex flex-wrap items-center gap-2 px-1">
-                <h1 className="min-w-0 max-w-full truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
+              <header className="flex items-center gap-2 px-1">
+                <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
                 {folderBadge(project?.attachedFolders ?? [])}
               </header>
               <ChatView
@@ -632,7 +639,7 @@ export function App() {
             <>
               <header className="flex flex-wrap items-start gap-2 px-1">
                 <div className="min-w-0 flex-1 basis-32">
-                  <h1 className="line-clamp-2 text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
+                  <h1 className="truncate text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
                   {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
                 </div>
                 <span className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -783,8 +790,9 @@ export function App() {
             />
           </>)}
         </main>
+        </div>
         <Inspector
-          open={inspectorOpen} overlay={ui.overlay} width={ui.panelWidth} onResize={ui.resizePanel}
+          open={showInspector} overlay={ui.overlay} width={ui.panelWidth} onResize={ui.resizePanel}
           tab={ui.tab} onTabChange={ui.setTab} hasNotices={notices.length > 0 || activeRebase?.status === "conflict"}
           panels={{
             diff: (
@@ -959,10 +967,10 @@ export function App() {
           onSelectWorkspace={selectWorkspace}
           onSelectProfile={pickProfile}
           onOpenVsCode={handleOpenVsCode}
-          onToggleTerminal={toggleTerminal}
+          onToggleTerminal={view !== "specs" && view !== "skills" ? toggleTerminal : undefined}
           onCheckHealth={handleCheckHealth}
           onNewChat={conn && selectedWs ? newChat : undefined}
-          onToggleChanges={() => dispatchInspector("toggle")}
+          onToggleChanges={view !== "specs" && view !== "skills" ? () => dispatchInspector("toggle") : undefined}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSettings={openSettings}
           canOpenWorktree={canOpenWorktree}

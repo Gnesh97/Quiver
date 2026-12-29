@@ -62,39 +62,58 @@
   }
 }
 
-/* Dark only: shadcn's neutral theme, as it comes. The state colors are added for task status. */
 :root {
   color-scheme: dark;
 
-  --sidebar: #171717;
-  --background: #0A0A0A;
-  --card: #171717;
-  --popover: #171717;
-  --muted: #262626;
-  --secondary: #262626;
-  --accent: #262626;
-  --border: #FFFFFF1A;
-  --input: #FFFFFF26;
+  --bg-frame: #09090b;
+  --bg-sidebar: #101013;
+  --bg-canvas: #131316;
+  --bg-surface: #18181c;
+  --bg-elevated: #202026;
+  --bg-glass: rgba(24, 24, 28, 0.82);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #90909a;
+  --status-success: #22c55e;
+  --status-merged: #a855f7;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --status-info: #3b82f6;
 
-  --foreground: #FAFAFA;
-  --card-foreground: #FAFAFA;
-  --popover-foreground: #FAFAFA;
-  --secondary-foreground: #FAFAFA;
-  --accent-foreground: #FAFAFA;
-  --sidebar-foreground: #FAFAFA;
-  --muted-foreground: #A1A1A1;
-  --subtle-foreground: #969696;
+  --sidebar: var(--bg-sidebar);
+  --background: var(--bg-canvas);
+  --card: var(--bg-surface);
+  --popover: var(--bg-surface);
+  --muted: var(--bg-elevated);
+  --secondary: var(--bg-elevated);
+  --accent: var(--bg-elevated);
+  --border: var(--border-default);
+  --input: var(--border-strong);
+
+  --foreground: var(--text-primary);
+  --card-foreground: var(--text-primary);
+  --popover-foreground: var(--text-primary);
+  --secondary-foreground: var(--text-primary);
+  --accent-foreground: var(--text-primary);
+  --sidebar-foreground: var(--text-primary);
+  --muted-foreground: var(--text-secondary);
+  --subtle-foreground: var(--text-muted);
 
   --primary: #E5E5E5;
   --primary-foreground: #171717;
   --ring: #737373;
   --selection: #737373;
 
-  --working: #51A2FF;
-  --attention: #FFB900;
-  --ready: #00D492;
-  --failed: #FF6467;
-  --destructive: #FF6467;
+  --working: #60a5fa;
+  --attention: var(--status-warning);
+  --ready: var(--status-success);
+  --failed: #f87171;
+  --destructive: #f87171;
+  --merged: #c084fc;
 
   --radius: 0.5rem;
 }
@@ -104,6 +123,10 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 
+  --color-frame: var(--bg-frame);
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-background: var(--background);
@@ -130,6 +153,7 @@
   --color-ready: var(--ready);
   --color-failed: var(--failed);
   --color-destructive: var(--destructive);
+  --color-merged: var(--merged);
 
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
@@ -139,6 +163,35 @@
 @layer base {
   * {
     border-color: var(--border);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    }
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background: rgba(255, 255, 255, 0.24);
   }
 
   body {
@@ -151,6 +204,10 @@
   button:not(:disabled) {
     cursor: pointer;
   }
+}
+
+@utility surface-highlight {
+  box-shadow: var(--highlight-top);
 }
 
 @utility app-drag {
