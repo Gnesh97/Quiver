@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS vault_syncs (
   edits_json TEXT NOT NULL DEFAULT '[]',
   commit_sha TEXT,
   snapshot_path TEXT,
+  cli_pid INTEGER,
+  cli_started_at INTEGER,
   undo_notice TEXT,
   error TEXT,
   created_at TEXT NOT NULL,

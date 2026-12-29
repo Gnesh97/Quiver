@@ -82,6 +82,7 @@ export const VaultSyncStatusSchema = z.enum([
   "pending_review",
   "applying",
   "applied",
+  "undoing",
   "undone",
   "discarded",
   "failed"

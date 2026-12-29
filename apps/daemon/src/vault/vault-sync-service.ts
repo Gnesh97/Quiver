@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
-  commitVaultFiles, isForbiddenVaultRelPath, isMarkdownRelPath, isVaultGitRepo, loadVaultConfig,
-  ProcessError, resolveSelection, resolveVaultEditPath, resolveVaultSubpath, runProcess, saveVaultConfig,
-  scrubSecretsOnly, sha256, undoVaultCommit, validateVaultRoot
+  commitVaultFiles, findVaultCommitBySyncId, isForbiddenVaultRelPath, isMarkdownRelPath, isProcessAlive, isVaultGitRepo,
+  killProcessTree, loadVaultConfig, ProcessError, processStartTime, resolveSelection, resolveVaultEditPath,
+  resolveVaultSubpath, runProcess, saveVaultConfig, scrubSecretsOnly, sha256, undoVaultCommit, validateVaultRoot
 } from "@acp/core";
 import {
   initialSelectionState, MAX_VAULT_EDIT_BYTES, UpdateVaultConfigInputSchema, VaultCliOutputSchema,
@@ -55,14 +55,18 @@ interface ContextNote {
   text: string;
 }
 
-function readBoundedFile(filePath: string, maxBytes = MAX_VAULT_EDIT_BYTES): Buffer | null {
+function readBoundedFileWithMode(filePath: string, maxBytes = MAX_VAULT_EDIT_BYTES): { bytes: Buffer; mode: number } | null {
   const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
   if (!stat) return null;
   if (!stat.isFile()) throw coded("FORBIDDEN", "Vault target must be a regular file.");
   if (stat.size > maxBytes) throw coded("BAD_REQUEST", "Vault note exceeds the size limit.");
   const bytes = fs.readFileSync(filePath);
   if (bytes.length > maxBytes) throw coded("BAD_REQUEST", "Vault note exceeds the size limit.");
-  return bytes;
+  return { bytes, mode: stat.mode & 0o777 };
+}
+
+function readBoundedFile(filePath: string, maxBytes = MAX_VAULT_EDIT_BYTES): Buffer | null {
+  return readBoundedFileWithMode(filePath, maxBytes)?.bytes ?? null;
 }
 
 function readBoundedHash(filePath: string, maxBytes = MAX_VAULT_EDIT_BYTES): string | null {
@@ -70,10 +74,20 @@ function readBoundedHash(filePath: string, maxBytes = MAX_VAULT_EDIT_BYTES): str
   return bytes ? sha256(bytes) : null;
 }
 
-function writeFileAtomic(filePath: string, data: Buffer | string, opts?: { createOnly?: boolean }): void {
+function writeTempFile(filePath: string, data: Buffer | string, mode?: number): string {
   const tmp = path.join(path.dirname(filePath), `.quiver-tmp-${crypto.randomUUID()}`);
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  if (process.platform !== "win32" && mode !== undefined) {
+    fs.chmodSync(tmp, mode);
+  }
+  return tmp;
+}
+
+function writeFileAtomic(filePath: string, data: Buffer | string, opts?: { createOnly?: boolean; mode?: number }): void {
+  const existing = opts?.createOnly ? null : fs.lstatSync(filePath, { throwIfNoEntry: false });
+  const targetMode = opts?.mode ?? (existing ? existing.mode & 0o777 : undefined);
+  const tmp = writeTempFile(filePath, data, targetMode);
   try {
-    fs.writeFileSync(tmp, data);
     if (opts?.createOnly) {
       try {
         fs.linkSync(tmp, filePath);
@@ -81,7 +95,7 @@ function writeFileAtomic(filePath: string, data: Buffer | string, opts?: { creat
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === "EEXIST") throw err;
-        const fd = fs.openSync(filePath, "wx");
+        const fd = fs.openSync(filePath, "wx", targetMode);
         try {
           fs.writeFileSync(fd, data);
         } catch (writeErr) {
@@ -96,6 +110,53 @@ function writeFileAtomic(filePath: string, data: Buffer | string, opts?: { creat
     fs.renameSync(tmp, filePath);
   } finally {
     fs.rmSync(tmp, { force: true });
+  }
+}
+
+function replaceFileIfUnchanged(
+  filePath: string, relPath: string, data: Buffer | string, expectedHash: string | null, opts?: { mode?: number }
+): void {
+  const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!existing) {
+    throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
+  }
+  if (!existing.isFile()) {
+    throw coded("FORBIDDEN", "Vault target must be a regular file.");
+  }
+  const targetMode = opts?.mode ?? (existing.mode & 0o777);
+  const tmp = writeTempFile(filePath, data, targetMode);
+  const backup = path.join(path.dirname(filePath), `.quiver-orig-${crypto.randomUUID()}`);
+  let linked = false;
+  try {
+    try {
+      fs.linkSync(filePath, backup);
+      linked = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EXDEV" && code !== "ENOTSUP") throw err;
+    }
+    if (linked) {
+      const backupStat = fs.lstatSync(backup);
+      const currentStat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      if (!currentStat || !currentStat.isFile() || currentStat.ino !== backupStat.ino ||
+          currentStat.mtimeMs !== backupStat.mtimeMs || readBoundedHash(backup) !== expectedHash) {
+        throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
+      }
+      fs.renameSync(tmp, filePath);
+      if (readBoundedHash(backup) !== expectedHash) {
+        // Restore the user's concurrent in-place write before failing.
+        fs.renameSync(backup, filePath);
+        throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
+      }
+      return;
+    }
+    if (readBoundedHash(filePath) !== expectedHash) {
+      throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
+    }
+    fs.renameSync(tmp, filePath);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+    if (linked) fs.rmSync(backup, { force: true });
   }
 }
 
@@ -139,6 +200,7 @@ interface SnapshotEntry {
   absPath: string;
   existed: boolean;
   contentBase64: string;
+  mode?: number;
 }
 
 function assertNotSharedFolderTarget(vaultRoot: string, sharedFolders: string[], absTarget: string): void {
@@ -151,11 +213,11 @@ function assertNotSharedFolderTarget(vaultRoot: string, sharedFolders: string[],
   }
 }
 
-function collectMissingDirs(absFiles: string[], subRoot: string): string[] {
+function collectMissingDirs(absFiles: string[], vaultRoot: string): string[] {
   const dirs = new Set<string>();
   for (const file of absFiles) {
     let dir = path.dirname(file);
-    while (keyFor(dir) !== keyFor(subRoot) && path.dirname(dir) !== dir && !fs.existsSync(dir)) {
+    while (keyFor(dir) !== keyFor(vaultRoot) && path.dirname(dir) !== dir && !fs.existsSync(dir)) {
       dirs.add(dir);
       dir = path.dirname(dir);
     }
@@ -168,6 +230,19 @@ function restoreConditional(
 ): { skipped: string[] } {
   const skipped: string[] = [];
   for (const [i, entry] of entries.entries()) {
+    const expected = expectedAppliedHashes[i] ?? null;
+    if (entry.existed) {
+      try {
+        replaceFileIfUnchanged(entry.absPath, entry.relPath, Buffer.from(entry.contentBase64, "base64"), expected, { mode: entry.mode });
+      } catch (err) {
+        if (err instanceof Error && "code" in err && (err.code === "CONFLICT" || err.code === "FORBIDDEN" || err.code === "BAD_REQUEST")) {
+          skipped.push(entry.relPath);
+          continue;
+        }
+        throw err;
+      }
+      continue;
+    }
     let currentHash: string | null;
     try {
       currentHash = readBoundedHash(entry.absPath);
@@ -175,15 +250,11 @@ function restoreConditional(
       skipped.push(entry.relPath);
       continue;
     }
-    if (currentHash !== (expectedAppliedHashes[i] ?? null)) {
+    if (currentHash !== expected) {
       skipped.push(entry.relPath);
       continue;
     }
-    if (entry.existed) {
-      writeFileAtomic(entry.absPath, Buffer.from(entry.contentBase64, "base64"));
-    } else {
-      fs.rmSync(entry.absPath, { force: true });
-    }
+    fs.rmSync(entry.absPath, { force: true });
   }
   for (const dir of createdDirs) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && fs.readdirSync(dir).length === 0) {
@@ -194,7 +265,7 @@ function restoreConditional(
 }
 
 function loadAndValidateSnapshot(
-  snapshotPath: string, sync: StoredVaultSync, absFiles: string[], subRoot: string
+  snapshotPath: string, sync: StoredVaultSync, absFiles: string[], vaultRoot: string
 ): { entries: SnapshotEntry[]; createdDirs: string[] } {
   const { entries, createdDirs = [] } = JSON.parse(fs.readFileSync(snapshotPath, "utf8")) as {
     entries: SnapshotEntry[];
@@ -204,12 +275,13 @@ function loadAndValidateSnapshot(
   if (entries.length !== absFiles.length || entries.some((entry, i) =>
     keyFor(entry.absPath) !== keyFor(absFiles[i]!) || entry.relPath !== sync.edits[i]!.relPath ||
     entry.existed !== (sync.edits[i]!.baseHash !== null) || typeof entry.contentBase64 !== "string" ||
+    (entry.mode !== undefined && (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)) ||
     (entry.existed && sha256(Buffer.from(entry.contentBase64, "base64")) !== sync.edits[i]!.baseHash)
   )) throw new Error("Vault snapshot does not match this sync.");
   for (const dir of createdDirs) {
-    if (typeof dir !== "string" || path.normalize(dir) !== dir || keyFor(dir) === keyFor(subRoot) ||
+    if (typeof dir !== "string" || path.normalize(dir) !== dir || keyFor(dir) === keyFor(vaultRoot) ||
         !absFiles.some(file => keyFor(file).startsWith(keyFor(dir + path.sep))) ||
-        !keyFor(dir).startsWith(keyFor(subRoot + path.sep))) {
+        !keyFor(dir).startsWith(keyFor(vaultRoot + path.sep))) {
       throw new Error("Invalid snapshot directory.");
     }
   }
@@ -302,7 +374,7 @@ export class VaultSyncService {
 
   private broadcast(record: StoredVaultSync | null): VaultSyncRecord {
     if (!record) throw coded("NOT_FOUND", "Vault sync not found.");
-    const { snapshotPath, vaultRoot, resolvedSubRoot, ...sync } = record;
+    const { snapshotPath, vaultRoot, resolvedSubRoot, cliPid, cliStartedAt, ...sync } = record;
     this.deps.onBroadcast?.({ kind: "vault.sync.updated", sync });
     return sync;
   }
@@ -327,7 +399,7 @@ export class VaultSyncService {
     const hashes = new Map<string, string>();
     for (const note of noteItems) {
       const candidate = [header, [...included, note.text].join("\n\n")].join("\n\n");
-      if (clampCliPrompt(candidate) !== candidate) break;
+      if (clampCliPrompt(candidate) !== candidate) continue;
       included.push(note.text);
       hashes.set(note.key, note.hash);
     }
@@ -335,7 +407,7 @@ export class VaultSyncService {
     return { prompt, hashes };
   }
 
-  private async runCli(workspace: Workspace, vaultRoot: string, config: VaultConfig, prompt: string) {
+  private async runCli(recordId: string, workspace: Workspace, vaultRoot: string, config: VaultConfig, prompt: string) {
     const pool = this.deps.providerPool;
     const pick = pickModel(pool, initialSelectionState(config.selection), "spec");
     const membership = pick.kind === "auto" ? pool.selectMembership() : pick.kind === "ready" ? pick.membership : null;
@@ -344,6 +416,7 @@ export class VaultSyncService {
     const target = pick.kind === "ready" ? pick.target : undefined;
     pool.acquireSlot(membership.id);
     let settingsFile: string | undefined;
+    let settled = false;
     try {
       const denied = [
         ...daemonPrivatePaths(this.deps.dataDir), this.deps.configDir, this.snapshotDir,
@@ -364,7 +437,15 @@ export class VaultSyncService {
       });
       const { stdout } = await runProcess(command.command === adapter.binary ? membership.binary : command.command, command.args, {
         cwd: command.cwd, env: accountEnv(membership), signal: this.shutdown.signal,
-        timeoutMs: this.deps.timeoutMs ?? 120_000
+        timeoutMs: this.deps.timeoutMs ?? 120_000,
+        onPidAssigned: (pid) => {
+          if (!settled) this.deps.vaultStore.setCliProcess(recordId, pid, null);
+        },
+        onSpawn: (pid) => {
+          void processStartTime(pid).then((startedAt) => {
+            if (!settled) this.deps.vaultStore.setCliProcess(recordId, pid, startedAt);
+          }).catch(() => undefined);
+        }
       }).catch((err: unknown) => {
         // ProcessError includes the full command line, including the private note context.
         if (err instanceof ProcessError) throw new Error(`Vault CLI failed (${err.reason}).`);
@@ -374,6 +455,8 @@ export class VaultSyncService {
       if (!output) throw coded("BAD_REQUEST", "Invalid vault proposal JSON.");
       return output;
     } finally {
+      settled = true;
+      this.deps.vaultStore.setCliProcess(recordId, null, null);
       pool.releaseSlot(membership.id);
       if (settingsFile) fs.rmSync(settingsFile, { force: true });
     }
@@ -410,7 +493,7 @@ export class VaultSyncService {
       try {
         this.broadcast(record);
         const { prompt, hashes: promptHashes } = this.prompt(freshWorkspace, noteContext(resolvedSubRoot), taskId);
-        const output = await this.runCli(freshWorkspace, freshRoot, freshConfig, prompt);
+        const output = await this.runCli(record.id, freshWorkspace, freshRoot, freshConfig, prompt);
         const sharedFolders = [...new Set([...freshConfig.sharedFolders, ...this.getConfig().sharedFolders])];
         const seen = new Set<string>();
         const edits = output.edits.map((edit) => {
@@ -470,17 +553,23 @@ export class VaultSyncService {
       throw coded("CONFLICT", "Workspace vault folder target changed since this proposal.");
     }
     const { sharedFolders } = this.getConfig();
-    const entries = sync.edits.map(edit => {
+    const entries: SnapshotEntry[] = sync.edits.map(edit => {
       const absPath = resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath);
       assertNotSharedFolderTarget(vaultRoot, sharedFolders, absPath);
-      const bytes = readBoundedFile(absPath);
-      if ((bytes ? sha256(bytes) : null) !== edit.baseHash) {
+      const file = readBoundedFileWithMode(absPath);
+      if ((file ? sha256(file.bytes) : null) !== edit.baseHash) {
         throw coded("CONFLICT", scrub(`Note "${edit.relPath}" was edited outside Quiver. Refresh and try again.`));
       }
-      return { relPath: edit.relPath, absPath, existed: bytes !== null, contentBase64: bytes?.toString("base64") ?? "" };
+      return {
+        relPath: edit.relPath,
+        absPath,
+        existed: file !== null,
+        contentBase64: file?.bytes.toString("base64") ?? "",
+        ...(file ? { mode: file.mode } : {})
+      };
     });
     const absFiles = entries.map(entry => entry.absPath);
-    const createdDirs = collectMissingDirs(absFiles, subRoot);
+    const createdDirs = collectMissingDirs(absFiles, vaultRoot);
     const edits = sync.edits.map(edit => ({ ...edit, appliedHash: sha256(Buffer.from(edit.content, "utf8")) }));
     return { entries, absFiles, createdDirs, edits };
   }
@@ -524,11 +613,17 @@ export class VaultSyncService {
       for (const [index, edit] of edits.entries()) {
         const file = absFiles[index]!;
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        writeFileAtomic(file, edit.content, { createOnly: edit.baseHash === null });
+        if (edit.baseHash === null) {
+          writeFileAtomic(file, edit.content, { createOnly: true });
+        } else {
+          replaceFileIfUnchanged(file, edit.relPath, edit.content, edit.baseHash, { mode: entries[index]!.mode });
+        }
         written++;
       }
       if (this.getConfig().commitChanges && await isVaultGitRepo(vaultRoot, this.gitOpts)) {
-        commitSha = await commitVaultFiles(vaultRoot, absFiles, "notes: update " + sync.vaultSubpath, this.gitOpts);
+        commitSha = await commitVaultFiles(
+          vaultRoot, absFiles, `notes: update ${sync.vaultSubpath}\n\nQuiver-Sync: ${syncId}`, this.gitOpts
+        );
       }
       applied = store.updateSync(syncId, { status: "applied", commitSha });
       if (!applied) throw coded("NOT_FOUND", "Vault sync not found.");
@@ -562,50 +657,102 @@ export class VaultSyncService {
     this.getSync(syncId, "applied");
     const root = this.vaultRoot(this.getConfig().rootPath);
     return this.enqueueVaultOp(root, async () => {
-      const sync = this.getSync(syncId, "applied");
-      this.assertOriginalRoot(sync, root);
-      const subRoot = resolveVaultSubpath(root, sync.vaultSubpath, { allowMissing: true });
-      if (sync.resolvedSubRoot && keyFor(subRoot) !== keyFor(sync.resolvedSubRoot)) {
-        throw coded("CONFLICT", "Workspace vault folder target changed since this proposal.");
+      const sync = this.deps.vaultStore.claimForUndo(syncId);
+      if (!sync) {
+        if (!this.deps.vaultStore.getSync(syncId)) throw coded("NOT_FOUND", "Vault sync not found.");
+        throw coded("CONFLICT", "Vault sync is no longer available for this operation.");
       }
-      const absFiles = sync.edits.map((edit) => {
-        const file = resolveVaultEditPath(root, sync.vaultSubpath, edit.relPath);
-        if (readBoundedHash(file) !== edit.appliedHash) {
-          throw coded("CONFLICT", scrub(`Note "${edit.relPath}" was edited outside Quiver. Undo stopped to keep your changes.`));
-        }
-        return file;
-      });
       const snapshotPath = sync.snapshotPath!;
+      let absFiles: string[];
       let entries: SnapshotEntry[];
       let createdDirs: string[];
       try {
-        ({ entries, createdDirs } = loadAndValidateSnapshot(snapshotPath, sync, absFiles, subRoot));
-      } catch {
-        throw coded("CONFLICT", "Vault snapshot is missing, unreadable or does not match this sync.");
+        this.assertOriginalRoot(sync, root);
+        const subRoot = resolveVaultSubpath(root, sync.vaultSubpath, { allowMissing: true });
+        if (sync.resolvedSubRoot && keyFor(subRoot) !== keyFor(sync.resolvedSubRoot)) {
+          throw coded("CONFLICT", "Workspace vault folder target changed since this proposal.");
+        }
+        absFiles = sync.edits.map((edit) => {
+          const file = resolveVaultEditPath(root, sync.vaultSubpath, edit.relPath);
+          if (readBoundedHash(file) !== edit.appliedHash) {
+            throw coded("CONFLICT", scrub(`Note "${edit.relPath}" was edited outside Quiver. Undo stopped to keep your changes.`));
+          }
+          return file;
+        });
+        try {
+          ({ entries, createdDirs } = loadAndValidateSnapshot(snapshotPath, sync, absFiles, root));
+        } catch {
+          throw coded("CONFLICT", "Vault snapshot is missing, unreadable or does not match this sync.");
+        }
+      } catch (err) {
+        this.deps.vaultStore.updateSync(syncId, { status: "applied" });
+        throw err;
       }
       const result = sync.commitSha && await isVaultGitRepo(root, this.gitOpts)
         ? await undoVaultCommit(root, sync.commitSha, absFiles, this.gitOpts) : null;
       const { skipped } = restoreConditional(entries, createdDirs, sync.edits.map(e => e.appliedHash));
       const notice = skipped.length ? `Restored unmodified notes. Kept outside edits in: ${skipped.join(", ")}.` : null;
       const undoNotice = scrub([result?.notice, notice].filter(Boolean).join(" ")) || null;
-      fs.rmSync(snapshotPath, { force: true });
-      return this.broadcast(this.deps.vaultStore.updateSync(syncId, {
+      const undone = this.broadcast(this.deps.vaultStore.updateSync(syncId, {
         status: "undone", undoNotice, snapshotPath: null
       }));
+      fs.rmSync(snapshotPath, { force: true });
+      return undone;
     });
   }
 
-  reconcileInterruptedSyncs(): void {
+  async reconcileInterruptedSyncs(): Promise<void> {
     const store = this.deps.vaultStore;
     for (const sync of store.listInterruptedSyncs()) {
       if (sync.status === "running") {
+        if (sync.cliPid !== null && isProcessAlive(sync.cliPid) && typeof sync.cliStartedAt === "number") {
+          const startedAt = await processStartTime(sync.cliPid).catch(() => null);
+          if (startedAt === sync.cliStartedAt) {
+            await killProcessTree(sync.cliPid, 500).catch(() => undefined);
+          }
+        }
+        store.setCliProcess(sync.id, null, null);
         store.updateSync(sync.id, { status: "failed", error: "Daemon restarted before vault sync finished." });
         continue;
       }
       const { vaultRoot, snapshotPath } = sync;
+      if (sync.status === "undoing") {
+        if (snapshotPath && fs.existsSync(snapshotPath) && vaultRoot) {
+          try {
+            const absFiles = sync.edits.map(edit => resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath));
+            const { entries, createdDirs } = loadAndValidateSnapshot(snapshotPath, sync, absFiles, vaultRoot);
+            const hashes = absFiles.map(file => readBoundedHash(file));
+            const allKnown = sync.edits.every((edit, i) => hashes[i] === edit.baseHash || (edit.appliedHash !== null && hashes[i] === edit.appliedHash));
+            if (allKnown) {
+              let gitNotice: string | null = null;
+              if (sync.commitSha && await isVaultGitRepo(vaultRoot, this.gitOpts)) {
+                const stillThere = await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts);
+                if (stillThere === sync.commitSha) {
+                  gitNotice = (await undoVaultCommit(vaultRoot, sync.commitSha, absFiles, this.gitOpts)).notice;
+                }
+              }
+              const appliedIndices = sync.edits
+                .map((edit, i) => edit.appliedHash !== null && hashes[i] === edit.appliedHash ? i : -1)
+                .filter(i => i >= 0);
+              const { skipped } = restoreConditional(
+                appliedIndices.map(i => entries[i]!),
+                createdDirs,
+                appliedIndices.map(i => sync.edits[i]!.appliedHash)
+              );
+              const skipNotice = skipped.length ? `Restored unmodified notes. Kept outside edits in: ${skipped.join(", ")}.` : null;
+              const undoNotice = scrub([gitNotice, skipNotice].filter(Boolean).join(" ")) || null;
+              store.updateSync(sync.id, { status: "undone", undoNotice, snapshotPath: null });
+              fs.rmSync(snapshotPath, { force: true });
+              continue;
+            }
+          } catch {
+            // Fall through to mark failed while retaining the snapshot for inspection.
+          }
+        }
+        store.updateSync(sync.id, { status: "failed", error: "Daemon restarted during vault undo." });
+        continue;
+      }
       if (snapshotPath && fs.existsSync(snapshotPath) && vaultRoot) {
-        let subRoot: string | null = null;
-        let absFiles: string[] | null = null;
         const hashes = sync.edits.map(edit => {
           try {
             return readBoundedHash(resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath));
@@ -614,7 +761,13 @@ export class VaultSyncService {
           }
         });
         if (sync.edits.length > 0 && sync.edits.every((edit, i) => edit.appliedHash !== null && hashes[i] === edit.appliedHash)) {
-          store.updateSync(sync.id, { status: "applied" });
+          let commitSha = sync.commitSha;
+          if (!commitSha) {
+            commitSha = await isVaultGitRepo(vaultRoot, this.gitOpts).catch(() => false)
+              ? await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts).catch(() => null)
+              : null;
+          }
+          store.updateSync(sync.id, { status: "applied", commitSha });
           continue;
         }
         if (sync.edits.every((edit, i) => hashes[i] === edit.baseHash)) {
@@ -625,9 +778,8 @@ export class VaultSyncService {
           continue;
         }
         try {
-          subRoot = resolveVaultSubpath(vaultRoot, sync.vaultSubpath, { allowMissing: true });
-          absFiles = sync.edits.map(edit => resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath));
-          const { entries, createdDirs } = loadAndValidateSnapshot(snapshotPath, sync, absFiles, subRoot);
+          const absFiles = sync.edits.map(edit => resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath));
+          const { entries, createdDirs } = loadAndValidateSnapshot(snapshotPath, sync, absFiles, vaultRoot);
           const appliedIndices = sync.edits
             .map((edit, i) => edit.appliedHash !== null && hashes[i] === edit.appliedHash ? i : -1)
             .filter(i => i >= 0);

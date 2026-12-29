@@ -199,7 +199,7 @@ describe("VaultSyncService", () => {
     if (!written) fs.writeFileSync(note, original);
     const running = store.createSync({ workspaceId, vaultRoot: root, vaultSubpath: subpath, mode: "preview" });
     await reopen();
-    service.reconcileInterruptedSyncs();
+    await service.reconcileInterruptedSyncs();
     expect(new VaultStore(db).getSync(running.id)?.status).toBe("failed");
     if (written) {
       expect(new VaultStore(db).getSync(id)?.status).toBe("applied");
@@ -247,11 +247,127 @@ describe("VaultSyncService", () => {
     fs.writeFileSync(second, "Second original");
     store.updateSync(id, { status: "applying" });
     await reopen();
-    service.reconcileInterruptedSyncs();
+    await service.reconcileInterruptedSyncs();
     expect(new VaultStore(db).getSync(id)).toMatchObject({ status: "pending_review", snapshotPath: null });
     expect(fs.readFileSync(note)).toEqual(original);
     expect(fs.readFileSync(second, "utf8")).toBe("Second original");
   });
+
+  it("resumes an interrupted undoing sync and restores remaining notes", async () => {
+    const second = write(path.join(subpath, "second.md"), "Second original");
+    response = {
+      ...proposal,
+      edits: [edit, { action: "update", relPath: "second.md", summary: "Update second", content: "Second revised" }]
+    };
+    const { id } = await propose();
+    await service.applySync(id);
+    const store = new VaultStore(db);
+    const snapshot = store.getSync(id)!.snapshotPath!;
+    // Simulate crash after restoring note 1 but before restoring note 2.
+    fs.writeFileSync(note, original);
+    store.updateSync(id, { status: "undoing" });
+    await reopen();
+    await service.reconcileInterruptedSyncs();
+    expect(new VaultStore(db).getSync(id)).toMatchObject({ status: "undone", snapshotPath: null });
+    expect(fs.readFileSync(note)).toEqual(original);
+    expect(fs.readFileSync(second, "utf8")).toBe("Second original");
+    expect(fs.existsSync(snapshot)).toBe(false);
+  });
+
+  it("recovers a completed commit SHA via Quiver-Sync trailer after restart", async () => {
+    initGit();
+    const { id } = await propose();
+    await service.applySync(id);
+    const head = git("rev-parse", "HEAD").trim();
+    const store = new VaultStore(db);
+    // Simulate crash right after git commit finished before commit_sha was persisted.
+    store.updateSync(id, { status: "applying", commitSha: null });
+    await reopen();
+    await service.reconcileInterruptedSyncs();
+    expect(new VaultStore(db).getSync(id)).toMatchObject({ status: "applied", commitSha: head });
+    const undone = await service.undoSync(id);
+    expect(undone.status).toBe("undone");
+    expect(git("rev-parse", "HEAD").trim()).not.toBe(head);
+    expect(fs.readFileSync(note)).toEqual(original);
+  });
+
+  it("stops a surviving vault CLI process on restart only when PID and start time match", async () => {
+    const store = new VaultStore(db);
+    const running = store.createSync({ workspaceId, vaultRoot: root, vaultSubpath: subpath, mode: "preview", status: "running" });
+    store.setCliProcess(running.id, 4242, 123456);
+    const aliveSpy = vi.spyOn(core, "isProcessAlive").mockReturnValue(true);
+    const startSpy = vi.spyOn(core, "processStartTime").mockResolvedValueOnce(123456);
+    const killSpy = vi.spyOn(core, "killProcessTree").mockResolvedValueOnce(undefined);
+    await service.reconcileInterruptedSyncs();
+    expect(killSpy).toHaveBeenCalledWith(4242, 500);
+    expect(store.getSync(running.id)).toMatchObject({ status: "failed", cliPid: null, cliStartedAt: null });
+
+    const other = store.createSync({ workspaceId, vaultRoot: root, vaultSubpath: subpath, mode: "preview", status: "running" });
+    store.setCliProcess(other.id, 4242, 123456);
+    startSpy.mockResolvedValueOnce(999999);
+    await service.reconcileInterruptedSyncs();
+    expect(killSpy).toHaveBeenCalledTimes(1);
+    aliveSpy.mockRestore();
+  });
+
+  it("preserves concurrent saves during apply and rolls back earlier files", async () => {
+    const second = write(path.join(subpath, "second.md"), "Second original");
+    response = {
+      ...proposal,
+      edits: [edit, { action: "update", relPath: "second.md", summary: "Update second", content: "Second revised" }]
+    };
+    const { id } = await propose();
+    const origMkdir = fs.mkdirSync;
+    let saved = false;
+    const spy = vi.spyOn(fs, "mkdirSync").mockImplementation((target, opts) => {
+      const res = origMkdir.call(fs, target, opts);
+      if (!saved && String(target) === path.dirname(second)) {
+        // After writing note 1, second.md is rewritten only once mkdirSync runs for entry 2.
+        const stored = new VaultStore(db).getSync(id)!;
+        if (fs.readFileSync(note, "utf8") === stored.edits[0]!.content) {
+          saved = true;
+          fs.writeFileSync(second, "Obsidian concurrent save");
+        }
+      }
+      return res;
+    });
+    try {
+      await expect(service.applySync(id)).rejects.toMatchObject({ code: "CONFLICT" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(second, "utf8")).toBe("Obsidian concurrent save");
+    expect(fs.readFileSync(note)).toEqual(original);
+  });
+
+  it("skips a large note without hiding smaller subsequent notes from the prompt", async () => {
+    write(path.join(subpath, "big.md"), "B".repeat(22_000));
+    write(path.join(subpath, "small.md"), "Small note fits");
+    await propose();
+    expect(calls[0]?.prompt).toContain("Small note fits");
+  });
+
+  it("removes newly created mapped project folders on undo", async () => {
+    const freshSubpath = "Projects/Demo";
+    repo.updateWorkspaceVaultSubpath(workspaceId, freshSubpath);
+    response = { summary: "Create", edits: [{ action: "create", relPath: "Note.md", summary: "Add", content: "Hello" }] };
+    const { id } = await propose();
+    await service.applySync(id);
+    expect(fs.existsSync(path.join(root, freshSubpath, "Note.md"))).toBe(true);
+    await service.undoSync(id);
+    expect(fs.existsSync(path.join(root, "Projects"))).toBe(false);
+  });
+
+  if (process.platform !== "win32") {
+    it("preserves owner-only permissions across apply and undo on POSIX", async () => {
+      fs.chmodSync(note, 0o600);
+      const { id } = await propose();
+      await service.applySync(id);
+      expect(fs.statSync(note).mode & 0o777).toBe(0o600);
+      await service.undoSync(id);
+      expect(fs.statSync(note).mode & 0o777).toBe(0o600);
+    });
+  }
 
   it("rechecks vault configuration when a queued proposal starts", async () => {
     const first = propose();

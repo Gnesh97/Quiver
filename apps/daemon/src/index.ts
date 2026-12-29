@@ -97,7 +97,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     await skills.restoreReplaced();
     const vaultStore = new VaultStore(db);
     const vaultSync = new VaultSyncService({ repo, vaultStore, providerPool, dataDir, configDir, onBroadcast: (msg) => broadcast(msg) });
-    vaultSync.reconcileInterruptedSyncs();
+    await vaultSync.reconcileInterruptedSyncs();
     const leadChat = new LeadChatOrchestrator({
       skills,
       repo,

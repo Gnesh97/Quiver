@@ -6,10 +6,12 @@ export interface StoredVaultSync extends VaultSyncRecord {
   vaultRoot: string | null;
   resolvedSubRoot: string | null;
   snapshotPath: string | null;
+  cliPid: number | null;
+  cliStartedAt: number | null;
 }
 
 type VaultSyncRow = Omit<VaultSyncRecord, "edits"> & { editsJson: string };
-type StoredVaultSyncRow = VaultSyncRow & Pick<StoredVaultSync, "vaultRoot" | "resolvedSubRoot" | "snapshotPath">;
+type StoredVaultSyncRow = VaultSyncRow & Pick<StoredVaultSync, "vaultRoot" | "resolvedSubRoot" | "snapshotPath" | "cliPid" | "cliStartedAt">;
 type VaultSyncPatch = Partial<Pick<StoredVaultSync,
   "status" | "summary" | "edits" | "commitSha" | "snapshotPath" | "undoNotice" | "error"
 >>;
@@ -18,7 +20,7 @@ const MAX_ACTIONABLE_SYNCS = 50;
 const columns = `id, workspace_id AS workspaceId, task_id AS taskId, status, mode, vault_subpath AS vaultSubpath,
   summary, edits_json AS editsJson, commit_sha AS commitSha, undo_notice AS undoNotice, error,
   created_at AS createdAt, updated_at AS updatedAt`;
-const storedColumns = `${columns}, vault_root AS vaultRoot, resolved_sub_root AS resolvedSubRoot, snapshot_path AS snapshotPath`;
+const storedColumns = `${columns}, vault_root AS vaultRoot, resolved_sub_root AS resolvedSubRoot, snapshot_path AS snapshotPath, cli_pid AS cliPid, cli_started_at AS cliStartedAt`;
 const patchColumns: Record<keyof VaultSyncPatch, string> = {
   status: "status",
   summary: "summary",
@@ -46,8 +48,8 @@ function mapSync({ editsJson, ...row }: VaultSyncRow): VaultSyncRecord {
   return { ...row, edits: parseEdits(editsJson) };
 }
 
-function mapStoredSync({ vaultRoot, resolvedSubRoot, snapshotPath, ...row }: StoredVaultSyncRow): StoredVaultSync {
-  return { ...mapSync(row), vaultRoot, resolvedSubRoot, snapshotPath };
+function mapStoredSync({ vaultRoot, resolvedSubRoot, snapshotPath, cliPid, cliStartedAt, ...row }: StoredVaultSyncRow): StoredVaultSync {
+  return { ...mapSync(row), vaultRoot, resolvedSubRoot, snapshotPath, cliPid, cliStartedAt };
 }
 
 export class VaultStore {
@@ -98,7 +100,7 @@ export class VaultStore {
            id IN (
              SELECT id FROM vault_syncs
              WHERE workspace_id = ?
-               AND (status IN ('running', 'applying', 'pending_review') OR (status = 'applied' AND snapshot_path IS NOT NULL))
+               AND (status IN ('running', 'applying', 'undoing', 'pending_review') OR (status = 'applied' AND snapshot_path IS NOT NULL))
              ORDER BY created_at DESC, rowid DESC LIMIT ?
            )
            OR id IN (
@@ -118,6 +120,13 @@ export class VaultStore {
     return changes === 1 ? this.getSync(id) : null;
   }
 
+  claimForUndo(id: string): StoredVaultSync | null {
+    const { changes } = this.db.prepare(
+      "UPDATE vault_syncs SET status = 'undoing', updated_at = ? WHERE id = ? AND status = 'applied' AND snapshot_path IS NOT NULL"
+    ).run(new Date().toISOString(), id);
+    return changes === 1 ? this.getSync(id) : null;
+  }
+
   claimForDiscard(id: string): StoredVaultSync | null {
     const { changes } = this.db.prepare(
       "UPDATE vault_syncs SET status = 'discarded', updated_at = ? WHERE id = ? AND status = 'pending_review'"
@@ -125,9 +134,15 @@ export class VaultStore {
     return changes === 1 ? this.getSync(id) : null;
   }
 
+  setCliProcess(id: string, pid: number | null, startedAt: number | null): void {
+    this.db.prepare(
+      "UPDATE vault_syncs SET cli_pid = ?, cli_started_at = ?, updated_at = ? WHERE id = ?"
+    ).run(pid, startedAt, new Date().toISOString(), id);
+  }
+
   listInterruptedSyncs(): StoredVaultSync[] {
     const rows = this.db.prepare(
-      `SELECT ${storedColumns} FROM vault_syncs WHERE status IN ('running', 'applying')`
+      `SELECT ${storedColumns} FROM vault_syncs WHERE status IN ('running', 'applying', 'undoing')`
     ).all() as StoredVaultSyncRow[];
     return rows.map(mapStoredSync);
   }

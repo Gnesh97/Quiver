@@ -264,9 +264,20 @@ export async function commitVaultFiles(
         /nothing to commit|no changes added to commit/i.test(error.stdout)) return null;
     throw error;
   }
-  const match = /^\[[^\]]*\s([0-9a-f]{7,40})\]/m.exec(commitOutput);
+  const match = /^\[[^\]]*\s([0-9a-f]{4,64})\]/m.exec(commitOutput);
   if (!match) return null;
   return git(vaultRoot, ["rev-parse", "--verify", "--end-of-options", `${match[1]}^{commit}`], opts);
+}
+
+export async function findVaultCommitBySyncId(
+  vaultRoot: string, syncId: string, opts?: VaultGitOptions
+): Promise<string | null> {
+  if (!/^vs_[0-9a-f-]+$/i.test(syncId)) return null;
+  const out = await git(vaultRoot, [
+    "log", "-n", "50", "--fixed-strings", `--grep=Quiver-Sync: ${syncId}`, "--format=%H"
+  ], opts);
+  const sha = out.split(/\r?\n/).find(line => /^[0-9a-f]{40,64}$/i.test(line));
+  return sha ?? null;
 }
 
 export async function undoVaultCommit(
@@ -288,6 +299,9 @@ export async function undoVaultCommit(
   const head = await git(vaultRoot, ["rev-parse", "HEAD"], opts);
   if (head !== commitSha) return newer;
   const pathspecs = gitPaths(topLevel, absFiles).map(file => file.pathspec);
+  if (pathspecs.length && await git(vaultRoot, ["diff", "--cached", "--name-only", "-z", commitSha, "--", ...pathspecs], opts)) {
+    return { resetCommit: false, notice: "Notes restored. Newer staged changes in Git were kept." };
+  }
   try {
     await git(vaultRoot, ["update-ref", "-m", "quiver: undo vault sync", "HEAD", parent, commitSha], opts);
   } catch (error) {

@@ -6,8 +6,8 @@ import { VaultConfigSchema, WorkspaceSchema } from "@acp/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as processTree from "./process-tree.js";
 import {
-  commitVaultFiles, gitRepoTopLevel, isForbiddenVaultRelPath, isMarkdownRelPath, isVaultGitRepo, loadVaultConfig,
-  readFileHash, resolveReadOnlyVaultFolders, resolveVaultEditPath, resolveVaultSubpath,
+  commitVaultFiles, findVaultCommitBySyncId, gitRepoTopLevel, isForbiddenVaultRelPath, isMarkdownRelPath, isVaultGitRepo,
+  loadVaultConfig, readFileHash, resolveReadOnlyVaultFolders, resolveVaultEditPath, resolveVaultSubpath,
   saveVaultConfig, scrubSecretsOnly, sha256, undoVaultCommit, validateVaultRoot
 } from "./index.js";
 
@@ -324,4 +324,28 @@ it("commits and undoes only the selected note, preserving unrelated bytes and in
     resetCommit: false, notice: "Notes restored. Newer vault commits were kept."
   });
   expect(git("rev-parse", "HEAD")).toBe(head);
+});
+
+it("captures short hashes under core.abbrev=5, finds Quiver-Sync commits, and keeps staged deletions on undo", async () => {
+  initRepo();
+  git("config", "core.abbrev", "5");
+  const note = path.join(app, "abbrev.md");
+  fs.writeFileSync(note, "v1");
+  const sha = await commitVaultFiles(app, [note], "notes: update app\n\nQuiver-Sync: vs_abc12345");
+  expect(sha).toMatch(/^[0-9a-f]{40}$/);
+  git("commit", "--allow-empty", "-m", "Later commit");
+  expect(await findVaultCommitBySyncId(app, "vs_abc12345")).toBe(sha);
+  expect(await findVaultCommitBySyncId(app, "vs_missing")).toBeNull();
+
+  // Stage a deletion on a sync target while leaving its working file untouched.
+  const tracked = path.join(app, "del.md");
+  fs.writeFileSync(tracked, "base");
+  await commitVaultFiles(app, [tracked], "Base");
+  fs.writeFileSync(tracked, "sync");
+  const syncSha = await commitVaultFiles(app, [tracked], "Sync");
+  git("rm", "--cached", "--", ":(top,literal)" + project + "/del.md");
+  expect(await undoVaultCommit(app, syncSha!, [tracked])).toEqual({
+    resetCommit: false, notice: "Notes restored. Newer staged changes in Git were kept."
+  });
+  expect(git("rev-parse", "HEAD").trim()).toBe(syncSha);
 });
