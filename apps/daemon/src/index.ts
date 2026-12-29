@@ -14,6 +14,7 @@ import { CheckpointStore } from "./db/checkpoint-store.js";
 import { openDatabase } from "./db/connection.js";
 import { runMigrations } from "./db/migrate.js";
 import { DaemonRepository } from "./db/repository.js";
+import { VaultStore } from "./db/vault-store.js";
 import { CheckProposalService } from "./mcp/check-proposals.js";
 import { Checkpoints } from "./orchestrator/checkpoints.js";
 import { GithubFlow } from "./orchestrator/github-flow.js";
@@ -32,6 +33,7 @@ import { createDaemonApp } from "./server/app.js";
 import { SkillService } from "./skills/skill-service.js";
 import { SpecEngine } from "./spec/spec-engine.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
+import { VaultSyncService } from "./vault/vault-sync-service.js";
 
 export interface StartDaemonOptions {
   dataDir?: string;
@@ -93,12 +95,16 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     let mcpBaseUrl: string | null = null;
     const skills = new SkillService({ repo, providerPool, dataDir, builtinDir: path.join(defaultsDir, "skills"), home: os.homedir() });
     await skills.restoreReplaced();
+    const vaultStore = new VaultStore(db);
+    const vaultSync = new VaultSyncService({ repo, vaultStore, providerPool, dataDir, configDir, onBroadcast: (msg) => broadcast(msg) });
+    await vaultSync.reconcileInterruptedSyncs();
     const leadChat = new LeadChatOrchestrator({
       skills,
       repo,
       providerPool,
       dataDir,
       configDir,
+      getVaultConfig: () => vaultSync.getConfig(),
       routingConfigLoader: routingLoader,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
     });
@@ -118,6 +124,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       onTaskSettled: (task) => {
         void scheduler.tick(task.workspaceId);
         leadChat.handleWorkerSettled(task);
+        vaultSync.handleTaskSettled(task);
       },
       repo,
       worktreeManager,
@@ -132,7 +139,9 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, playbooks });
     const rebaseWatcher = new RebaseWatcher({ repo, orchestrator, worktreeManager, checkpoints, onBroadcast: (msg) => broadcast(msg) });
-    const specEngine = new SpecEngine({ repo, providerPool, dataDir, configDir, onBroadcast: (msg) => broadcast(msg) });
+    const specEngine = new SpecEngine({
+      repo, providerPool, dataDir, configDir, getVaultConfig: () => vaultSync.getConfig(), onBroadcast: (msg) => broadcast(msg)
+    });
     const quotaNotices = new NoticeService(repo, providerPool, (msg) => broadcast(msg));
     noticeService = quotaNotices;
     const accountLogins = new AccountLogins({ dataDir, configLoader: loader, providerPool, onSynced: () => announceProviders() });
@@ -153,6 +162,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       leadChat,
       checkProposals,
       specEngine,
+      vaultSync,
       scheduler,
       mergeQueue,
       checkpoints,
@@ -214,7 +224,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       // scheduler and mergeQueue go first: they must block new work before the running work is stopped.
       void Promise.allSettled([
         scheduler.stop(), mergeQueue.stop(), leadChat.stopAll(), rebaseWatcher.stop(), orchestrator.stopAll(), specEngine.stop(),
-        accountLogins.stopAll(), checkProposals.shutdown()
+        vaultSync.stop(), accountLogins.stopAll(), checkProposals.shutdown()
       ])
         .finally(() => {
           server?.close();

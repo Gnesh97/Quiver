@@ -18,6 +18,7 @@ import type {
   SkillRef,
   Task,
   UpdateChatSessionInput,
+  VaultConfig,
   Workspace,
   WsServerMessage
 } from "@acp/shared";
@@ -35,6 +36,7 @@ import {
   loadAcpConfig,
   processStartTime,
   resolveActiveAttachedFolders,
+  resolveReadOnlyVaultFolders,
   scrubSecretsAndPii,
   selectedBlock,
   spawnProcess,
@@ -62,6 +64,7 @@ export interface LeadChatDeps {
   providerPool: ProviderPool;
   dataDir: string;
   configDir?: string;
+  getVaultConfig?: () => VaultConfig;
   resolveAdapter?: (id: string) => AdapterContract;
   onBroadcast?: (msg: WsServerMessage) => void;
   routingConfigLoader?: RoutingConfigLoader;
@@ -810,6 +813,20 @@ export class LeadChatOrchestrator {
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
+      if (this.deps.getVaultConfig) {
+        const { active: vaultFolders, warnings: vaultWarnings } = resolveReadOnlyVaultFolders(this.deps.getVaultConfig(), currentWorkspace, {
+          dataDir: this.deps.dataDir, configDir: this.deps.configDir
+        });
+        warnings.push(...vaultWarnings);
+        const pathKey = (p: string) => process.platform === "win32" ? p.toLowerCase() : p;
+        const seen = new Set(resolvedActive.map((folder) => pathKey(folder.path)));
+        for (const folder of vaultFolders) {
+          const key = pathKey(folder.path);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          resolvedActive.push({ ...folder, access: "read-only" });
+        }
+      }
       const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost));
       const { fitted: attachedFolders, skipped, argvCost } = adapter.id === "codex-cli"
         ? { fitted: resolvedActive, skipped: [], argvCost: 0 }

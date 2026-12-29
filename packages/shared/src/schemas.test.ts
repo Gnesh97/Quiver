@@ -28,7 +28,14 @@ import {
   AttachedFolderInputSchema,
   AttachedFolderSchema,
   CheckProposalSchema,
+  MAX_VAULT_EDIT_BYTES,
+  MAX_VAULT_EDITS,
   UpdateAttachedFoldersInputSchema,
+  UpdateWorkspaceVaultInputSchema,
+  VaultCliOutputSchema,
+  VaultConfigSchema,
+  VaultEditSchema,
+  VaultSyncRecordSchema,
   CheckProposalStatusSchema,
   CreateTaskInputSchema,
   ProposeCheckInputSchema,
@@ -789,5 +796,75 @@ describe("attached folders", () => {
     const run: AdapterRunInput = { cwd: ".", prompt: "p", writableDirs: ["C:\\docs"] };
     const resume: AdapterResumeInput = { ...run, sessionId: "s" };
     expect(resume.writableDirs).toEqual(["C:\\docs"]);
+  });
+});
+
+describe("vault sync schemas", () => {
+  it("defaults vault config safely, blocks delete edits, and bounds sizes", () => {
+    const config = VaultConfigSchema.parse({});
+    expect(config).toEqual({
+      version: 1,
+      rootPath: null,
+      sharedFolders: [],
+      mode: "preview",
+      autoQueueOnDone: false,
+      commitChanges: true,
+      selection: { mode: "auto" }
+    });
+    expect(UpdateWorkspaceVaultInputSchema.parse({ vaultSubpath: "🏰 300-Projects/app" })).toEqual({
+      vaultSubpath: "🏰 300-Projects/app"
+    });
+    expect(UpdateWorkspaceVaultInputSchema.safeParse({ vaultSubpath: "../escape" }).success).toBe(false);
+    expect(VaultEditSchema.safeParse({
+      relPath: "note.md", action: "delete", summary: "remove", content: ""
+    }).success).toBe(false);
+    expect(VaultCliOutputSchema.safeParse({
+      summary: "too many",
+      edits: Array.from({ length: MAX_VAULT_EDITS + 1 }, (_, i) => ({
+        relPath: `n${i}.md`, action: "create", summary: "add", content: "x"
+      }))
+    }).success).toBe(false);
+    expect(VaultCliOutputSchema.safeParse({
+      summary: "too big",
+      edits: [{ relPath: "big.md", action: "create", summary: "big", content: "a".repeat(MAX_VAULT_EDIT_BYTES + 1) }]
+    }).success).toBe(false);
+    const workspace = WorkspaceSchema.parse({
+      id: "ws_1",
+      name: "demo",
+      rootPath: "C:\\repo",
+      createdAt: "2026-12-29T10:00:00.000Z",
+      updatedAt: "2026-12-29T10:00:00.000Z"
+    });
+    expect(workspace.vaultSubpath).toBeNull();
+    const sync = VaultSyncRecordSchema.parse({
+      id: "vs_1",
+      workspaceId: "ws_1",
+      status: "pending_review",
+      mode: "preview",
+      vaultSubpath: "🏰 300-Projects/app",
+      summary: "Update notes",
+      createdAt: "2026-12-29T10:00:00.000Z",
+      updatedAt: "2026-12-29T10:00:00.000Z"
+    });
+    expect(WsServerMessageSchema.parse({ kind: "vault.config.updated", config })).toEqual({
+      kind: "vault.config.updated", config
+    });
+    expect(WsServerMessageSchema.parse({ kind: "vault.sync.updated", sync })).toEqual({
+      kind: "vault.sync.updated", sync
+    });
+    expect(VaultSyncRecordSchema.parse({ ...sync, status: "applying" }).status).toBe("applying");
+    // 4-byte emoji exceeds byte limit even though UTF-16 length is well below MAX_VAULT_EDIT_BYTES
+    const emojiOverflow = "🏰".repeat(Math.floor(MAX_VAULT_EDIT_BYTES / 4) + 1);
+    expect(emojiOverflow.length).toBeLessThan(MAX_VAULT_EDIT_BYTES);
+    expect(VaultCliOutputSchema.safeParse({
+      summary: "multibyte",
+      edits: [{ relPath: "emoji.md", action: "create", summary: "add", content: emojiOverflow }]
+    }).success).toBe(false);
+    // 2-byte Turkish chars just under limit must pass
+    const turkishOk = "ğ".repeat(Math.floor(MAX_VAULT_EDIT_BYTES / 2));
+    expect(VaultCliOutputSchema.safeParse({
+      summary: "turkish",
+      edits: [{ relPath: "tr.md", action: "create", summary: "add", content: turkishOk }]
+    }).success).toBe(true);
   });
 });

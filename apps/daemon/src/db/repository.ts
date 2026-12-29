@@ -49,6 +49,7 @@ interface WorkspaceRow {
   main_branch: string;
   acp_config_json: string | null;
   attached_folders_json: string;
+  vault_subpath: string | null;
   allow_bootstrap_commands: number;
   created_at: string;
   updated_at: string;
@@ -281,6 +282,7 @@ const mapWorkspace = (r: WorkspaceRow): Workspace => ({
   allowBootstrapCommands: Boolean(r.allow_bootstrap_commands),
   acpConfig: parseAcpConfig(r.acp_config_json),
   attachedFolders: parseAttachedFolders(r.attached_folders_json),
+  vaultSubpath: r.vault_subpath ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at
 });
@@ -549,6 +551,7 @@ export class DaemonRepository {
       allowBootstrapCommands,
       acpConfig,
       attachedFolders: [],
+      vaultSubpath: null,
       createdAt: now,
       updatedAt: now
     };
@@ -581,6 +584,14 @@ export class DaemonRepository {
     const row = this.db
       .prepare("UPDATE workspaces SET attached_folders_json = ?, updated_at = ? WHERE id = ? RETURNING *")
       .get(JSON.stringify(folders), new Date().toISOString(), workspaceId) as WorkspaceRow | undefined;
+    if (!row) throw new Error("Workspace not found");
+    return mapWorkspace(row);
+  }
+
+  updateWorkspaceVaultSubpath(workspaceId: string, vaultSubpath: string | null): Workspace {
+    const row = this.db
+      .prepare("UPDATE workspaces SET vault_subpath = ?, updated_at = ? WHERE id = ? RETURNING *")
+      .get(vaultSubpath, new Date().toISOString(), workspaceId) as WorkspaceRow | undefined;
     if (!row) throw new Error("Workspace not found");
     return mapWorkspace(row);
   }

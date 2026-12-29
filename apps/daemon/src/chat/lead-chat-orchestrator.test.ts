@@ -2,14 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AdapterContract, AdapterRunInput, WsServerMessage } from "@acp/shared";
+import type { AdapterContract, AdapterRunInput, VaultConfig, WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import { processStartTime, ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
-import { MAX_PROMPT_CHARS, promptCost } from "@acp/shared";
+import { MAX_PROMPT_CHARS, promptCost, VaultConfigSchema } from "@acp/shared";
 import { buildLeadHandoffPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
@@ -80,7 +80,9 @@ function fakeAdapter(id: string, agyMcp = false): AdapterContract {
   };
 }
 
-function createLead(memberships: Array<[string, string]>, resolveAdapter = fakeAdapter as (id: string) => AdapterContract): void {
+function createLead(
+  memberships: Array<[string, string]>, resolveAdapter = fakeAdapter as (id: string) => AdapterContract, getVaultConfig?: () => VaultConfig
+): void {
   const file = path.join(dir, "providers.yaml");
   const rows = memberships.map(
     ([id, adapter], i) =>
@@ -93,6 +95,7 @@ function createLead(memberships: Array<[string, string]>, resolveAdapter = fakeA
     repo,
     providerPool: pool,
     dataDir: dir,
+    getVaultConfig,
     resolveAdapter,
     onBroadcast: (msg) => broadcasts.push(msg),
     getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
@@ -1012,6 +1015,33 @@ describe("LeadChatOrchestrator", () => {
     expect(result.message.role).toBe("assistant");
     expect(calls[0]!.input.addDirs).not.toContain(folder);
     expect(calls[0]!.input.prompt).not.toContain(folder);
+  });
+
+  it("adds shared and project Vault folders as read-only and deduplicates existing attachments", async () => {
+    const rootPath = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-lead-vault-")));
+    onTestFinished(() => fs.rmSync(rootPath, { recursive: true, force: true }));
+    const projectSubpath = "Projects/demo";
+    const folders = [path.join(rootPath, "Shared"), path.join(rootPath, projectSubpath), path.join(rootPath, "Existing")];
+    for (const folder of folders) fs.mkdirSync(folder, { recursive: true });
+    const existing = folders[2]!;
+    repo.updateWorkspaceAttachedFolders(workspace.id, [{ id: "docs", path: existing, label: "Docs", access: "read-write" }]);
+    workspace = repo.updateWorkspaceVaultSubpath(workspace.id, projectSubpath);
+    const config = VaultConfigSchema.parse({ rootPath, sharedFolders: ["Shared", "Existing"] });
+    createLead([["claude-a", "claude-code"]], fakeAdapter, () => config);
+    let deny: string[] = [];
+    onCall = ({ input }) => { deny = JSON.parse(fs.readFileSync(input.settingsFile!, "utf8")).permissions.deny; };
+
+    await lead.sendMessage(newSession().id, "Inspect the Vault notes");
+
+    const { input } = calls[0]!;
+    expect(input.writableDirs ?? []).toEqual([]);
+    expect(input.prompt).toContain("# Attached Folders");
+    for (const folder of folders) {
+      const rulePath = folder.replaceAll("\\", "/").replace(/^([A-Z]):\//i, (_, drive: string) => `/${drive.toLowerCase()}/`);
+      expect(input.addDirs?.filter((dir) => dir === folder)).toEqual([folder]);
+      expect(deny).toEqual(expect.arrayContaining([`Edit(${rulePath})`, `Edit(${rulePath}/**)`]));
+      expect(input.prompt.split("\n").filter((line) => line.endsWith(`(read-only): ${folder}`))).toHaveLength(1);
+    }
   });
 
   it("preserves the complete user request under the attached folder prompt budget", async () => {

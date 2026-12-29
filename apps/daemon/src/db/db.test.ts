@@ -6,6 +6,7 @@ import { AcpProjectConfigSchema, type ProviderMembershipConfig } from "@acp/shar
 import { openDatabase } from "./connection.js";
 import { runMigrations } from "./migrate.js";
 import { DaemonRepository, escapeFtsQuery } from "./repository.js";
+import { VaultStore } from "./vault-store.js";
 
 const tmpDirs: string[] = [];
 const databases: ReturnType<typeof openDatabase>[] = [];
@@ -34,8 +35,9 @@ describe("SQLite WAL connection & repository", () => {
     const { id } = repo.createWorkspace({ name: "demo", rootPath: dir });
 
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(repo.getWorkspace(id)?.attachedFolders).toEqual([]);
+    expect(repo.getWorkspace(id)?.vaultSubpath).toBeNull();
     const folders = [
       { id: "docs", path: path.join(dir, "docs"), label: "Docs", access: "read-only" },
       { id: "notes", path: path.join(dir, "notes"), label: "Notes", access: "read-write" }
@@ -83,7 +85,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(18);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(19);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -115,6 +117,7 @@ describe("SQLite WAL connection & repository", () => {
       { name: "task_runs" },
       { name: "task_skills" },
       { name: "tasks" },
+      { name: "vault_syncs" },
       { name: "workspaces" }
     ]);
 
@@ -265,7 +268,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", permissionMode: "auto_edit", runCount: 1, handoffCount: 0
@@ -367,7 +370,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -478,6 +481,162 @@ function openRepo(prefix: string) {
     db.exec("INSERT INTO memory_items_fts(memory_items_fts, rank) VALUES ('integrity-check', 1)");
   return { db, repo, ws, otherWs, assertFtsIntegrity };
 }
+
+describe("vault sync persistence", () => {
+  const vaultSubpath = "🏰 300-Projects/app";
+
+  it("persists and clears the workspace vault subpath", () => {
+    const { repo, ws } = openRepo("acp-db-vault-path-");
+    expect(ws.vaultSubpath).toBeNull();
+    expect(repo.updateWorkspaceVaultSubpath(ws.id, vaultSubpath).vaultSubpath).toBe(vaultSubpath);
+    expect(repo.getWorkspace(ws.id)?.vaultSubpath).toBe(vaultSubpath);
+    expect(repo.updateWorkspaceVaultSubpath(ws.id, null).vaultSubpath).toBeNull();
+    expect(repo.getWorkspace(ws.id)?.vaultSubpath).toBeNull();
+  });
+
+  it("stores sync updates across reopen and omits internal paths from the public list", () => {
+    const { db, repo, ws, otherWs } = openRepo("acp-db-vault-sync-");
+    const store = new VaultStore(db);
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "Update vault" });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
+    const vaultRoot = path.join(ws.rootPath, "vault");
+    const sync = store.createSync({ workspaceId: ws.id, taskId: task.id, mode: "direct_undo", vaultSubpath, vaultRoot });
+    expect(sync.id).toMatch(/^vs_[0-9a-f]{8}$/);
+    expect(sync).toMatchObject({
+      workspaceId: ws.id, taskId: task.id, mode: "direct_undo", vaultSubpath, status: "running", summary: "",
+      edits: [], commitSha: null, vaultRoot, snapshotPath: null, undoNotice: null, error: null,
+      createdAt: "2026-12-24T06:00:00.000Z", updatedAt: "2026-12-24T06:00:00.000Z"
+    });
+    expect(store.getSync(sync.id)).toEqual(sync);
+
+    const newer = store.createSync({ workspaceId: ws.id, mode: "preview", vaultSubpath, status: "pending_review" });
+    expect(newer).toMatchObject({ taskId: null, status: "pending_review", vaultRoot: null });
+    vi.setSystemTime(new Date("2026-12-24T06:00:01.000Z"));
+    const patch = {
+      status: "applied" as const,
+      summary: "Updated notes",
+      edits: [{ relPath: `${vaultSubpath}/notes.md`, action: "update" as const, summary: "Add note", content: "# Notes\n",
+        baseHash: "base-hash", appliedHash: "applied-hash" }],
+      commitSha: "commit-sha",
+      snapshotPath: path.join(ws.rootPath, "snapshot.json")
+    };
+    const applied = { ...sync, ...patch, updatedAt: "2026-12-24T06:00:01.000Z" };
+    expect(store.updateSync(sync.id, patch)).toEqual(applied);
+    expect(store.updateSync("missing", patch)).toBeNull();
+
+    const dbPath = db.name;
+    db.close();
+    databases.pop();
+    const reopened = openDatabase(dbPath);
+    databases.push(reopened);
+    runMigrations(reopened);
+    const reopenedStore = new VaultStore(reopened);
+    expect(reopenedStore.getSync(sync.id)).toEqual(applied);
+    const listed = reopenedStore.listSyncsByWorkspace(ws.id);
+    expect(listed.map((record) => record.id)).toEqual([newer.id, sync.id]);
+    expect(listed[1]).toMatchObject({ status: "applied", edits: patch.edits, commitSha: patch.commitSha });
+    expect(listed[1]).not.toHaveProperty("snapshotPath");
+    expect(listed[1]).not.toHaveProperty("vaultRoot");
+    expect(reopenedStore.listSyncsByWorkspace(ws.id, 1)).toEqual(listed);
+    expect(reopenedStore.listSyncsByWorkspace(otherWs.id)).toEqual([]);
+    expect(reopenedStore.updateSync(sync.id, { commitSha: null, snapshotPath: null })).toEqual({
+      ...applied, commitSha: null, snapshotPath: null
+    });
+    expect(reopenedStore.listSyncsByWorkspace(ws.id, 1)).toEqual(listed.slice(0, 1));
+  });
+
+  it("keeps old actionable syncs alongside the newest 20 records", () => {
+    const { db, ws, otherWs } = openRepo("acp-db-vault-history-");
+    const store = new VaultStore(db);
+    const input = { workspaceId: ws.id, mode: "preview" as const, vaultSubpath };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
+    const pending = store.createSync({ ...input, status: "pending_review" });
+    const undoable = store.createSync({ ...input, mode: "direct_undo", status: "applied" });
+    store.updateSync(undoable.id, { snapshotPath: path.join(ws.rootPath, "snapshot.json") });
+    const running = store.createSync(input);
+    const applying = store.createSync({ ...input, status: "applying" });
+
+    vi.setSystemTime(new Date("2026-12-24T06:00:01.000Z"));
+    const newerIds = Array.from({ length: 25 }, (_, index) => store.createSync({
+      ...input, status: index % 2 === 0 ? "discarded" : "undone"
+    }).id);
+    store.createSync({ ...input, workspaceId: otherWs.id, status: "pending_review" });
+
+    expect(store.listSyncsByWorkspace(ws.id).map(({ id }) => id)).toEqual([
+      ...newerIds.slice(-20).reverse(), applying.id, running.id, undoable.id, pending.id
+    ]);
+  });
+
+  it("lets only the first apply or discard claim succeed", () => {
+    const { db, ws } = openRepo("acp-db-vault-claim-");
+    const store = new VaultStore(db);
+    const input = { workspaceId: ws.id, mode: "preview" as const, vaultSubpath, status: "pending_review" as const };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
+    const toApply = store.createSync(input);
+    const toDiscard = store.createSync(input);
+    const updatedAt = "2026-12-24T06:00:01.000Z";
+    vi.setSystemTime(new Date(updatedAt));
+
+    expect(store.claimForApply(toApply.id)).toEqual({ ...toApply, status: "applying", updatedAt });
+    expect(store.claimForDiscard(toApply.id)).toBeNull();
+    expect(store.claimForDiscard(toDiscard.id)).toEqual({ ...toDiscard, status: "discarded", updatedAt });
+    expect(store.claimForApply(toDiscard.id)).toBeNull();
+  });
+
+  it("lists running and applying syncs for startup recovery", () => {
+    const { db, ws } = openRepo("acp-db-vault-interrupted-");
+    const store = new VaultStore(db);
+    const input = { workspaceId: ws.id, mode: "preview" as const, vaultSubpath };
+    const running = store.createSync(input);
+    const pending = store.createSync({ ...input, status: "pending_review" });
+    const applying = store.updateSync(pending.id, { status: "applying" });
+    expect(applying).toMatchObject({ status: "applying" });
+    store.createSync({ ...input, status: "pending_review" });
+    store.createSync({ ...input, status: "applied" });
+
+    const interrupted = store.listInterruptedSyncs();
+    expect(interrupted).toHaveLength(2);
+    expect(interrupted).toEqual(expect.arrayContaining([running, applying]));
+  });
+
+  it("detects non-failed syncs for the requested task", () => {
+    const { db, repo, ws } = openRepo("acp-db-vault-task-");
+    const store = new VaultStore(db);
+    const input = { workspaceId: ws.id, mode: "preview" as const, vaultSubpath };
+    const failedTask = repo.createTask({ workspaceId: ws.id, prompt: "Retry vault sync" });
+    store.createSync({ ...input, taskId: failedTask.id, status: "failed" });
+
+    for (const status of ["pending_review", "applied", "running", "applying"] as const) {
+      const task = repo.createTask({ workspaceId: ws.id, prompt: `Vault sync ${status}` });
+      store.createSync({ ...input, taskId: task.id, status: "failed" });
+      store.createSync({ ...input, taskId: task.id, status });
+      expect(store.hasNonFailedSyncForTask(task.id)).toBe(true);
+    }
+    expect(store.hasNonFailedSyncForTask(failedTask.id)).toBe(false);
+  });
+
+  it("reads valid edits alongside corrupt entries and falls back for malformed JSON", () => {
+    const { db, ws } = openRepo("acp-db-vault-corrupt-");
+    const store = new VaultStore(db);
+    const edit = { relPath: "notes.md", action: "create" as const, summary: "Add note", content: "# Notes\n",
+      baseHash: null, appliedHash: null };
+    const sync = store.createSync({ workspaceId: ws.id, mode: "preview", vaultSubpath, edits: [edit] });
+    expect(sync.edits).toEqual([edit]);
+
+    const writeJson = db.prepare("UPDATE vault_syncs SET edits_json = ? WHERE id = ?");
+    writeJson.run(JSON.stringify([null, edit, { ...edit, relPath: "../notes.md" }]), sync.id);
+    expect(store.getSync(sync.id)?.edits).toEqual([edit]);
+    expect(store.listSyncsByWorkspace(ws.id)[0]?.edits).toEqual([edit]);
+    for (const corrupt of ["{", "{}"]) {
+      writeJson.run(corrupt, sync.id);
+      expect(store.getSync(sync.id)?.edits).toEqual([]);
+      expect(store.listSyncsByWorkspace(ws.id)[0]?.edits).toEqual([]);
+    }
+  });
+});
 
 describe("escapeFtsQuery", () => {
   it("strips FTS5 syntax characters and quotes each remaining token", () => {
@@ -753,7 +912,7 @@ describe("GitHub columns", () => {
 
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(new DaemonRepository(db).getTask("t")).toMatchObject({ issueNumber: null, prNumber: null, prUrl: null, branchPushed: false });
     const comment = db.prepare(
       "INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, body, status, created_at, external_id) VALUES (?, 't', 'a', 1, 1, 'b', 'open', ?, ?)"

@@ -19,13 +19,14 @@ import {
   type SelectionState,
   type SpecPayload,
   type UpdateSelectionInput,
+  type VaultConfig,
   type Workspace,
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
   changeSelection, collectAttachedDeniedPaths, fitAttachedFoldersForArgv, formatAttachedFoldersPrompt, isProcessAlive, loadAcpConfig, MAX_ATTACHED_DIR_CHARS, planDag,
-  ProcessError, processStartTime, resolveActiveAttachedFolders, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager
+  ProcessError, processStartTime, resolveActiveAttachedFolders, resolveReadOnlyVaultFolders, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel, workerChoice } from "../orchestrator/model-choice.js";
@@ -39,6 +40,7 @@ export interface SpecEngineDeps {
   providerPool: ProviderPool;
   dataDir: string;
   configDir?: string;
+  getVaultConfig?: () => VaultConfig;
   resolveAdapter?: (id: string) => AdapterContract;
   onBroadcast?: (msg: WsServerMessage) => void;
   timeoutMs?: number;
@@ -391,6 +393,20 @@ export class SpecEngine {
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: cwd, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
+      if (this.deps.getVaultConfig) {
+        const { active: vaultFolders, warnings: vaultWarnings } = resolveReadOnlyVaultFolders(this.deps.getVaultConfig(), currentWorkspace, {
+          dataDir: this.deps.dataDir, configDir: this.deps.configDir
+        });
+        warnings.push(...vaultWarnings);
+        const pathKey = (p: string) => process.platform === "win32" ? p.toLowerCase() : p;
+        const seen = new Set(resolvedActive.map((folder) => pathKey(folder.path)));
+        for (const folder of vaultFolders) {
+          const key = pathKey(folder.path);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          resolvedActive.push({ ...folder, access: "read-only" });
+        }
+      }
       const basePromptCost = promptCost(prompt);
       const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - basePromptCost));
       const { fitted: active, skipped, argvCost } = adapter.id === "codex-cli"

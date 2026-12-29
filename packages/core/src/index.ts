@@ -30,3 +30,4 @@ export * from "./skill-discovery.js";
 export * from "./skill-github.js";
 export * from "./model-selection.js";
 export * from "./readonly-command.js";
+export * from "./vault.js";
