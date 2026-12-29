@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import type { ProviderState } from "@acp/shared";
+import { permissionModeHint, permissionModeLabel } from "./copy";
 import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
 import { accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
@@ -40,7 +41,7 @@ function visibleText(): { file: string; text: string }[] {
   const renderer = new URL("..", import.meta.url);
   const files = (readdirSync(renderer, { recursive: true }) as string[])
     .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"));
-  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/checks.ts", "lib/setup.ts", "lib/setup-helpers.ts", "lib/activity.ts", "lib/skills.ts", "lib/skills-view.ts", "lib/skill-install.ts", "lib/time.ts", "lib/live-clock.ts"];
+  const sources = [...files, "lib/composer.ts", "lib/approvals.ts", "lib/approval-text.ts", "lib/checks.ts", "lib/setup.ts", "lib/setup-helpers.ts", "lib/activity.ts", "lib/skills.ts", "lib/skills-view.ts", "lib/skill-install.ts", "lib/time.ts", "lib/live-clock.ts"];
   const out = sources.flatMap((file) => textIn(readFileSync(new URL(file.replaceAll("\\", "/"), renderer), "utf8")).map((text) => ({ file, text })));
   // copy.ts is the dictionary itself: every string it can return is read.
   const copy = readFileSync(new URL("lib/copy.ts", renderer), "utf8");
@@ -50,6 +51,17 @@ function visibleText(): { file: string; text: string }[] {
 
 
 describe("copy", () => {
+  it.each([
+    ["ask", "Ask", "Read-only plan mode. No files are edited until you switch to Auto-edit or Full auto."],
+    ["auto_edit", "Auto-edit", "Edits files automatically in the work folder."],
+    ["full_auto", "Full auto", "Runs without asking in the work folder. Protected files and merge checks still apply."]
+  ] as const)("explains %s in plain words", (mode, label, hint) => {
+    expect(permissionModeLabel(mode)).toBe(label);
+    expect(permissionModeHint(mode)).toBe(hint);
+    expect(permissionModeLabel(mode)).not.toMatch(JARGON);
+    expect(permissionModeHint(mode)).not.toMatch(JARGON);
+  });
+
   it("names task states in plain words", () => {
     expect(taskStatusLabel("running")).toEqual({ label: "Working", tone: "working" });
     expect(taskStatusLabel("needs_approval")).toEqual({ label: "Needs your approval", tone: "attention" });

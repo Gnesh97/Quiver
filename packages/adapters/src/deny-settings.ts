@@ -43,7 +43,9 @@ export function buildCliSettingsPayload(
   mcp?: { serverName: string; readOnly: boolean },
   readOnlyPaths: string[] = [],
   /** Command lines the CLI may run without asking. */
-  allowedCommands: string[] = []
+  allowedCommands: string[] = [],
+  /** Blocking PreToolUse command for Claude Code shell calls in Full auto. */
+  shellGuardCommand?: string
 ): Record<string, unknown> | null {
   const clean = (paths: string[]) => paths.map((p) => p.trim()).filter(Boolean);
   const deny = denyRules(adapterId, clean(deniedAbsPaths), clean(readOnlyPaths));
@@ -51,11 +53,17 @@ export function buildCliSettingsPayload(
   const agyMcp = adapterId === "antigravity-cli" ? mcp : undefined;
   if (agyMcp?.readOnly) deny.push("write_file(*)", "command(*)", "unsandboxed(*)");
   const allow = [...(agyMcp ? [`mcp(${agyMcp.serverName}/*)`] : []), ...allowRules(adapterId, allowedCommands)];
-  if (deny.length === 0 && allow.length === 0) return null;
+  const hooks = adapterId === "claude-code" && shellGuardCommand
+    ? { PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: shellGuardCommand }] }] }
+    : undefined;
+  if (deny.length === 0 && allow.length === 0 && !hooks) return null;
   return {
-    permissions: {
-      ...(allow.length > 0 ? { allow } : {}),
-      ...(deny.length > 0 ? { deny: Array.from(new Set(deny)) } : {})
-    }
+    ...(deny.length > 0 || allow.length > 0 ? {
+      permissions: {
+        ...(allow.length > 0 ? { allow } : {}),
+        ...(deny.length > 0 ? { deny: Array.from(new Set(deny)) } : {})
+      }
+    } : {}),
+    ...(hooks ? { hooks } : {})
   };
 }

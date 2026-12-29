@@ -17,6 +17,57 @@ describe("Effort clamping", () => {
   });
 });
 
+describe("Graduated permission modes", () => {
+  const input = { cwd: "/repo", prompt: "check", settingsFile: "/data/settings.json" };
+  const mcpBridge = { serverName: "acp", command: "node", args: [], env: {} };
+
+  it.each([
+    { permissionMode: "ask", claude: "plan", agy: "plan", approval: "on-request" },
+    { permissionMode: "auto_edit", claude: "acceptEdits", agy: "accept-edits" },
+    { permissionMode: "full_auto", claude: "bypassPermissions", agy: "auto", approval: "never" },
+    { permissionMode: undefined, claude: "acceptEdits", agy: "accept-edits" }
+  ] as const)("maps $permissionMode on start and resume", ({ permissionMode, claude, agy, approval }) => {
+    for (const readOnly of [false, true]) {
+      const options = { ...input, permissionMode, readOnly };
+      const codex = getAdapter("codex-cli");
+      const sandbox = readOnly || permissionMode === "ask" ? "read-only" : "workspace-write";
+      const policy = !readOnly && approval ? ["-c", `approval_policy="${approval}"`] : [];
+      const start = codex.buildCommand(options).args;
+      const resume = codex.buildResumeCommand({ ...options, sessionId: "s" }).args;
+      expect(start).toEqual([
+        "exec", "--json", "--color", "never", "--sandbox", sandbox, "-C", input.cwd, ...policy, "--", input.prompt
+      ]);
+      expect(resume).toEqual([
+        "exec", "resume", "--json", "-c", `sandbox_mode="${sandbox}"`, ...policy, "s", "--", input.prompt
+      ]);
+      for (const args of [start, resume]) {
+        expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+        expect(args.join(" ")).not.toContain("danger-full-access");
+      }
+
+      for (const { adapter, flag, mode, mcp, readOnlyMcpMode } of [
+        { adapter: getAdapter("claude-code"), flag: "--permission-mode", mode: claude,
+          mcp: { mcpConfigFile: "/data/mcp.json" }, readOnlyMcpMode: "dontAsk" },
+        { adapter: getAdapter("antigravity-cli"), flag: "--mode", mode: agy,
+          mcp: { mcpBridge }, readOnlyMcpMode: "accept-edits" }
+      ]) {
+        for (const withMcp of [false, true]) {
+          const commandInput = withMcp ? { ...options, ...mcp } : options;
+          const expected = readOnly ? (withMcp ? readOnlyMcpMode : "plan") : mode;
+          for (const { args } of [
+            adapter.buildCommand(commandInput),
+            adapter.buildResumeCommand({ ...commandInput, sessionId: "s" })
+          ]) {
+            expect(args[args.indexOf(flag) + 1]).toBe(expected);
+            expect(args[args.indexOf("--settings") + 1]).toBe(input.settingsFile);
+            expect(args).not.toContain("--dangerously-skip-permissions");
+          }
+        }
+      }
+    }
+  });
+});
+
 describe("Model, effort and read-only command options", () => {
   const input = { cwd: "/repo", prompt: "--check-this" };
   const sessionId = "session-1";
@@ -355,6 +406,14 @@ describe("Golden Trace Replay", () => {
     expect(allow("claude-code")).toEqual({ permissions: { allow: ["Bash(node test.mjs)", "PowerShell(node test.mjs)"] } });
     expect(allow("antigravity-cli")).toEqual({ permissions: { allow: ["command(node test.mjs)"] } });
     expect(allow("codex-cli")).toBeNull();
+  });
+
+  it("attaches a blocking PreToolUse shell guard hook for Claude only when requested", async () => {
+    const { buildCliSettingsPayload } = await import("./index.js");
+    expect(buildCliSettingsPayload("claude-code", [], undefined, [], [], "node guard.js")).toEqual({
+      hooks: { PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: "node guard.js" }] }] }
+    });
+    expect(buildCliSettingsPayload("codex-cli", [], undefined, [], [], "node guard.js")).toBeNull();
   });
 
   it("gives claude one --add-dir per extra folder, on new and resumed runs", () => {

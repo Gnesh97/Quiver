@@ -9,6 +9,7 @@ Quiver adapts the following utilities from `t3code` under the MIT License.
 | `apps/desktop/src/renderer/lib/markdown-windows-paths.ts` | `markdownWindowsPaths.ts`, `path.ts`, `markdownLinks.ts` | Backslash preservation in Windows drive and UNC paths |
 | `apps/desktop/src/renderer/lib/time.ts` | `messageTimestamp.ts`, `orchestrationTiming.ts` | Message timestamp and rounded duration formatting |
 | `apps/desktop/src/renderer/lib/live-clock.ts` | `visibleClock.ts`, `tickTextContent.ts` | Visibility-aware clock and DOM-ref ticker |
+| `apps/desktop/src/renderer/lib/approval-text.ts` | `threadRequests.ts`, `ApprovalText.tsx` | Safe approval text rendering with named invisible/bidi characters and middle truncation |
 
 ## t3code license
 

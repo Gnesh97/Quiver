@@ -174,7 +174,7 @@ describe("reconcileOnStartup", () => {
       repo.updateChatSession(session.id, { status: "running" });
       const runs = path.join(dir, "runs");
       fs.mkdirSync(runs);
-      for (const name of ["a-mcp.json", "a-settings.json", "a.jsonl"]) fs.writeFileSync(path.join(runs, name), "{}");
+      for (const name of ["a-mcp.json", "a-settings.json", "a-guard.json", "a.jsonl"]) fs.writeFileSync(path.join(runs, name), "{}");
 
       await reconcileOnStartup(repo, new WorktreeManager(), dir);
       expect(repo.getChatSession(session.id)?.status).toBe("idle");

@@ -170,9 +170,9 @@ export const daemonApi = {
     req<{ task: Task; result: "updated" | "conflict" }>(c, `/api/tasks/${encodeURIComponent(taskId)}/update-from-main`, { method: "POST" }),
   listInbox: (c: DaemonConnection, status?: InboxItemStatus) =>
     req<{ items: InboxItem[] }>(c, `/api/inbox${status ? `?status=${encodeURIComponent(status)}` : ""}`),
-  resolveInboxItem: (c: DaemonConnection, id: string, decision: ResolveInboxInput["decision"], note?: string, selection?: ModelSelection) =>
+  resolveInboxItem: (c: DaemonConnection, id: string, decision: ResolveInboxInput["decision"], note?: string, selection?: ModelSelection, switchToFullAuto?: boolean) =>
     req<{ item: InboxItem; task: Task }>(c, `/api/inbox/${encodeURIComponent(id)}/resolve`, {
-      method: "POST", body: JSON.stringify({ decision, note, selection })
+      method: "POST", body: JSON.stringify({ decision, note, selection, ...(switchToFullAuto === true && { switchToFullAuto }) })
     }),
   listTaskArtifacts: (c: DaemonConnection, taskId: string) =>
     req<{ artifacts: Artifact[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}/artifacts`),

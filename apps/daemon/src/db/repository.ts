@@ -24,6 +24,7 @@ import {
   type InboxItem,
   type InboxItemKind,
   type InboxItemStatus,
+  type PermissionMode,
   type ProviderHealthStatus,
   type ProviderMembershipConfig,
   type ProviderState,
@@ -73,6 +74,7 @@ interface TaskRow {
   workspace_id: string;
   prompt: string;
   profile: TaskProfileId;
+  permission_mode: PermissionMode;
   status: TaskStatus;
   worktree_path: string | null;
   branch_name: string | null;
@@ -288,6 +290,7 @@ const mapTask = (r: TaskRow): Task => ({
   workspaceId: r.workspace_id,
   prompt: r.prompt,
   profile: r.profile,
+  permissionMode: r.permission_mode,
   status: r.status,
   chatSessionId: r.chat_session_id ?? null,
   worktreePath: r.worktree_path,
@@ -658,6 +661,7 @@ export class DaemonRepository {
     workspaceId: string;
     prompt: string;
     profile?: TaskProfileId;
+    permissionMode?: PermissionMode;
     chatSessionId?: string | null;
     dependsOn?: string[];
     specArtifactId?: string | null;
@@ -678,14 +682,14 @@ export class DaemonRepository {
       .prepare(
         `INSERT INTO tasks (id, workspace_id, prompt, profile, status, chat_session_id, depends_on_json,
           spec_artifact_id, parent_checkpoint_id, issue_number, selection_state_json, dispatch_turn_id, dispatch_key,
-          queued_start_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          queued_start_json, permission_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(id, input.workspaceId, input.prompt, input.profile ?? "quick_fix", input.chatSessionId ?? null,
         JSON.stringify(input.dependsOn ?? []), input.specArtifactId ?? null, input.parentCheckpointId ?? null,
         input.issueNumber ?? null, selection ? JSON.stringify(initialSelectionState(selection)) : null,
         input.dispatchTurnId ?? null, input.dispatchKey ?? null,
-        input.queuedStart ? serializeQueuedStart(input.queuedStart) : null, now, now);
+        input.queuedStart ? serializeQueuedStart(input.queuedStart) : null, input.permissionMode ?? "auto_edit", now, now);
     return this.getTask(id)!;
   }
 
@@ -728,6 +732,13 @@ export class DaemonRepository {
     this.db
       .prepare("UPDATE tasks SET depends_on_json = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(dependsOn), new Date().toISOString(), id);
+    return this.getTask(id);
+  }
+
+  setTaskPermissionMode(id: string, permissionMode: PermissionMode): Task | null {
+    this.db
+      .prepare("UPDATE tasks SET permission_mode = ?, updated_at = ? WHERE id = ?")
+      .run(permissionMode, new Date().toISOString(), id);
     return this.getTask(id);
   }
 

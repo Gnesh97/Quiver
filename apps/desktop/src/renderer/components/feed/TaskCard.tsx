@@ -3,7 +3,7 @@ import type { Task } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { githubLeftovers, taskStatusLabel } from "@/lib/copy";
+import { githubLeftovers, permissionModeLabel, taskStatusLabel } from "@/lib/copy";
 import { viewOnGithub } from "@/lib/github";
 import { cn } from "@/lib/utils";
 
@@ -59,6 +59,11 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, onOpen,
         <span className="min-w-0 flex-1 truncate font-medium">{task.prompt}</span>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <StatusDot tone={status.tone} label={status.label} />{status.label}
+          {task.permissionMode === "full_auto" && (
+            <span className="rounded-full border border-attention/40 bg-attention/10 px-2 py-0.5 text-[11px] font-medium text-attention">
+              {permissionModeLabel(task.permissionMode)}
+            </span>
+          )}
         </span>
       </button>
       {warning && <p className="text-xs text-attention">{warning}</p>}

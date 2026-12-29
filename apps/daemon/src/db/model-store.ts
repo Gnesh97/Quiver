@@ -3,14 +3,15 @@ import type Database from "better-sqlite3";
 import { scrubSecretsAndPii } from "@acp/core";
 import {
   CheckpointSchema, CreateTaskInputSchema, initialSelectionState, IssueSelectionSchema, ModelSelectionSchema,
-  PendingTurnSchema, QuotaNoticeSchema, RoutingOverrideSchema, SelectionStateSchema, TaskContinuationSchema,
-  TaskProfileIdSchema, type ModelSelection, type PendingTurn, type QuotaNotice, type QuotaNoticeView, type RoutingOverride,
+  PendingTurnSchema, PermissionModeSchema, QuotaNoticeSchema, RoutingOverrideSchema, SelectionStateSchema, TaskContinuationSchema,
+  TaskProfileIdSchema, type ModelSelection, type PendingTurn, type PermissionMode, type QuotaNotice, type QuotaNoticeView, type RoutingOverride,
   type SelectionState, type TaskContinuation, type TaskProfileId
 } from "@acp/shared";
 
 /** Persistable options for reconstructing a queued launch. */
 export interface QueuedStart {
   profile?: TaskProfileId;
+  permissionMode?: PermissionMode;
   membershipId?: string;
   provider?: string;
   override?: RoutingOverride;
@@ -40,15 +41,17 @@ export function readPendingTurn(json: string): PendingTurn {
 const queuedCheckpointSchema = CheckpointSchema.pick({ id: true, commitSha: true }).strict().optional();
 const queuedOverrideSchema = RoutingOverrideSchema.strict().optional();
 const queuedProfileSchema = TaskProfileIdSchema.optional();
+const queuedPermissionModeSchema = PermissionModeSchema.optional();
 const queuedIssueNumberSchema = IssueSelectionSchema.shape.number.optional();
 const taskInputFields = CreateTaskInputSchema.shape;
 
 function parseQueuedStart(value: unknown): QueuedStart {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Expected queued launch options");
-  const { profile, membershipId, provider, override, skipVerification, issueNumber, fromCheckpoint, ...unused } = value as Record<string, unknown>;
+  const { profile, permissionMode, membershipId, provider, override, skipVerification, issueNumber, fromCheckpoint, ...unused } = value as Record<string, unknown>;
   if (Object.keys(unused).length) throw new TypeError("Unexpected queued launch fields");
   return {
     profile: queuedProfileSchema.parse(profile),
+    permissionMode: queuedPermissionModeSchema.parse(permissionMode),
     membershipId: taskInputFields.membershipId.parse(membershipId),
     provider: taskInputFields.provider.parse(provider),
     override: queuedOverrideSchema.parse(override),
@@ -59,8 +62,8 @@ function parseQueuedStart(value: unknown): QueuedStart {
 }
 
 export function serializeQueuedStart(options: QueuedStart): string {
-  const { profile, membershipId, provider, override, skipVerification, issueNumber, fromCheckpoint } = options;
-  return JSON.stringify(parseQueuedStart({ profile, membershipId, provider, override, skipVerification, issueNumber, fromCheckpoint }));
+  const { profile, permissionMode, membershipId, provider, override, skipVerification, issueNumber, fromCheckpoint } = options;
+  return JSON.stringify(parseQueuedStart({ profile, permissionMode, membershipId, provider, override, skipVerification, issueNumber, fromCheckpoint }));
 }
 
 function serializeNext(state: SelectionState, expected: number): string {

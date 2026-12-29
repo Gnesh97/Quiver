@@ -155,7 +155,7 @@ export async function reconcileOnStartup(
 function removeLeftoverCliConfigs(runsDir: string): void {
   if (!fs.existsSync(runsDir)) return;
   for (const name of fs.readdirSync(runsDir)) {
-    if (!name.endsWith("-mcp.json") && !name.endsWith("-settings.json")) continue;
+    if (!name.endsWith("-mcp.json") && !name.endsWith("-settings.json") && !name.endsWith("-guard.json")) continue;
     try {
       fs.unlinkSync(path.join(runsDir, name));
     } catch (err: unknown) {

@@ -1,7 +1,7 @@
 import type { CreateTaskInput, DryRunPreview, ProviderState } from "@acp/shared";
 import { TASK_PROFILES } from "@acp/shared";
 import { Button } from "@/components/ui/button";
-import { planWarning } from "@/lib/copy";
+import { permissionModeLabel, planWarning } from "@/lib/copy";
 import { accountName, plannedInput } from "@/lib/plan";
 
 /** What would happen if the task ran now, shown before anything starts. */
@@ -15,6 +15,7 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
   onCancel: () => void;
 }) {
   const { routing, contextSummary } = preview;
+  const permissionMode = preview.permissionMode ?? input.permissionMode ?? "auto_edit";
   const name = (id: string) => accountName(id, providers);
   // The service warns about uncommitted changes too; one line says it.
   const warnings = preview.warnings.filter((warning) => !(preview.dirtyRepo && /uncommitted/i.test(warning)));
@@ -31,6 +32,10 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
         <Button size="xs" variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt className="text-muted-foreground">Permission</dt>
+        <dd className={permissionMode === "full_auto" ? "text-attention font-medium" : undefined}>
+          {permissionModeLabel(permissionMode)}
+        </dd>
         <dt className="text-muted-foreground">Account</dt>
         <dd className="break-all">{preview.selectedMembershipId ? name(preview.selectedMembershipId) : "Unavailable"}</dd>
         <dt className="text-muted-foreground">Backup order</dt>

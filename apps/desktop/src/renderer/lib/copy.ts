@@ -1,5 +1,19 @@
-import type { BranchRebaseStatus, ChatMessage, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
+import type { BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 import type { UpdateState } from "../../main/update-state";
+
+const permissionModes = {
+  ask: { label: "Ask", hint: "Read-only plan mode. No files are edited until you switch to Auto-edit or Full auto." },
+  auto_edit: { label: "Auto-edit", hint: "Edits files automatically in the work folder." },
+  full_auto: { label: "Full auto", hint: "Runs without asking in the work folder. Protected files and merge checks still apply." }
+};
+
+export function permissionModeLabel(mode: PermissionMode): string {
+  return permissionModes[mode].label;
+}
+
+export function permissionModeHint(mode: PermissionMode): string {
+  return permissionModes[mode].hint;
+}
 
 /** Every label for a state the daemon reports. Screens do not spell these out themselves. */
 export type Tone = "working" | "attention" | "ready" | "failed" | "idle";

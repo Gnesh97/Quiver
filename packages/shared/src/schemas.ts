@@ -190,7 +190,8 @@ export type InboxItem = z.infer<typeof InboxItemSchema>;
 export const ResolveInboxInputSchema = z.object({
   selection: ModelSelectionInputSchema.optional(),
   decision: z.enum(["approved", "rejected", "dismissed"]),
-  note: z.string().optional()
+  note: z.string().optional(),
+  switchToFullAuto: z.boolean().optional()
 });
 export type ResolveInboxInput = z.infer<typeof ResolveInboxInputSchema>;
 
@@ -538,6 +539,9 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+export const PermissionModeSchema = z.enum(["ask", "auto_edit", "full_auto"]);
+export type PermissionMode = z.infer<typeof PermissionModeSchema>;
+
 export const GithubIssueSchema = z.object({
   number: z.number().int().positive(),
   title: z.string(),
@@ -588,6 +592,7 @@ export const TaskSchema = z.object({
   prNumber: z.number().int().positive().nullable().default(null),
   prUrl: z.string().nullable().default(null),
   branchPushed: z.boolean().default(false),
+  permissionMode: PermissionModeSchema.optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -598,6 +603,7 @@ export const CreateTaskInputSchema = z.object({
   workspaceId: z.string().min(1),
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.default("quick_fix"),
+  permissionMode: PermissionModeSchema.optional(),
   membershipId: z.string().trim().min(1).optional(),
   provider: z.string().trim().min(1).optional(),
   override: RoutingOverrideSchema.optional(),
@@ -833,6 +839,7 @@ export type ProviderState = z.infer<typeof ProviderStateSchema>;
 export const DryRunPreviewSchema = z.object({
   workspaceId: z.string().min(1),
   profile: TaskProfileIdSchema,
+  permissionMode: PermissionModeSchema.optional(),
   selectedMembershipId: z.string().nullable(),
   /** The account is busy: the task can be started and waits for one. */
   waits: z.boolean().optional(),
@@ -996,6 +1003,7 @@ export const RewindInputSchema = z.object({
   selection: ModelSelectionInputSchema.optional(),
   prompt: z.string().trim().min(1),
   profile: TaskProfileIdSchema.optional(),
+  permissionMode: PermissionModeSchema.optional(),
   membershipId: z.string().trim().min(1).optional()
 }).refine((input) => !input.selection || !input.membershipId,
   "Choose either a model selection or a legacy account.");

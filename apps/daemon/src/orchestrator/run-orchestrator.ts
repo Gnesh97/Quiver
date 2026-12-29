@@ -30,6 +30,7 @@ import {
   type ModelTarget,
   type ModelTier,
   type ParsedAdapterEvent,
+  type PermissionMode,
   type ProviderMembershipConfig,
   type ResolveInboxInput,
   type RewindInput,
@@ -87,7 +88,7 @@ import type { Playbooks } from "./playbooks.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
 import { activated, pickModel, validateStoredSelection, workerChoice } from "./model-choice.js";
 import { accountEnv, profileHomeOf, type ProviderPool } from "./provider-pool.js";
-import { CircuitBreaker, detectCriticalAction } from "./circuit-breaker.js";
+import { CircuitBreaker, detectCriticalActions } from "./circuit-breaker.js";
 import { checkStamp } from "./prepare-branch.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
 
@@ -104,6 +105,12 @@ const MAX_SKILL_DIR_CHARS = 6_000;
 export interface McpEndpoint {
   baseUrl: string;
   token: string;
+}
+
+function resolveShellGuardEntry(): string {
+  const sameDir = fileURLToPath(new URL("./claude-shell-guard.js", import.meta.url));
+  if (fs.existsSync(sameDir)) return sameDir;
+  return fileURLToPath(new URL("../../dist/orchestrator/claude-shell-guard.js", import.meta.url));
 }
 
 function resolveMcpBridgeEntry(): string {
@@ -249,6 +256,7 @@ export interface RunOrchestratorDeps {
 
 export interface StartTaskOptions {
   profile?: TaskProfileId;
+  permissionMode?: PermissionMode;
   membershipId?: string;
   provider?: string;
   prompt?: string;
@@ -300,6 +308,9 @@ interface RunContext {
   taskId: string;
   rawPrompt: string;
   profile: TaskProfileId;
+  permissionMode: PermissionMode;
+  /** Set when a fallback into Claude lowered Full auto to Auto-edit; persisted only after spawn commits. */
+  permissionDowngraded?: boolean;
   workspace: Workspace;
   worktreePath: string;
   branchName: string;
@@ -707,6 +718,7 @@ export class RunOrchestrator {
   /** `queues`: the caller starts with startOrQueue, so a busy account does not block the start. */
   async previewDryRun(workspace: Workspace, input: StartTaskOptions = {}, queues = false): Promise<DryRunPreview> {
     const pool = this.deps.providerPool;
+    const permissionMode = input.permissionMode ?? "auto_edit";
     const state = this.newWorkerSelection(workspace, input);
     const scored = await this.scoreTask(workspace, input.prompt ?? "", input.profile ?? "quick_fix", input.override);
     const pick = this.workerPick(state);
@@ -723,6 +735,11 @@ export class RunOrchestrator {
     const dirtyRepo = await this.deps.worktreeManager.isDirty(workspace.rootPath);
 
     const warnings: string[] = [];
+    if (permissionMode === "full_auto") {
+      warnings.push(adapterId === "claude-code"
+        ? "Claude Full auto runs shell commands without a filesystem sandbox. Protected files and merge checks still apply."
+        : "Full auto runs without asking for permission in the work folder. Protected files and merge checks still apply.");
+    }
     if (dirtyRepo) warnings.push("Repository has uncommitted changes; commit or stash before starting.");
     if (pool && !membership) warnings.push("No healthy provider membership is available.");
     if (input.membershipId && membership && membership.id !== input.membershipId) {
@@ -762,6 +779,7 @@ export class RunOrchestrator {
     return {
       workspaceId: workspace.id,
       profile: input.profile ?? "quick_fix",
+      permissionMode,
       selectedMembershipId: membership?.id ?? null,
       waits,
       adapter: adapterId,
@@ -781,6 +799,7 @@ export class RunOrchestrator {
     return this.deps.repo.runInTransaction(() => {
       options.assertCanDispatch?.();
       const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile,
+        permissionMode: options.permissionMode,
         chatSessionId: options.chatSessionId, parentCheckpointId: options.fromCheckpoint?.id, issueNumber: options.issueNumber,
         selection: options.selection, dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey,
         queuedStart: queued ? options : undefined });
@@ -861,7 +880,8 @@ export class RunOrchestrator {
     const queuedOptions = this.deps.repo.models.queuedStart(taskId);
     // Registered as a transition so stopTask and stopAll also reach a task that is still bootstrapping.
     return this.withTransition(taskId, () => this.startRun(workspace, task.prompt, {
-      ...options, ...queuedOptions, profile: task.profile, chatSessionId: task.chatSessionId ?? undefined, issueNumber: task.issueNumber ?? undefined
+      ...options, ...queuedOptions, profile: task.profile, permissionMode: task.permissionMode ?? "auto_edit",
+      chatSessionId: task.chatSessionId ?? undefined, issueNumber: task.issueNumber ?? undefined
     }, pauseAtQuota).catch((err: unknown) => {
       const { code } = err as { code?: string };
       // A stop by the user always fails the row. Otherwise these codes leave it queued for a later attempt.
@@ -1021,7 +1041,8 @@ export class RunOrchestrator {
             const adapter = this.resolveAdapter(destination.adapter);
             routing = scored?.route(adapter.id);
             if (alternate) routing = this.pinnedRouting(alternate.target, routing, { ...options, prompt });
-            context = this.withWorkerModel({ ...context, adapter, membership: destination,
+            const fallback = this.claudeFallbackMode(context.adapter.id, destination.adapter, context.permissionMode);
+            context = this.withWorkerModel({ ...context, adapter, membership: destination, ...fallback,
               model: routing?.model ?? null, effort: routing?.effort ?? null,
               triedMemberships: new Set([...(excluded ?? context.triedMemberships), destination.id]) }, state, pick);
             reservation = this.reserveWorker(destination);
@@ -1107,6 +1128,7 @@ export class RunOrchestrator {
     }
     return this.startOrQueue(workspace, input.prompt, {
       profile: input.profile ?? source.profile,
+      permissionMode: input.permissionMode ?? "auto_edit",
       membershipId: input.membershipId,
       selection: input.selection ?? this.deps.repo.models.readTask(source.id).selection,
       chatSessionId: source.chatSessionId ?? undefined,
@@ -1162,6 +1184,7 @@ export class RunOrchestrator {
         rawPrompt,
         // A fix run edits files, so a read-only profile constraint must not follow it.
         profile: "quick_fix",
+        permissionMode: comment.externalId ? "auto_edit" : (task.permissionMode ?? "auto_edit"),
         workspace,
         worktreePath,
         branchName: branchName ?? "",
@@ -1481,6 +1504,7 @@ export class RunOrchestrator {
     const task = taskId
       ? this.deps.repo.getTask(taskId)!
       : this.createStartTask(workspace, prompt, options, skills);
+    const permissionMode = options.permissionMode ?? task.permissionMode ?? "auto_edit";
     // A crash during an earlier start leaves a worktree and branch that would block this one.
     if (task.worktreePath) {
       const failure = await this.rollbackWorktree(task.id, { workspace, worktreePath: task.worktreePath,
@@ -1520,6 +1544,7 @@ export class RunOrchestrator {
         taskId: task.id,
         rawPrompt: prompt,
         profile,
+        permissionMode,
         workspace,
         worktreePath,
         branchName,
@@ -1870,11 +1895,24 @@ export class RunOrchestrator {
     return switched;
   }
 
+  private claudeFallbackMode(
+    fromAdapterId: string | undefined,
+    toAdapterId: string,
+    mode: PermissionMode
+  ): { permissionMode: PermissionMode; permissionDowngraded: boolean } {
+    if (mode !== "full_auto" || fromAdapterId === "claude-code" || toAdapterId !== "claude-code") {
+      return { permissionMode: mode, permissionDowngraded: false };
+    }
+    return { permissionMode: "auto_edit", permissionDowngraded: true };
+  }
+
   private switchMembership(context: RunContext, next: ProviderMembershipConfig): RunContext {
+    const fallback = this.claudeFallbackMode(context.adapter.id, next.adapter, context.permissionMode);
     return {
       ...context,
       adapter: this.resolveAdapter(next.adapter),
       membership: next,
+      ...fallback,
       model: next.adapter === context.adapter.id ? context.model : this.deps.routingConfigLoader?.getConfig().tierModels[next.adapter]?.[context.tier] ?? null,
       attemptHandoffs: context.attemptHandoffs + 1,
       triedMemberships: new Set([...context.triedMemberships, next.id])
@@ -1995,6 +2033,7 @@ export class RunOrchestrator {
 
     let settingsFile: string | undefined;
     let mcpConfigFile: string | undefined;
+    let guardConfigFile: string | undefined;
     let restoreAgyMcp: (() => void) | undefined;
     const removeSettingsFile = () => {
       try {
@@ -2003,7 +2042,7 @@ export class RunOrchestrator {
         console.error("[acp-daemon] restoring agy MCP config failed:", err);
       }
       restoreAgyMcp = undefined;
-      for (const file of [settingsFile, mcpConfigFile]) {
+      for (const file of [settingsFile, mcpConfigFile, guardConfigFile]) {
         if (!file) continue;
         try {
           fs.unlinkSync(file);
@@ -2062,8 +2101,23 @@ export class RunOrchestrator {
       // Read again: the user may have turned the approval off since the task started.
       const testCommands = readOnly || adapter.id === "codex-cli" ? []
         : approvedTestCommands(this.deps.repo.getWorkspace(workspace.id) ?? workspace);
-      const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths],
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands);
+      const deniedAbs = [...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths];
+      let shellGuardCommand: string | undefined;
+      if (adapter.id === "claude-code" && !readOnly && context.permissionMode === "full_auto") {
+        guardConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-guard.json`);
+        const approvedCommandHashes = context.approvedActions.size > 0
+          ? repo.listInboxItems({ taskId, status: "approved" })
+            .filter((item) => item.kind === "permission" && typeof item.payload.fingerprint === "string" && context.approvedActions.has(item.payload.fingerprint))
+            .flatMap((item) => Array.isArray(item.payload.commandHashes)
+              ? item.payload.commandHashes.filter((h): h is string => typeof h === "string")
+              : [])
+          : [];
+        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, approvedCommandHashes });
+        const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
+        shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
+      }
+      const settings = buildCliSettingsPayload(adapter.id, deniedAbs,
+        mcpBridge && { serverName: mcpBridge.serverName, readOnly }, readOnlyPaths, testCommands, shellGuardCommand);
       // A long prompt is cut at its end, so the room for the hint is taken off first.
       const hint = [adapter.id === "antigravity-cli" && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
         .filter(Boolean).map((block) => `\n\n${block}`).join("");
@@ -2082,6 +2136,7 @@ export class RunOrchestrator {
         cwd: worktreePath, prompt: clampCliPrompt(request.promptText, MAX_PROMPT_CHARS - hintCost) + hint, settingsFile,
         addDirs: this.deps.skills && skillDirs(context.skills, offered),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
+        permissionMode: context.permissionMode,
         readOnly
       };
       cmd =
@@ -2090,7 +2145,11 @@ export class RunOrchestrator {
               ...input, sessionId: request.resumeSessionId
             })
           : adapter.buildCommand(input);
-      const env = accountEnv(membership, { ...this.taskEnv(taskId), ...mcpBridge?.env });
+      const env = accountEnv(membership, {
+        ...this.taskEnv(taskId),
+        ...mcpBridge?.env,
+        ...(guardConfigFile ? { QUIVER_SHELL_GUARD_CONFIG: guardConfigFile } : {})
+      });
       const command = membership && cmd.command === adapter.binary ? membership.binary : cmd.command;
       spawnedAt = Date.now();
       child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
@@ -2168,6 +2227,7 @@ export class RunOrchestrator {
         repo.setMergeQueuedAt(taskId, null);
         if (request.isInitial) repo.models.setQueuedStart(taskId, null);
         const comment = context.diffCommentId ? repo.setDiffCommentRun(context.diffCommentId, tempRun.id) : undefined;
+        if (context.permissionDowngraded) repo.setTaskPermissionMode(taskId, "auto_edit");
         const task = repo.updateTaskStatus(taskId, "running")!;
         const started = repo.appendEvent({ taskId, runId: tempRun.id, type: "run.started", logOffset: 0,
           payload: { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification } });
@@ -2195,6 +2255,9 @@ export class RunOrchestrator {
 
     if (committed.comment) this.broadcast({ kind: "diff.comment.updated", comment: committed.comment });
     this.broadcast({ kind: "task.updated", task: committed.task });
+    if (context.permissionDowngraded) {
+      this.warnOnce(taskId, "Switched to Auto-edit because Claude Full auto runs without a filesystem sandbox.");
+    }
     this.broadcast({ kind: "event", event: committed.started });
     if (committed.item) this.publishInboxResolved(committed.item);
     if (request.quotaHandoff) this.publishQuotaHandoff(request.quotaHandoff.from, run, request.quotaHandoff.reason);
@@ -2425,8 +2488,10 @@ export class RunOrchestrator {
       if (pick) {
         const reservation = this.reserveWorker(pick.membership);
         slotOwnedHere = true;
+        const fallback = this.claudeFallbackMode(from.context.adapter.id, pick.membership.adapter, from.context.permissionMode);
         const context = this.withWorkerModel({
           ...from.context,
+          ...fallback,
           membership: pick.membership,
           adapter: this.resolveAdapter(pick.membership.adapter),
           skills: await this.quotaSkills(from.context)
@@ -2478,10 +2543,18 @@ export class RunOrchestrator {
   }
 
   private checkEvent(active: ActiveRun, parsed: ParsedAdapterEvent): void {
-    const hit = detectCriticalAction(parsed);
+    const hits = detectCriticalActions(parsed);
+    const hit = active.context.permissionMode === "full_auto"
+      ? hits.find((entry) => entry.kind === "secret_access")
+      : hits[0];
     if (hit && !active.context.approvedActions.has(hit.fingerprint)) {
+      const externalComment = Boolean(active.context.diffCommentId && this.deps.repo.getDiffComment(active.context.diffCommentId)?.externalId);
       this.pauseRun(active, { kind: "permission", title: `Permission required: ${hit.kind}`,
-        detail: hit.detail, fingerprint: hit.fingerprint }, { fingerprint: hit.fingerprint, kind: hit.kind });
+        detail: hit.detail, fingerprint: hit.fingerprint }, {
+        fingerprint: hit.fingerprint, kind: hit.kind,
+        ...(hit.commandHashes?.length ? { commandHashes: hit.commandHashes } : {}),
+        ...(externalComment ? { externalComment: true } : {})
+      });
       return;
     }
     const trip = active.context.circuitBreaker?.recordEvent(parsed);
@@ -2505,8 +2578,12 @@ export class RunOrchestrator {
   }
 
   openInbox(taskId: string, runId: string | null, kind: InboxItem["kind"], title: string, detail: string, payload: Record<string, unknown>): InboxItem {
+    const scrubbed = scrubSecretsAndPii(detail).text;
+    const bounded = scrubbed.length > 4000
+      ? `${scrubbed.slice(0, 2400)}\n… (${scrubbed.length - 3900} characters omitted) …\n${scrubbed.slice(-1500)}`
+      : scrubbed;
     const result = this.deps.repo.runInTransaction(() => ({
-      item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: scrubSecretsAndPii(detail).text.slice(0, 4000), payload }),
+      item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: bounded, payload }),
       task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
     }));
     this.publishInbox(result);
@@ -2580,7 +2657,9 @@ export class RunOrchestrator {
       try {
         if (continuation.runId === null) {
           const start = repo.models.queuedStart(taskId);
-          await this.startRun(workspace, task.prompt, { ...start, taskId, profile: task.profile }, false, { state, claim });
+          await this.startRun(workspace, task.prompt, {
+            ...start, taskId, profile: task.profile, permissionMode: task.permissionMode ?? "auto_edit"
+          }, false, { state, claim });
         } else {
           await this.continueInboxRun(item, { state, claim, continuation });
         }
@@ -2593,12 +2672,19 @@ export class RunOrchestrator {
   }
 
   async resolveInboxItem(
-    inboxId: string, decision: ResolveInboxInput["decision"], note?: string, selection?: ModelSelection
+    inboxId: string, decision: ResolveInboxInput["decision"], note?: string, selection?: ModelSelection, switchToFullAuto?: boolean
   ): Promise<{ item: InboxItem; task: Task }> {
     const repo = this.deps.repo;
     const initial = repo.getInboxItem(inboxId);
     if (!initial) throw new Error(`Inbox item ${inboxId} not found`);
     if (initial.status !== "pending") throw inboxConflict();
+    if (switchToFullAuto === true && (initial.kind !== "permission" || decision !== "approved")) {
+      throw Object.assign(new Error("Switching to Full auto is only available when approving a permission request."), { code: "BAD_REQUEST" });
+    }
+    if (switchToFullAuto === true && (initial.payload.externalComment === true ||
+        Boolean(initial.runId && repo.findDiffCommentByRunId(initial.runId)?.externalId))) {
+      throw Object.assign(new Error("Switching to Full auto is not available while fixing an imported review comment."), { code: "BAD_REQUEST" });
+    }
     if (initial.kind === "quota_reached") {
       if (decision !== "approved" || !selection) {
         throw Object.assign(new Error("Choose a model to continue this task."), { code: "BAD_REQUEST" });
@@ -2624,10 +2710,13 @@ export class RunOrchestrator {
         throw new Error("No eligible provider membership is available");
       }
     }
-    const item = repo.runInTransaction(() => {
+    const { item, updatedTask } = repo.runInTransaction(() => {
       if (repo.getInboxItem(inboxId)?.status !== "pending" || repo.models.continuation(taskId)) throw inboxConflict();
-      return repo.resolveInboxItem(inboxId, decision, note)!;
+      const item = repo.resolveInboxItem(inboxId, decision, note)!;
+      const updatedTask = switchToFullAuto === true ? repo.setTaskPermissionMode(taskId, "full_auto") : null;
+      return { item, updatedTask };
     });
+    if (updatedTask) this.broadcast({ kind: "task.updated", task: updatedTask });
     this.publishInboxResolved(item);
 
     if (decision !== "approved") {
@@ -2695,6 +2784,12 @@ export class RunOrchestrator {
       skipVerification: started?.payload.skipVerification === true,
       model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
+      ...(() => {
+        const base = comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit");
+        return previous && previous.provider !== adapter.id
+          ? this.claudeFallbackMode(previous.provider, adapter.id, base)
+          : { permissionMode: base, permissionDowngraded: false };
+      })(),
       adapter, membership, acpConfig,
       deniedAbsPaths: this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, task.worktreePath, acpConfig),
       approvedActions: this.approvedActions(taskId), circuitBreaker: null, pauseReason: undefined

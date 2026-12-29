@@ -1,5 +1,5 @@
 import type {
-  AdapterCapabilities, ClassifiedError, EffortLevel, ErrorRules, EventType, QuotaWindow, TokenUsage
+  AdapterCapabilities, ClassifiedError, EffortLevel, ErrorRules, EventType, PermissionMode, QuotaWindow, TokenUsage
 } from "./schemas.js";
 
 export interface AdapterMcpBridgeConfig {
@@ -19,6 +19,7 @@ export interface AdapterRunInput {
   model?: string;
   effort?: EffortLevel;
   readOnly?: boolean;
+  permissionMode?: PermissionMode;
 }
 
 export interface AdapterResumeInput {
@@ -32,6 +33,7 @@ export interface AdapterResumeInput {
   model?: string;
   effort?: EffortLevel;
   readOnly?: boolean;
+  permissionMode?: PermissionMode;
 }
 
 export interface AdapterCommand {

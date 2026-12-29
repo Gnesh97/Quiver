@@ -41,6 +41,17 @@ function codexMcpArgs(bridge: AdapterMcpBridgeConfig | undefined): string[] {
   ];
 }
 
+function codexSandbox(input: AdapterRunInput): string {
+  return input.readOnly || input.permissionMode === "ask" ? "read-only" : "workspace-write";
+}
+
+function approvalArgs(input: AdapterRunInput): string[] {
+  if (input.readOnly) return [];
+  if (input.permissionMode === "ask") return ["-c", 'approval_policy="on-request"'];
+  if (input.permissionMode === "full_auto") return ["-c", 'approval_policy="never"'];
+  return [];
+}
+
 // --sandbox does not cover MCP servers, so read-only MCP turns load none from the user's config.
 function isolationArgs(input: AdapterRunInput): string[] {
   if (!input.readOnly || !input.mcpBridge) return [];
@@ -65,8 +76,9 @@ export class CodexCliAdapter implements AdapterContract {
     return {
       command: this.binary,
       args: [
-        "exec", "--json", "--color", "never", "--sandbox", input.readOnly ? "read-only" : "workspace-write",
-        "-C", input.cwd, ...isolationArgs(input), ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
+        "exec", "--json", "--color", "never", "--sandbox", codexSandbox(input),
+        "-C", input.cwd, ...approvalArgs(input), ...isolationArgs(input),
+        ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
     };
@@ -77,8 +89,9 @@ export class CodexCliAdapter implements AdapterContract {
     return {
       command: this.binary,
       args: [
-        "exec", "resume", "--json", "-c", `sandbox_mode="${input.readOnly ? "read-only" : "workspace-write"}"`,
-        ...isolationArgs(input), input.sessionId, ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
+        "exec", "resume", "--json", "-c", `sandbox_mode="${codexSandbox(input)}"`,
+        ...approvalArgs(input), ...isolationArgs(input), input.sessionId,
+        ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
     };

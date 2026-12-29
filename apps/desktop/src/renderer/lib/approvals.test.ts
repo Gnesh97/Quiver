@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { daemonApi } from "../api";
 import type { InboxItem } from "@acp/shared";
 import { approvalView, pendingApprovals, pendingQuota, shownIndex } from "./approvals";
 
@@ -9,6 +10,20 @@ const item = (kind: InboxItem["kind"], payload: Record<string, unknown> = {}): I
 const labels = (view: ReturnType<typeof approvalView>) => [view.approve, view.reject];
 
 describe("approvalView", () => {
+  it.each([undefined, false, true])("only sends a Full auto switch when requested (%s)", async (switchToFullAuto) => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const conn = { baseUrl: "http://localhost", wsUrl: "", token: "test", outdated: false };
+      await daemonApi.resolveInboxItem(conn, "i", "approved", undefined, undefined, switchToFullAuto);
+      expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toEqual(
+        switchToFullAuto ? { decision: "approved", switchToFullAuto: true } : { decision: "approved" }
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("asks to allow or deny a permission", () => expect(labels(approvalView(item("permission")))).toEqual(["Allow", "Deny"]));
   it("offers another try for a repeated error", () => {
     const view = approvalView(item("doom_loop"));

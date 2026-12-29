@@ -858,14 +858,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const canStart = Boolean(conn && selectedWs && input.prompt && !starting && !previewing &&
     selectionSchema(modelCatalog).safeParse(taskSelection).success);
 
-  async function handlePreview() {
+  async function handlePreview(previewInput: CreateTaskInput) {
     if (!conn || !canStart) return;
     setError(null);
     setPreviewing(true);
     const revision = ++previewRevisionRef.current;
     try {
-      const result = await daemonApi.previewDryRun(conn, input);
-      if (revision === previewRevisionRef.current) setPreview({ input, result, revision });
+      const result = await daemonApi.previewDryRun(conn, previewInput);
+      if (revision === previewRevisionRef.current) setPreview({ input: previewInput, result, revision });
     } catch (e: unknown) {
       setError(errorMessage(e));
     } finally {
@@ -1090,16 +1090,17 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
-  async function handleResolveInbox(id: string, decision: "approved" | "rejected") {
+  async function handleResolveInbox(id: string, decision: "approved" | "rejected", opts?: { switchToFullAuto?: boolean }) {
     if (!conn || resolvingInboxId) return;
     const pending = inboxItems.find((item) => item.id === id);
     if (pending && pendingQuota(inboxItems, pending.taskId)) return;
     setError(null);
     setResolvingInboxId(id);
     try {
-      const { item, task } = await daemonApi.resolveInboxItem(conn, id, decision);
+      const { item, task } = await daemonApi.resolveInboxItem(conn, id, decision, undefined, undefined, opts?.switchToFullAuto);
       updateInbox(item);
-      saved(decision === "approved" ? "Approval saved" : "Rejection saved");
+      if (decision === "approved" && opts?.switchToFullAuto) saved("Approval saved — switched to Full auto");
+      else saved(decision === "approved" ? "Approval saved" : "Rejection saved");
       setTasks((prev) => {
         const existing = prev.find((entry) => entry.id === task.id);
         return existing && existing.updatedAt > task.updatedAt ? prev : upsertById(prev, task);

@@ -58,10 +58,10 @@ describe("CheckpointStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old"))
       .toEqual({ ...(before as object), parent_checkpoint_id: null, issue_number: null, pr_number: null, pr_url: null, branch_pushed: 0,
-        selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null, queued_start_json: null });
+        selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null, queued_start_json: null, permission_mode: "auto_edit" });
     expect(new CheckpointStore(db).listByTask("task-old")).toEqual([]);
   });
 
