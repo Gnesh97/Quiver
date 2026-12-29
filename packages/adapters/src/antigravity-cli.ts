@@ -14,6 +14,13 @@ import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 import { asRecord, tokenUsage } from "./usage.js";
 
+function antigravityPermissionMode(input: AdapterRunInput): string {
+  // Plan mode prompts for MCP writes, so read-only MCP turns rely on the deny rules in settings.
+  if (input.readOnly) return input.mcpBridge && input.settingsFile ? "accept-edits" : "plan";
+  if (input.permissionMode === "ask") return "plan";
+  return input.permissionMode === "full_auto" ? "auto" : "accept-edits";
+}
+
 export class AntigravityCliAdapter implements AdapterContract {
   readonly id = "antigravity-cli";
   readonly binary = "agy";
@@ -44,8 +51,7 @@ export class AntigravityCliAdapter implements AdapterContract {
         "--output-format",
         "stream-json",
         "--mode",
-        // Plan mode stops at MCP writes to ask for approval, so read-only MCP turns rely on the deny rules in settings.
-        input.readOnly && !(input.mcpBridge && input.settingsFile) ? "plan" : "accept-edits",
+        antigravityPermissionMode(input),
         ...(input.addDirs ?? []).flatMap((dir) => ["--add-dir", dir]),
         ...extra,
         ...(input.settingsFile ? ["--settings", input.settingsFile] : []),

@@ -21,8 +21,10 @@ const LIMIT_STATUS = new Map<unknown, QuotaWindow["status"]>([
 
 // Plan mode blocks non-read-only MCP tools even when allowed, so read-only MCP turns use dontAsk.
 function claudePermissionMode(input: AdapterRunInput): string {
-  if (!input.readOnly) return "acceptEdits";
-  return input.mcpConfigFile ? "dontAsk" : "plan";
+  if (input.readOnly) return input.mcpConfigFile ? "dontAsk" : "plan";
+  if (input.permissionMode === "ask") return "plan";
+  if (input.permissionMode === "full_auto") return "bypassPermissions";
+  return "acceptEdits";
 }
 
 function claudeMcpArgs(input: AdapterRunInput): string[] {
