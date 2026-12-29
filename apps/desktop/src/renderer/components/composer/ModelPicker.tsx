@@ -64,6 +64,7 @@ export function ModelPicker({
               <BlurSwap valueKey={summary.text} className="min-w-0">
                 <span className="max-w-28 truncate">{value.mode === "pinned" ? value.primary.model : "Auto"}</span>
               </BlurSwap>
+              {appliesNextTurn && <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">Applies next turn</span>}
             </>
           ) : (
             <>
