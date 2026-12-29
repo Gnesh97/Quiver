@@ -253,6 +253,52 @@ describe("VaultSyncService", () => {
     expect(fs.readFileSync(second, "utf8")).toBe("Second original");
   });
 
+  it("preserves an oversized in-place write racing into the displaced inode on apply", async () => {
+    const { id } = await propose();
+    const origRename = fs.renameSync;
+    const huge = "H".repeat(135 * 1024);
+    let raced = false;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((oldPath, newPath) => {
+      const res = origRename.call(fs, oldPath, newPath);
+      if (!raced && String(newPath) === note && path.basename(String(oldPath)).startsWith(".quiver-tmp-")) {
+        raced = true;
+        // Write to the displaced hard-link backup inode (mirrors an open handle write on POSIX across all OSes).
+        const backupName = fs.readdirSync(path.dirname(note)).find((name) => name.startsWith(".quiver-orig-"))!;
+        fs.writeFileSync(path.join(path.dirname(note), backupName), huge, "utf8");
+      }
+      return res;
+    });
+    try {
+      await expect(service.applySync(id)).rejects.toMatchObject({ code: "CONFLICT" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(note, "utf8")).toBe(huge);
+    expect(new VaultStore(db).getSync(id)?.status).toBe("pending_review");
+  });
+
+  it("releases the undo claim when write fails before any mutation so undo can be retried", async () => {
+    const { id } = await propose();
+    await service.applySync(id);
+    const origWrite = fs.writeFileSync;
+    let failed = false;
+    const spy = vi.spyOn(fs, "writeFileSync").mockImplementation((target, data, opts) => {
+      if (!failed && typeof target === "string" && path.basename(target).startsWith(".quiver-tmp-")) {
+        failed = true;
+        throw Object.assign(new Error("EACCES: read-only"), { code: "EACCES" });
+      }
+      return origWrite.call(fs, target, data, opts as never);
+    });
+    try {
+      await expect(service.undoSync(id)).rejects.toThrow("Vault operation failed.");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(new VaultStore(db).getSync(id)?.status).toBe("applied");
+    expect((await service.undoSync(id)).status).toBe("undone");
+    expect(fs.readFileSync(note)).toEqual(original);
+  });
+
   it("resumes an interrupted undoing sync and restores remaining notes", async () => {
     const second = write(path.join(subpath, "second.md"), "Second original");
     response = {

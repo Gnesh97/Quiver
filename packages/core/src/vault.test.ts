@@ -8,7 +8,7 @@ import * as processTree from "./process-tree.js";
 import {
   commitVaultFiles, findVaultCommitBySyncId, gitRepoTopLevel, isForbiddenVaultRelPath, isMarkdownRelPath, isVaultGitRepo,
   loadVaultConfig, readFileHash, resolveReadOnlyVaultFolders, resolveVaultEditPath, resolveVaultSubpath,
-  saveVaultConfig, scrubSecretsOnly, sha256, undoVaultCommit, validateVaultRoot
+  saveVaultConfig, scrubSecretsOnly, sha256, undoVaultCommit, unstageMatchingCommitPaths, validateVaultRoot
 } from "./index.js";
 
 const project = "🏰 300-Projects/app";
@@ -334,8 +334,28 @@ it("captures short hashes under core.abbrev=5, finds Quiver-Sync commits, and ke
   const sha = await commitVaultFiles(app, [note], "notes: update app\n\nQuiver-Sync: vs_abc12345");
   expect(sha).toMatch(/^[0-9a-f]{40}$/);
   git("commit", "--allow-empty", "-m", "Later commit");
-  expect(await findVaultCommitBySyncId(app, "vs_abc12345")).toBe(sha);
+  expect(await findVaultCommitBySyncId(app, "vs_abc12345", undefined, [note])).toBe(sha);
   expect(await findVaultCommitBySyncId(app, "vs_missing")).toBeNull();
+
+  // Amended commit adding an unrelated file must be rejected even if the trailer survives.
+  const extra = path.join(root, "unrelated.md");
+  fs.writeFileSync(extra, "user work");
+  git("add", "unrelated.md");
+  const amended = path.join(app, "amended.md");
+  fs.writeFileSync(amended, "v1");
+  await commitVaultFiles(app, [amended], "notes: update app\n\nQuiver-Sync: vs_amend01");
+  git("add", "unrelated.md");
+  git("commit", "--amend", "--no-edit");
+  expect(await findVaultCommitBySyncId(app, "vs_amend01", undefined, [amended])).toBeNull();
+
+  // Interrupted undo after update-ref: unstage only entries still matching the sync commit.
+  const stagedSync = path.join(app, "interrupted.md");
+  fs.writeFileSync(stagedSync, "added by sync");
+  const interruptedSha = await commitVaultFiles(app, [stagedSync], "Added by sync");
+  git("update-ref", "HEAD", `${interruptedSha}^1`, interruptedSha!);
+  expect(git("diff", "--cached", "--name-only")).toContain("interrupted.md");
+  await unstageMatchingCommitPaths(app, interruptedSha!, [stagedSync]);
+  expect(git("diff", "--cached", "--name-only")).not.toContain("interrupted.md");
 
   // Stage a deletion on a sync target while leaving its working file untouched.
   const tracked = path.join(app, "del.md");

@@ -5,7 +5,8 @@ import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
   commitVaultFiles, findVaultCommitBySyncId, isForbiddenVaultRelPath, isMarkdownRelPath, isProcessAlive, isVaultGitRepo,
   killProcessTree, loadVaultConfig, ProcessError, processStartTime, resolveSelection, resolveVaultEditPath,
-  resolveVaultSubpath, runProcess, saveVaultConfig, scrubSecretsOnly, sha256, undoVaultCommit, validateVaultRoot
+  resolveVaultSubpath, runProcess, saveVaultConfig, scrubSecretsOnly, sha256, undoVaultCommit,
+  unstageMatchingCommitPaths, validateVaultRoot
 } from "@acp/core";
 import {
   initialSelectionState, MAX_VAULT_EDIT_BYTES, UpdateVaultConfigInputSchema, VaultCliOutputSchema,
@@ -114,7 +115,8 @@ function writeFileAtomic(filePath: string, data: Buffer | string, opts?: { creat
 }
 
 function replaceFileIfUnchanged(
-  filePath: string, relPath: string, data: Buffer | string, expectedHash: string | null, opts?: { mode?: number }
+  filePath: string, relPath: string, data: Buffer | string, expectedHash: string | null,
+  opts?: { mode?: number; onMutate?: () => void }
 ): void {
   const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
   if (!existing) {
@@ -127,6 +129,7 @@ function replaceFileIfUnchanged(
   const tmp = writeTempFile(filePath, data, targetMode);
   const backup = path.join(path.dirname(filePath), `.quiver-orig-${crypto.randomUUID()}`);
   let linked = false;
+  let keepBackup = false;
   try {
     try {
       fs.linkSync(filePath, backup);
@@ -142,10 +145,23 @@ function replaceFileIfUnchanged(
           currentStat.mtimeMs !== backupStat.mtimeMs || readBoundedHash(backup) !== expectedHash) {
         throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
       }
+      opts?.onMutate?.();
       fs.renameSync(tmp, filePath);
-      if (readBoundedHash(backup) !== expectedHash) {
-        // Restore the user's concurrent in-place write before failing.
-        fs.renameSync(backup, filePath);
+      let displacedMatches = false;
+      try {
+        displacedMatches = readBoundedHash(backup) === expectedHash;
+      } catch {
+        // Post-replacement check failed (e.g., an open handle grew the note past the read limit).
+        displacedMatches = false;
+      }
+      if (!displacedMatches) {
+        // Restore the user's concurrent in-place write before failing; keep backup if restore fails.
+        try {
+          fs.renameSync(backup, filePath);
+        } catch (restoreErr) {
+          keepBackup = true;
+          throw restoreErr;
+        }
         throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
       }
       return;
@@ -153,10 +169,11 @@ function replaceFileIfUnchanged(
     if (readBoundedHash(filePath) !== expectedHash) {
       throw coded("CONFLICT", scrub(`Note "${relPath}" was edited outside Quiver. Refresh and try again.`));
     }
+    opts?.onMutate?.();
     fs.renameSync(tmp, filePath);
   } finally {
     fs.rmSync(tmp, { force: true });
-    if (linked) fs.rmSync(backup, { force: true });
+    if (linked && !keepBackup) fs.rmSync(backup, { force: true });
   }
 }
 
@@ -226,14 +243,16 @@ function collectMissingDirs(absFiles: string[], vaultRoot: string): string[] {
 }
 
 function restoreConditional(
-  entries: SnapshotEntry[], createdDirs: string[], expectedAppliedHashes: (string | null)[]
+  entries: SnapshotEntry[], createdDirs: string[], expectedAppliedHashes: (string | null)[], onMutate?: () => void
 ): { skipped: string[] } {
   const skipped: string[] = [];
   for (const [i, entry] of entries.entries()) {
     const expected = expectedAppliedHashes[i] ?? null;
     if (entry.existed) {
       try {
-        replaceFileIfUnchanged(entry.absPath, entry.relPath, Buffer.from(entry.contentBase64, "base64"), expected, { mode: entry.mode });
+        replaceFileIfUnchanged(entry.absPath, entry.relPath, Buffer.from(entry.contentBase64, "base64"), expected, {
+          mode: entry.mode, onMutate
+        });
       } catch (err) {
         if (err instanceof Error && "code" in err && (err.code === "CONFLICT" || err.code === "FORBIDDEN" || err.code === "BAD_REQUEST")) {
           skipped.push(entry.relPath);
@@ -254,10 +273,12 @@ function restoreConditional(
       skipped.push(entry.relPath);
       continue;
     }
+    onMutate?.();
     fs.rmSync(entry.absPath, { force: true });
   }
   for (const dir of createdDirs) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && fs.readdirSync(dir).length === 0) {
+      onMutate?.();
       fs.rmdirSync(dir);
     }
   }
@@ -688,16 +709,22 @@ export class VaultSyncService {
         this.deps.vaultStore.updateSync(syncId, { status: "applied" });
         throw err;
       }
-      const result = sync.commitSha && await isVaultGitRepo(root, this.gitOpts)
-        ? await undoVaultCommit(root, sync.commitSha, absFiles, this.gitOpts) : null;
-      const { skipped } = restoreConditional(entries, createdDirs, sync.edits.map(e => e.appliedHash));
-      const notice = skipped.length ? `Restored unmodified notes. Kept outside edits in: ${skipped.join(", ")}.` : null;
-      const undoNotice = scrub([result?.notice, notice].filter(Boolean).join(" ")) || null;
-      const undone = this.broadcast(this.deps.vaultStore.updateSync(syncId, {
-        status: "undone", undoNotice, snapshotPath: null
-      }));
-      fs.rmSync(snapshotPath, { force: true });
-      return undone;
+      let mutated = false;
+      try {
+        const result = sync.commitSha && await isVaultGitRepo(root, this.gitOpts)
+          ? (mutated = true, await undoVaultCommit(root, sync.commitSha, absFiles, this.gitOpts)) : null;
+        const { skipped } = restoreConditional(entries, createdDirs, sync.edits.map(e => e.appliedHash), () => { mutated = true; });
+        const notice = skipped.length ? `Restored unmodified notes. Kept outside edits in: ${skipped.join(", ")}.` : null;
+        const undoNotice = scrub([result?.notice, notice].filter(Boolean).join(" ")) || null;
+        const undone = this.broadcast(this.deps.vaultStore.updateSync(syncId, {
+          status: "undone", undoNotice, snapshotPath: null
+        }));
+        fs.rmSync(snapshotPath, { force: true });
+        return undone;
+      } catch (err) {
+        if (!mutated) this.deps.vaultStore.updateSync(syncId, { status: "applied" });
+        throw err;
+      }
     });
   }
 
@@ -726,9 +753,12 @@ export class VaultSyncService {
             if (allKnown) {
               let gitNotice: string | null = null;
               if (sync.commitSha && await isVaultGitRepo(vaultRoot, this.gitOpts)) {
-                const stillThere = await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts);
+                const stillThere = await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts, absFiles);
                 if (stillThere === sync.commitSha) {
                   gitNotice = (await undoVaultCommit(vaultRoot, sync.commitSha, absFiles, this.gitOpts)).notice;
+                } else {
+                  // If the ref already moved back before crashing, clear matching staged entries left behind.
+                  await unstageMatchingCommitPaths(vaultRoot, sync.commitSha, absFiles, this.gitOpts).catch(() => undefined);
                 }
               }
               const appliedIndices = sync.edits
@@ -763,8 +793,11 @@ export class VaultSyncService {
         if (sync.edits.length > 0 && sync.edits.every((edit, i) => edit.appliedHash !== null && hashes[i] === edit.appliedHash)) {
           let commitSha = sync.commitSha;
           if (!commitSha) {
-            commitSha = await isVaultGitRepo(vaultRoot, this.gitOpts).catch(() => false)
-              ? await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts).catch(() => null)
+            const expectedFiles = sync.edits.map(edit => {
+              try { return resolveVaultEditPath(vaultRoot, sync.vaultSubpath, edit.relPath); } catch { return ""; }
+            });
+            commitSha = expectedFiles.every(Boolean) && await isVaultGitRepo(vaultRoot, this.gitOpts).catch(() => false)
+              ? await findVaultCommitBySyncId(vaultRoot, sync.id, this.gitOpts, expectedFiles).catch(() => null)
               : null;
           }
           store.updateSync(sync.id, { status: "applied", commitSha });

@@ -270,14 +270,62 @@ export async function commitVaultFiles(
 }
 
 export async function findVaultCommitBySyncId(
-  vaultRoot: string, syncId: string, opts?: VaultGitOptions
+  vaultRoot: string, syncId: string, opts?: VaultGitOptions, expectedFiles?: string[]
 ): Promise<string | null> {
   if (!/^vs_[0-9a-f-]+$/i.test(syncId)) return null;
   const out = await git(vaultRoot, [
     "log", "-n", "50", "--fixed-strings", `--grep=Quiver-Sync: ${syncId}`, "--format=%H"
   ], opts);
   const sha = out.split(/\r?\n/).find(line => /^[0-9a-f]{40,64}$/i.test(line));
-  return sha ?? null;
+  if (!sha) return null;
+  if (expectedFiles) {
+    const topLevel = await gitRepoTopLevel(vaultRoot, opts);
+    if (!topLevel) return null;
+    const expected = new Set(gitPaths(topLevel, expectedFiles).map(file => file.name));
+    const committed = (await git(vaultRoot, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha], opts))
+      .split("\0")
+      .filter(Boolean);
+    if (committed.length !== expected.size || committed.some(name => !expected.has(name))) return null;
+  }
+  return sha;
+}
+
+export async function unstageMatchingCommitPaths(
+  vaultRoot: string, commitSha: string, absFiles: string[], opts?: VaultGitOptions
+): Promise<void> {
+  if (!absFiles.length) return;
+  const topLevel = await gitRepoTopLevel(vaultRoot, opts);
+  if (!topLevel) return;
+  const paths = gitPaths(topLevel, absFiles);
+  const pathspecs = paths.map(file => file.pathspec);
+  let treeOut: string;
+  try {
+    // Run at repo top-level so ls-tree emits repo-relative names matching ls-files --full-name.
+    treeOut = await git(topLevel, ["ls-tree", "-r", "-z", commitSha, "--", ...pathspecs], opts);
+  } catch {
+    return;
+  }
+  const commitEntries = new Map<string, string>();
+  for (const record of treeOut.split("\0").filter(Boolean)) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, , hash] = record.slice(0, tab).split(" ");
+    if (mode && hash) commitEntries.set(record.slice(tab + 1), `${mode}:${hash}`);
+  }
+  const stageOut = await git(topLevel, ["ls-files", "--full-name", "--stage", "-z", "--", ...pathspecs], opts);
+  const matching: string[] = [];
+  for (const record of stageOut.split("\0").filter(Boolean)) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, hash, stage] = record.slice(0, tab).split(" ");
+    const name = record.slice(tab + 1);
+    if (stage === "0" && commitEntries.get(name) === `${mode}:${hash}`) {
+      matching.push(":(top,literal)" + name);
+    }
+  }
+  if (matching.length) {
+    await git(topLevel, ["reset", "-q", "HEAD", "--", ...matching], opts);
+  }
 }
 
 export async function undoVaultCommit(
