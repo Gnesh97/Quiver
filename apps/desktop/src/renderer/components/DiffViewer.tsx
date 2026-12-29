@@ -205,8 +205,12 @@ function DiffRow({ line, side, selected, onSelect }: {
   if (!line) return <div className="bg-secondary/40" />;
   const isSelected = selected.has(lineKey(line));
   const prefix = { add: "+", del: "-", context: " " }[line.kind];
-  const background = { add: "bg-ready/10", del: "bg-failed/10", context: "" }[line.kind];
-  const gutter = "w-10 shrink-0 select-none pr-2 text-right text-muted-foreground";
+  const background = {
+    add: "border-l-2 border-l-ready/75 bg-ready/[0.08]",
+    del: "border-l-2 border-l-failed/75 bg-failed/[0.08]",
+    context: "border-l-2 border-l-transparent",
+  }[line.kind];
+  const gutter = "w-10 shrink-0 select-none pr-2 text-right tabular-nums text-muted-foreground";
   return (
     <button type="button" aria-pressed={isSelected} onClick={(event) => onSelect(line, event.shiftKey)}
       className={"flex min-w-0 w-full items-start text-left hover:bg-secondary " + background + (isSelected ? " ring-1 ring-inset ring-working" : "")}>

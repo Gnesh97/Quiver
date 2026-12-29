@@ -218,7 +218,38 @@
   -webkit-app-region: no-drag;
 }
 
+@keyframes quiver-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+.thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--text-muted) 0%,
+    var(--text-muted) 35%,
+    var(--text-primary) 50%,
+    var(--text-muted) 65%,
+    var(--text-muted) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: quiver-shimmer 2.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .thinking-shimmer {
+    background: none;
+    color: var(--text-secondary);
+    animation: none;
+  }
+
   *,
   *::before,
   *::after {

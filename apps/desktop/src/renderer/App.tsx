@@ -10,7 +10,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { ChecksTab } from "./components/inspector/ChecksTab";
 import { ModelPicker } from "./components/composer/ModelPicker";
-import { ChatWork } from "./components/composer/ChatWork";
+import { ChatWork, type ChatWorkDraft } from "./components/composer/ChatWork";
 import { useModelDrafts } from "./state/useModelDrafts";
 import { activeWarning } from "./lib/active-quota";
 import { pendingQuota } from "./lib/approvals";
@@ -521,6 +521,7 @@ export function App() {
     selectedTaskId ?? undefined,
     Boolean(selectedTaskId && taskFinished)
   );
+  const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
   const showTaskVaultCard = view === "task" && Boolean(taskVaultCard) && Boolean(
     (project?.vaultSubpath && taskFinished) || taskVaultSync !== null
   );
@@ -735,35 +736,13 @@ export function App() {
               onStop={view === "chat"
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
-              controls={view === "chat" ? (<>
+              controls={view === "chat" ? (
                 <ModelPicker key={lead.key} label="Chat model" {...picker} value={lead.value}
                   appliesNextTurn={Boolean(leadState?.nextSelection)} disabled={activeChat?.status === "awaiting_model"}
                   onChange={leadSelection => activeChat
                     ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
                     : lead.onChange(leadSelection)} />
-                <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
-                  onChange={workerSelection => activeChat
-                    ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
-                    : worker.onChange(workerSelection)} />
-                {activeChat && (<>
-                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} outdated={outdatedDaemon} onStart={async (kind, request, selection, permissionMode) => {
-                  const options = { chatSessionId: activeChat.id, selection };
-                  if (kind === "task") return Boolean(await handleStartTask({
-                    workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
-                  }));
-                  const spec = await handleCreateSpec(request, undefined, options);
-                  if (spec) showCreatedSpec(spec);
-                  return Boolean(spec);
-                }} />
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
-                  <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
-                  Reply when finished
-                </label>
-                </>)}
-              </>) : mode === "guide" ? draftPicker("Note model", note) : (<>
-                <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
-                  {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-                </ComposerSelect>
+              ) : mode === "guide" ? draftPicker("Note model", note) : (<>
                 <ComposerSelect
                   label={outdatedDaemon ? "Restart Quiver to update the background service before changing permission mode." : "Permission mode"}
                   value={permissionMode}
@@ -787,6 +766,34 @@ export function App() {
                   <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setIssueOpen(true); }}>From issue</Button>
                 )}
               </>)}
+              options={view === "chat" ? (<>
+                <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
+                  onChange={workerSelection => activeChat
+                    ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
+                    : worker.onChange(workerSelection)} />
+                {activeChat && (<>
+                <ChatWork key={activeChat.id} {...picker} inherited={worker.value} outdated={outdatedDaemon}
+                  saved={chatWorkDrafts[activeChat.id]}
+                  onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
+                  onStart={async (kind, request, selection, permissionMode) => {
+                  const options = { chatSessionId: activeChat.id, selection };
+                  if (kind === "task") return Boolean(await handleStartTask({
+                    workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
+                  }));
+                  const spec = await handleCreateSpec(request, undefined, options);
+                  if (spec) showCreatedSpec(spec);
+                  return Boolean(spec);
+                }} />
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="The lead writes again when its tasks finish">
+                  <Switch size="sm" checked={activeChat.autoWake} onCheckedChange={(autoWake) => handleUpdateChat(activeChat.id, { autoWake })} />
+                  Reply when finished
+                </label>
+                </>)}
+              </>) : mode === "newTask" ? (
+                <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
+                  {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+                </ComposerSelect>
+              ) : undefined}
             />
           </>)}
         </main>
