@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdapterContract, AdapterRunInput, ModelSelection, ModelTarget, ProviderMembershipConfig, SpecPayload, Workspace, WsServerMessage } from "@acp/shared";
+import { VaultConfigSchema, type AdapterContract, type AdapterRunInput, type ModelSelection, type ModelTarget, type ProviderMembershipConfig, type SpecPayload, type VaultConfig, type Workspace, type WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import { isProcessAlive, processStartTime, WorktreeManager, type ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
@@ -58,11 +58,12 @@ const fake = {
   parseLine: (line: string) => ({ type: "run.output", summary: line, data: {}, highSignal: false })
 } as unknown as AdapterContract;
 
-function engineWith(memberships: ProviderMembershipConfig[], adapter: AdapterContract = fake, timeoutMs?: number) {
+function engineWith(memberships: ProviderMembershipConfig[], adapter: AdapterContract = fake, timeoutMs?: number, getVaultConfig?: () => VaultConfig) {
   const loader = { getConfig: () => ({ memberships, defaultCooldownSec: 60, errorRules: { rate_limit: [], auth: [], transient: [] },
     quota: { criticalRatio: 0.85, minHeadroomGain: 0.2 } }), getMembership: (id: string) => memberships.find((m) => m.id === id) };
   pool = new ProviderPool(repo, loader as unknown as ProvidersConfigLoader);
-  runningEngine = new SpecEngine({ repo, providerPool: pool, dataDir: dir, timeoutMs, resolveAdapter: () => adapter, onBroadcast: (msg) => broadcasts.push(msg) });
+  runningEngine = new SpecEngine({ repo, providerPool: pool, dataDir: dir, timeoutMs, getVaultConfig,
+    resolveAdapter: () => adapter, onBroadcast: (msg) => broadcasts.push(msg) });
   return runningEngine;
 }
 
@@ -629,6 +630,42 @@ describe("SpecEngine", () => {
       }
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("adds shared and project Vault folders as read-only on both spec passes", async () => {
+    const rootPath = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-spec-vault-")));
+    try {
+      const projectSubpath = "Projects/demo";
+      const folders = [path.join(rootPath, "Shared"), path.join(rootPath, projectSubpath)];
+      for (const folder of folders) fs.mkdirSync(folder, { recursive: true });
+      workspace = repo.updateWorkspaceVaultSubpath(workspace.id, projectSubpath);
+      const config = VaultConfigSchema.parse({ rootPath, sharedFolders: ["Shared"] });
+      const settings: string[][] = [];
+      const claude = {
+        ...fake, id: "claude-code",
+        buildCommand: (input: AdapterRunInput) => {
+          settings.push(JSON.parse(fs.readFileSync(input.settingsFile!, "utf8")).permissions.deny);
+          return fake.buildCommand(input);
+        }
+      } satisfies AdapterContract;
+
+      const { payload } = await run(engineWith([claudeMember("m1", 1), claudeMember("m2", 2)], claude, undefined, () => config));
+
+      expect(payload.status).toBe("awaiting_approval");
+      expect(calls).toHaveLength(2);
+      for (const [index, input] of calls.entries()) {
+        expect(input.addDirs).toEqual(expect.arrayContaining(folders));
+        expect(input.writableDirs ?? []).toEqual([]);
+        expect(input.prompt).toContain("# Attached Folders");
+        for (const folder of folders) {
+          const rulePath = folder.replaceAll("\\", "/").replace(/^([A-Z]):\//i, (_, drive: string) => `/${drive.toLowerCase()}/`);
+          expect(settings[index]).toEqual(expect.arrayContaining([`Edit(${rulePath})`, `Edit(${rulePath}/**)`]));
+          expect(input.prompt).toContain(`(read-only): ${folder}`);
+        }
+      }
+    } finally {
+      fs.rmSync(rootPath, { recursive: true, force: true });
     }
   });
 

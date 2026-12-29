@@ -22,12 +22,15 @@ import {
   SavePlaybookInputSchema,
   SetupInputSchema,
   StartAccountLoginInputSchema,
+  StartVaultSyncInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
   UpdateAttachedFoldersInputSchema,
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
   UpdateSelectionInputSchema,
+  UpdateVaultConfigInputSchema,
+  UpdateWorkspaceVaultInputSchema,
   type AttachedFolder,
   type AttachedFolderInput,
   type InboxItemStatus,
@@ -38,6 +41,7 @@ import {
   bootstrappedPaths,
   detectProjectSetup,
   effectiveDenyPaths,
+  isForbiddenVaultRelPath,
   loadAcpConfig,
   matchDenyPath,
   scrubSecretsAndPii,
@@ -66,6 +70,7 @@ import type { SpecEngine } from "../spec/spec-engine.js";
 import type { NoticeService } from "../quota/notice-service.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
+import type { VaultSyncService } from "../vault/vault-sync-service.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
 import { registerSkillRoutes } from "./skill-routes.js";
 import { SkillInstaller } from "../skills/skill-install.js";
@@ -146,6 +151,7 @@ export interface DaemonAppDeps {
   leadChat?: LeadChatOrchestrator;
   checkProposals?: CheckProposalService;
   specEngine?: SpecEngine;
+  vaultSync?: VaultSyncService;
   scheduler?: DagScheduler;
   mergeQueue?: MergeQueue;
   checkpoints?: Checkpoints;
@@ -193,7 +199,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
 
   app.post("/api/shutdown", (c) => {
     const isBusy = openWrites > 1 || deps.orchestrator.isActive || deps.leadChat?.isActive ||
-      deps.specEngine?.isActive || deps.mergeQueue?.isActive || deps.ptyManager?.isActive || deps.accountLogins?.isActive;
+      deps.specEngine?.isActive || deps.vaultSync?.isActive || deps.mergeQueue?.isActive || deps.ptyManager?.isActive || deps.accountLogins?.isActive;
     if (isBusy) return c.json({ error: "Tasks or terminals are still open" }, 409);
     shuttingDown = true;
     deps.onShutdown?.();
@@ -289,6 +295,75 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return codedError(c, err);
     }
   });
+
+  const { vaultSync } = deps;
+
+  app.get("/api/vault/config", (c) => vaultSync
+    ? c.json({ config: vaultSync.getConfig() })
+    : c.json({ error: "Vault sync unavailable" }, 503));
+
+  app.put("/api/vault/config", async (c) => {
+    if (!vaultSync) return c.json({ error: "Vault sync unavailable" }, 503);
+    const parsed = UpdateVaultConfigInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json({ config: await vaultSync.updateConfig(parsed.data) });
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
+  });
+
+  app.put("/api/workspaces/:id/vault", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const parsed = UpdateWorkspaceVaultInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const { vaultSubpath } = parsed.data;
+    if (vaultSubpath !== null && isForbiddenVaultRelPath(vaultSubpath)) {
+      return c.json({ error: "Protected vault folders cannot be mapped." }, 403);
+    }
+    const updated = deps.repo.updateWorkspaceVaultSubpath(workspace.id, vaultSubpath);
+    broadcast({ kind: "workspace.updated", workspace: updated });
+    return c.json({ workspace: updated });
+  });
+
+  app.get("/api/workspaces/:id/vault/syncs", (c) => {
+    const id = c.req.param("id");
+    if (!deps.repo.getWorkspace(id)) return c.json({ error: "Workspace not found" }, 404);
+    if (!vaultSync) return c.json({ error: "Vault sync unavailable" }, 503);
+    return c.json({ syncs: vaultSync.listSyncs(id) });
+  });
+
+  app.post("/api/workspaces/:id/vault/sync", async (c) => {
+    const id = c.req.param("id");
+    if (!deps.repo.getWorkspace(id)) return c.json({ error: "Workspace not found" }, 404);
+    if (!vaultSync) return c.json({ error: "Vault sync unavailable" }, 503);
+    const raw = await c.req.text();
+    let input: unknown;
+    try {
+      input = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    const parsed = StartVaultSyncInputSchema.safeParse(input);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      return c.json({ sync: await vaultSync.proposeForTask(id, parsed.data) });
+    } catch (err: unknown) {
+      return codedError(c, err);
+    }
+  });
+
+  for (const [action, method] of [["apply", "applySync"], ["discard", "discardSync"], ["undo", "undoSync"]] as const) {
+    app.post(`/api/vault/syncs/:id/${action}`, async (c) => {
+      if (!vaultSync) return c.json({ error: "Vault sync unavailable" }, 503);
+      try {
+        return c.json({ sync: await vaultSync[method](c.req.param("id")) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+  }
 
   app.post("/api/workspaces/:id/sync-config", async (c) => {
     const raw = await c.req.text();

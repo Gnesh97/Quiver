@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { WebSocket } from "ws";
-import type { AdapterContract, InboxItem, ModelSelection } from "@acp/shared";
+import { VaultConfigSchema, VaultSyncRecordSchema, type AdapterContract, type InboxItem, type ModelSelection } from "@acp/shared";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import { LeadChatOrchestrator } from "../chat/lead-chat-orchestrator.js";
 import { CheckProposalService } from "../mcp/check-proposals.js";
@@ -22,6 +22,7 @@ import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { createSecurityMiddleware, scopeMcpToken } from "./auth-middleware.js";
 import { buildMcpBridge, RunOrchestrator } from "../orchestrator/run-orchestrator.js";
 import { PtyTerminalManager } from "../terminal/pty-manager.js";
+import type { VaultSyncService } from "../vault/vault-sync-service.js";
 import { broadcastWithBackpressure, createDaemonApp, MAX_WS_BUFFERED_BYTES } from "./app.js";
 
 const tmpDirs: string[] = [];
@@ -269,6 +270,140 @@ function createFixture() {
   };
   return { dataDir, db, repo, worktreeManager, workspace, token, headers };
 }
+
+describe("Vault routes", () => {
+  it("gets and updates Vault config, validates input, and reports unavailable service", async () => {
+    const f = createFixture();
+    const config = VaultConfigSchema.parse({});
+    const updated = { ...config, sharedFolders: ["Shared"] };
+    const getConfig = vi.fn(() => config);
+    const updateConfig = vi.fn().mockResolvedValueOnce(updated)
+      .mockRejectedValueOnce(Object.assign(new Error("Invalid Vault root"), { code: "BAD_REQUEST" }));
+    const vaultSync = { getConfig, updateConfig } as unknown as VaultSyncService;
+    const url = "http://127.0.0.1:4000/api/vault/config";
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f), vaultSync });
+    const put = (body: unknown) => app.request(url, { method: "PUT", headers: f.headers, body: JSON.stringify(body) });
+    try {
+      const get = await app.request(url, { headers: f.headers });
+      expect(get.status).toBe(200);
+      expect(await get.json()).toEqual({ config });
+      expect(getConfig).toHaveBeenCalledOnce();
+
+      expect((await put({ sharedFolders: 42 })).status).toBe(400);
+      expect(updateConfig).not.toHaveBeenCalled();
+      const response = await put({ sharedFolders: ["Shared"] });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ config: updated });
+      expect(updateConfig).toHaveBeenCalledWith({ sharedFolders: ["Shared"] });
+      const error = await put({ rootPath: "missing" });
+      expect(error.status).toBe(400);
+      expect(await error.json()).toEqual({ error: "Invalid Vault root" });
+
+      const { app: withoutVault } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+      const unavailable = await withoutVault.request(url, { headers: f.headers });
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ error: "Vault sync unavailable" });
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("validates, persists, and broadcasts workspace Vault mappings", async () => {
+    const f = createFixture();
+    const { app, injectWebSocket } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+    injectWebSocket(server);
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${f.token}`);
+    const messages: unknown[] = [];
+    socket.on("message", (message) => messages.push(JSON.parse(message.toString())));
+    const put = (vaultSubpath: string | null, id = f.workspace.id) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${id}/vault`, {
+        method: "PUT", headers: f.headers, body: JSON.stringify({ vaultSubpath })
+      });
+    try {
+      await once(socket, "open");
+      const vaultSubpath = "🏰 300-Projects/demo";
+      const response = await put(vaultSubpath);
+      expect(response.status).toBe(200);
+      const { workspace } = await response.json();
+      expect(workspace.vaultSubpath).toBe(vaultSubpath);
+      expect(f.repo.getWorkspace(f.workspace.id)).toEqual(workspace);
+      await vi.waitFor(() => expect(messages).toContainEqual({ kind: "workspace.updated", workspace }));
+
+      const forbidden = await put(".obsidian");
+      expect(forbidden.status).toBe(403);
+      expect(await forbidden.json()).toEqual({ error: "Protected vault folders cannot be mapped." });
+      expect((await put("..")).status).toBe(400);
+      expect((await put(vaultSubpath, "missing")).status).toBe(404);
+      expect(f.repo.getWorkspace(f.workspace.id)?.vaultSubpath).toBe(vaultSubpath);
+      const cleared = await put(null);
+      expect(cleared.status).toBe(200);
+      expect(await cleared.json()).toMatchObject({ workspace: { vaultSubpath: null } });
+      expect(f.repo.getWorkspace(f.workspace.id)?.vaultSubpath).toBeNull();
+    } finally {
+      socket.terminate();
+      server.close();
+      f.db.close();
+    }
+  });
+
+  it("lists, proposes, applies, discards, and undoes Vault syncs", async () => {
+    const f = createFixture();
+    const id = "sync-id";
+    const sync = VaultSyncRecordSchema.parse({
+      id, workspaceId: f.workspace.id, status: "pending_review", mode: "preview", vaultSubpath: "Projects/demo",
+      summary: "Update notes", createdAt: "2026-12-29T00:00:00.000Z", updatedAt: "2026-12-29T00:00:00.000Z"
+    });
+    const listSyncs = vi.fn(() => [sync]);
+    const proposeForTask = vi.fn().mockResolvedValue(sync);
+    const applied = { ...sync, status: "applied" };
+    const discarded = { ...sync, status: "discarded" };
+    const undone = { ...sync, status: "undone" };
+    const applySync = vi.fn().mockResolvedValue(applied);
+    const discardSync = vi.fn(() => discarded);
+    const undoSync = vi.fn().mockResolvedValue(undone);
+    const vaultSync = { listSyncs, proposeForTask, applySync, discardSync, undoSync } as unknown as VaultSyncService;
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f), vaultSync });
+    const workspaceVault = `/api/workspaces/${f.workspace.id}/vault`;
+    const send = (url: string, method = "GET", body?: string) =>
+      app.request(`http://127.0.0.1:4000${url}`, { method, headers: f.headers, body });
+    try {
+      expect((await send("/api/workspaces/missing/vault/syncs")).status).toBe(404);
+      expect((await send("/api/workspaces/missing/vault/sync", "POST")).status).toBe(404);
+      const list = await send(`${workspaceVault}/syncs`);
+      expect(list.status).toBe(200);
+      expect(await list.json()).toEqual({ syncs: [sync] });
+      expect(listSyncs).toHaveBeenCalledWith(f.workspace.id);
+
+      expect((await send(`${workspaceVault}/sync`, "POST", "{")).status).toBe(400);
+      expect((await send(`${workspaceVault}/sync`, "POST", JSON.stringify({ mode: "invalid" }))).status).toBe(400);
+      expect(proposeForTask).not.toHaveBeenCalled();
+      for (const input of [{}, { taskId: "task-id", mode: "preview" }]) {
+        const response = await send(`${workspaceVault}/sync`, "POST", input.taskId ? JSON.stringify(input) : undefined);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ sync });
+        expect(proposeForTask).toHaveBeenLastCalledWith(f.workspace.id, input);
+      }
+
+      for (const [action, method, result] of [
+        ["apply", applySync, applied], ["discard", discardSync, discarded], ["undo", undoSync, undone]
+      ] as const) {
+        const response = await send(`/api/vault/syncs/${id}/${action}`, "POST");
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ sync: result });
+        expect(method).toHaveBeenCalledWith(id);
+      }
+      undoSync.mockRejectedValueOnce(Object.assign(new Error("Sync not found"), { code: "NOT_FOUND" }));
+      const error = await send("/api/vault/syncs/missing/undo", "POST");
+      expect(error.status).toBe(404);
+      expect(await error.json()).toEqual({ error: "Sync not found" });
+    } finally {
+      f.db.close();
+    }
+  });
+});
 
 describe("PUT /api/workspaces/:id/attached-folders", () => {
   it("persists the validated folders and broadcasts workspace.updated", async () => {
@@ -550,6 +685,7 @@ errorRules: {}
     const f = createFixture();
     const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
     const specEngine = { isActive: false };
+    const vaultSync = { isActive: false };
     const leadChat = { isActive: false };
     const mergeQueue = { isActive: false };
     const ptyManager = { isActive: false };
@@ -557,6 +693,7 @@ errorRules: {}
     const onShutdown = vi.fn();
     const { app } = createDaemonApp({ ...f, orchestrator, mcpTokens, onShutdown,
       specEngine: specEngine as unknown as SpecEngine,
+      vaultSync: vaultSync as unknown as VaultSyncService,
       leadChat: leadChat as unknown as LeadChatOrchestrator,
       mergeQueue: mergeQueue as unknown as MergeQueue,
       ptyManager: ptyManager as unknown as PtyTerminalManager });
@@ -577,7 +714,7 @@ errorRules: {}
     expect((await send("/api/shutdown")).status).toBe(409);
     finish();
     await running;
-    for (const component of [specEngine, leadChat, mergeQueue, ptyManager]) {
+    for (const component of [specEngine, vaultSync, leadChat, mergeQueue, ptyManager]) {
       component.isActive = true;
       expect((await send("/api/shutdown")).status).toBe(409);
       component.isActive = false;
