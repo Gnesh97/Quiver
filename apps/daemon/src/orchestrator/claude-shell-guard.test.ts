@@ -47,7 +47,11 @@ describe("evaluateShellGuard", () => {
     "rg query /repo/reference",
     "cp /repo/reference/notes ./local-notes.txt",
     "Copy-Item /repo/reference/notes ./local-notes.txt",
-    "cp /repo/reference/notes ./out.txt && echo ok > ./log.txt"
+    "cp /repo/reference/notes ./out.txt && echo ok > ./log.txt",
+    "git -C /repo/reference branch",
+    "git -C /repo/reference branch --list",
+    "git -C /repo/reference branch -a",
+    "git -C /repo/reference branch --show-current"
   ])("allows read-only inspection with %s", (command) => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, {
       ...config, readOnlyPaths: ["/repo/reference"]
@@ -64,7 +68,10 @@ describe("evaluateShellGuard", () => {
     "tar -xf /repo/archive.tar -C /repo/reference",
     "sed -i s/x/y/ /repo/reference/notes",
     'node -e "fs.writeFileSync(\'/repo/reference/notes\', \'x\')"',
-    "git -C /repo/reference reset --hard"
+    "git -C /repo/reference reset --hard",
+    "git -C /repo/reference branch new-branch",
+    "git -C /repo/reference branch -D old",
+    "git -C /repo/reference branch -m a b"
   ])("blocks writes to a read-only path with %s", (command) => {
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command } }, {
       ...config, readOnlyPaths: ["/repo/reference"], approvedCommandHashes: [hashShellCommand(command)]

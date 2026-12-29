@@ -113,14 +113,14 @@ export function validateAttachedFolders(
 }
 
 export function fitAttachedFoldersForArgv(
-  folders: readonly AttachedFolder[]
+  folders: readonly AttachedFolder[], maxChars = MAX_ATTACHED_DIR_CHARS
 ): { fitted: AttachedFolder[]; skipped: AttachedFolder[]; argvCost: number } {
   const fitted: AttachedFolder[] = [];
   const skipped: AttachedFolder[] = [];
   let argvCost = 0;
   for (const folder of folders) {
     const cost = folder.path.length + 13; // --add-dir "<path>" plus a trailing space
-    if (argvCost + cost > MAX_ATTACHED_DIR_CHARS) {
+    if (argvCost + cost > maxChars) {
       skipped.push(folder);
       continue;
     }
@@ -166,13 +166,8 @@ export function collectAttachedDeniedPaths(
   for (const folder of folders) {
     const metadata = new Set(ATTACHED_FOLDER_EXTRA_DENY.map(name => path.join(folder.path, name)));
     for (const directory of metadata) denyDirectory(directory);
-    const negations = patterns
-      .filter(raw => raw.startsWith("!"))
-      .map(raw => raw.slice(1).replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+|\/+$/g, ""));
     for (const raw of patterns) {
       if (raw.startsWith("!")) continue;
-      // Claude/agy deny rules lack gitignore negation, so skip raw globs that would block explicit exceptions.
-      if (negations.some(sample => sample && matchDenyPath(sample, [raw]))) continue;
       const pat = raw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
       if (pat.startsWith("/")) {
         const rel = pat.replace(/^\/+/, "");

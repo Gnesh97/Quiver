@@ -90,6 +90,9 @@ describe("attached folders", () => {
     expect(fitAttachedFoldersForArgv([...fitted, overflow])).toEqual({
       fitted, skipped: [overflow], argvCost: MAX_ATTACHED_DIR_CHARS
     });
+    expect(fitAttachedFoldersForArgv([folder, overflow], 1020)).toEqual({
+      fitted: [folder], skipped: [overflow], argvCost: 1013
+    });
   });
 
   it("skips deleted, duplicate and overlapping rows with warnings", () => {
@@ -114,11 +117,11 @@ describe("attached folders", () => {
     expect(result.warnings[1]).toMatch(/Target path changed/);
   });
 
-  it("adds metadata and nested secrets once, respecting scan depth, exclusions and negations", () => {
+  it("adds metadata and nested secrets once, respecting scan depth and fail-closed globs", () => {
     const folder = { id: "1", path: docs, label: "Docs", access: "read-only" as const };
     const denied = [
       ".obsidian", ".obsidian/**", ".trash", ".trash/**", ".git", ".git/**",
-      ".env", "**/.env", "*.pem", "**/*.pem", "*.key", "**/*.key", ".env.local", "a/b/id.key"
+      ".env", "**/.env", ".env.*", "**/.env.*", "*.pem", "**/*.pem", "*.key", "**/*.key", ".env.local", "a/b/id.key"
     ];
     for (const name of [".env", ".env.example", ".env.local", "a/b/id.key", "a/b/c/.env", "node_modules/.env", ".venv/.env", "dist/.env"]) {
       const file = path.join(docs, name);
@@ -127,8 +130,6 @@ describe("attached folders", () => {
     }
     const result = collectAttachedDeniedPaths([folder, folder], null);
     expect(result.sort()).toEqual(denied.map(name => path.join(docs, name)).sort());
-    expect(result).not.toContain(path.join(docs, ".env.*"));
-    expect(result).not.toContain(path.join(docs, "**/.env.*"));
     expect(result).not.toContain(path.join(docs, ".env.example"));
   });
 

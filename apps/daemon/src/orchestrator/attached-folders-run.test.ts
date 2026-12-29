@@ -93,3 +93,19 @@ it("warns and skips a deleted attachment while launching with the remaining fold
   expect(input.prompt).not.toContain(drafts);
   expect(warnings).toContainEqual(expect.stringContaining("Working notes"));
 });
+
+it("preserves a near-limit task prompt by omitting optional attached folder hints and overflow flags", async () => {
+  const f = setup("claude-code", { withSkills: false });
+  const drafts = path.join(f.home, "drafts");
+  fs.mkdirSync(drafts);
+  const workspace = f.repo.updateWorkspaceAttachedFolders(f.ws.id, [
+    { id: "drafts", label: "Working notes", path: drafts, access: "read-only" }
+  ]);
+  const ending = "KEEP_TASK_ENDING_VERBATIM";
+  const prompt = `${"t".repeat(23_600)} ${ending}`;
+  const { task } = await f.orchestrator.startOrQueue(workspace, prompt, { permissionMode: "auto_edit" });
+  const { input } = f.launches[0]!;
+  expect(input.prompt).toContain(ending);
+  expect(input.prompt).not.toContain("prompt truncated");
+  expect(warnings(f, task.id).join("\n")).toMatch(/budget|Omitted/);
+});

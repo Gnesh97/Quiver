@@ -653,4 +653,24 @@ describe("SpecEngine", () => {
       warn.mockRestore();
     }
   });
+
+  it("keeps the full prompt budget for near-limit Codex read-only spec reviews with attached folders", async () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-spec-codex-")));
+    const attached = Array.from({ length: 5 }, (_, i) => {
+      const target = path.join(folder, `d${i}-${"a".repeat(180)}`, "b".repeat(180));
+      fs.mkdirSync(target, { recursive: true });
+      return { id: `docs-${i}`, label: `Docs ${i}`, path: target, access: "read-only" as const };
+    });
+    workspace = repo.updateWorkspaceAttachedFolders(workspace.id, attached);
+    try {
+      const largeDraft = { ...draft, design: "d".repeat(22_000) };
+      replies = [fenced(largeDraft), fenced(review)];
+      const codex = { ...fake, id: "codex-cli" } as AdapterContract;
+      const { payload } = await run(engineWith([member("m1", 1), member("m2", 2)], codex));
+      expect(payload.status).toBe("awaiting_approval");
+      expect(calls).toHaveLength(2);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
 });

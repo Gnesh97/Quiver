@@ -68,7 +68,7 @@ export function buildLeadHandoffPrompt(input: {
 
   // The CLI prompt is clamped from the end, so old history is dropped before the current request can be cut.
   let prompt = build();
-  while ((history.length || catalog || (chosen && taskLines)) && clampCliPrompt(prompt, input.maxChars) !== prompt) {
+  while ((history.length || catalog || taskLines) && clampCliPrompt(prompt, input.maxChars) !== prompt) {
     if (history.length) history.shift();
     else if (catalog) catalog = undefined;
     else taskLines = "";

@@ -55,6 +55,7 @@ import {
   classifyEscalation,
   collectAttachedDeniedPaths,
   fitAttachedFoldersForArgv,
+  MAX_ATTACHED_DIR_CHARS,
   compileContext,
   computeRoutingSignals,
   formatAttachedFoldersPrompt,
@@ -2105,12 +2106,23 @@ export class RunOrchestrator {
       const readOnly = context.profile === "cross_review";
       // Read again: the user may have changed folder access or command approval since the task started.
       const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
+      const testCommands = readOnly || adapter.id === "codex-cli" ? []
+        : approvedTestCommands(currentWorkspace);
+      const coreHint = [
+        adapter.id === "antigravity-cli" && AGY_HINT,
+        testCommands.length > 0 && testHint(testCommands)
+      ]
+        .filter(Boolean).map((block) => `\n\n${block}`).join("");
+      const requiredCost = promptCost(request.promptText);
+      const coreHintCost = promptCost(coreHint);
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const { fitted: active, skipped, argvCost } = fitAttachedFoldersForArgv(resolvedActive);
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost));
+      const { fitted: active, skipped, argvCost } = adapter.id === "codex-cli"
+        ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
+        : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
       for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
-      if (warnings.length > 0) this.warnOnce(taskId, warnings.join("\n"));
       const codexReadOnlyDowngrade = adapter.id === "codex-cli" && !readOnly && context.permissionMode !== "ask" &&
         active.some((f) => f.access === "read-write");
       const forceReadOnly = readOnly || context.permissionMode === "ask" || adapter.id === "codex-cli";
@@ -2120,8 +2132,6 @@ export class RunOrchestrator {
       const attachedReadOnly = active.filter((folder) => forceReadOnly || folder.access === "read-only").map((folder) => folder.path);
       const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly])];
       const writableDirs = forceReadOnly ? [] : active.filter((folder) => folder.access === "read-write").map((folder) => folder.path);
-      const testCommands = readOnly || adapter.id === "codex-cli" ? []
-        : approvedTestCommands(currentWorkspace);
       const deniedAbs = [
         ...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths,
         ...collectAttachedDeniedPaths(active, context.acpConfig)
@@ -2143,14 +2153,16 @@ export class RunOrchestrator {
       const settings = buildCliSettingsPayload(adapter.id, deniedAbs,
         mcpBridge && { serverName: mcpBridge.serverName, readOnly },
         effectiveReadOnlyPaths, testCommands, shellGuardCommand);
-      // A long prompt is cut at its end, so the room for the hint is taken off first.
-      const hint = [
-        adapter.id === "antigravity-cli" && AGY_HINT,
-        testCommands.length > 0 && testHint(testCommands),
-        formatAttachedFoldersPrompt(active, forceReadOnly)
-      ]
-        .filter(Boolean).map((block) => `\n\n${block}`).join("");
-      const hintCost = [...hint].reduce((sum, character) => sum + promptCost(character), 0);
+      // A long prompt is cut at its end, so optional folder listings only appear if they fit beside task instructions.
+      const attachedPrompt = formatAttachedFoldersPrompt(active, forceReadOnly);
+      const attachedHint = attachedPrompt ? `\n\n${attachedPrompt}` : "";
+      const includeAttachedHint = attachedHint && requiredCost + coreHintCost + promptCost(attachedHint) + argvCost <= MAX_PROMPT_CHARS;
+      if (attachedHint && !includeAttachedHint) {
+        warnings.push("Omitted attached folder list from prompt to preserve task instructions.");
+      }
+      if (warnings.length > 0) this.warnOnce(taskId, warnings.join("\n"));
+      const hint = includeAttachedHint ? `${coreHint}${attachedHint}` : coreHint;
+      const hintCost = promptCost(hint);
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-settings.json`);
         writePrivateJson(settingsFile, settings);
@@ -2160,12 +2172,15 @@ export class RunOrchestrator {
         mcpConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-mcp.json`);
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
+      const addDirs = this.deps.skills || active.length > 0
+        ? [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path)])]
+        : undefined;
       const input = {
         mcpConfigFile, mcpBridge,
         cwd: worktreePath,
         prompt: clampCliPrompt(request.promptText, Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost)) + hint,
         settingsFile,
-        addDirs: [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path)])],
+        addDirs,
         ...(writableDirs.length > 0 ? { writableDirs } : {}),
         model: context.model ?? undefined, effort: context.effort ?? undefined,
         permissionMode: context.permissionMode,

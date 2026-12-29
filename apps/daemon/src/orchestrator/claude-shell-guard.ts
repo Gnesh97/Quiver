@@ -20,12 +20,53 @@ const SHELL_TOOL = /^(?:bash|powershell|pwsh|cmd|shell|run_command)$/i;
 const MUTATING_SHELL_RE = new RegExp([
   String.raw`(?:^|[\s;&|()])(?:tee|rm|rmdir|rd|del|erase|mv|move|ren|rename|touch|mkdir|md|ni|truncate|chmod|chown|chgrp|ln|mklink|icacls|attrib|dd|install|New-Item|Set-Content|Add-Content|Out-File|Remove-Item|Rename-Item|Move-Item|Clear-Content|Set-ItemProperty)(?:\.exe)?(?=$|[\s;&|()>])`,
   String.raw`\b(?:sed|perl)\s+-i\b`,
-  String.raw`\bgit(?:\.exe)?(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))*\s+(?:add|am|apply|branch|checkout|cherry-pick|clean|clone|commit|config|fetch|gc|init|merge|mv|pull|push|rebase|reset|restore|revert|rm|stash|submodule|switch|tag|worktree)\b`,
+  String.raw`\bgit(?:\.exe)?(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))*\s+(?:add|am|apply|checkout|cherry-pick|clean|clone|commit|config|fetch|gc|init|merge|mv|pull|push|rebase|reset|restore|revert|rm|stash|submodule|switch|tag|worktree)\b`,
   String.raw`\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|unlink(?:Sync)?|rmSync|mkdirSync|renameSync|copyFile(?:Sync)?|createWriteStream|os\.(?:remove|unlink))\s*\(|\bshutil\.`,
   String.raw`\bopen\([^)]*,\s*(?:mode\s*=\s*)?["'](?:[wax+]|r[bt]?\+)`
 ].join("|"), "i");
 const COPY_CMD_RE = /^(?:cp|copy|xcopy|robocopy|rsync|copy-item)(?:\.exe)?$/i;
 const ARCHIVE_EXTRACT_RE = /^(?:tar(?:\.exe)?\s+.*(?:-x|\b--extract\b)|unzip(?:\.exe)?\b)/i;
+const GIT_BRANCH_VALUE_FLAGS = /^(?:--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--abbrev|--color)$/i;
+const GIT_BRANCH_MUTATING_FLAGS = /^(?:-[dDmMcCfut]|--delete|--move|--copy|--force|--set-upstream-to(?:=.*)?|--unset-upstream|--edit-description|--create-reflog|--track(?:=.*)?)$/i;
+
+function isMutatingGitBranch(segment: string): boolean {
+  const tokens = splitShellTokens(segment);
+  if (!/^git(?:\.exe)?$/i.test(tokens[0] ?? "")) return false;
+  let i = 1;
+  while (i < tokens.length) {
+    const token = tokens[i]!;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree" || token === "--namespace") {
+      i += 2;
+    } else if (token.startsWith("-")) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  if (tokens[i]?.toLowerCase() !== "branch") return false;
+  const args = tokens.slice(i + 1);
+  let hasList = false;
+  let hasPositional = false;
+  for (let j = 0; j < args.length; j += 1) {
+    const arg = args[j]!;
+    if (arg === "--") {
+      if (j + 1 < args.length) hasPositional = true;
+      break;
+    }
+    if (GIT_BRANCH_MUTATING_FLAGS.test(arg) || /^-[a-z]*[dDmMcCfut][a-z]*$/.test(arg)) return true;
+    if (arg === "--list" || arg === "-l") {
+      hasList = true;
+      continue;
+    }
+    if (GIT_BRANCH_VALUE_FLAGS.test(arg)) {
+      j += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    hasPositional = true;
+  }
+  return !hasList && hasPositional;
+}
 
 function splitShellTokens(segment: string): string[] {
   return (segment.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? []).map((t) => t.replace(/^["']|["']$/g, ""));
@@ -119,7 +160,7 @@ function writesToReadOnlyPath(command: string, readOnlyPaths: readonly string[])
       }
       continue;
     }
-    if (MUTATING_SHELL_RE.test(stripped)) {
+    if (MUTATING_SHELL_RE.test(stripped) || isMutatingGitBranch(stripped)) {
       const hit = referencesDeniedPath(stripped, readOnlyPaths);
       if (hit) return hit;
     }

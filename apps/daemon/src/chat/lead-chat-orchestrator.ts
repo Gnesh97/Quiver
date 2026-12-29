@@ -27,6 +27,7 @@ import {
   changeSelection,
   collectAttachedDeniedPaths,
   fitAttachedFoldersForArgv,
+  MAX_ATTACHED_DIR_CHARS,
   formatAttachedFoldersPrompt,
   isProcessAlive,
   killProcessTree,
@@ -795,12 +796,24 @@ export class LeadChatOrchestrator {
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "lead", workspace.id, session.id, undefined, attemptId) : undefined;
       const mcpConfigFile =
         mcpBridge && adapter.id === "claude-code" ? writeTemp("mcp", mcpConfigPayload(mcpBridge)) : undefined;
+      // agy's MCP config lives in its cwd, so it runs outside the user's repo (which must stay clean) and adds it.
+      let cwd = workspace.rootPath;
+      let prefix = "";
+      if (mcpBridge && adapter.id === "antigravity-cli") {
+        cwd = path.join(this.deps.dataDir, "agy-lead", workspace.id);
+        writeAgyMcpConfig(cwd, mcpBridge);
+        prefix = projectLine(workspace.rootPath);
+      }
+      const requiredCost = promptCost(turn.prompt(Boolean(mcpBridge), prefix, 0));
       const skillReadOnlyPaths = await this.deps.skills?.readOnlyPaths();
       const currentWorkspace = this.deps.repo.getWorkspace(workspace.id) ?? workspace;
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const { fitted: attachedFolders, skipped, argvCost } = fitAttachedFoldersForArgv(resolvedActive);
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost));
+      const { fitted: attachedFolders, skipped, argvCost } = adapter.id === "codex-cli"
+        ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
+        : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
       for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
       if (warnings.length > 0) console.warn("[acp-daemon] Lead Chat:", scrub(warnings.join("\n")));
       const promptBudget = Math.max(4_000, MAX_PROMPT_CHARS - argvCost);
@@ -826,14 +839,6 @@ export class LeadChatOrchestrator {
       if (settings && guardFile) {
         const permissions = settings.permissions as { allow?: string[]; deny?: string[] } | undefined;
         settings.permissions = { ...permissions, allow: [...(permissions?.allow ?? []), ...LEAD_READONLY_ALLOW_RULES] };
-      }
-      // agy's MCP config lives in its cwd, so it runs outside the user's repo (which must stay clean) and adds it.
-      let cwd = workspace.rootPath;
-      let prefix = "";
-      if (mcpBridge && adapter.id === "antigravity-cli") {
-        cwd = path.join(this.deps.dataDir, "agy-lead", workspace.id);
-        writeAgyMcpConfig(cwd, mcpBridge);
-        prefix = projectLine(workspace.rootPath);
       }
       notes = this.pendingCheckNotes.get(session.id);
       this.pendingCheckNotes.delete(session.id);

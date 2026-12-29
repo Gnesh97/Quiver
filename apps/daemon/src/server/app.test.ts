@@ -221,7 +221,7 @@ describe("Daemon HTTP security & task lifecycle", () => {
     });
     expect(taskRes.status).toBe(201);
     const created = (await taskRes.json()) as { task: { id: string }; run: { id: string } };
-    expect(buildCommand).toHaveBeenCalledWith(expect.objectContaining({ addDirs: [] }));
+    expect(buildCommand.mock.calls[0]?.[0].addDirs ?? []).toEqual([]);
     expect(buildCommand.mock.calls[0]?.[0].writableDirs).toBeUndefined();
     expect(repo.listEventsByTask(created.task.id)).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "task.warning", payload: expect.objectContaining({ summary: expect.stringContaining("Removed docs") }) })

@@ -8,6 +8,7 @@ import {
   TaskProfileIdSchema,
   initialSelectionState,
   MAX_PROMPT_CHARS,
+  promptCost,
   type AdapterContract,
   type ApproveSpecInput,
   type Artifact,
@@ -23,7 +24,7 @@ import {
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
-  changeSelection, collectAttachedDeniedPaths, fitAttachedFoldersForArgv, formatAttachedFoldersPrompt, isProcessAlive, loadAcpConfig, planDag,
+  changeSelection, collectAttachedDeniedPaths, fitAttachedFoldersForArgv, formatAttachedFoldersPrompt, isProcessAlive, loadAcpConfig, MAX_ATTACHED_DIR_CHARS, planDag,
   ProcessError, processStartTime, resolveActiveAttachedFolders, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
@@ -390,7 +391,11 @@ export class SpecEngine {
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: cwd, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const { fitted: active, skipped, argvCost } = fitAttachedFoldersForArgv(resolvedActive);
+      const basePromptCost = promptCost(prompt);
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - basePromptCost));
+      const { fitted: active, skipped, argvCost } = adapter.id === "codex-cli"
+        ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
+        : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
       for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
       if (warnings.length > 0) console.warn("[acp-daemon] Spec:", scrub(warnings.join("\n")));
       const promptBudget = Math.max(4_000, MAX_PROMPT_CHARS - argvCost);
@@ -413,7 +418,8 @@ export class SpecEngine {
       const attachedHint = formatAttachedFoldersPrompt(active, true);
       const withFolders = attachedHint ? `${prompt}\n\n${attachedHint}` : prompt;
       const command = adapter.buildCommand({
-        cwd, prompt: clampCliPrompt(withFolders, promptBudget) === withFolders ? withFolders : prompt, addDirs: attachedPaths,
+        cwd, prompt: clampCliPrompt(withFolders, promptBudget) === withFolders ? withFolders : prompt,
+        ...(attachedPaths.length > 0 ? { addDirs: attachedPaths } : {}),
         readOnly: true, settingsFile, model: target?.model, effort: target?.reasoningEffort
       });
       const env = accountEnv(membership);

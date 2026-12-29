@@ -1033,4 +1033,20 @@ describe("LeadChatOrchestrator", () => {
     expect(prompt).toContain(request);
     expect(prompt).not.toContain("prompt truncated");
   });
+
+  it("preserves a near-limit fresh chat request with a selected skill when attached folders overflow", async () => {
+    createLead([["claude-a", "claude-code"]]);
+    const mine = writeSkill("mine", "s".repeat(1_500));
+    attachTempFolder();
+    const session = newSession();
+    const ending = "KEEP_CHAT_REQUEST_ENDING";
+    const request = `${"q".repeat(21_000)} ${ending}`;
+
+    await lead.sendMessage(session.id, request, [mine]);
+
+    const { prompt } = calls[0]!.input;
+    expect(prompt).toContain("s".repeat(100));
+    expect(prompt).toContain(ending);
+    expect(prompt).not.toContain("prompt truncated");
+  });
 });
