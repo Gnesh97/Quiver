@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
+import { shortenDisplayPath } from "@/lib/path-shorten";
 import type { SkillEntry, SkillTag } from "@/lib/skills";
 import { cn } from "@/lib/utils";
 
@@ -86,7 +87,7 @@ export function SkillRow({ entry, actions, problem, onOpen, onToggle, onDelete }
 
   return (
     <RowLayout name={skill.name} tags={tags} description={skill.description} problem={failure ?? problem ?? skill.error}
-      footer={(skill.error || folder) && <p className="font-mono text-xs leading-5 text-subtle-foreground [overflow-wrap:anywhere]">{skill.dir}</p>}>
+      footer={(skill.error || folder) && <p title={skill.dir} className="font-mono text-xs leading-5 text-subtle-foreground [overflow-wrap:anywhere]">{shortenDisplayPath(skill.dir)}</p>}>
       {actions}
       {editable ? (<>
         <Button type="button" size="xs" variant="ghost" aria-label={`Edit ${label}`} disabled={deleting} onClick={onOpen}>Edit</Button>

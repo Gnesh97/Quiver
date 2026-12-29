@@ -942,6 +942,31 @@ describe("first run to approved change", () => {
     }
   });
 
+  it("toggles the accounts popover, hides Changes on specs/skills, and opens composer options", async () => {
+    const accountsPill = page.getByRole("button", { name: /^AI accounts:/ });
+    await accountsPill.click();
+    await page.getByRole("button", { name: "Check again" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Check again" }).waitFor({ state: "detached" });
+
+    const changesToggle = button("Changes");
+    if (await changesToggle.getAttribute("aria-pressed") !== "true") await changesToggle.click();
+    const inspector = page.getByRole("complementary", { name: "Changes" });
+    await inspector.waitFor({ state: "visible" });
+
+    await button("Feature specs").click();
+    await inspector.waitFor({ state: "hidden" });
+    await button("Skills").click();
+    await inspector.waitFor({ state: "hidden" });
+    await button("Chat").click();
+    await inspector.waitFor({ state: "visible" });
+
+    await button("Options").click();
+    await page.getByRole("button", { name: "Default task model" }).waitFor();
+    await page.keyboard.press("Escape");
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

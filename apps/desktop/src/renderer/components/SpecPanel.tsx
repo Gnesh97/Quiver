@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { FileText } from "lucide-react";
 import { SpecPayloadSchema } from "@acp/shared";
 import type { Artifact, SpecPayload } from "@acp/shared";
 import { afterKeys, resolvedInputs, unresolvedRedFlags } from "../lib/spec";
@@ -67,7 +68,9 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
 
   return (
     <div className="space-y-3">
-      <p role="status" className="text-foreground">{statusText[status]}</p>
+      <p role="status" className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 font-medium tabular-nums text-foreground">
+        {statusText[status]}
+      </p>
       {payload.error && <p className="whitespace-pre-wrap break-words text-failed">{payload.error}</p>}
       {payload.sameMembershipFallback && <p className="text-attention">One account wrote and reviewed this spec, because no other was free.</p>}
       {review && <Text title="Final spec" text={review.finalSpec} />}
@@ -77,31 +80,33 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
         <>
           <List title="Edge cases" items={review.edgeCases} />
           <List title="Cost and risk" items={review.costRisks} />
-          <table className="w-full border-collapse text-left">
-            <caption className="mb-1 text-left font-medium text-foreground">Assumptions</caption>
-            <thead className="text-subtle-foreground">
-              <tr><th className="p-1">Kind</th><th className="p-1">Statement</th><th className="p-1">Resolution</th></tr>
-            </thead>
-            <tbody>
-              {review.assumptions.map((a) => (
-                <tr key={a.id} className={`border-t border-border align-top ${a.redFlag ? "bg-failed/10" : ""}`}>
-                  <td className="p-1">
-                    {a.kind}<br /><span className="text-muted-foreground">{a.severity}{a.redFlag ? " · red flag" : ""}</span>
-                  </td>
-                  <td className="break-words p-1">
-                    {a.statement}
-                    {a.rationale && <p className="text-muted-foreground">{a.rationale}</p>}
-                  </td>
-                  <td className="p-1">
-                    <input aria-label={`Resolution for ${a.statement}`} aria-required={a.redFlag} maxLength={2000}
-                      disabled={!editable} value={(editable ? inputs[a.id] : payload.resolutions[a.id]) ?? ""}
-                      onChange={(e) => onInput(a.id, e.target.value)}
-                      className={field} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-white/[0.02]">
+            <table className="w-full border-collapse text-left">
+              <caption className="p-2.5 text-left font-medium text-foreground">Assumptions</caption>
+              <thead className="text-subtle-foreground">
+                <tr><th className="p-1">Kind</th><th className="p-1">Statement</th><th className="p-1">Resolution</th></tr>
+              </thead>
+              <tbody>
+                {review.assumptions.map((a) => (
+                  <tr key={a.id} className={`border-t border-border align-top ${a.redFlag ? "bg-failed/10" : ""}`}>
+                    <td className="p-1">
+                      {a.kind}<br /><span className="text-muted-foreground">{a.severity}{a.redFlag ? " · red flag" : ""}</span>
+                    </td>
+                    <td className="break-words p-1">
+                      {a.statement}
+                      {a.rationale && <p className="text-muted-foreground">{a.rationale}</p>}
+                    </td>
+                    <td className="p-1">
+                      <input aria-label={`Resolution for ${a.statement}`} aria-required={a.redFlag} maxLength={2000}
+                        disabled={!editable} value={(editable ? inputs[a.id] : payload.resolutions[a.id]) ?? ""}
+                        onChange={(e) => onInput(a.id, e.target.value)}
+                        className={field} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
       {plan && (
@@ -109,7 +114,7 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
           <h3 className="mb-1 font-medium text-foreground">Tasks</h3>
           <ul className="space-y-1">
             {plan.nodes.map((node) => (
-              <li key={node.key} className="rounded-md border border-border p-2">
+              <li key={node.key} className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-2.5 surface-highlight">
                 <span className="font-mono text-foreground">{node.key}</span> {node.title} <span className="text-muted-foreground">({node.profile})</span>
                 {node.dependsOn.length > 0 && <p className="text-muted-foreground">{afterKeys(node)}</p>}
                 <p className="break-words text-muted-foreground">Files: {node.files.join(", ") || "none listed"}</p>
@@ -120,7 +125,7 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
         </div>
       )}
       {editable && (
-        <Button size="sm" type="button" disabled={open > 0 || approving}
+        <Button size="sm" type="button" className="active:scale-[0.98]" disabled={open > 0 || approving}
           onClick={() => { setApproving(true); void onApprove(resolvedInputs(inputs)).finally(() => setApproving(false)); }}>
           Approve and start
         </Button>
@@ -149,13 +154,15 @@ export function SpecPanel({ specs, selectedId, onSelect, request, onRequestChang
 
   return (
     <section aria-label="Spec" className="flex min-h-0 flex-1 flex-col gap-3 text-xs">
-      <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <form className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 surface-highlight"
+        onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <textarea aria-label="Spec request" placeholder="Describe what to specify and build..." maxLength={8000}
           value={request} disabled={creating} onChange={(e) => onRequestChange(e.target.value)}
           className={`min-h-20 resize-y ${field}`} />
         <div className="flex flex-wrap items-center gap-2">
           {modelPicker}
-          <Button size="sm" variant="secondary" type="submit" disabled={!canCreate || creating || !request.trim()}>
+          <Button size="sm" variant="secondary" type="submit" className="active:scale-[0.98]"
+            disabled={!canCreate || creating || !request.trim()}>
             {creating ? "Creating..." : "Create spec"}
           </Button>
         </div>
@@ -169,7 +176,13 @@ export function SpecPanel({ specs, selectedId, onSelect, request, onRequestChang
       )}
       {spec && notice}
       <div className="min-h-0 flex-1 overflow-auto">
-        {!spec ? <p className="text-subtle-foreground">No specs yet.</p>
+        {!spec ? (
+          <div className="canvas-dot-grid flex flex-col items-center justify-center gap-2 rounded-xl border border-white/[0.08] px-6 py-10 text-center">
+            <FileText aria-hidden="true" className="size-5 text-muted-foreground" />
+            <p className="text-sm font-medium text-foreground">No specs yet.</p>
+            <p className="max-w-sm text-xs leading-5 text-muted-foreground">Describe a feature above to draft a plan, review assumptions, and split the work into tasks.</p>
+          </div>
+        )
           : parsed?.success ? (
             <SpecReviewView key={spec.id} payload={parsed.data} inputs={inputsBySpec[spec.id] ?? {}}
               onInput={(id, text) => onInput(spec.id, id, text)}
