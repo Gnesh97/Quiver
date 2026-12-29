@@ -287,6 +287,29 @@ export const UpdateDiffCommentInputSchema = z.object({
 });
 export type UpdateDiffCommentInput = z.infer<typeof UpdateDiffCommentInputSchema>;
 
+export const AttachedFolderAccessSchema = z.enum(["read-only", "read-write"]);
+export type AttachedFolderAccess = z.infer<typeof AttachedFolderAccessSchema>;
+
+export const AttachedFolderSchema = z.object({
+  id: z.string().min(1),
+  path: z.string().min(1).max(1000),
+  label: z.string().trim().min(1).max(80),
+  access: AttachedFolderAccessSchema.default("read-only")
+});
+export type AttachedFolder = z.infer<typeof AttachedFolderSchema>;
+
+export const AttachedFolderInputSchema = z.object({
+  path: z.string().trim().min(1).max(1000),
+  label: z.string().trim().min(1).max(80).optional(),
+  access: AttachedFolderAccessSchema.default("read-only")
+});
+export type AttachedFolderInput = z.infer<typeof AttachedFolderInputSchema>;
+
+export const UpdateAttachedFoldersInputSchema = z.object({
+  folders: z.array(AttachedFolderInputSchema).max(12)
+});
+export type UpdateAttachedFoldersInput = z.infer<typeof UpdateAttachedFoldersInputSchema>;
+
 export const WorkspaceSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -294,6 +317,7 @@ export const WorkspaceSchema = z.object({
   mainBranch: z.string().min(1).default("main"),
   allowBootstrapCommands: z.boolean().default(false),
   acpConfig: AcpProjectConfigSchema.nullable().default(null),
+  attachedFolders: z.array(AttachedFolderSchema).default([]),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime()
 });
@@ -1064,6 +1088,7 @@ export const WsServerMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("chat.session.deleted"), chatSessionId: z.string().min(1) }),
   z.object({ kind: z.literal("event"), event: EventSchema }),
   z.object({ kind: z.literal("task.updated"), task: TaskSchema }),
+  z.object({ kind: z.literal("workspace.updated"), workspace: WorkspaceSchema }),
   z.object({ kind: z.literal("provider.updated"), provider: ProviderStateSchema }),
   z.object({ kind: z.literal("providers.synced"), providers: z.array(ProviderStateSchema) }),
   QuotaNoticeViewSchema.extend({ kind: z.literal("quota.notice.updated") }),

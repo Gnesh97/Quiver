@@ -24,6 +24,7 @@ import {
   StartAccountLoginInputSchema,
   SteerTaskInputSchema,
   SupersedeMemoryInputSchema,
+  UpdateAttachedFoldersInputSchema,
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
   UpdateSelectionInputSchema,
@@ -40,6 +41,7 @@ import {
   scrubSecretsAndPii,
   suggestRouting,
   writeAcpYamlExclusive,
+  validateAttachedFolders,
   validateDiffRelPath,
   type RoutingConfigLoader,
   type WorktreeManager
@@ -133,6 +135,7 @@ export interface DaemonAppDeps {
   token: string;
   mcpTokens?: ScopedMcpTokens;
   dataDir: string;
+  configDir?: string;
   providerPool?: ProviderPool;
   accountLogins?: AccountLogins;
   quotaNotices?: NoticeService;
@@ -154,7 +157,7 @@ export interface DaemonAppDeps {
 
 const scrub = (text: string) => scrubSecretsAndPii(text).text;
 
-const CODE_STATUS = { BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409 } as const;
+const CODE_STATUS = { BAD_REQUEST: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409 } as const;
 
 function codedError(c: Context, err: unknown, fallback: 400 | 409 | 500 = 500) {
   const code = (err as { code?: keyof typeof CODE_STATUS } | null)?.code;
@@ -229,6 +232,23 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json(ws, 201);
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to create workspace" }, 409);
+    }
+  });
+
+  app.put("/api/workspaces/:id/attached-folders", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const parsed = UpdateAttachedFoldersInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    try {
+      const folders = validateAttachedFolders(parsed.data.folders, {
+        workspaceRoot: workspace.rootPath, dataDir: deps.dataDir, configDir: deps.configDir
+      });
+      const updated = deps.repo.updateWorkspaceAttachedFolders(workspace.id, folders);
+      broadcast({ kind: "workspace.updated", workspace: updated });
+      return c.json({ workspace: updated });
+    } catch (err: unknown) {
+      return codedError(c, err);
     }
   });
 

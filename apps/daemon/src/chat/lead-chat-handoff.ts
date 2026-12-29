@@ -26,12 +26,14 @@ export interface LeadSkillText {
 }
 
 /** `prefix` starts the prompt, so it is part of what has to fit. */
-export function buildLeadInitialPrompt(userMessage: string, mcpAvailable = true, { chosen, catalog }: LeadSkillText = {}, prefix = ""): string {
+export function buildLeadInitialPrompt(
+  userMessage: string, mcpAvailable = true, { chosen, catalog }: LeadSkillText = {}, prefix = "", maxChars?: number
+): string {
   const build = (list?: string) =>
     prefix + [leadPreamble(mcpAvailable), chosen, list, `# User\n${scrub(userMessage)}`].filter(Boolean).join("\n\n");
   // The prompt is cut at the end, where the user's message is.
   const prompt = build(catalog);
-  return clampCliPrompt(prompt) === prompt ? prompt : build();
+  return clampCliPrompt(prompt, maxChars) === prompt ? prompt : build();
 }
 
 export function buildLeadHandoffPrompt(input: {
@@ -42,6 +44,7 @@ export function buildLeadHandoffPrompt(input: {
   mcpAvailable?: boolean;
   skills?: LeadSkillText;
   prefix?: string;
+  maxChars?: number;
 }): string {
   const { chosen } = input.skills ?? {};
   let catalog = input.skills?.catalog;
@@ -65,7 +68,7 @@ export function buildLeadHandoffPrompt(input: {
 
   // The CLI prompt is clamped from the end, so old history is dropped before the current request can be cut.
   let prompt = build();
-  while ((history.length || catalog || (chosen && taskLines)) && clampCliPrompt(prompt) !== prompt) {
+  while ((history.length || catalog || taskLines) && clampCliPrompt(prompt, input.maxChars) !== prompt) {
     if (history.length) history.shift();
     else if (catalog) catalog = undefined;
     else taskLines = "";

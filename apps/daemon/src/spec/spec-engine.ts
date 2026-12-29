@@ -7,6 +7,8 @@ import {
   SpecReviewSchema,
   TaskProfileIdSchema,
   initialSelectionState,
+  MAX_PROMPT_CHARS,
+  promptCost,
   type AdapterContract,
   type ApproveSpecInput,
   type Artifact,
@@ -21,7 +23,10 @@ import {
   type WsServerMessage
 } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
-import { changeSelection, isProcessAlive, loadAcpConfig, planDag, ProcessError, processStartTime, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager } from "@acp/core";
+import {
+  changeSelection, collectAttachedDeniedPaths, fitAttachedFoldersForArgv, formatAttachedFoldersPrompt, isProcessAlive, loadAcpConfig, MAX_ATTACHED_DIR_CHARS, planDag,
+  ProcessError, processStartTime, resolveActiveAttachedFolders, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager
+} from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel, workerChoice } from "../orchestrator/model-choice.js";
 import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
@@ -33,6 +38,7 @@ export interface SpecEngineDeps {
   repo: DaemonRepository;
   providerPool: ProviderPool;
   dataDir: string;
+  configDir?: string;
   resolveAdapter?: (id: string) => AdapterContract;
   onBroadcast?: (msg: WsServerMessage) => void;
   timeoutMs?: number;
@@ -304,7 +310,7 @@ export class SpecEngine {
         if (switching && !this.specPayload(specId).pauseId) {
           this.save(specId, (latest) => ({ ...latest, pausedPass: pass, pauseId: crypto.randomUUID() }));
         }
-        const value = await this.runPass(membership, workspace.rootPath, prompt, schema, {
+        const value = await this.runPass(membership, workspace, prompt, schema, {
           target, identity,
           handleLimit: () => Boolean(target) || readState().nextSelection?.mode === "pinned",
           onPidAssigned: (childPid) => {
@@ -352,7 +358,7 @@ export class SpecEngine {
 
   private async runPass<T>(
     membership: ProviderMembershipConfig,
-    cwd: string,
+    workspace: Workspace,
     prompt: string,
     schema: JsonSchemaLike<T>,
     options: {
@@ -363,8 +369,6 @@ export class SpecEngine {
       onSpawn: (pid: number, child: ChildProcess) => void;
     }
   ): Promise<T> {
-    // Cutting it would hide the end of the draft from the reviewer.
-    if (clampCliPrompt(prompt) !== prompt) throw new Error("The request and draft are too long to be reviewed completely. Ask for a smaller spec.");
     const adapter = this.resolveAdapter(membership.adapter);
     const pool = this.deps.providerPool;
     const { target, identity, onPidAssigned, onSpawn, handleLimit } = options;
@@ -382,14 +386,42 @@ export class SpecEngine {
     const reservation = pool.acquireSlot(membership.id);
     let settingsFile: string | undefined;
     try {
-      const denied = this.bootstrapManager.collectDeniedAbsPaths(cwd, cwd, loadAcpConfig(cwd));
-      const settings = buildCliSettingsPayload(adapter.id, [...daemonPrivatePaths(this.deps.dataDir), ...denied]);
+      const { rootPath: cwd } = workspace;
+      const currentWorkspace = this.deps.repo.getWorkspace(workspace.id) ?? workspace;
+      const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
+        workspaceRoot: cwd, dataDir: this.deps.dataDir, configDir: this.deps.configDir
+      });
+      const basePromptCost = promptCost(prompt);
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - basePromptCost));
+      const { fitted: active, skipped, argvCost } = adapter.id === "codex-cli"
+        ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
+        : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
+      for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
+      if (warnings.length > 0) console.warn("[acp-daemon] Spec:", scrub(warnings.join("\n")));
+      const promptBudget = Math.max(4_000, MAX_PROMPT_CHARS - argvCost);
+      // Cutting it would hide the end of the draft from the reviewer.
+      if (clampCliPrompt(prompt, promptBudget) !== prompt) {
+        throw new Error("The request and draft are too long to be reviewed completely. Ask for a smaller spec.");
+      }
+      const attachedPaths = active.map((folder) => folder.path);
+      const acpConfig = loadAcpConfig(cwd);
+      const denied = [
+        ...daemonPrivatePaths(this.deps.dataDir), ...this.bootstrapManager.collectDeniedAbsPaths(cwd, cwd, acpConfig),
+        ...collectAttachedDeniedPaths(active, acpConfig)
+      ];
+      const settings = buildCliSettingsPayload(adapter.id, denied, undefined, attachedPaths);
       if (settings) {
         // The suffix lets startup reconciliation remove the file if the daemon crashes.
         settingsFile = path.join(this.deps.dataDir, "runs", `spec-${crypto.randomUUID().slice(0, 8)}-settings.json`);
         writePrivateJson(settingsFile, settings);
       }
-      const command = adapter.buildCommand({ cwd, prompt, readOnly: true, settingsFile, model: target?.model, effort: target?.reasoningEffort });
+      const attachedHint = formatAttachedFoldersPrompt(active, true);
+      const withFolders = attachedHint ? `${prompt}\n\n${attachedHint}` : prompt;
+      const command = adapter.buildCommand({
+        cwd, prompt: clampCliPrompt(withFolders, promptBudget) === withFolders ? withFolders : prompt,
+        ...(attachedPaths.length > 0 ? { addDirs: attachedPaths } : {}),
+        readOnly: true, settingsFile, model: target?.model, effort: target?.reasoningEffort
+      });
       const env = accountEnv(membership);
       const quota = quotaObserver(pool, membership, adapter, identity);
       let threadId: string | null = null;

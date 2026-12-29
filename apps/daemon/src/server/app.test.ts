@@ -74,7 +74,7 @@ describe("Daemon HTTP security & task lifecycle", () => {
     })).status).toBe(204);
   });
 
-  it("rejects missing token (401) and evil Host/Origin (403), and executes + logs a task", async () => {
+  it("enforces access and executes a task after an attached folder is deleted", async () => {
     const repoDir = createMockRepo();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-data-"));
     tmpDirs.push(dataDir);
@@ -84,6 +84,11 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const worktrees = new WorktreeManager();
     const token = "c".repeat(64);
 
+    const buildCommand = vi.fn<AdapterContract["buildCommand"]>(({ cwd }) => ({
+      command: process.execPath,
+      args: ["-e", `require('node:fs').writeFileSync('a.txt', 'changed\\n'); console.log('ok-line');`],
+      cwd
+    }));
     const fakeAdapter: AdapterContract = {
       id: "codex-cli",
       binary: process.execPath,
@@ -95,11 +100,7 @@ describe("Daemon HTTP security & task lifecycle", () => {
         supportsEffortFlag: false,
         supportsApprovalHook: false
       },
-      buildCommand: ({ cwd }) => ({
-        command: process.execPath,
-        args: ["-e", `require('node:fs').writeFileSync('a.txt', 'changed\\n'); console.log('ok-line');`],
-        cwd
-      }),
+      buildCommand,
       parseLine: (line, stream) => ({ type: "run.output", summary: line, data: { stream }, highSignal: false }),
       buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }),
       healthCheck: async () => ({ ok: true, version: "test", error: null }),
@@ -203,6 +204,16 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const ws = (await wsRes.json()) as { id: string; mainBranch: string };
     expect(ws.mainBranch).toBe("trunk");
 
+    const removed = fs.mkdtempSync(path.join(os.tmpdir(), "acp-removed-attachment-"));
+    tmpDirs.push(removed);
+    const attached = await app.request(`http://127.0.0.1:4000/api/workspaces/${ws.id}/attached-folders`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ folders: [{ path: removed, label: "Removed docs", access: "read-write" }] })
+    });
+    expect(attached.status).toBe(200);
+    fs.rmdirSync(removed);
+
     const taskRes = await app.request("http://127.0.0.1:4000/api/tasks", {
       method: "POST",
       headers: authHeaders,
@@ -210,6 +221,11 @@ describe("Daemon HTTP security & task lifecycle", () => {
     });
     expect(taskRes.status).toBe(201);
     const created = (await taskRes.json()) as { task: { id: string }; run: { id: string } };
+    expect(buildCommand.mock.calls[0]?.[0].addDirs ?? []).toEqual([]);
+    expect(buildCommand.mock.calls[0]?.[0].writableDirs).toBeUndefined();
+    expect(repo.listEventsByTask(created.task.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "task.warning", payload: expect.objectContaining({ summary: expect.stringContaining("Removed docs") }) })
+    ]));
 
     // Wait for mock adapter completion
     const deadline = Date.now() + 40_000;
@@ -253,6 +269,66 @@ function createFixture() {
   };
   return { dataDir, db, repo, worktreeManager, workspace, token, headers };
 }
+
+describe("PUT /api/workspaces/:id/attached-folders", () => {
+  it("persists the validated folders and broadcasts workspace.updated", async () => {
+    const f = createFixture();
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "acp-attachment-"));
+    tmpDirs.push(folder);
+    const { app, injectWebSocket } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+    injectWebSocket(server);
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${f.token}`);
+    const messages: unknown[] = [];
+    socket.on("message", (message) => messages.push(JSON.parse(message.toString())));
+    try {
+      await once(socket, "open");
+      const response = await app.request(`http://127.0.0.1:4000/api/workspaces/${f.workspace.id}/attached-folders`, {
+        method: "PUT",
+        headers: f.headers,
+        body: JSON.stringify({ folders: [{ path: folder, label: "Docs" }] })
+      });
+      expect(response.status).toBe(200);
+      const { workspace } = await response.json();
+      expect(workspace.attachedFolders).toEqual([
+        { id: expect.any(String), path: fs.realpathSync.native(folder), label: "Docs", access: "read-only" }
+      ]);
+      expect(f.repo.getWorkspace(f.workspace.id)).toEqual(workspace);
+      await vi.waitFor(() => expect(messages).toContainEqual({ kind: "workspace.updated", workspace }));
+    } finally {
+      socket.terminate();
+      server.close();
+      f.db.close();
+    }
+  });
+
+  it("rejects missing workspaces, forbidden paths, and invalid folder lists", async () => {
+    const f = createFixture();
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "acp-attachment-"));
+    tmpDirs.push(folder);
+    const nested = path.join(folder, "nested");
+    fs.mkdirSync(nested);
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const put = (body: unknown, workspaceId = f.workspace.id) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${workspaceId}/attached-folders`, {
+        method: "PUT", headers: f.headers, body: JSON.stringify(body)
+      });
+
+    try {
+      expect((await put({ folders: [] }, "missing")).status).toBe(404);
+      expect((await put({ folders: [{ path: f.dataDir }] })).status).toBe(403);
+      expect((await put({ folders: [{ path: 42 }] })).status).toBe(400);
+      expect((await put({ folders: [{ path: path.join(folder, "missing") }] })).status).toBe(400);
+      expect((await put({ folders: [{ path: folder }, { path: folder }] })).status).toBe(400);
+      expect((await put({ folders: [{ path: folder }, { path: nested }] })).status).toBe(400);
+      expect(f.repo.getWorkspace(f.workspace.id)?.attachedFolders).toEqual([]);
+    } finally {
+      f.db.close();
+    }
+  });
+});
 
 describe("broadcastWithBackpressure", () => {
   it("drops run.chunk for slow sockets, throttles resync.required, and forwards control frames", () => {

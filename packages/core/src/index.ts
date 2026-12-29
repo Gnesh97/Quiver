@@ -5,6 +5,7 @@ export * from "./providers-write.js";
 export * from "./acp-config.js";
 export * from "./stack-detect.js";
 export * from "./worktree-bootstrap.js";
+export * from "./attached-folders.js";
 export * from "./routing-config.js";
 export * from "./router-2d.js";
 export * from "./context-compiler.js";

@@ -596,4 +596,81 @@ describe("SpecEngine", () => {
     const { payload } = await run(engineWith([]));
     expect(payload).toMatchObject({ status: "failed", error: expect.stringMatching(/membership/i) });
   });
+
+  it("passes read-write attached folders as read-only on both spec passes", async () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-spec-attached-")));
+    try {
+      fs.writeFileSync(path.join(folder, ".env"), "SECRET=value");
+      fs.mkdirSync(path.join(folder, ".obsidian"));
+      workspace = repo.updateWorkspaceAttachedFolders(workspace.id, [
+        { id: "docs", label: "Docs", path: folder, access: "read-write" }
+      ]);
+      const settings: string[][] = [];
+      const claude = {
+        ...fake, id: "claude-code",
+        buildCommand: (input: AdapterRunInput) => {
+          settings.push(JSON.parse(fs.readFileSync(input.settingsFile!, "utf8")).permissions.deny);
+          return fake.buildCommand(input);
+        }
+      } as AdapterContract;
+      const { payload } = await run(engineWith([claudeMember("m1", 1), claudeMember("m2", 2)], claude));
+      expect(payload.status).toBe("awaiting_approval");
+      expect(calls).toHaveLength(2);
+      const rulePath = folder.replace(/\\/g, "/").replace(/^([A-Za-z]):\//, (_, drive: string) => `/${drive.toLowerCase()}/`);
+      for (const [index, input] of calls.entries()) {
+        expect(input.addDirs).toContain(folder);
+        expect(input.writableDirs ?? []).toEqual([]);
+        expect(settings[index]).toContain(`Edit(${rulePath})`);
+        expect(settings[index]).toContain(`Edit(${rulePath}/**)`);
+        for (const name of [".obsidian", ".trash", ".git", ".env"]) {
+          expect(settings[index]).toContain(`Read(${rulePath}/${name})`);
+        }
+        expect(input.prompt).toContain(`# Attached Folders\n- Docs (read-only): ${folder}`);
+      }
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a deleted attached folder on both spec passes", async () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-spec-deleted-")));
+    workspace = repo.updateWorkspaceAttachedFolders(workspace.id, [
+      { id: "deleted", label: "Deleted", path: folder, access: "read-only" }
+    ]);
+    fs.rmdirSync(folder);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { payload } = await run(engineWith([member("m1", 1), member("m2", 2)]));
+      expect(payload.status).toBe("awaiting_approval");
+      expect(calls).toHaveLength(2);
+      for (const input of calls) {
+        expect(input.addDirs ?? []).not.toContain(folder);
+        expect(input.prompt).not.toContain(folder);
+        expect(input.prompt).not.toContain("# Attached Folders");
+      }
+      expect(warn).toHaveBeenCalledWith("[acp-daemon] Spec:", expect.stringContaining('Skipped attached folder "Deleted"'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps the full prompt budget for near-limit Codex read-only spec reviews with attached folders", async () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-spec-codex-")));
+    const attached = Array.from({ length: 5 }, (_, i) => {
+      const target = path.join(folder, `d${i}-${"a".repeat(180)}`, "b".repeat(180));
+      fs.mkdirSync(target, { recursive: true });
+      return { id: `docs-${i}`, label: `Docs ${i}`, path: target, access: "read-only" as const };
+    });
+    workspace = repo.updateWorkspaceAttachedFolders(workspace.id, attached);
+    try {
+      const largeDraft = { ...draft, design: "d".repeat(22_000) };
+      replies = [fenced(largeDraft), fenced(review)];
+      const codex = { ...fake, id: "codex-cli" } as AdapterContract;
+      const { payload } = await run(engineWith([member("m1", 1), member("m2", 2)], codex));
+      expect(payload.status).toBe("awaiting_approval");
+      expect(calls).toHaveLength(2);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
 });

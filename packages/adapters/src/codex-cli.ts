@@ -45,6 +45,12 @@ function codexSandbox(input: AdapterRunInput): string {
   return input.readOnly || input.permissionMode === "ask" ? "read-only" : "workspace-write";
 }
 
+function codexWritableArgs(input: AdapterRunInput, isResume: boolean): string[] {
+  if (codexSandbox(input) === "read-only" || !input.writableDirs?.length) return [];
+  if (!isResume) return input.writableDirs.flatMap(dir => ["--add-dir", dir]);
+  return ["-c", "sandbox_workspace_write.writable_roots=" + JSON.stringify(input.writableDirs)];
+}
+
 function approvalArgs(input: AdapterRunInput): string[] {
   if (input.readOnly) return [];
   if (input.permissionMode === "ask") return ["-c", 'approval_policy="on-request"'];
@@ -77,7 +83,7 @@ export class CodexCliAdapter implements AdapterContract {
       command: this.binary,
       args: [
         "exec", "--json", "--color", "never", "--sandbox", codexSandbox(input),
-        "-C", input.cwd, ...approvalArgs(input), ...isolationArgs(input),
+        "-C", input.cwd, ...approvalArgs(input), ...isolationArgs(input), ...codexWritableArgs(input, false),
         ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd
@@ -90,7 +96,7 @@ export class CodexCliAdapter implements AdapterContract {
       command: this.binary,
       args: [
         "exec", "resume", "--json", "-c", `sandbox_mode="${codexSandbox(input)}"`,
-        ...approvalArgs(input), ...isolationArgs(input), input.sessionId,
+        ...approvalArgs(input), ...isolationArgs(input), ...codexWritableArgs(input, true), input.sessionId,
         ...modelEffortArgs(input), ...codexMcpArgs(input.mcpBridge), "--", input.prompt
       ],
       cwd: input.cwd

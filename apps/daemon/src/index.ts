@@ -98,6 +98,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       repo,
       providerPool,
       dataDir,
+      configDir,
       routingConfigLoader: routingLoader,
       getMcpEndpoint: () => (mcpBaseUrl ? { baseUrl: mcpBaseUrl, token: mcpTokens.lead } : null)
     });
@@ -121,6 +122,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       repo,
       worktreeManager,
       dataDir,
+      configDir,
       providerPool,
       routingConfigLoader: routingLoader,
       verificationGate,
@@ -130,7 +132,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const scheduler = new DagScheduler({ repo, orchestrator, worktreeManager, onBroadcast: (msg) => broadcast(msg) });
     const mergeQueue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, playbooks });
     const rebaseWatcher = new RebaseWatcher({ repo, orchestrator, worktreeManager, checkpoints, onBroadcast: (msg) => broadcast(msg) });
-    const specEngine = new SpecEngine({ repo, providerPool, dataDir, onBroadcast: (msg) => broadcast(msg) });
+    const specEngine = new SpecEngine({ repo, providerPool, dataDir, configDir, onBroadcast: (msg) => broadcast(msg) });
     const quotaNotices = new NoticeService(repo, providerPool, (msg) => broadcast(msg));
     noticeService = quotaNotices;
     const accountLogins = new AccountLogins({ dataDir, configLoader: loader, providerPool, onSynced: () => announceProviders() });
@@ -142,6 +144,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
       token,
       mcpTokens,
       dataDir,
+      configDir,
       providerPool,
       accountLogins,
       quotaNotices,

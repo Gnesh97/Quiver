@@ -68,6 +68,33 @@ describe("Graduated permission modes", () => {
   });
 });
 
+describe("Codex writable directories", () => {
+  const codex = getAdapter("codex-cli");
+  const dir = "C:\\Users\\me\\shared-docs";
+  const input = { cwd: "/repo", prompt: "check", writableDirs: [dir] };
+
+  it("adds each directory on exec and escapes Windows paths in resume TOML", () => {
+    const { args } = codex.buildCommand({ ...input, writableDirs: [dir, "/docs"] });
+    expect(args.slice(args.indexOf("--add-dir"), args.indexOf("--"))).toEqual([
+      "--add-dir", dir, "--add-dir", "/docs"
+    ]);
+    const resume = codex.buildResumeCommand({ ...input, sessionId: "s" }).args;
+    const roots = 'sandbox_workspace_write.writable_roots=["C:\\\\Users\\\\me\\\\shared-docs"]';
+    expect(resume).toContain(roots);
+    expect(resume[resume.indexOf(roots) - 1]).toBe("-c");
+    expect(resume).not.toContain("--add-dir");
+  });
+
+  it.each([{ readOnly: true }, { permissionMode: "ask" }] as const)("suppresses writable directories for %o", (mode) => {
+    const options = { ...input, ...mode };
+    for (const { args } of [codex.buildCommand(options), codex.buildResumeCommand({ ...options, sessionId: "s" })]) {
+      expect(args).not.toContain("--add-dir");
+      expect(args.join(" ")).not.toContain("writable_roots");
+      expect(args).not.toContain(dir);
+    }
+  });
+});
+
 describe("Model, effort and read-only command options", () => {
   const input = { cwd: "/repo", prompt: "--check-this" };
   const sessionId = "session-1";

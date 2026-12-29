@@ -24,7 +24,11 @@ import {
   ContextSummarySchema,
   ContinueModelInputSchema,
   CreateSpecInputSchema,
+  AttachedFolderAccessSchema,
+  AttachedFolderInputSchema,
+  AttachedFolderSchema,
   CheckProposalSchema,
+  UpdateAttachedFoldersInputSchema,
   CheckProposalStatusSchema,
   CreateTaskInputSchema,
   ProposeCheckInputSchema,
@@ -755,5 +759,35 @@ describe("lead chat check proposals", () => {
     expect(ProposeCheckInputSchema.safeParse({ command: ["   ", "status"], reason: "blank exe" }).success).toBe(false);
     expect(ProposeCheckInputSchema.safeParse({ command: [], reason: "empty" }).success).toBe(false);
     expect(ProposeCheckInputSchema.safeParse({ command: Array(21).fill("x"), reason: "too many" }).success).toBe(false);
+  });
+});
+
+describe("attached folders", () => {
+  it("defaults access to read-only, bounds count, and accepts workspace.updated WS messages", () => {
+    expect(AttachedFolderAccessSchema.parse("read-only")).toBe("read-only");
+    expect(AttachedFolderAccessSchema.parse("read-write")).toBe("read-write");
+    expect(AttachedFolderAccessSchema.safeParse("admin").success).toBe(false);
+    expect(AttachedFolderInputSchema.parse({ path: " D:\\docs " })).toEqual({
+      path: "D:\\docs", access: "read-only"
+    });
+    const folder = AttachedFolderSchema.parse({ id: "f1", path: "D:\\docs", label: "Docs" });
+    expect(folder.access).toBe("read-only");
+    expect(UpdateAttachedFoldersInputSchema.safeParse({
+      folders: Array.from({ length: 13 }, (_, i) => ({ path: `/tmp/d${i}` }))
+    }).success).toBe(false);
+    const workspace = WorkspaceSchema.parse({
+      id: "ws_1",
+      name: "demo",
+      rootPath: "C:\\repo",
+      createdAt: "2026-12-29T10:00:00.000Z",
+      updatedAt: "2026-12-29T10:00:00.000Z"
+    });
+    expect(workspace.attachedFolders).toEqual([]);
+    expect(WsServerMessageSchema.parse({ kind: "workspace.updated", workspace })).toEqual({
+      kind: "workspace.updated", workspace
+    });
+    const run: AdapterRunInput = { cwd: ".", prompt: "p", writableDirs: ["C:\\docs"] };
+    const resume: AdapterResumeInput = { ...run, sessionId: "s" };
+    expect(resume.writableDirs).toEqual(["C:\\docs"]);
   });
 });
