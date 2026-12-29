@@ -215,6 +215,20 @@ describe("WorktreeManager", () => {
     tmpDirs.push(nonGit);
     await expect(mgr.validateRepo(nonGit)).rejects.toThrow();
   });
+
+  it("forces a/b prefixes and preserves blank context lines despite user diff config", async () => {
+    const repo = initTempRepo();
+    const mgr = new WorktreeManager();
+    fs.writeFileSync(path.join(repo, "blank.txt"), "one\n\ntwo\n", "utf8");
+    execFileSync("git", ["add", "blank.txt"], { cwd: repo });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "blank"], { cwd: repo });
+    execFileSync("git", ["config", "diff.noprefix", "true"], { cwd: repo });
+    execFileSync("git", ["config", "diff.suppressBlankEmpty", "true"], { cwd: repo });
+    fs.writeFileSync(path.join(repo, "blank.txt"), "one\n\nthree\n", "utf8");
+    const diff = await mgr.getDiff(repo);
+    expect(diff).toContain("diff --git a/blank.txt b/blank.txt");
+    expect(diff).toContain("\n one\n \n-two\n+three");
+  });
 });
 
 describe("WorktreeManager merge operations", () => {

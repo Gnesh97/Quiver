@@ -460,7 +460,10 @@ export class WorktreeManager {
   /** Changes of the task itself: commits the worker made count, commits that came from the base branch do not. */
   async getDiff(worktreePath: string, baseBranch?: string): Promise<string> {
     const base = await this.resolveDiffBase(worktreePath, baseBranch);
-    const trackedDiff = await runGit(["-c", "core.quotePath=false", "diff", base], worktreePath);
+    const trackedDiff = await runGit([
+      "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
+      "diff", "--src-prefix=a/", "--dst-prefix=b/", base
+    ], worktreePath);
     const untrackedList = await this.listUntracked(worktreePath);
     if (untrackedList.length === 0) return trackedDiff;
     const untrackedDiffs = untrackedList.map((f) => this.formatUntrackedFileDiff(worktreePath, f)).join("\n");

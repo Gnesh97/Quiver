@@ -139,21 +139,25 @@ export function parseUnifiedDiff(diff: string): ParsedDiffFile[] {
     }
 
     if (file && hunk) {
-      const text = rawLine.slice(1);
-      switch (rawLine[0]) {
-        case " ":
-          hunk.lines.push(contextLine(text, oldLineNo++, newLineNo++));
-          break;
-        case "-":
-          hunk.lines.push({ kind: "del", oldLineNo: oldLineNo++, newLineNo: null, text, rawLine });
-          file.deletions++;
-          break;
-        case "+":
-          hunk.lines.push({ kind: "add", oldLineNo: null, newLineNo: newLineNo++, text, rawLine });
-          file.additions++;
-          break;
-        default:
-          continue;
+      if (rawLine === "") {
+        hunk.lines.push(contextLine("", oldLineNo++, newLineNo++));
+      } else {
+        const text = rawLine.slice(1);
+        switch (rawLine[0]) {
+          case " ":
+            hunk.lines.push(contextLine(text, oldLineNo++, newLineNo++));
+            break;
+          case "-":
+            hunk.lines.push({ kind: "del", oldLineNo: oldLineNo++, newLineNo: null, text, rawLine });
+            file.deletions++;
+            break;
+          case "+":
+            hunk.lines.push({ kind: "add", oldLineNo: null, newLineNo: newLineNo++, text, rawLine });
+            file.additions++;
+            break;
+          default:
+            continue;
+        }
       }
       if (oldLineNo - hunk.oldStart >= hunk.oldCount && newLineNo - hunk.newStart >= hunk.newCount) {
         hunk = undefined;

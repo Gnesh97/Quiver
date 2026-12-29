@@ -587,7 +587,7 @@ export function DiffViewer({
 
   function select(next: ActiveSelection) {
     const { filePath, startLine, endLine } = next.comment;
-    if (!canComment || !SafeRelPathSchema.safeParse(filePath).success
+    if (!SafeRelPathSchema.safeParse(filePath).success
       || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)) return;
     setSelection(next);
   }

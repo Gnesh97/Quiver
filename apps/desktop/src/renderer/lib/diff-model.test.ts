@@ -287,6 +287,19 @@ describe("patch verification and gap expansion", () => {
     expect(reproducesPatch(withContext!, " context\nold", "different\nnew")).toBe(false);
   });
 
+  it("treats unprefixed blank context lines as empty context so anchors stay aligned", () => {
+    const patch = ["diff --git a/a b/a", "@@ -6,3 +6,3 @@", " six", "", "-old", "+new"].join("\n");
+    const [parsed] = parseUnifiedDiff(patch);
+    expect(parsed?.hunks[0]?.lines.map((l) => [l.kind, l.oldLineNo, l.newLineNo, l.text])).toEqual([
+      ["context", 6, 6, "six"],
+      ["context", 7, 7, ""],
+      ["del", 8, null, "old"],
+      ["add", null, 8, "new"]
+    ]);
+    const prefix = "1\n2\n3\n4\n5\nsix\n\n";
+    expect(reproducesPatch(parsed!, prefix + "old\n", prefix + "new\n")).toBe(true);
+  });
+
   it("expands leading, inter-hunk and trailing gaps with aligned coordinates", () => {
     expect(expandHunkGap(file, oldContents, newContents, 0, 1)).toEqual({
       lines: [{ kind: "context", oldLineNo: 1, newLineNo: 1, text: "one", rawLine: " one" }], remaining: 1,
