@@ -346,6 +346,8 @@ interface LaunchRequest {
   quotaClaim?: QuotaClaim;
   quotaHandoff?: { from: TaskRun; reason: "rate_limit" | "quota_resume" };
   promptText: string;
+  /** Mandatory prefix (task + chosen skills) excluding optional generated context. */
+  requiredPromptText?: string;
   resumeSessionId?: string | null;
   reservation?: WorkerReservation;
   handoffFromRunId?: string;
@@ -1007,15 +1009,19 @@ export class RunOrchestrator {
       // Again for another account: its CLI may load other skills by itself.
       const catalog = await this.catalogFor(context);
       try {
+        const requiredPromptText = [
+          TASK_PROFILES[profile].promptPrefix + prompt,
+          selectedBlock(chosen)
+        ].filter(Boolean).join("\n\n");
         const run = await this.launchRun(context, {
           // A prompt that is too long is cut at the end, so what matters most comes first.
           promptText: [
-            TASK_PROFILES[profile].promptPrefix + prompt,
-            selectedBlock(chosen),
+            requiredPromptText,
             catalog?.block,
             skills && `# Skills\n${skills}`,
             scored?.compiledText && `# Repository Context\n${scored.compiledText}`
           ].filter(Boolean).join("\n\n"),
+          requiredPromptText,
           catalog,
           reservation,
           quotaClaim: quota?.claim,
@@ -2113,7 +2119,7 @@ export class RunOrchestrator {
         testCommands.length > 0 && testHint(testCommands)
       ]
         .filter(Boolean).map((block) => `\n\n${block}`).join("");
-      const requiredCost = promptCost(request.promptText);
+      const requiredCost = promptCost(request.requiredPromptText ?? request.promptText);
       const coreHintCost = promptCost(coreHint);
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir

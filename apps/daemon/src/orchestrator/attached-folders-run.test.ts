@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -96,7 +97,7 @@ it("warns and skips a deleted attachment while launching with the remaining fold
 
 it("preserves a near-limit task prompt by omitting optional attached folder hints and overflow flags", async () => {
   const f = setup("claude-code", { withSkills: false });
-  const drafts = path.join(f.home, "drafts");
+  const drafts = path.join(f.home, "d".repeat(120));
   fs.mkdirSync(drafts);
   const workspace = f.repo.updateWorkspaceAttachedFolders(f.ws.id, [
     { id: "drafts", label: "Working notes", path: drafts, access: "read-only" }
@@ -108,4 +109,21 @@ it("preserves a near-limit task prompt by omitting optional attached folder hint
   expect(input.prompt).toContain(ending);
   expect(input.prompt).not.toContain("prompt truncated");
   expect(warnings(f, task.id).join("\n")).toMatch(/budget|Omitted/);
+});
+
+it("keeps attached folders when generated repository context fills the prompt budget", async () => {
+  const f = setup("claude-code", { withSkills: false });
+  const drafts = path.join(f.home, "drafts");
+  fs.mkdirSync(drafts);
+  fs.writeFileSync(path.join(f.ws.rootPath, "bigcontext.ts"), `export const contextToken = "${"x".repeat(24_000)}";\n`);
+  execFileSync("git", ["-C", f.ws.rootPath, "add", "bigcontext.ts"]);
+  execFileSync("git", ["-C", f.ws.rootPath, "-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "add context"]);
+  const workspace = f.repo.updateWorkspaceAttachedFolders(f.ws.id, [
+    { id: "drafts", label: "Working notes", path: drafts, access: "read-only" }
+  ]);
+  await f.orchestrator.startOrQueue(workspace, "Check contextToken against docs", { permissionMode: "auto_edit" });
+  const { input } = f.launches[0]!;
+  expect(input.addDirs).toContain(drafts);
+  expect(input.prompt).toContain("Check contextToken against docs");
+  expect(input.prompt).toContain(`# Attached Folders\n- Working notes (read-only): ${drafts}`);
 });
