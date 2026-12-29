@@ -38,6 +38,9 @@ import { AddAccountDialog } from "./components/settings/AddAccountDialog";
 import { AttachedFoldersSection } from "./components/settings/AttachedFoldersSection";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { UsagePanel } from "./components/settings/UsagePanel";
+import { VaultSettingsSection } from "./components/settings/VaultSettingsSection";
+import { WorkspaceVaultSection } from "./components/settings/WorkspaceVaultSection";
+import { VaultSyncCard } from "./components/vault/VaultSyncCard";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
@@ -54,6 +57,7 @@ import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSki
 import { openInstalls } from "./lib/skill-install";
 import type { SeenSkills } from "./lib/skills";
 import { pinnedSpecId } from "./lib/spec";
+import { pickDisplayedVaultSync } from "./lib/vault";
 import { cn } from "./lib/utils";
 import { toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
@@ -83,6 +87,10 @@ export function App() {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
+    vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,
+    savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
+    vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
+    handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
     conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
     , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
@@ -469,6 +477,33 @@ export function App() {
     </div>
   ) : <p className="p-3 text-xs text-muted-foreground">Add a project to keep notes.</p>;
 
+  const vaultMapped = Boolean(vaultConfig?.rootPath && project?.vaultSubpath);
+  const taskFinished = activeTask?.status === "ready_to_merge" || activeTask?.status === "done";
+  const activeVaultSync = pickDisplayedVaultSync(
+    selectedWs ? (vaultSyncsByWs[selectedWs] ?? []) : [],
+    view === "task" ? selectedTaskId : null
+  );
+  const vaultSyncCard = vaultMapped && project?.vaultSubpath ? (
+    <VaultSyncCard
+      vaultSubpath={project.vaultSubpath}
+      sync={activeVaultSync}
+      busy={vaultSyncBusy}
+      disabled={!conn || outdatedDaemon}
+      error={vaultSyncError}
+      onClearError={clearVaultSyncError}
+      onPropose={() => handleStartVaultSync(project.id, view === "task" && selectedTaskId && taskFinished ? selectedTaskId : undefined)}
+      onApply={handleApplyVaultSync}
+      onDiscard={handleDiscardVaultSync}
+      onUndo={handleUndoVaultSync}
+    />
+  ) : null;
+  const showTaskVaultCard = view === "task" && Boolean(vaultSyncCard) && Boolean(
+    taskFinished ||
+    activeVaultSync?.status === "running" || activeVaultSync?.status === "applying" ||
+    activeVaultSync?.status === "pending_review" || activeVaultSync?.status === "undoing" ||
+    (activeVaultSync?.status === "applied" && activeVaultSync.taskId === selectedTaskId)
+  );
+
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-background font-sans text-sm text-foreground">
       <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
@@ -620,6 +655,9 @@ export function App() {
               openTask(item.taskId);
               ui.setTab(item.kind === "verification_failed" ? "checks" : "diff");
             }} />
+          {showTaskVaultCard && (
+            <div className="max-h-[35vh] min-w-0 shrink-0 overflow-y-auto">{vaultSyncCard}</div>
+          )}
           {showSetupBanner && project && setupProposal && (
             <div className="max-h-[35vh] min-w-0 shrink-0 overflow-auto">
               <ProjectSetupCard key={project.id} mode="banner" proposal={setupProposal} projectName={project.name}
@@ -784,7 +822,12 @@ export function App() {
                   return started;
                 }
               }} />,
-            notes: notesPanel
+            notes: (
+              <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+                {vaultSyncCard}
+                <div className="min-w-0 shrink-0">{notesPanel}</div>
+              </div>
+            )
           }}
           drawer={terminalOpen && conn && selectedTaskId && canOpenWorktree && (
             <div className="flex h-2/5 min-h-0 shrink-0">
@@ -797,13 +840,35 @@ export function App() {
         tab={settingsTab} onTabChange={(next) => setSettingsTab(next as SettingsTab)}
         onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
         providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
-        serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)} notes={notesPanel}
+        serviceOutdated={Boolean(conn?.outdated)} connected={Boolean(conn)}
+        vaultSettings={
+          <VaultSettingsSection
+            config={vaultConfig}
+            saving={savingVaultConfig}
+            disabled={!conn || outdatedDaemon}
+            disabledHint={outdatedDaemon ? "Restart the background service to change vault settings." : undefined}
+            error={vaultConfigError}
+            onClearError={clearVaultConfigError}
+            onSave={handleUpdateVaultConfig}
+            modelPicker={vaultConfig?.rootPath ? (
+              <ModelPicker
+                label="Vault model"
+                {...picker}
+                value={vaultConfig.selection}
+                onChange={(selection) => void handleUpdateVaultConfig({ selection })}
+              />
+            ) : undefined}
+          />
+        }
+        notes={notesPanel}
         usage={conn ? <UsagePanel conn={conn} providers={providers} /> : <p className="text-muted-foreground">Not connected.</p>}
         onOpenChange={(open) => {
           setSettingsOpen(open);
           if (!open) {
             setError(null);
             clearAttachedFoldersError();
+            clearVaultConfigError();
+            clearWorkspaceVaultError();
           }
         }}
         error={setupErrorWorkspaceId ? null : error} syncing={syncingConfig} onSync={handleSyncConfig}
@@ -813,6 +878,14 @@ export function App() {
             disabledHint={conn?.outdated ? "Restart the background service to change attached folders." : undefined}
             error={attachedFoldersError} onClearError={clearAttachedFoldersError}
             onSave={(folders) => handleUpdateAttachedFolders(project.id, folders)} />
+        ) : null}
+        workspaceVault={project ? (
+          <WorkspaceVaultSection key={project.id} workspace={project} vaultRoot={vaultConfig?.rootPath ?? null}
+            saving={savingWorkspaceVault} disabled={!conn || outdatedDaemon}
+            disabledHint={outdatedDaemon ? "Restart the background service to change vault settings." : undefined}
+            error={workspaceVaultError} onClearError={clearWorkspaceVaultError}
+            onSave={(subpath) => handleUpdateWorkspaceVault(project.id, subpath)}
+            onOpenNotesSettings={() => setSettingsTab("notes")} />
         ) : null}
         projectSetup={project && setupProposal ? (
           <ProjectSetupCard key={project.id} mode="settings" proposal={setupProposal} projectName={project.name}
