@@ -2178,13 +2178,23 @@ export class RunOrchestrator {
         mcpConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-mcp.json`);
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
+      const promptLimit = Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost);
+      const req = request.requiredPromptText;
+      const body = req && promptCost(req) <= promptLimit && request.promptText.startsWith(req)
+        ? (promptCost(request.promptText) <= promptLimit
+            ? request.promptText
+            : (() => {
+                const spare = promptLimit - promptCost(req);
+                return spare > 22 ? req + clampCliPrompt(request.promptText.slice(req.length), spare) : req;
+              })())
+        : clampCliPrompt(request.promptText, promptLimit);
       const addDirs = this.deps.skills || active.length > 0
         ? [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path)])]
         : undefined;
       const input = {
         mcpConfigFile, mcpBridge,
         cwd: worktreePath,
-        prompt: clampCliPrompt(request.promptText, Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost)) + hint,
+        prompt: body + hint,
         settingsFile,
         addDirs,
         ...(writableDirs.length > 0 ? { writableDirs } : {}),

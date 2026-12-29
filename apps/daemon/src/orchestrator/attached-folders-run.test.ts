@@ -127,3 +127,26 @@ it("keeps attached folders when generated repository context fills the prompt bu
   expect(input.prompt).toContain("Check contextToken against docs");
   expect(input.prompt).toContain(`# Attached Folders\n- Working notes (read-only): ${drafts}`);
 });
+
+it("keeps mandatory instructions intact when overflowing context leaves under 22 spare chars", async () => {
+  const f = setup("claude-code", { withSkills: false });
+  const drafts = path.join(f.home, "drafts");
+  fs.mkdirSync(drafts);
+  fs.writeFileSync(path.join(f.ws.rootPath, "bigcontext.ts"), `export const contextToken = "${"x".repeat(24_000)}";\n`);
+  execFileSync("git", ["-C", f.ws.rootPath, "add", "bigcontext.ts"]);
+  execFileSync("git", ["-C", f.ws.rootPath, "-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "add context"]);
+  const workspace = f.repo.updateWorkspaceAttachedFolders(f.ws.id, [
+    { id: "drafts", label: "Working notes", path: drafts, access: "read-only" }
+  ]);
+  const prefix = "Apply the smallest targeted fix for this issue and run the relevant test:\n\n";
+  const hint = `\n\n# Attached Folders\n- Working notes (read-only): ${drafts}\nDo not read or edit .git, .obsidian, .trash, or protected secret files inside attached folders.`;
+  const argvCost = drafts.length + 13;
+  const ending = "KEEP_contextToken_ENDING";
+  const pad = 24_000 - prefix.length - hint.length - argvCost - ending.length - 10;
+  const prompt = `${"t".repeat(pad)}${ending}`;
+  await f.orchestrator.startOrQueue(workspace, prompt, { permissionMode: "auto_edit" });
+  const { input } = f.launches[0]!;
+  expect(input.prompt).toContain(ending);
+  expect(input.prompt).toContain(`# Attached Folders\n- Working notes (read-only): ${drafts}`);
+  expect(input.prompt).not.toContain("prompt truncated");
+});
