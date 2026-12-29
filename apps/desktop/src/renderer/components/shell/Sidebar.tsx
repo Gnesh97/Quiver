@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { BookOpen, ChevronsUpDown, FileText, Plus, Settings } from "lucide-react";
+import { BookOpen, ChevronsUpDown, FileText, GitPullRequest, Plus, Settings } from "lucide-react";
 import type { ChatSession, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -66,16 +66,21 @@ export function Sidebar(props: SidebarProps) {
     setPendingDelete({ kind: "chat", id: chat.id, ...deletionPrompt(tasks, chat.status) });
   }
 
-  function taskRow(task: Task, nested: boolean) {
+  function taskRow(task: Task) {
     const status = taskStatusLabel(task.status, props.taskWaitingForModel(task.id));
     const active = task.id === props.selectedTaskId && props.view === "task";
     const warning = props.warningFor(task);
     return (
       <ContextMenu key={task.id}>
         <ContextMenuTrigger asChild><button type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
-          className={cn(row, "flex-wrap", nested && "pl-6", active && selected)}>
+          className={cn(row, "flex-wrap", active && selected)}>
         <StatusDot tone={status.tone} label={status.label} />
         <span className="min-w-0 flex-1 truncate">{task.prompt}</span>
+        {task.prUrl && (
+          <span role="img" aria-label="Has pull request" title="Has pull request" className="inline-flex shrink-0 text-muted-foreground">
+            <GitPullRequest aria-hidden="true" className="size-3" />
+          </span>
+        )}
         {taskBadges(task, props.tasks).map((badge, index) => (
           <span key={index} className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-subtle-foreground">{badge}</span>
         ))}
@@ -175,13 +180,17 @@ export function Sidebar(props: SidebarProps) {
                   <ContextMenuItem variant="destructive" onSelect={() => askDeleteChat(chat, tasks)}>Delete</ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
-              {chat.id === props.selectedChatId && tasks.map((task) => taskRow(task, true))}
+              {chat.id === props.selectedChatId && tasks.length > 0 && (
+                <div className="ml-3 flex flex-col gap-0.5 border-l border-white/[0.08] pl-1.5">
+                  {tasks.map(taskRow)}
+                </div>
+              )}
             </div>
           );
         })}
         <h2 className="px-2 pt-2 text-xs font-medium text-subtle-foreground">Quick tasks</h2>
         {quickTasks.length === 0 && <p className="px-2 text-xs text-muted-foreground">No quick tasks yet.</p>}
-        {quickTasks.map((task) => taskRow(task, false))}
+        {quickTasks.map(taskRow)}
       </div>
 
       <button type="button" aria-pressed={props.view === "specs"} onClick={props.onOpenSpecs} className={cn(row, props.view === "specs" && selected)}>

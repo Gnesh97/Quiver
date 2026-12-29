@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { shortenDisplayPath } from "@/lib/path-shorten";
 import { CLI_CHOICES, toolNames, type CliChoice, type CliEntry } from "@/lib/skills";
 import { RowLayout, SkillSwitch } from "./SkillRow";
 
@@ -49,7 +50,7 @@ export function CliSkillRow({ entry, moveBlocked = false, onOpen, onChoose, onUn
     <RowLayout name={cli.name} tags={tags} description={cli.description} problem={failure ?? cli.error}
       footer={(<>
         <p title={cli.path} className="truncate text-xs leading-5 text-subtle-foreground">
-          {cli.nativeAdapters.length > 0 && `${toolNames(cli.nativeAdapters)}, `}<span className="font-mono">{cli.path}</span>
+          {cli.nativeAdapters.length > 0 && `${toolNames(cli.nativeAdapters)}, `}<span className="font-mono">{shortenDisplayPath(cli.path)}</span>
         </p>
         {moveBlocked && cli.choice !== "moved" && (
           <p className="text-xs leading-5 text-muted-foreground">Quiver already has a skill with this name. To use this version, delete that one first.</p>

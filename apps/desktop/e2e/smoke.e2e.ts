@@ -942,6 +942,34 @@ describe("first run to approved change", () => {
     }
   });
 
+  it("toggles the accounts popover, hides Changes on specs/skills, and opens composer options", async () => {
+    const accountsPill = page.getByRole("button", { name: /^AI accounts:/ });
+    await accountsPill.click();
+    await page.getByRole("button", { name: "Check again" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Check again" }).waitFor({ state: "detached" });
+
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New chat" }).click();
+    const chatTitle = (await page.locator("main header h1").textContent())!.trim();
+    const changesToggle = button("Changes");
+    if (await changesToggle.getAttribute("aria-pressed") !== "true") await changesToggle.click();
+    const inspector = page.getByRole("complementary", { name: "Changes" });
+    await inspector.waitFor({ state: "visible" });
+
+    await button("Feature specs").click();
+    await inspector.waitFor({ state: "hidden" });
+    await button("Skills").click();
+    await inspector.waitFor({ state: "hidden" });
+    await page.getByRole("navigation", { name: "Projects and conversations" }).getByRole("button", { name: chatTitle, exact: true }).first().click();
+    await inspector.waitFor({ state: "visible" });
+
+    await button("Options").click();
+    await page.getByRole("button", { name: "Default task model" }).waitFor();
+    await page.keyboard.press("Escape");
+    expect(errors).toEqual([]);
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;

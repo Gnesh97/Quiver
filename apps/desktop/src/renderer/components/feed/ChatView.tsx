@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { chatMessageText } from "@/lib/copy";
+import type { ActiveWorkersSummary } from "@/lib/active-workers";
 import { extractGithubEntityRefs, parseEntitySegments, type EntityParseContext } from "@/lib/entity-chips";
 import { disambiguateFilePaths } from "@/lib/file-links";
 import { viewOnGithub } from "@/lib/github";
@@ -10,6 +11,7 @@ import { tickTextContent } from "@/lib/live-clock";
 import { deriveReplyDurationMs, formatDuration, formatFullTimestamp, formatLiveElapsed, formatMessageTimestamp, previousUserMessage } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { SkeletonLines } from "@/components/ui/skeleton";
+import { ActiveWorkersCard } from "./ActiveWorkersCard";
 import { EmptyState } from "./EmptyState";
 import { Markdown } from "./Markdown";
 import { TaskCard } from "./TaskCard";
@@ -29,6 +31,7 @@ interface ChatViewProps {
   workspaceRoot?: string | null;
   vaultRoot?: string | null;
   attachedFolders?: readonly string[];
+  activeWorkers?: ActiveWorkersSummary;
   taskWaitingForModel?: (taskId: string) => boolean;
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
@@ -190,22 +193,34 @@ export function ChatView(props: ChatViewProps) {
 
   const [diffSummaries, setDiffSummaries] = useState<Record<string, { version: string; summary: TaskDiffSummary }>>({});
   const fetchedDiffKeysRef = useRef<Set<string>>(new Set());
+  const latestDiffVersionRef = useRef<Map<string, string>>(new Map());
 
   const linkedTasks = useMemo(() => {
     const ids = new Set(messages.flatMap((m) => m.linkedTaskIds));
+    for (const item of props.activeWorkers?.items ?? []) ids.add(item.task.id);
     return props.tasks.filter((task) => ids.has(task.id));
-  }, [messages, props.tasks]);
+  }, [messages, props.activeWorkers, props.tasks]);
+
+  const currentDiffSummaries = useMemo(() => {
+    const map: Record<string, TaskDiffSummary> = {};
+    for (const task of props.tasks) {
+      const entry = diffSummaries[task.id];
+      if (entry && entry.version === task.updatedAt) map[task.id] = entry.summary;
+    }
+    return map;
+  }, [diffSummaries, props.tasks]);
 
   useEffect(() => {
     if (!conn || linkedTasks.length === 0) return;
     for (const task of linkedTasks) {
       const version = task.updatedAt;
+      latestDiffVersionRef.current.set(task.id, version);
       const key = `${conn.baseUrl}:${task.id}:${version}`;
       if (fetchedDiffKeysRef.current.has(key)) continue;
       fetchedDiffKeysRef.current.add(key);
       void daemonApi.getTaskDiffSummary(conn, task.id)
         .then((summary) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || latestDiffVersionRef.current.get(task.id) !== version) return;
           setDiffSummaries((prev) => ({ ...prev, [task.id]: { version, summary } }));
         })
         .catch(() => {
@@ -251,24 +266,46 @@ export function ChatView(props: ChatViewProps) {
 
   if (messages.length === 0 && !streamingText && !running && !hasRequests) {
     return (
-      <EmptyState title="Start the conversation" onSuggest={props.onSuggest}>
-        The lead reads your repository, plans the work and starts tasks in separate copies of it.
-      </EmptyState>
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
+        {props.activeWorkers && props.activeWorkers.items.length > 0 && (
+          <div className="flex shrink-0 justify-end px-1 pt-1">
+            <ActiveWorkersCard
+              summary={props.activeWorkers}
+              diffSummaries={currentDiffSummaries}
+              onOpenTask={props.onViewChanges}
+            />
+          </div>
+        )}
+        <EmptyState title="Start the conversation" onSuggest={props.onSuggest}>
+          The lead reads your repository, plans the work and starts tasks in separate copies of it.
+        </EmptyState>
+      </div>
     );
   }
 
+  const showWorkers = Boolean(props.activeWorkers && props.activeWorkers.items.length > 0);
   return (
-    <div
-      ref={feedRef}
-      tabIndex={-1}
-      role="log"
-      aria-label="Chat messages"
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-      }}
-      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 py-2 outline-none"
-    >
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      {showWorkers && props.activeWorkers && (
+        <div className="flex shrink-0 justify-end px-1 pt-1">
+          <ActiveWorkersCard
+            summary={props.activeWorkers}
+            diffSummaries={currentDiffSummaries}
+            onOpenTask={props.onViewChanges}
+          />
+        </div>
+      )}
+      <div
+        ref={feedRef}
+        tabIndex={-1}
+        role="log"
+        aria-label="Chat messages"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 py-2 outline-none"
+      >
       {messages.map((message, index) => (
         <div key={message.id} className="flex flex-col gap-2">
           {message.role === "assistant"
@@ -306,6 +343,7 @@ export function ChatView(props: ChatViewProps) {
       )}
       {/* Too long to be read out whole when it arrives. */}
       {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
+      </div>
     </div>
   );
 }
