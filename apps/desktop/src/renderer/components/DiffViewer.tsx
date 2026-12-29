@@ -684,7 +684,7 @@ export function DiffViewer({
                 )}
               </div>
               {comment.externalId && <p className="mt-1 text-muted-foreground">From {comment.author} on GitHub
-                {!WRITERS.has(comment.authorAssociation ?? "") && " (outside contributor)"}
+                {!WRITERS.has(comment.authorAssociation ?? "") && " (not an owner, member or collaborator)"}
               </p>}
               <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{comment.body}</p>
             </div>
