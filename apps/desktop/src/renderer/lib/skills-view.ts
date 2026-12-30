@@ -124,10 +124,10 @@ export function searchSkills(groups: SkillGroup[], query: string): SkillGroup[] 
     .some((text) => text.toLowerCase().includes(wanted))) : groups;
 }
 
-/** Every copy the row can show, not only the one that speaks for the group. */
+/** Every copy the row can show, not only the one that speaks for the group. Undo backups are not shown. */
 function descriptionsOf(item: SkillItem): string[] {
   return item.kind === "quiver"
-    ? [item.entry.skill, ...item.moved.map(({ cli }) => cli), ...item.kept].map(({ description }) => description)
+    ? [item.entry.skill, ...item.kept].map(({ description }) => description)
     : [item.entry, ...item.copies].map(({ cli }) => cli.description);
 }
 

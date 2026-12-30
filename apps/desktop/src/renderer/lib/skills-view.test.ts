@@ -131,3 +131,10 @@ describe("searchSkills with several copies of one name", () => {
     expect(searchSkills(groups, "forms").map((group) => group.name)).toEqual(["pdf"]);
   });
 });
+
+describe("searchSkills after a move into Quiver", () => {
+  it("does not match the old description kept for undo", () => {
+    const groups = merge([skill({ description: "Read documents" })], [found("codex", { description: "Fill in forms", choice: "moved" })]);
+    expect(searchSkills(groups, "forms")).toEqual([]);
+  });
+});
