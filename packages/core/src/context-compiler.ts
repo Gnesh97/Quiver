@@ -70,7 +70,7 @@ function mergedDenyPaths(denyPaths: string[] = []): string[] {
   return [...new Set([...DEFAULT_DENY_PATHS, ...denyPaths])];
 }
 
-function isAllowedPath(rel: string, denyPaths: string[]): boolean {
+export function isAllowedPath(rel: string, denyPaths: string[]): boolean {
   const parts = rel.split("/");
   if (path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) return false;
   if (parts.some((part) => !part || part === ".." || part === "." || SKIP_DIRS.has(part.toLowerCase()))) return false;
