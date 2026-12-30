@@ -243,6 +243,132 @@
   animation: quiver-shimmer 2.2s linear infinite;
 }
 
+@keyframes quiver-blur-swap {
+  0% { opacity: 0.35; filter: blur(2px); }
+  100% { opacity: 1; filter: blur(0); }
+}
+
+.q-blur-swap {
+  animation: quiver-blur-swap 160ms cubic-bezier(0.23, 1, 0.32, 1) 1 both;
+}
+
+.q-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+.q-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.q-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.q-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+.q-panel-slide {
+  transition:
+    width 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    visibility 0s linear 0s;
+  overflow: hidden;
+  will-change: width, opacity;
+}
+
+.q-panel-slide[data-open="false"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    width 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    visibility 0s linear 220ms;
+}
+
+.q-clip-tabs-overlay {
+  transition: clip-path 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  will-change: clip-path;
+}
+
+@keyframes q-spin-fast {
+  to { transform: rotate(360deg); }
+}
+
+.q-spin-fast {
+  animation: q-spin-fast 580ms linear infinite;
+}
+
+@keyframes q-popover-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes q-popover-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.95); }
+}
+
+@keyframes q-dialog-in {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes q-dialog-out {
+  from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  to { opacity: 0; transform: translate(-50%, -50%) scale(0.95); }
+}
+
+@keyframes q-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes q-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.q-popover-motion[data-state="open"] {
+  animation: q-popover-in 170ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.q-popover-motion[data-state="closed"] {
+  animation: q-popover-out 120ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.q-dialog-motion[data-state="open"] {
+  animation: q-dialog-in 170ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.q-dialog-motion[data-state="closed"] {
+  animation: q-dialog-out 120ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.q-overlay-motion[data-state="open"] {
+  animation: q-overlay-in 170ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.q-overlay-motion[data-state="closed"] {
+  animation: q-overlay-out 120ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+[data-reduce-motion="true"] *,
+[data-reduce-motion="true"] *::before,
+[data-reduce-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-reduce-motion="true"] .thinking-shimmer {
+  background: none;
+  color: var(--text-secondary);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .thinking-shimmer {
     background: none;
@@ -253,9 +379,8 @@
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
   }
 }
 
@@ -304,7 +429,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .lead-mark-working,
-  .lead-mark-done {
+  .lead-mark-done,
+  .q-spin-fast {
     animation: none;
   }
 }

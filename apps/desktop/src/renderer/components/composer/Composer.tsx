@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, Plus, SlidersHorizontal, Square } from "lucide-react";
+import { ArrowUp, FolderPlus, Plus, SlidersHorizontal, Square } from "lucide-react";
 import type { SkillRef, SkillSummary, skillBudget } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -18,9 +18,10 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
 };
 
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
+const press = "active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]";
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit, canSubmit, skills, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, hasProject }: {
+export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit, canSubmit, skills, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, footer, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
@@ -42,6 +43,8 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   onStop?: () => void;
   controls?: ReactNode;
   options?: ReactNode;
+  onAttachFolder?: () => void;
+  footer?: ReactNode;
   /** Text belongs to a project, so there is nowhere to keep it without one. */
   hasProject: boolean;
 }) {
@@ -73,98 +76,121 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   });
 
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const restoreBoxFocus = useRef(false);
   const availableSkills = usableSkills(skills);
   const problemId = useId();
   return (
-    <form
-      ref={form}
-      className="shrink-0 rounded-2xl border border-white/[0.10] bg-(--bg-glass) backdrop-blur-md surface-highlight shadow-[0_8px_24px_rgba(0,0,0,0.35)] transition-[border-color,box-shadow] duration-120 ease-out focus-within:border-white/[0.18]"
-      onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
-      <ChosenSkills skills={chosen.refs} gone={chosen.gone} budget={chosen.budget} problem={chosen.problem} problemId={problemId}
-        onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
-      <div className="flex min-h-11 flex-wrap items-end gap-1.5 px-2 py-1.5">
-        <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
-          <PopoverTrigger asChild>
-            <Button type="button" size="icon-xs" variant="ghost" aria-label="Add skill" className="mb-1 shrink-0 active:scale-[0.98]"
-              disabled={!hasProject || availableSkills.length === 0}>
-              <Plus className="size-4" aria-hidden="true" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent side="top" align="start" sideOffset={8} aria-label="Add skill"
-            className="max-h-[min(16rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1">
-            {availableSkills.map((skill) => (
-              <button key={`${skill.scope}:${skill.name}`} type="button"
-                onClick={() => {
-                  onAddSkill({ scope: skill.scope, name: skill.name });
-                  setSkillPickerOpen(false);
-                  box.current?.focus();
-                }}
-                className="flex w-full items-baseline gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors duration-120 ease-out hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-                <span className="max-w-1/2 shrink-0 truncate font-medium">{skill.name}</span>
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{skill.description}</span>
-                <span className="shrink-0 text-xs text-subtle-foreground">{skillScopeLabel(skill.scope)}</span>
-              </button>
-            ))}
-          </PopoverContent>
-        </Popover>
-        <textarea
-          ref={box}
-          data-composer
-          aria-label={text.label}
-          placeholder={hasProject ? text.placeholder : "Add a project first"}
-          disabled={!hasProject}
-          rows={1}
-          maxLength={text.limit}
-          value={value}
-          aria-describedby={chosen.problem ? problemId : undefined}
-          aria-invalid={chosen.problem ? true : undefined}
-          {...menu.boxProps}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (menu.onKeyDown(event)) return;
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (canSubmit) onSubmit();
-          }}
-          className="field-sizing-content max-h-44 min-w-28 flex-1 basis-28 resize-none bg-transparent py-1 text-sm leading-6 placeholder:text-subtle-foreground focus:outline-none"
-        />
-        <div role="group" aria-label="What to do with the text" className="mb-0.5 flex shrink-0 rounded-lg bg-background/60 p-0.5">
-          {VIEWS.map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={view === id} onClick={() => onView(id)}
-              className={cn("h-6 rounded-md px-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors duration-120 ease-out hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-                view === id && "bg-secondary text-foreground")}>
-              {label}
-            </button>
-          ))}
-        </div>
-        {options != null && (
-          <Popover>
+    <div className="flex shrink-0 flex-col gap-0.5">
+      <form
+        ref={form}
+        className="rounded-2xl border border-white/[0.10] bg-(--bg-glass) backdrop-blur-md surface-highlight shadow-[0_8px_24px_rgba(0,0,0,0.35)] [&]:[box-shadow:var(--highlight-top),var(--tw-shadow)] transition-[border-color] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] focus-within:border-white/[0.18]"
+        onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
+        <ChosenSkills skills={chosen.refs} gone={chosen.gone} budget={chosen.budget} problem={chosen.problem} problemId={problemId}
+          onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
+        <div className="flex min-h-11 flex-wrap items-center gap-1.5 px-2 py-1.5">
+          <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
             <PopoverTrigger asChild>
-              <Button type="button" size="icon-xs" variant="ghost" aria-label="Options" title="Options" className="mb-1 active:scale-[0.98]">
-                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+              <Button type="button" size="icon-xs" variant="ghost" aria-label="Add skill or folder" className={press}
+                disabled={!hasProject}>
+                <Plus className="size-4" aria-hidden="true" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent side="top" align="end" sideOffset={8}
-              className="flex w-72 flex-col gap-2.5 border-white/[0.10] bg-(--bg-glass) p-3 backdrop-blur-md surface-highlight">
-              {options}
+            <PopoverContent side="top" align="start" sideOffset={8} aria-label="Add skill or folder"
+              className="max-h-[min(16rem,var(--radix-popover-content-available-height))] w-72 max-w-(--radix-popover-content-available-width) p-1"
+              onCloseAutoFocus={(event) => {
+                if (!restoreBoxFocus.current) return;
+                restoreBoxFocus.current = false;
+                event.preventDefault();
+                box.current?.focus();
+              }}>
+              {onAttachFolder && (
+                <div className="mb-1 border-b border-white/[0.10] pb-1">
+                  <Button type="button" size="sm" variant="ghost" className={cn("w-full justify-start", press)}
+                    onClick={() => {
+                      setSkillPickerOpen(false);
+                      onAttachFolder();
+                    }}>
+                    <FolderPlus aria-hidden="true" /> Attach folder
+                  </Button>
+                </div>
+              )}
+              <h2 className="px-2.5 py-1 text-xs font-medium text-muted-foreground">Add skill <span aria-hidden="true">/</span></h2>
+              {availableSkills.length === 0 && <p className="px-2.5 py-1.5 text-xs text-subtle-foreground">No skills available</p>}
+              {availableSkills.map((skill) => (
+                <button key={`${skill.scope}:${skill.name}`} type="button"
+                  onClick={() => {
+                    onAddSkill({ scope: skill.scope, name: skill.name });
+                    restoreBoxFocus.current = true;
+                    setSkillPickerOpen(false);
+                  }}
+                  className={cn("flex w-full items-baseline gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] transition-[background-color,transform] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring", press)}>
+                  <span className="max-w-1/2 shrink-0 truncate font-medium">{skill.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{skill.description}</span>
+                  <span className="shrink-0 text-xs text-subtle-foreground">{skillScopeLabel(skill.scope)}</span>
+                </button>
+              ))}
             </PopoverContent>
           </Popover>
-        )}
-        <div className="flex h-8 items-center gap-1.5">
-          {onStop && <Button type="button" size="sm" variant="destructive" onClick={onStop}><Square aria-hidden="true" />Stop</Button>}
-          {mode !== "chatBusy" && (
-            <Hint label={text.submit} shortcut="Enter">
-              <Button type="submit" size={busyLabel ? "sm" : "icon"} disabled={!canSubmit}
-                aria-label={busyLabel ?? text.submit} className="rounded-full active:scale-[0.98]">
-                {busyLabel}<ArrowUp aria-hidden="true" />
-              </Button>
-            </Hint>
+          <div role="group" aria-label="What to do with the text" className="flex shrink-0 rounded-full bg-background/60 p-0.5">
+            {VIEWS.map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={view === id} onClick={() => onView(id)}
+                className={cn("h-6 rounded-full px-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-[color,background-color,transform] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                  press, view === id && "bg-secondary text-foreground")}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            ref={box}
+            data-composer
+            aria-label={text.label}
+            placeholder={hasProject ? text.placeholder : "Add a project first"}
+            disabled={!hasProject}
+            rows={1}
+            maxLength={text.limit}
+            value={value}
+            aria-describedby={chosen.problem ? problemId : undefined}
+            aria-invalid={chosen.problem ? true : undefined}
+            {...menu.boxProps}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (menu.onKeyDown(event)) return;
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (canSubmit) onSubmit();
+            }}
+            className="field-sizing-content max-h-44 min-w-28 flex-1 basis-28 resize-none bg-transparent py-1 text-sm leading-6 placeholder:text-subtle-foreground focus:outline-none"
+          />
+          {controls && <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">{controls}</div>}
+          {options != null && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button type="button" size="icon-xs" variant="ghost" aria-label="Options" title="Options" className={press}>
+                  <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="end" sideOffset={8}
+                className="flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-2.5 border-white/[0.10] bg-(--bg-glass) p-3 backdrop-blur-md surface-highlight">
+                {options}
+              </PopoverContent>
+            </Popover>
           )}
+          <div className="ml-auto flex h-8 shrink-0 items-center gap-1.5">
+            {onStop && <Button type="button" size="sm" variant="destructive" className={press} onClick={onStop}><Square aria-hidden="true" />Stop</Button>}
+            {mode !== "chatBusy" && (
+              <Hint label={text.submit} shortcut="Enter">
+                <Button type="submit" size={busyLabel ? "sm" : "icon"} disabled={!canSubmit}
+                  aria-label={busyLabel ?? text.submit} className={cn("rounded-full", press)}>
+                  {busyLabel}<ArrowUp aria-hidden="true" />
+                </Button>
+              </Hint>
+            )}
+          </div>
         </div>
-      </div>
-      {controls && <div className="flex flex-wrap items-center gap-2 px-2 pb-2">{controls}</div>}
+      </form>
+      {footer}
       <SkillMenu menu={menu} anchor={form} />
-    </form>
+    </div>
   );
 }
 

@@ -12,22 +12,23 @@ export type ChatWorkDraft = {
   drafts: Record<"task" | "spec", { text: string; selection?: ModelSelection }>;
 };
 
-export function emptyChatWorkDraft(): ChatWorkDraft {
-  return { kind: "task", permissionMode: "auto_edit", drafts: { task: { text: "" }, spec: { text: "" } } };
+export function emptyChatWorkDraft(permissionMode: PermissionMode = "auto_edit"): ChatWorkDraft {
+  return { kind: "task", permissionMode, drafts: { task: { text: "" }, spec: { text: "" } } };
 }
 
 /** Opening a task here links it to this chat. Quick task stays independent. */
-export function ChatWork({ catalog, accountLabels, inherited, outdated, saved, onSavedChange, onStart }: {
+export function ChatWork({ catalog, accountLabels, inherited, defaultPermissionMode = "auto_edit", outdated, saved, onSavedChange, onStart }: {
   catalog: ModelCatalog;
   accountLabels: Record<string, string>;
   inherited: ModelSelection;
+  defaultPermissionMode?: PermissionMode;
   outdated?: boolean;
   saved?: ChatWorkDraft;
   onSavedChange?: (next: ChatWorkDraft) => void;
   onStart: (kind: "task" | "spec", request: string, selection?: ModelSelection, permissionMode?: PermissionMode) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
-  const [local, setLocal] = useState<ChatWorkDraft>(emptyChatWorkDraft);
+  const [local, setLocal] = useState<ChatWorkDraft>(() => emptyChatWorkDraft(defaultPermissionMode));
   const current = saved ?? local;
   const update = (next: ChatWorkDraft) => {
     if (onSavedChange) onSavedChange(next);
@@ -46,7 +47,7 @@ export function ChatWork({ catalog, accountLabels, inherited, outdated, saved, o
       if (await onStart(kind, draft.text.trim(), draft.selection, nextPermission)) {
         update({
           ...current,
-          permissionMode: kind === "task" ? "auto_edit" : permissionMode,
+          permissionMode: kind === "task" ? defaultPermissionMode : permissionMode,
           drafts: { ...drafts, [kind]: { text: "" } }
         });
         setOpen(false);

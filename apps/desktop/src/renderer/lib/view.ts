@@ -2,7 +2,8 @@ import type { ChatSession, Task } from "@acp/shared";
 import type { View } from "@/components/shell/Sidebar";
 import { errorText } from "./copy";
 
-export const SIDEBAR_WIDTH = 260;
+export const SIDEBAR_WIDTH = 248;
+export const DEFAULT_PANEL_WIDTH = 390;
 const PANEL_MIN = 360;
 const CANVAS_MIN = 480;
 
