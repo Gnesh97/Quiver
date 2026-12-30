@@ -136,11 +136,6 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   /** The request whose card gets the focus once it is there. */
   const [arrived, setArrived] = useState<string | null>(null);
   const waitingInstalls = openInstalls(installs.requests, installs.results);
-  useEffect(() => {
-    if (!arrived || adding) return;
-    document.getElementById(`install-${arrived}`)?.focus();
-    setArrived(null);
-  }, [arrived, adding]);
 
   const [filter, setFilter] = useState<SkillFilter>("all");
   const merged = mergeSkills(groupSkills(list?.skills ?? [], list?.cli ?? []));
@@ -267,9 +262,13 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
         </section>
       </>)}
 
-      {adding && conn && (
+      {conn && (
         <InstallDialog source={adding} project={project} onDownload={download} onImport={importLocal}
-          onClose={() => { setAdding(null); addRef.current?.focus({ preventScroll: true }); }} />
+          onClose={() => setAdding(null)} onClosed={() => {
+            if (arrived) document.getElementById(`install-${arrived}`)?.focus();
+            else addRef.current?.focus({ preventScroll: true });
+            setArrived(null);
+          }} />
       )}
       {open && conn && (
         <SkillEditor key={open.skill.dir} conn={conn} workspaceId={workspaceId} skill={open.skill}

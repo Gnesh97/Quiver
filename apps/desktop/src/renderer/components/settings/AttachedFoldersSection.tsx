@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 const MAX_ATTACHED_FOLDERS = 12;
 const noFolders: AttachedFolder[] = [];
-const accessButtonClass = "rounded-sm px-2 py-0.5 text-[11px] transition-[background-color,color,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] disabled:opacity-50";
+const accessButtonClass = "rounded-sm px-2 py-0.5 text-[11px] q-press focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50";
 
 export function AttachedFoldersSection({ workspace, saving, disabled, disabledHint, error, onClearError, onSave }: {
   workspace: Workspace;
@@ -118,7 +118,7 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
           Attached folders
           {folders.length > 0 && <span className="text-xs font-normal tabular-nums text-muted-foreground">{folders.length}</span>}
         </h3>
-        <Button type="button" size="xs" variant="outline" className="transition-transform duration-150 ease-out active:scale-[0.97]"
+        <Button type="button" size="xs" variant="outline"
           disabled={controlsDisabled || atLimit}
           title={disabled ? disabledHint : atLimit ? `You can attach up to ${MAX_ATTACHED_FOLDERS} folders.` : undefined}
           onClick={() => void handleAdd()}>
@@ -151,7 +151,7 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
                         event.currentTarget.blur();
                       }
                     }}
-                    className="h-7 min-w-28 flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-sm font-medium transition-[border-color,background-color] duration-150 ease-out hover:border-input focus:border-ring focus:bg-background focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50" />
+                    className="h-7 min-w-28 flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-sm font-medium hover:border-input focus:border-ring focus:bg-background focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50" />
                   <div role="group" aria-label={`Access for ${folder.label}`} className="inline-flex shrink-0 items-center rounded-md border bg-background/60 p-0.5">
                     <button type="button" aria-pressed={!readWrite} disabled={controlsDisabled}
                       onMouseDown={(event) => event.preventDefault()}
@@ -169,7 +169,7 @@ export function AttachedFoldersSection({ workspace, saving, disabled, disabledHi
                   <button type="button" aria-label={`Remove ${folder.label}`} disabled={controlsDisabled}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => removeFolder(folder)}
-                    className="rounded-md p-1 text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out hover:bg-accent hover:text-failed focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] disabled:opacity-50">
+                    className="rounded-md p-1 text-muted-foreground q-press hover:bg-accent hover:text-failed focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
                     <X className="size-3.5" aria-hidden="true" />
                   </button>
                 </div>

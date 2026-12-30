@@ -37,6 +37,7 @@ describe("ComposerModelMenu", () => {
   it("opens chat on Orchestrator with two tabs and a fixed reasoning bar", () => {
     const html = renderToStaticMarkup(createElement(ComposerModelMenuBody, { catalog, model, worker, settings, onClose: () => {} }));
     expect(html.match(/role="tab"/g)).toHaveLength(2);
+    expect(html.match(/role="tabpanel"[^>]*q-tab-fade/g)).toHaveLength(2);
     expect(html).toContain(">Orchestrator</button>");
     expect(html).toContain(">Worker</button>");
     expect(html).toContain("max-h-[280px] overflow-y-auto");

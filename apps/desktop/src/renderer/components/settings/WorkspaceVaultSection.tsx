@@ -17,8 +17,6 @@ export interface WorkspaceVaultSectionProps {
   onOpenNotesSettings: () => void;
 }
 
-const buttonClass = "transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97]";
-
 export function WorkspaceVaultSection({
   workspace, vaultRoot, saving, disabled, disabledHint, error, onClearError, onSave, onOpenNotesSettings,
 }: WorkspaceVaultSectionProps) {
@@ -101,7 +99,7 @@ export function WorkspaceVaultSection({
       {!vaultRoot ? (
         <>
           <p className="text-xs text-muted-foreground">Choose an Obsidian vault in Notes settings to link this project.</p>
-          <Button type="button" size="xs" variant="outline" className={`self-start ${buttonClass}`} onClick={onOpenNotesSettings}>
+          <Button type="button" size="xs" variant="outline" className="self-start" onClick={onOpenNotesSettings}>
             Open Notes settings
           </Button>
         </>
@@ -123,18 +121,18 @@ export function WorkspaceVaultSection({
                   if (dirty) handleSave();
                 }
               }}
-              className="h-8 min-w-36 flex-1 rounded-md border bg-background px-2 font-mono text-xs transition-[border-color,background-color] duration-150 ease-out focus:border-ring focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50" />
-            <Button type="button" size="xs" variant="outline" className={buttonClass}
+              className="h-8 min-w-36 flex-1 rounded-md border bg-background px-2 font-mono text-xs focus:border-ring focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50" />
+            <Button type="button" size="xs" variant="outline"
               disabled={controlsDisabled} onClick={() => void handlePick()}>
               <FolderOpen className="size-3.5" aria-hidden="true" />Choose
             </Button>
             {dirty && (
-              <Button type="button" size="xs" className={buttonClass} disabled={controlsDisabled} onClick={handleSave}>
+              <Button type="button" size="xs" disabled={controlsDisabled} onClick={handleSave}>
                 Save
               </Button>
             )}
             {workspace.vaultSubpath && (
-              <Button type="button" size="xs" variant="ghost" className={buttonClass}
+              <Button type="button" size="xs" variant="ghost"
                 disabled={controlsDisabled} onClick={() => void save(null)}>
                 Clear
               </Button>

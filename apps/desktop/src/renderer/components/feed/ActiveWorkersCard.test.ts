@@ -31,6 +31,7 @@ it("hides an empty card unless a companion is present", () => {
   expect(html).toContain("Igor · Reviewing");
   expect(html).toContain("relative shrink-0 in-chat-header");
   expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain("q-chevron");
   expect(html).toMatch(/<\/button>.*<span hidden=""><span data-companion="true"/);
 });
 
@@ -50,6 +51,7 @@ it("renders the companion and a single status glyph per worker with the first pr
     onOpenTask,
   }));
   expect(html).toMatch(/data-companion.*>Igor<.*<p class="[^"]*truncate[^"]*">Lead orchestrator<\/p>.*>Working</);
+  expect(html).toContain("q-blur-swap");
   const rows = html.match(/<button\b.*?<\/button>/g) ?? [];
   expect(rows).toHaveLength(5);
   expect(rows[0]).toMatch(/>CL<.*>waiting<.*Needs approval.*bg-attention/);

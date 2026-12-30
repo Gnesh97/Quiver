@@ -1,56 +1,104 @@
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { expect, vi } from "vitest";
-import { fixtureModels, it, trigger } from "./model-fixture";
+import { closePopover, fixtureModels, it, openChatWork, popoverFor, trigger } from "./model-fixture";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 async function shot(page: Page, name: string) {
   const directory = process.env.UI_SHOTS;
   if (directory) {
+    await mkdir(directory, { recursive: true });
     await page.screenshot({ path: path.join(directory, name + ".png"), animations: "disabled" });
   }
 }
 
 it("opens one composer menu at a time and offers direct model and effort choices", async ({ device }) => {
   const { page } = device;
-  const menus = ["Chat model", "Worker", "Project:", "Branch:"].map(label => trigger(page, label));
+  const models = trigger(page, "Models ·");
+  const picker = page.getByRole("dialog", { name: "Models", exact: true, includeHidden: true });
+  const tabs = picker.getByRole("tablist", { name: "Models", exact: true });
+  const checkPosition = async () => {
+    const top = await picker.evaluate(async (popover) => {
+      await Promise.all(popover.getAnimations().map(animation => animation.finished));
+      return popover.getBoundingClientRect().top;
+    });
+    expect(top).toBeGreaterThanOrEqual(36);
+  };
+  const checkTabs = async () => {
+    await tabs.getByRole("tab", { name: "Orchestrator", exact: true, selected: true }).waitFor();
+    await tabs.getByRole("tab", { name: "Worker", exact: true, selected: false }).waitFor();
+    await checkPosition();
+  };
+
+  await models.click();
+  await checkTabs();
+  const orchestrator = picker.getByRole("tabpanel", { name: "Orchestrator", exact: true });
+  await orchestrator.getByRole("button", { name: "Auto", exact: true, pressed: true }).waitFor();
+  expect(await orchestrator.getByRole("combobox").count()).toBe(0);
+  expect(await orchestrator.getByRole("button", { name: "Apply", exact: true }).count()).toBe(0);
+  const rows = orchestrator.getByRole("button").filter({ has: page.getByText(/^(Codex|Claude) Primary$/) });
+  const catalog = fixtureModels();
+  await vi.waitFor(async () => {
+    expect(await rows.count()).toBe(catalog.length);
+    for (const { model } of catalog) {
+      expect(await rows.filter({ has: page.getByText(model, { exact: true }) }).count()).toBe(1);
+    }
+  });
+  const pinned = orchestrator.getByRole("button", { name: "gpt-6.2-sol Codex Primary", exact: true });
+  await pinned.click();
+  await picker.waitFor({ state: "detached" });
+  await models.click();
+  await pinned.and(orchestrator.getByRole("button", { pressed: true })).waitFor();
+  const reasoning = orchestrator.getByRole("group", { name: "Reasoning", exact: true });
+  for (const name of ["Low", "Medium", "High"]) {
+    await reasoning.getByRole("button", { name, exact: true }).waitFor();
+  }
+  await reasoning.getByRole("button", { name: "High", exact: true }).click();
+  await reasoning.getByRole("button", { name: "High", exact: true, pressed: true }).waitFor();
+  await shot(page, "model-menu");
+
   const expanded = page.getByRole("button", { expanded: true }).and(
-    page.getByRole("button", { name: /^(Chat model|Worker|Project:|Branch:)/ })
+    page.getByRole("button", { name: /^(Models ·|Project:|Branch:)/ })
   );
-  for (const menu of menus) {
-    await menu.click();
+  let previous = picker;
+  for (const [label, name] of [["Project:", "Projects"], ["Branch:", "Branches"]] as const) {
+    const next = trigger(page, label);
+    await next.click();
     await vi.waitFor(async () => {
-      expect(await menu.getAttribute("aria-expanded")).toBe("true");
+      expect(await next.getAttribute("aria-expanded")).toBe("true");
       expect(await expanded.count()).toBe(1);
     });
-    if (menu === menus[0]) {
-      const picker = page.getByRole("dialog").filter({ has: button(page, "Auto") });
-      await picker.waitFor();
-      expect(await picker.getByRole("button", { name: "Auto", exact: true }).count()).toBe(1);
-      expect(await picker.getByRole("combobox").count()).toBe(0);
-      expect(await picker.getByRole("button", { name: "Apply", exact: true }).count()).toBe(0);
-      const models = fixtureModels();
-      const rows = picker.getByRole("button").filter({ has: page.getByText(/^(Codex|Claude) Primary$/) });
-      await vi.waitFor(async () => {
-        expect(await rows.count()).toBe(models.length);
-        for (const { model } of models) {
-          expect(await rows.filter({ has: page.getByText(model, { exact: true }) }).count()).toBe(1);
-        }
-      });
-      for (const name of ["Low", "Medium", "High"]) {
-        await picker.getByRole("button", { name, exact: true }).first().waitFor();
-      }
-      await shot(page, "model-menu");
-    }
+    await previous.waitFor({ state: "detached" });
+    previous = page.getByRole("dialog", { name, exact: true, includeHidden: true });
+    await previous.waitFor();
   }
-  await page.keyboard.press("Escape");
-  await expanded.waitFor({ state: "hidden" });
+  await closePopover(page, previous);
+
+  device.script({ hold: true });
+  const message = page.getByRole("textbox", { name: "Chat message", exact: true });
+  await message.fill("Check the model controls while chatting");
+  await message.press("Enter");
+  const stop = button(page, "Stop");
+  await stop.waitFor();
+  await vi.waitFor(() => expect(device.calls()).toHaveLength(1), { timeout: 12000 });
+  await models.click();
+  await checkTabs();
+  await tabs.getByRole("tab", { name: "Worker", exact: true }).click();
+  const worker = picker.getByRole("tabpanel", { name: "Worker", exact: true });
+  const folder = worker.getByRole("switch", { name: "Separate work folder", exact: true, checked: true });
+  await folder.waitFor();
+  expect(await folder.isDisabled()).toBe(true);
+  await checkPosition();
+  expect(await stop.isVisible()).toBe(true);
+  await shot(page, "worker-tab");
+  await closePopover(page, picker);
 });
 
 it("opens the command palette and moves Skills into Settings", async ({ device }) => {
   const { page } = device;
-  await trigger(page, "Chat model").waitFor();
+  await trigger(page, "Models ·").waitFor();
   const search = button(page, "Search or jump");
   expect(await page.getByRole("button", { name: "Search or jump...", exact: true }).count()).toBe(0);
   expect((await search.innerText()).trim()).toBe("");
@@ -64,7 +112,8 @@ it("opens the command palette and moves Skills into Settings", async ({ device }
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden" });
 
-  expect(await page.locator("nav").getByRole("button", { name: "Skills", exact: true }).count()).toBe(0);
+  const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+  expect(await sidebar.getByRole("button", { name: "Skills", exact: true }).count()).toBe(0);
   await button(page, "Settings").click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   const skills = settings.getByRole("tab", { name: "Skills", exact: true });
@@ -72,6 +121,14 @@ it("opens the command palette and moves Skills into Settings", async ({ device }
   const tabs = await settings.getByRole("tab").allInnerTexts();
   const index = tabs.indexOf("Skills");
   expect(tabs.slice(index - 1, index + 2)).toEqual(["Notes", "Skills", "Usage & routing"]);
+  await vi.waitFor(async () => {
+    expect(await settings.getByRole("heading", { name: "Skills", exact: true }).count()).toBe(1);
+    expect(await settings.getByRole("heading", { name: "Skills", exact: true, level: 2 }).isVisible()).toBe(true);
+  });
+  const controls = settings.getByRole("group", { name: "Skill controls", exact: true });
+  await controls.getByRole("group", { name: "Show", exact: true }).getByRole("button", { pressed: true }).waitFor();
+  await controls.getByRole("button", { name: "Refresh", exact: true }).waitFor();
+  await controls.getByRole("button", { name: "Add skill", exact: true }).waitFor();
   await shot(page, "settings-skills");
 });
 
@@ -110,7 +167,7 @@ it("moves Igor live and opens the team card with a running worker", async ({ dev
   await page.getByText("Finished model check.", { exact: true }).waitFor();
 
   await button(page, "Settings").click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true, includeHidden: true });
   await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
   await button(page, "Sidebar dock").click();
   await checkIgor(true);
@@ -125,27 +182,25 @@ it("moves Igor live and opens the team card with a running worker", async ({ dev
   await checkIgor(false);
   await page.keyboard.press("Escape");
   await settings.waitFor({ state: "hidden" });
-  const team = page.getByRole("dialog").filter({ has: avatar });
-  await header.getByRole("button", { name: /Igor · Idle/ }).click();
-  await team.getByText("Lead orchestrator · isolated worktrees", { exact: true }).waitFor();
-  await page.keyboard.press("Escape");
-  await team.waitFor({ state: "hidden" });
+  const idleTeam = await popoverFor(header.getByRole("button", { name: /Igor · Idle/ }));
+  await idleTeam.locator("p").and(idleTeam.getByText("Lead orchestrator", { exact: true })).waitFor();
+  await closePopover(page, idleTeam);
 
   const task = "Add a short note to the README";
   device.script({ hold: true });
-  await trigger(page, "Worker").click();
-  await button(page, "Start from chat").click();
-  await page.getByRole("textbox", { name: "Instructions" }).fill(task);
-  await button(page, "Start task").click();
+  const start = await openChatWork(page);
+  await start.getByRole("textbox", { name: "Instructions", exact: true }).fill(task);
+  await start.getByRole("button", { name: "Start task", exact: true }).click();
+  await start.waitFor({ state: "detached" });
   await vi.waitFor(() => expect(device.calls().some(args => args.at(-1)?.includes(task))).toBe(true), {
     timeout: 12000
   });
   await checkIgor(false);
-  await header.getByRole("button", { name: /1 working/ }).click();
+  const team = await popoverFor(header.getByRole("button", { name: /1 working/ }));
+  await page.getByRole("dialog", { name: "Models", exact: true, includeHidden: true }).waitFor({ state: "detached" });
   await team.getByRole("button").filter({ hasText: task }).getByText("CX", { exact: true }).waitFor();
   await shot(page, "team-card-open");
-  await page.keyboard.press("Escape");
-  await team.waitFor({ state: "hidden" });
+  await closePopover(page, team);
   const changes = page.getByRole("complementary", { name: "Changes" });
   if (!await changes.isVisible()) await button(page, "Changes").click();
   await changes.waitFor();

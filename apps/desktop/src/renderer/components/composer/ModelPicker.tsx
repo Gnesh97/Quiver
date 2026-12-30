@@ -8,11 +8,9 @@ import {
   chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
   type ModelDraft, type ModelTargetDraft
 } from "@/lib/model-picker";
-import { cn } from "@/lib/utils";
 import "./ModelPicker.css";
 
 const QUICK_EFFORTS = ["low", "medium", "high"] as const;
-const press = "active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)]";
 
 interface ModelPickerProps {
   label: string;
@@ -96,8 +94,8 @@ export function ModelPicker({
             </>}
           </fieldset>
           <div className="model-picker-actions">
-            <Button type="button" size="sm" variant="ghost" className={press} onClick={() => setDraft(null)}>Cancel</Button>
-            <Button type="button" size="sm" className={press} disabled={disabled || !editorChoice} onClick={() => {
+            <Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
+            <Button type="button" size="sm" disabled={disabled || !editorChoice} onClick={() => {
               if (!editorChoice) return;
               setDraft(null);
               onChange(editorChoice);
@@ -158,7 +156,7 @@ function TargetFields({ catalog, labels, target, backupFor, onChange }: {
       <div role="group" aria-label="Quick effort" className="model-picker-efforts">
         {quickEfforts.map((effort) => (
           <button key={effort} type="button" aria-pressed={target.reasoningEffort === effort}
-            className={cn("model-picker-effort", press)}
+            className="model-picker-effort q-press"
             onClick={() => onChange({ reasoningEffort: effort })}>{effortLabels[effort]}</button>
         ))}
       </div>

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { expect, test, vi } from "vitest";
 import { buildModelCatalog } from "../../../packages/core/src/model-selection";
 
@@ -92,10 +92,12 @@ export const it = test.extend<{ device: Device }>({
     try {
       await start();
       const page = device.page;
-      await page.getByRole("dialog").getByText("Found", { exact: true }).first().waitFor();
-      await page.getByRole("button", { name: "Choose folder..." }).click();
-      await page.getByText("Choose another folder...").waitFor();
-      await page.getByRole("button", { name: "Close", exact: true }).click();
+      const setup = page.getByRole("dialog", { name: "Set up Quiver", exact: true, includeHidden: true });
+      await setup.getByText("Found", { exact: true }).first().waitFor();
+      await setup.getByRole("button", { name: "Choose folder...", exact: true }).click();
+      await setup.getByText("Choose another folder...", { exact: true }).waitFor();
+      await setup.getByRole("button", { name: "Close", exact: true }).click();
+      await setup.waitFor({ state: "hidden" });
       await use(device);
     } finally {
       fs.writeFileSync(path.join(dir, "release"), "");
@@ -106,30 +108,71 @@ export const it = test.extend<{ device: Device }>({
 });
 
 export const trigger = (page: Page, label: string) => page.getByRole("button", { name: new RegExp("^" + label) });
-export const field = (page: Page, name: string) => page.getByRole("combobox", { name, exact: true });
-export async function choose(page: Page, label: string, model = "gpt-6.2-sol", backup = false) {
-  await trigger(page, label).click();
-  if (label === "Chat model") {
-    const menu = page.getByRole("dialog", { name: label });
-    await menu.getByRole("button", { name: model }).click();
-    await menu.waitFor({ state: "hidden" });
-    await vi.waitFor(async () => expect(await trigger(page, label).getAttribute("aria-label")).toContain(model));
-    await trigger(page, label).click();
-    await menu.getByRole("button", { name: "High", exact: true }).click();
-    await page.keyboard.press("Escape");
-    await menu.waitFor({ state: "hidden" });
-    return;
-  }
+export const field = (editor: Locator, name: string) => editor.getByRole("combobox", { name, exact: true });
+
+export async function popoverFor(button: Locator) {
+  const opener = await button.elementHandle();
+  await button.click();
+  // A modal popover hides its trigger from the accessibility tree and can lose its name during exit.
+  const id = await opener.getAttribute("aria-controls");
+  await opener.dispose();
+  expect(id).toBeTruthy();
+  const popover = button.page().locator(`[id="${id}"]`);
+  await popover.waitFor();
+  return popover;
+}
+
+export async function closePopover(page: Page, popover: Locator) {
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "detached" });
+}
+
+export async function openChatWork(page: Page) {
+  const menu = await popoverFor(trigger(page, "Models ·"));
+  await menu.getByRole("tab", { name: "Worker", exact: true }).click();
+  await menu.getByRole("tabpanel", { name: "Worker", exact: true })
+    .getByRole("button", { name: "Start from chat", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Start from chat", exact: true, includeHidden: true });
+  await dialog.waitFor();
+  return dialog;
+}
+
+export async function chooseComposerModel(page: Page, target: "Orchestrator" | "Worker" | "Task model" | "Note model", model: string, effort = "High") {
+  const tab = target === "Orchestrator" || target === "Worker";
+  const button = trigger(page, `${tab ? "Models" : target} ·`);
+  const open = async () => {
+    const menu = await popoverFor(button);
+    if (tab) await menu.getByRole("tab", { name: target, exact: true }).click();
+    else expect(await menu.getByRole("tab").count()).toBe(0);
+    return { menu, panel: tab ? menu.getByRole("tabpanel", { name: target, exact: true }) : menu };
+  };
+  const name = `${model} ${model.startsWith("claude") ? "Claude" : "Codex"} Primary`;
+  const first = await open();
+  await first.panel.getByRole("button", { name, exact: true }).click();
+  await first.menu.waitFor({ state: "detached" });
+  const { menu, panel } = await open();
+  await panel.getByRole("button", { name, exact: true, pressed: true }).waitFor();
+  const reasoning = panel.getByRole("group", { name: "Reasoning", exact: true });
+  await reasoning.getByRole("button", { name: effort, exact: true }).click();
+  await reasoning.getByRole("button", { name: effort, exact: true, pressed: true }).waitFor();
+  await closePopover(page, menu);
+}
+
+export async function chooseModelInForm(button: Locator, model: string, backup = false) {
+  const editor = await popoverFor(button);
   const account = model.startsWith("claude") ? "claude-primary" : "codex-primary";
-  if (await field(page, "Selection").count()) await field(page, "Selection").selectOption("pinned");
-  await field(page, "Account").selectOption(account);
-  await field(page, "Model").selectOption(model);
-  await field(page, "Effort").selectOption("high");
+  const selection = field(editor, "Selection");
+  if (await selection.count()) await selection.selectOption("pinned");
+  await field(editor, "Account").selectOption(account);
+  await field(editor, "Model").selectOption(model);
+  await field(editor, "Effort").selectOption("high");
   if (backup) {
-    await page.getByText("Use a backup if the limit is reached", { exact: true }).click();
-    await field(page, "Backup Account").selectOption("claude-primary");
-    await field(page, "Backup Model").selectOption("claude-haiku-5-5");
-    await field(page, "Backup Effort").selectOption("low");
+    await editor.getByRole("checkbox", { name: "Use a backup if the limit is reached", exact: true }).check();
+    const backupAccount = field(editor, "Backup Account");
+    await backupAccount.selectOption("claude-primary");
+    await field(editor, "Backup Model").selectOption("claude-haiku-5-5");
+    await field(editor, "Backup Effort").selectOption("low");
   }
-  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await editor.getByRole("button", { name: "Apply", exact: true }).click();
+  await editor.waitFor({ state: "detached" });
 }

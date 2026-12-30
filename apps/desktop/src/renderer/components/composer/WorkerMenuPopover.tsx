@@ -16,7 +16,7 @@ export interface WorkerSettingsProps {
   actions?: ReactNode;
 }
 
-const press = "active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)] transition-[color,background-color,border-color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]";
+const press = "q-press";
 
 export function WorkerSettings({
   permissionMode, onPermissionModeChange, outdatedDaemon, providers, autoWake, onAutoWakeChange, actions

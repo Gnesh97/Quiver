@@ -151,6 +151,8 @@ afterAll(async () => {
 });
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+const skillsControls = () => page.getByRole("tabpanel", { name: /^Skills/ })
+  .getByRole("group", { name: "Skill controls", exact: true });
 
 async function openSkills() {
   await button("Settings").click();
@@ -164,25 +166,27 @@ async function closeSettings() {
 
 describe("first run to approved change", () => {
   it("adds a project in the setup wizard", async () => {
-    await page.getByText("Set up Quiver").waitFor();
+    const setup = page.getByRole("dialog", { name: "Set up Quiver", exact: true, includeHidden: true });
+    await setup.waitFor();
     mark("window and service ready");
-    await page.getByRole("dialog").getByText("Found", { exact: true }).waitFor();
+    await setup.getByText("Found", { exact: true }).waitFor();
     mark("CLI detected");
     await button("Choose folder...").click();
     await page.getByText("Choose another folder...").waitFor();
     mark("project folder added");
     await button("Close").click();
+    await setup.waitFor({ state: "hidden" });
   });
 
   it("runs a quick task and shows its steps and changes", async () => {
     await button("Quick task").click();
-    const worker = page.getByRole("button", { name: /^Worker/ });
-    const workerMenu = page.getByRole("dialog", { name: "Worker settings", includeHidden: true });
+    const model = page.getByRole("button", { name: /^Task model ·/ });
+    const taskMenu = page.getByRole("dialog", { name: "Task model", exact: true, includeHidden: true });
     await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README");
-    await worker.click();
-    await button("Preview plan").click();
+    await model.click();
+    await taskMenu.getByRole("button", { name: "Preview plan", exact: true }).click();
     await page.keyboard.press("Escape");
-    await workerMenu.waitFor({ state: "detached" });
+    await taskMenu.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await page.getByText("Why this model?", { exact: true }).click();
     await page.getByText(/^Score \d+\/10/).waitFor();
@@ -190,10 +194,10 @@ describe("first run to approved change", () => {
     // A preview of another request closes by itself.
     await page.getByRole("textbox", { name: "Task prompt" }).fill("Add a short note to the README.");
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor({ state: "detached" });
-    await worker.click();
-    await button("Preview plan").click();
+    await model.click();
+    await taskMenu.getByRole("button", { name: "Preview plan", exact: true }).click();
     await page.keyboard.press("Escape");
-    await workerMenu.waitFor({ state: "detached" });
+    await taskMenu.waitFor({ state: "detached" });
     await page.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     await button("Cancel").click();
     mark("plan previewed");
@@ -301,8 +305,8 @@ describe("first run to approved change", () => {
     // Earlier confirmations fade by themselves; the picture waits for that.
     await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
     const pill = page.locator("main header").getByRole("button", { name: /\d+ waiting/ });
-    const card = page.getByRole("dialog").filter({ has: avatar });
     await pill.click();
+    const card = page.locator(`[id="${await pill.getAttribute("aria-controls")}"]`);
     await card.waitFor();
     await avatar.waitFor();
     expect(await avatar.count()).toBe(1);
@@ -362,9 +366,11 @@ describe("first run to approved change", () => {
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
-    const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+    const sidebar = page.getByRole("navigation", { name: "Projects and conversations", includeHidden: true });
+    const sidebarToggle = page.getByRole("button", { name: "Sidebar", exact: true });
     await page.keyboard.press("Control+b");
-    await sidebar.waitFor({ state: "detached" });
+    await sidebar.waitFor({ state: "hidden" });
+    expect(await sidebarToggle.getAttribute("aria-pressed")).toBe("false");
     await page.keyboard.press("Control+b");
     await sidebar.waitFor();
     await page.keyboard.press("Control+j");
@@ -471,8 +477,9 @@ describe("first run to approved change", () => {
     await button("Chat").click();
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
-    await page.getByRole("button", { name: /^Worker/ }).click();
-    await button("From issue").click();
+    await page.getByRole("button", { name: /^Task model ·/ }).click();
+    const taskMenu = page.getByRole("dialog", { name: "Task model", exact: true });
+    await taskMenu.getByRole("button", { name: "From issue", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Start from a GitHub issue" });
     await dialog.getByRole("textbox", { name: "Issue link or number" }).fill("https://github.com/demo/project/issues/7");
     await dialog.getByRole("button", { name: "Show" }).click();
@@ -532,14 +539,17 @@ describe("first run to approved change", () => {
     expect(sent()).toBe("");
     await button("Open draft pull request").click();
     await dialog.getByRole("button", { name: "Open draft pull request" }).click();
+    await dialog.waitFor({ state: "detached" });
     await button("View pull request").waitFor();
     await button("Update pull request").waitFor();
     expect(sent()).toContain("refs/heads/acp/task_");
     await button("View pull request").click();
     await vi.waitFor(async () => expect(await app.evaluate(() => (globalThis as { opened?: string }).opened)).toBe("https://github.com/demo/project/pull/5"));
     await button("Delete task changes").click();
-    await page.getByRole("dialog", { name: "Delete task changes" }).getByText("The branch on GitHub and the pull request stay.").waitFor();
+    const remove = page.getByRole("dialog", { name: "Delete task changes", exact: true, includeHidden: true });
+    await remove.getByText("The branch on GitHub and the pull request stay.").waitFor();
     await page.keyboard.press("Escape");
+    await remove.waitFor({ state: "detached" });
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
     expect(errors).toEqual([]);
@@ -603,7 +613,9 @@ describe("first run to approved change", () => {
     // Two folders hold one name: they are one row, and each copy acts on its own folder.
     await project.getByRole("button", { name: "Show the copies of demo", exact: true }).click();
     await project.getByRole("button", { name: "Delete demo in demo-copy", exact: true }).click();
-    await page.getByRole("dialog", { name: /^Delete demo/ }).getByRole("button", { name: "Delete skill" }).click();
+    const confirmDelete = page.getByRole("dialog", { name: /^Delete demo/, includeHidden: true });
+    await confirmDelete.getByRole("button", { name: "Delete skill" }).click();
+    await confirmDelete.waitFor({ state: "detached" });
     await project.getByRole("button", { name: "Delete demo", exact: true }).waitFor();
     expect(fs.readdirSync(folder)).toEqual(["demo"]);
     const use = project.getByRole("switch", { name: "Use demo" });
@@ -645,8 +657,9 @@ describe("first run to approved change", () => {
     fs.writeFileSync(file, before);
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Discard changes" }).click();
+    await editor.waitFor({ state: "detached" });
     // The refused save read the list again while the file was another one.
-    await button("Refresh").click();
+    await skillsControls().getByRole("button", { name: "Refresh", exact: true }).click();
     await project.getByText("Not allowed yet").waitFor({ state: "detached" });
     // The daemon refused with a 409, which the browser logs.
     await closeSettings();
@@ -700,8 +713,10 @@ describe("first run to approved change", () => {
     } }));
 
     await openSkills();
-    await button("Add skill").click();
-    await page.getByRole("menuitem", { name: "Add from GitHub" }).click();
+    await skillsControls().getByRole("button", { name: "Add skill", exact: true }).click();
+    const menu = page.getByRole("menu", { includeHidden: true });
+    await menu.getByRole("menuitem", { name: "Add from GitHub", exact: true }).click();
+    await menu.waitFor({ state: "detached" });
     const dialog = page.getByRole("dialog", { name: "Add a skill from GitHub" });
     await dialog.getByRole("textbox", { name: "Link to the skill" }).fill("https://github.com/demo/skills/tree/main/skills/release-notes");
     await dialog.getByRole("textbox", { name: "Link to the skill" }).press("Enter");
@@ -732,11 +747,13 @@ describe("first run to approved change", () => {
     const original = path.join(dirs.user, ".claude", "skills", "house-style");
     writeSkill(original, "house-style", "Use when writing text for this team.");
     await openSkills();
-    await button("Refresh").click();
+    await skillsControls().getByRole("button", { name: "Refresh", exact: true }).click();
     const found = page.getByRole("region", { name: "Skill list", exact: true });
     await found.getByText("1 waiting for your choice").waitFor();
     await button("Choose what to do with house-style").click();
-    await page.getByRole("menuitem", { name: /^Move to Quiver/ }).click();
+    const menu = page.getByRole("menu", { includeHidden: true });
+    await menu.getByRole("menuitem", { name: /^Move to Quiver/ }).click();
+    await menu.waitFor({ state: "detached" });
     const dialog = page.getByRole("dialog", { name: "Move house-style to Quiver" });
     expect(fs.existsSync(original)).toBe(true);
     await dialog.getByRole("button", { name: "Move to Quiver" }).click();
@@ -851,7 +868,7 @@ describe("first run to approved change", () => {
       await newQuickTask();
       await banner.waitFor();
       await banner.getByText("Set up setup-demo for tasks?").waitFor();
-      await banner.getByText("Node.js").waitFor();
+      await banner.getByText("Node.js").first().waitFor();
       await button("Review setup").click();
       const buildChecks = banner.getByRole("textbox", { name: "Build checks" });
       await buildChecks.fill("npm run build\nnpm run typecheck");
@@ -1013,9 +1030,10 @@ describe("first run to approved change", () => {
   it("toggles the accounts popover, hides Changes on specs, and opens composer options", async () => {
     const accountsPill = page.getByRole("button", { name: /^AI accounts:/ });
     await accountsPill.click();
-    await page.getByRole("button", { name: "Check again" }).waitFor();
+    const accounts = page.getByRole("dialog", { name: "AI accounts", exact: true, includeHidden: true });
+    await accounts.getByRole("button", { name: "Check again", exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Check again" }).waitFor({ state: "detached" });
+    await accounts.waitFor({ state: "detached" });
 
     await button("New").click();
     await page.getByRole("menuitem", { name: "New chat" }).click();
@@ -1035,10 +1053,13 @@ describe("first run to approved change", () => {
     await inspector.waitFor({ state: "visible" });
     await closeSettings();
 
-    await page.getByRole("button", { name: /^Worker/ }).click();
-    await page.getByRole("button", { name: "Default task model" }).waitFor();
+    await page.getByRole("button", { name: /^Models ·/ }).click();
+    const models = page.getByRole("dialog", { name: "Models", exact: true, includeHidden: true });
+    await models.getByRole("tab", { name: "Worker", exact: true }).click();
+    await models.getByRole("tabpanel", { name: "Worker", exact: true })
+      .getByRole("group", { name: "Reasoning", exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Default task model" }).waitFor({ state: "detached" });
+    await models.waitFor({ state: "detached" });
 
     await page.getByRole("button", { name: /^Project:/ }).click();
     const projects = page.getByRole("dialog", { name: "Projects", includeHidden: true });
@@ -1094,7 +1115,7 @@ describe("first run to approved change", () => {
     await page.waitForFunction(() => window.innerWidth <= 450);
     // Anything wider than the window that cannot be scrolled to is lost to the user.
     const lost = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("button, textarea, select, [role=tab]")]
-      .filter((element) => element.checkVisibility() && element.getBoundingClientRect().right > window.innerWidth + 1)
+      .filter((element) => !element.closest("[inert]") && element.checkVisibility() && element.getBoundingClientRect().right > window.innerWidth + 1)
       .map((element) => element.getAttribute("aria-label") ?? element.textContent));
     if (process.env.E2E_ZOOM_SHOT) {
       // Playwright crops a zoomed Electron page, so the window captures itself.

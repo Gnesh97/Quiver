@@ -19,7 +19,7 @@ export interface ComposerContextStripProps {
   showSendHint?: boolean;
 }
 
-const press = "transition-[background-color,color,transform] active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]";
+const press = "q-press";
 const trigger = `inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-white/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring ${press}`;
 const item = `flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs enabled:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:text-muted-foreground ${press}`;
 const popover = "composer-pop w-72 max-w-(--radix-popover-content-available-width) p-1";

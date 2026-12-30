@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Check, ChevronDown, Loader2 } from "lucide-react";
 import type { TaskDiffSummary } from "@acp/shared";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { BlurSwap } from "@/components/ui/BlurSwap";
 import type { ActiveWorkersSummary, WorkerDisplayState } from "@/lib/active-workers";
 import { cn } from "@/lib/utils";
 
@@ -48,7 +49,7 @@ export function ActiveWorkersCardBody({
   return (
     <>
       {companion && (
-        <div className="flex items-center gap-2 px-2">
+        <div className="q-blur-swap flex items-center gap-2 px-2">
           {companion}
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-medium">Igor</h3>
@@ -89,6 +90,7 @@ export function ActiveWorkersCardBody({
 
 export function ActiveWorkersCard({ className, ...props }: ActiveWorkersCardProps) {
   const [open, setOpen] = useState(false);
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
   const { summary, companion, companionStatus = "Idle", onOpenTask } = props;
   const hasWorkers = summary.items.length > 0;
   if (!hasWorkers && !companion) return null;
@@ -102,13 +104,15 @@ export function ActiveWorkersCard({ className, ...props }: ActiveWorkersCardProp
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger className="flex h-7 max-w-[min(15rem,42vw)] items-center gap-2 rounded-full border border-white/[0.08] bg-surface px-2.5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
           <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} />
-          <span className="min-w-0 truncate text-xs font-medium tabular-nums" title={headline}>{headline}</span>
-          <ChevronDown aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground", open && "rotate-180")} />
+          <BlurSwap valueKey={headline} className="min-w-0">
+            <span className="truncate text-xs font-medium tabular-nums" title={headline}>{headline}</span>
+          </BlurSwap>
+          <ChevronDown aria-hidden="true" className={cn("q-chevron size-3.5 shrink-0 text-muted-foreground", open && "rotate-180")} />
         </PopoverTrigger>
         {/* One-shot clips advance Igor's state even when the team card is closed. */}
-        {!open && companion && <span hidden>{companion}</span>}
-        <PopoverContent side="bottom" align="end" sideOffset={10} className="z-30 w-[296px] max-w-[calc(100vw-2rem)] bg-surface p-0">
-          <ActiveWorkersCardBody {...props} companion={open ? companion : undefined} onOpenTask={(taskId) => {
+        {!content && companion && <span hidden>{companion}</span>}
+        <PopoverContent ref={setContent} side="bottom" align="end" sideOffset={10} className="z-30 w-[296px] max-w-[calc(100vw-2rem)] bg-surface p-0">
+          <ActiveWorkersCardBody {...props} companion={content ? companion : undefined} onOpenTask={(taskId) => {
             setOpen(false);
             onOpenTask(taskId);
           }} />

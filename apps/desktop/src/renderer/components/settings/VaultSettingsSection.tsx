@@ -18,8 +18,7 @@ export interface VaultSettingsSectionProps {
   modelPicker?: ReactNode;
 }
 
-const buttonClass = "transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97]";
-const modeButtonClass = "rounded-sm px-2 py-0.5 text-[11px] transition-[background-color,color,transform] duration-150 ease-out focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] disabled:opacity-50";
+const modeButtonClass = "rounded-sm px-2 py-0.5 text-[11px] q-press focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50";
 
 export function VaultSettingsSection({
   config, saving, disabled, disabledHint, error, onClearError, onSave, modelPicker,
@@ -72,13 +71,13 @@ export function VaultSettingsSection({
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">Obsidian vault</h3>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <Button type="button" size="xs" variant="outline" className={buttonClass}
+          <Button type="button" size="xs" variant="outline"
             disabled={controlsDisabled} title={disabled ? disabledHint : undefined}
             onClick={() => void handlePick("vault")}>
             <FolderOpen className="size-3.5" aria-hidden="true" />Choose vault
           </Button>
           {rootPath && (
-            <Button type="button" size="xs" variant="ghost" className={buttonClass}
+            <Button type="button" size="xs" variant="ghost"
               disabled={controlsDisabled} onClick={() => void save({ rootPath: null })}>
               Clear
             </Button>
@@ -97,7 +96,7 @@ export function VaultSettingsSection({
         <>
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium">Shared folders</span>
-            <Button type="button" size="xs" variant="outline" className={buttonClass}
+            <Button type="button" size="xs" variant="outline"
               disabled={controlsDisabled || config.sharedFolders.length >= 16}
               title={config.sharedFolders.length >= 16 ? "You can add up to 16 shared folders." : undefined}
               onClick={() => void handlePick("shared")}>
@@ -112,7 +111,7 @@ export function VaultSettingsSection({
                   <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={folder}>{folder}</span>
                   <button type="button" aria-label={`Remove ${folder}`} disabled={controlsDisabled}
                     onClick={() => void save({ sharedFolders: removeSharedVaultFolder(config.sharedFolders, folder) })}
-                    className="rounded-md p-1 text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out hover:bg-accent hover:text-failed focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] disabled:opacity-50">
+                    className="rounded-md p-1 text-muted-foreground q-press hover:bg-accent hover:text-failed focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
                     <X className="size-3.5" aria-hidden="true" />
                   </button>
                 </li>
@@ -144,12 +143,12 @@ export function VaultSettingsSection({
                 </span>
               )}
             </span>
-            <Switch checked={config.autoQueueOnDone} disabled={controlsDisabled} className={buttonClass}
+            <Switch className="q-press" checked={config.autoQueueOnDone} disabled={controlsDisabled}
               onCheckedChange={(autoQueueOnDone) => void save({ autoQueueOnDone })} />
           </label>
           <label className="flex items-center justify-between gap-2 text-xs">
             Commit note changes in Git
-            <Switch checked={config.commitChanges} disabled={controlsDisabled} className={buttonClass}
+            <Switch className="q-press" checked={config.commitChanges} disabled={controlsDisabled}
               onCheckedChange={(commitChanges) => void save({ commitChanges })} />
           </label>
           {modelPicker && <div className="flex flex-wrap items-center gap-2 text-xs">{modelPicker}</div>}

@@ -23,8 +23,7 @@ const TABS = [
   ["appearance", "Appearance", Palette, "Companion visibility, placement, and motion preferences."]
 ] as const;
 
-const press = "active:scale-[0.97] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]";
-const body = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 q-scroll";
+const body = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 q-scroll q-tab-fade";
 
 function ProjectPath({ name, path }: { name: string; path: string }) {
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -49,7 +48,7 @@ function ProjectPath({ name, path }: { name: string; path: string }) {
         <h3 className="truncate font-medium">{name}</h3>
         <p className="break-all text-xs text-muted-foreground">{path}</p>
       </div>
-      <Button variant="outline" className={press} onClick={copyPath} aria-live="polite">
+      <Button variant="outline" onClick={copyPath} aria-live="polite">
         <BlurSwap valueKey={feedback ?? "idle"}>{feedback ?? "Copy path"}</BlurSwap>
       </Button>
     </div>
@@ -122,7 +121,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent overlayClassName="bg-black/55 backdrop-blur-sm"
-        className="flex h-[660px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col gap-0 overflow-hidden rounded-[12px] border border-white/[0.11] bg-canvas p-0 surface-highlight sm:max-w-[90vw] [&_[data-slot=dialog-close]]:active:scale-[0.97] [&_[data-slot=dialog-close]]:duration-[140ms] [&_[data-slot=dialog-close]]:ease-[cubic-bezier(0.23,1,0.32,1)]"
+        className="flex h-[660px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col gap-0 overflow-hidden rounded-[12px] border border-white/[0.11] bg-canvas p-0 surface-highlight sm:max-w-[90vw]"
         onEscapeKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest("[data-folder-name-editing], [data-unsaved]")) {
             event.preventDefault();
@@ -137,7 +136,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
                 <TabsTrigger
                   key={value}
                   value={value}
-                  className={`h-auto flex-none justify-start rounded-md px-2.5 py-2 text-[13px] font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground data-active:bg-elevated data-active:text-foreground data-active:shadow-none dark:data-active:bg-elevated dark:data-active:border-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none transition-[color,background-color,transform,scale] ${press}`}
+                  className={`h-auto flex-none justify-start rounded-md px-2.5 py-2 text-[13px] font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground data-active:bg-elevated data-active:text-foreground data-active:shadow-none dark:data-active:bg-elevated dark:data-active:border-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none`}
                 >
                   <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {label}
@@ -157,7 +156,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
               <div role="alert" className="mx-5 mt-3 max-h-[30%] shrink-0 overflow-y-auto rounded-md border border-destructive/40 p-2 text-xs">
                 <p className="font-medium">{failure.title}</p>
                 <p className="whitespace-pre-line [overflow-wrap:anywhere]">{failure.description}</p>
-                {failure.details && <details><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{failure.details}</p></details>}
+                {failure.details && <details className="q-disclosure"><summary className="cursor-pointer">Details</summary><p className="break-all font-mono">{failure.details}</p></details>}
               </div>
             )}
             <TabsContent value="accounts" className={body}>
@@ -186,24 +185,24 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
                           aria-valuenow={Math.round(pct)}
                         >
                           <div
-                            className={`h-full rounded-full transition-[width] duration-150 ease-out ${quotaBarClass[quotaTone(ratio, provider.healthStatus)]}`}
-                            style={{ width: `${pct}%` }}
+                            className={`q-quota-fill h-full w-full origin-left rounded-full ${quotaBarClass[quotaTone(ratio, provider.healthStatus)]}`}
+                            style={{ transform: `scaleX(${pct / 100})` }}
                           />
                         </div>
                       )}
                       {provider.lastError && <p className="break-words text-xs text-failed">{provider.lastError}</p>}
                       {provider.healthStatus === "cooldown" && (
-                        <Button size="xs" variant="outline" className={`self-start ${press}`} onClick={() => onResetCooldown(provider.membershipId)}>Reset limit</Button>
+                        <Button size="xs" variant="outline" className="self-start" onClick={() => onResetCooldown(provider.membershipId)}>Reset limit</Button>
                       )}
                     </li>
                   );
                 })}
               </ul>
               <div className="flex gap-2">
-                <Button variant="outline" className={press} disabled={checking} onClick={onCheckHealth}>
+                <Button variant="outline" disabled={checking} onClick={onCheckHealth}>
                   <BlurSwap valueKey={checking ? "checking" : "idle"}>{checking ? "Checking..." : "Check again"}</BlurSwap>
                 </Button>
-                <Button variant="outline" className={press} disabled={!connected || serviceOutdated || !onAddAccount}
+                <Button variant="outline" disabled={!connected || serviceOutdated || !onAddAccount}
                   title={serviceOutdated ? "Restart the background service to add an account." : undefined}
                   onClick={onAddAccount}>Add account</Button>
               </div>
@@ -212,10 +211,10 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
             <TabsContent value="project" forceMount className={`${body} data-[state=inactive]:hidden`}>
               {workspace ? (<>
                 <ProjectPath key={workspace.rootPath} name={workspace.name} path={workspace.rootPath} />
-                <Button variant="outline" className={`self-start ${press}`} disabled={syncing} onClick={() => onSync()}>Reload project settings</Button>
+                <Button variant="outline" className="self-start" disabled={syncing} onClick={() => onSync()}>Reload project settings</Button>
                 {showApprovalSwitch && (
                   <label className="flex items-start gap-3">
-                    <Switch className={`transition-[background-color,border-color,transform,scale] ${press}`} checked={workspace.allowBootstrapCommands} disabled={syncing} onCheckedChange={(value) => onSync(value)} />
+                    <Switch className="q-press" checked={workspace.allowBootstrapCommands} disabled={syncing} onCheckedChange={(value) => onSync(value)} />
                     <span className="flex flex-col">
                       <span>Allow project setup commands</span>
                       <span className="text-xs text-muted-foreground">Allow setup and test commands from this project to run on your computer without asking each time.</span>
@@ -246,7 +245,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
                   <span className="text-xs text-muted-foreground">{servicePort ? `Port ${servicePort}` : null}</span>
                 </div>
                 <p className="my-3 text-xs text-muted-foreground">The background service keeps running after you close the window so tasks can finish. Stop it before uninstalling or updating the app yourself.</p>
-                <Button variant="destructive" className={press} onClick={() => void window.acpBridge.stopServiceAndQuit()}>
+                <Button variant="destructive" onClick={() => void window.acpBridge.stopServiceAndQuit()}>
                   Stop background service and quit
                 </Button>
               </div>

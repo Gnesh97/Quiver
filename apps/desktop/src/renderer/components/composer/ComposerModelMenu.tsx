@@ -40,7 +40,7 @@ export function ComposerModelMenu(props: MenuProps) {
         <Button type="button" variant="ghost" size="sm" aria-label={title} title={title}
           disabled={model.disabled && !worker}
           className={cn(
-            "h-7 min-w-0 max-w-full shrink rounded-full border border-white/[0.08] bg-white/[0.04] px-2 text-xs text-muted-foreground hover:bg-white/[0.08] hover:text-foreground dark:hover:bg-white/[0.08] active:scale-[0.97]",
+            "h-7 min-w-0 max-w-full shrink rounded-full border border-white/[0.08] bg-white/[0.04] px-2 text-xs text-muted-foreground hover:bg-white/[0.08] hover:text-foreground dark:hover:bg-white/[0.08]",
             fullAuto && "border-attention/40 bg-attention/10 text-attention hover:bg-attention/15 hover:text-attention dark:hover:bg-attention/15 aria-expanded:bg-attention/15 aria-expanded:text-attention"
           )}>
           <StatusDot tone={summary.unavailable ? "attention" : model.value.mode === "auto" ? "idle" : "ready"}
@@ -75,10 +75,10 @@ export function ComposerModelMenuBody({ model, worker, settings, catalog, accoun
         <TabsTrigger value="orchestrator">Orchestrator</TabsTrigger>
         <TabsTrigger value="worker">Worker</TabsTrigger>
       </TabsList>
-      <TabsContent value="orchestrator" className={panel}>
+      <TabsContent value="orchestrator" className={`${panel} q-tab-fade`}>
         <ChatModelRows {...rows} {...model} />
       </TabsContent>
-      <TabsContent value="worker" className={panel}>
+      <TabsContent value="worker" className={`${panel} q-tab-fade`}>
         <ChatModelRows {...rows} {...worker} />
         {controls}
       </TabsContent>

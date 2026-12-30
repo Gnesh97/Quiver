@@ -1,6 +1,6 @@
 import { sidebarView } from "@/lib/sidebar-actions";
 import { attachedFoldersBadgeText, attachedFoldersTooltip } from "@/lib/attached-folders";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Folder, PanelRight } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { toast } from "sonner";
@@ -78,6 +78,40 @@ const noMessages: ChatMessage[] = [];
 /** The one reading column that messages, composer and context strip share. */
 const column = "mx-auto flex min-h-0 w-full max-w-[760px] flex-col gap-3 px-4";
 type SettingsTab = "accounts" | "project" | "notes" | "skills" | "usage" | "service" | "appearance";
+
+function Drawer({ children, className }: { children: ReactNode; className: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const last = useRef<ReactNode>(null);
+  const [mounted, setMounted] = useState(false);
+  const open = Boolean(children);
+  useLayoutEffect(() => {
+    if (open) last.current = children;
+  }, [open, children]);
+  useLayoutEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    if (!ref.current) return;
+    // Follow the CSS exit, including cancellation when motion preferences change.
+    const animations = ref.current.getAnimations();
+    let cancelled = false;
+    const finish = () => {
+      if (cancelled) return;
+      last.current = null;
+      setMounted(false);
+    };
+    if (!animations.length) finish();
+    else void Promise.allSettled(animations.map((animation) => animation.finished)).then(finish);
+    return () => { cancelled = true; };
+  }, [open]);
+  if (!open && !mounted) return null;
+  return (
+    <div ref={ref} data-open={open} inert={!open} className={cn("q-drawer", className)}>
+      {open ? children : last.current}
+    </div>
+  );
+}
 
 export function App() {
   const ui = useUi();
@@ -231,7 +265,7 @@ export function App() {
     if (!badgeText) return null;
     return (
       <button type="button" onClick={openProjectSettings} title={attachedFoldersTooltip(folders)}
-        className="inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.97]">
+        className="q-press inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         <Folder className="size-3 shrink-0" aria-hidden="true" /><span className="truncate">{badgeText}</span>
       </button>
     );
@@ -324,9 +358,19 @@ export function App() {
     else toggleTerminal();
   };
   useEffect(() => {
+    const root = document.documentElement;
+    const keyboard = () => root.setAttribute("data-keyboard", "");
+    const pointer = () => root.removeAttribute("data-keyboard");
     const onKeyDown = (event: KeyboardEvent) => keyHandlerRef.current(event);
+    window.addEventListener("keydown", keyboard, true);
+    window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", keyboard, true);
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", onKeyDown);
+      pointer();
+    };
   }, []);
 
   const navigateHandlerRef = useRef<(target: NotificationTarget) => void>(() => {});
@@ -378,7 +422,7 @@ export function App() {
           <button type="button" className="cursor-pointer underline" aria-expanded={open} onClick={() => show(!open)}>
             {open ? "Hide details" : "Details"}
           </button>
-          {open && <p className="max-h-40 overflow-y-auto font-mono [overflow-wrap:anywhere]">{details}</p>}
+          {open && <p className="q-blur-swap max-h-40 overflow-y-auto font-mono [overflow-wrap:anywhere]">{details}</p>}
         </>)}
       </>)
     });
@@ -827,12 +871,12 @@ export function App() {
                 }}>Use as a new task</Button>
               </p>
             )}
-            {mode === "newTask" && view === "task" && preview && (
-              <div className="min-h-0 overflow-auto">
+            <Drawer className="min-h-0 overflow-auto">
+              {mode === "newTask" && view === "task" && preview && (
                 <PlanDrawer key={preview.revision} input={preview.input} preview={preview.result} providers={providers}
                   starting={starting} onCancel={invalidatePreview} onRun={(planned) => void startQuickTask(planned)} />
-              </div>
-            )}
+              )}
+            </Drawer>
             <Composer
               view={view}
               hasProject={Boolean(project)}
@@ -986,11 +1030,13 @@ export function App() {
               </div>
             )
           }}
-          drawer={terminalOpen && conn && selectedTaskId && canOpenWorktree && (
-            <div className="flex h-2/5 min-h-0 shrink-0">
-              <WorktreeTerminal conn={conn} taskId={selectedTaskId} />
-            </div>
-          )}
+          drawer={
+            <Drawer className="flex h-2/5 min-h-0 shrink-0">
+              {terminalOpen && conn && selectedTaskId && canOpenWorktree && (
+                <WorktreeTerminal conn={conn} taskId={selectedTaskId} />
+              )}
+            </Drawer>
+          }
         />
       </div>
       <SettingsDialog open={settingsOpen} workspace={project}

@@ -147,7 +147,7 @@ export function IgorAvatar({ state, size, reduceMotion, onEnded }: IgorAvatarPro
     };
   }, [state, source, oneShot, durationMs]);
 
-  const transition = shown === null ? undefined : `opacity ${FADE_MS}ms ease`;
+  const transition = shown === null ? undefined : `opacity ${FADE_MS}ms var(--motion-ease)`;
   return (
     <span aria-hidden="true" data-igor-state={state} style={{ display: "inline-block", flexShrink: 0, position: "relative", overflow: "hidden", width: size, height: size }}>
       <img alt="" draggable={false} src={posterUrl} style={{ ...layer, opacity: shown === null ? 1 : 0, transition }} />
