@@ -30,7 +30,7 @@ export interface EntityChipProps {
 }
 
 const baseChipClass = "inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 align-baseline font-mono text-[12px] leading-4 tabular-nums";
-const interactiveChipClass = "cursor-pointer active:scale-[0.97] transition-[background-color,border-color,color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-none! active:transform-[scale(0.97)] focus-visible:outline-2 focus-visible:outline-ring";
+const interactiveChipClass = "q-press cursor-pointer focus-visible:outline-2 focus-visible:outline-ring";
 const emptyParentSuffixes: ReadonlyMap<string, string> = new Map();
 
 const neutral = "border-white/[0.10] bg-white/[0.04] text-foreground/85 hover:bg-white/[0.08]";

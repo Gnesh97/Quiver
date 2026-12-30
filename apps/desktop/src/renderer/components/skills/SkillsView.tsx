@@ -122,10 +122,10 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
   const [open, setOpen] = useState<{ skill: SkillSummary; editable: boolean } | null>(null);
   /** What to do next after a change to the project's files. */
   const [note, setNote] = useState<string | null>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
   // Counts the changes that took away the button that was pressed; the focus then goes to the top.
   const [refocus, setRefocus] = useState(0);
-  useEffect(() => { if (refocus) headingRef.current?.focus({ preventScroll: true }); }, [refocus]);
+  useEffect(() => { if (refocus) controlsRef.current?.focus({ preventScroll: true }); }, [refocus]);
 
   const [adding, setAdding] = useState<InstallSource | null>(null);
   const addingRef = useRef<InstallSource | null>(null);
@@ -197,12 +197,16 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
 
   return (
     <div className="flex flex-1 flex-col gap-6 pb-4">
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-2 px-1">
-        <div className="min-w-0 flex-1 basis-56">
-          <h1 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">Skills</h1>
-          <p className="text-xs leading-5 text-pretty text-muted-foreground">Instructions that agents open when a task calls for them.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      <div ref={controlsRef} tabIndex={-1} role="group" aria-label="Skill controls" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-1 outline-none">
+        {list && (
+          <div role="group" aria-label="Show" className="flex flex-wrap gap-1">
+            {FILTERS.map(({ value, label }) => (
+              <Button key={value} type="button" size="xs" variant={filter === value ? "secondary" : "ghost"} aria-pressed={filter === value}
+                onClick={() => setFilter(value)}>{label}</Button>
+            ))}
+          </div>
+        )}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <Button type="button" size="sm" variant="ghost" disabled={!conn || loading} onClick={onRefresh}>{loading && list ? "Refreshing..." : "Refresh"}</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -215,7 +219,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </header>
+      </div>
 
       {installs.downloading && !adding && <p role="status" className="px-1 text-xs leading-5 text-muted-foreground">Downloading a skill from GitHub...</p>}
       {conn && waitingInstalls.length > 0 && (
@@ -244,15 +248,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
             }} />
         )}
         <section aria-label="Skill list" className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
-            <div role="group" aria-label="Show" className="flex gap-1">
-              {FILTERS.map(({ value, label }) => (
-                <Button key={value} type="button" size="xs" variant={filter === value ? "secondary" : "ghost"} aria-pressed={filter === value}
-                  onClick={() => setFilter(value)}>{label}</Button>
-              ))}
-            </div>
-            {waiting > 0 && <p className="text-xs text-attention">{waiting} waiting for your choice</p>}
-          </div>
+          {waiting > 0 && <p className="px-1 text-xs text-attention">{waiting} waiting for your choice</p>}
           {shownGroups.length === 0 ? (
             <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-5 text-muted-foreground">{FILTERS.find(({ value }) => value === filter)!.empty}</p>
           ) : (

@@ -69,7 +69,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           <Command.Empty className="px-3 py-2 text-muted-foreground">No commands found.</Command.Empty>
           {actions.map((action) => (
             <Command.Item key={action.key} value={action.label} onSelect={() => { action.run(); props.onClose(); }}
-              className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 data-[selected=true]:bg-accent active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)] transition-[background-color,color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]">
+              className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 data-[selected=true]:bg-accent">
               <span className="min-w-0 flex-1 break-words">{action.label}</span>
               {"shortcut" in action && <kbd className="shrink-0 font-sans text-xs text-muted-foreground">{action.shortcut}</kbd>}
             </Command.Item>

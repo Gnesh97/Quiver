@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { FileText, GitPullRequest, Plus, Settings } from "lucide-react";
 import type { ChatSession, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
@@ -42,23 +42,18 @@ interface SidebarProps {
   taskWaitingForModel: (id: string) => boolean;
 }
 
-const press = "duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] active:scale-none! active:transform-[scale(0.97)]";
-const row = cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] transition-[background-color,color,transform] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring", press);
+const row = "q-press flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
 const selected = "bg-accent ring-1 ring-inset ring-selection/40";
+const handOffFocus = "data-closed:animate-none!";
 
 export function Sidebar(props: SidebarProps) {
-  const navRef = useRef<HTMLElement>(null);
-  const writing = useRef(false);
+  const [writing, setWriting] = useState(false);
   const [editingChat, setEditingChat] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const renameFinished = useRef(false);
-  const renameChosen = useRef(false);
+  const [renameChosen, setRenameChosen] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ kind: "chat" | "task"; id: string; message: string; confirmation: { stopRunning?: boolean; discardChanges?: boolean } } | null>(null);
   const { chats, quickTasks } = sidebarRows(props.chats, props.tasks, props.workspaceId);
-
-  useEffect(() => {
-    if (navRef.current) navRef.current.inert = !props.open;
-  }, [props.open]);
 
   function askDeleteTask(task: Task) {
     setPendingDelete({ kind: "task", id: task.id, ...deletionPrompt([task]) });
@@ -88,33 +83,35 @@ export function Sidebar(props: SidebarProps) {
         ))}
         {warning && <span className="w-full truncate pl-4 text-xs text-attention">{warning}</span>}
         </button></ContextMenuTrigger>
-        <ContextMenuContent><ContextMenuItem variant="destructive" onSelect={() => askDeleteTask(task)}>Delete</ContextMenuItem></ContextMenuContent>
+        <ContextMenuContent className={cn(pendingDelete?.id === task.id && handOffFocus)}>
+          <ContextMenuItem variant="destructive" onSelect={() => askDeleteTask(task)}>Delete</ContextMenuItem>
+        </ContextMenuContent>
       </ContextMenu>
     );
   }
 
   return (
     <>
-      <nav ref={navRef} aria-label="Projects and conversations" data-open={props.open}
+      <nav aria-label="Projects and conversations" data-open={props.open} inert={!props.open}
         aria-hidden={!props.open || undefined} style={{ width: props.open ? SIDEBAR_WIDTH : 0 }}
-        className="q-panel-slide flex min-h-0 shrink-0 flex-col">
-        <div style={{ width: SIDEBAR_WIDTH }} className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto border-r border-white/[0.06] bg-sidebar p-2 q-scroll">
+        className="q-panel-slide relative z-1 min-h-0 shrink-0 [--panel-offset:-16px]">
+        <div style={{ width: SIDEBAR_WIDTH }} className="absolute inset-y-0 left-0 flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-white/[0.06] bg-sidebar p-2 q-scroll">
           <div className="flex items-center justify-between gap-1">
             <span className="truncate px-1 text-xs font-semibold tracking-wide text-muted-foreground">Workspace</span>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="outline" className={press} disabled={!props.canCreate}><Plus aria-hidden="true" />New</Button>
+                <Button variant="outline" disabled={!props.canCreate}><Plus aria-hidden="true" />New</Button>
               </DropdownMenuTrigger>
               {/* It closes at once, so that nothing that is typed next is lost. */}
-              <DropdownMenuContent className="w-44 data-closed:animate-none!" align="end"
+              <DropdownMenuContent className={cn("w-44", writing && handOffFocus)} align="end"
                 onCloseAutoFocus={(event) => {
-                  if (!writing.current) return;
-                  writing.current = false;
+                  if (!writing) return;
+                  setWriting(false);
                   event.preventDefault();
                   props.onWrite();
                 }}>
-                <DropdownMenuItem onSelect={() => { writing.current = true; props.onNewChat(); }}>New chat</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => { writing.current = true; props.onNewTask(); }}>New quick task</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => { setWriting(true); props.onNewChat(); }}>New chat</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => { setWriting(true); props.onNewTask(); }}>New quick task</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -158,18 +155,19 @@ export function Sidebar(props: SidebarProps) {
                       </button>}
                     </ContextMenuTrigger>
                     {/* The input opens only after the menu is gone: a closing menu takes the focus back. */}
-                    <ContextMenuContent onCloseAutoFocus={(event) => {
-                      if (!renameChosen.current) return;
-                      renameChosen.current = false;
+                    <ContextMenuContent className={cn((renameChosen === chat.id || pendingDelete?.id === chat.id) && handOffFocus)} onCloseAutoFocus={(event) => {
+                      if (renameChosen !== chat.id) return;
+                      setRenameChosen(null);
                       event.preventDefault();
                       startRename();
                     }}>
-                      <ContextMenuItem onSelect={() => { renameChosen.current = true; }}>Rename</ContextMenuItem>
+                      <ContextMenuItem onSelect={() => setRenameChosen(chat.id)}>Rename</ContextMenuItem>
                       <ContextMenuItem variant="destructive" onSelect={() => askDeleteChat(chat, tasks)}>Delete</ContextMenuItem>
                     </ContextMenuContent>
                   </ContextMenu>
-                  {chat.id === props.selectedChatId && tasks.length > 0 && (
-                    <div className="ml-3 flex flex-col gap-0.5 border-l border-white/[0.08] pl-1.5">
+                  {tasks.length > 0 && (
+                    <div data-open={chat.id === props.selectedChatId} inert={chat.id !== props.selectedChatId}
+                      className="q-disclosure-content ml-3 flex flex-col gap-0.5 border-l border-white/[0.08] pl-1.5">
                       {tasks.map(taskRow)}
                     </div>
                   )}
@@ -186,15 +184,15 @@ export function Sidebar(props: SidebarProps) {
           </button>
           {props.igorDock && <div className="shrink-0">{props.igorDock}</div>}
           <div className="border-t pt-2">{props.accounts}</div>
-          <Button variant="ghost" className={cn("justify-start", press)} onClick={props.onOpenSettings}><Settings aria-hidden="true" />Settings</Button>
+          <Button variant="ghost" className="justify-start" onClick={props.onOpenSettings}><Settings aria-hidden="true" />Settings</Button>
         </div>
       </nav>
       <Dialog open={Boolean(pendingDelete)} onOpenChange={(open) => { if (!open) setPendingDelete(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Confirm deletion</DialogTitle><DialogDescription>{pendingDelete?.message}</DialogDescription></DialogHeader>
           <DialogFooter>
-            <Button variant="outline" className={press} onClick={() => setPendingDelete(null)}>Cancel</Button>
-            <Button variant="destructive" className={press} onClick={() => { if (!pendingDelete) return; if (pendingDelete.kind === "chat") props.onDeleteChat?.(pendingDelete.id, pendingDelete.confirmation); else props.onDeleteTask?.(pendingDelete.id, pendingDelete.confirmation); setPendingDelete(null); }}>Delete</Button>
+            <Button variant="outline" onClick={() => setPendingDelete(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => { if (!pendingDelete) return; if (pendingDelete.kind === "chat") props.onDeleteChat?.(pendingDelete.id, pendingDelete.confirmation); else props.onDeleteTask?.(pendingDelete.id, pendingDelete.confirmation); setPendingDelete(null); }}>Delete</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

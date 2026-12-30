@@ -122,7 +122,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent overlayClassName="bg-black/55 backdrop-blur-sm"
-        className="flex h-[520px] max-h-[84vh] w-[720px] max-w-[92vw] flex-col gap-0 overflow-hidden rounded-[12px] border border-white/[0.11] bg-canvas p-0 surface-highlight sm:max-w-[720px] [&_[data-slot=dialog-close]]:active:scale-[0.97] [&_[data-slot=dialog-close]]:duration-[140ms] [&_[data-slot=dialog-close]]:ease-[cubic-bezier(0.23,1,0.32,1)]"
+        className="flex h-[660px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col gap-0 overflow-hidden rounded-[12px] border border-white/[0.11] bg-canvas p-0 surface-highlight sm:max-w-[90vw] [&_[data-slot=dialog-close]]:active:scale-[0.97] [&_[data-slot=dialog-close]]:duration-[140ms] [&_[data-slot=dialog-close]]:ease-[cubic-bezier(0.23,1,0.32,1)]"
         onEscapeKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest("[data-folder-name-editing], [data-unsaved]")) {
             event.preventDefault();

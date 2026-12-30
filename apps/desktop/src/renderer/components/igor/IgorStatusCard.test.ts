@@ -10,6 +10,7 @@ it("renders the companion ahead of Igor's live status in a full-width card", () 
   }));
   expect(html).toContain('aria-label="Igor status"');
   expect(html).toContain("w-full");
+  expect(html).toContain("py-2");
   expect(html).toContain("border-white/[0.08]");
   expect(html).toContain("bg-surface");
   expect(html).toMatch(/data-companion.*>Igor<.*>Reviewing</);

@@ -11,7 +11,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
 import { ChecksTab } from "./components/inspector/ChecksTab";
 import { ComposerContextStrip } from "./components/composer/ComposerContextStrip";
-import { WorkerMenuPopover } from "./components/composer/WorkerMenuPopover";
+import { ComposerModelMenu } from "./components/composer/ComposerModelMenu";
 import { ModelPicker } from "./components/composer/ModelPicker";
 import { ChatWork, emptyChatWorkDraft, type ChatWorkDraft } from "./components/composer/ChatWork";
 import { useModelDrafts } from "./state/useModelDrafts";
@@ -59,7 +59,6 @@ import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
-import { describeModelChoice } from "./lib/model-picker";
 import { conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
@@ -853,47 +852,49 @@ export function App() {
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
               onAttachFolder={project ? openProjectSettings : undefined}
-              controls={view === "chat" ? (<>
-                <ModelPicker compact key={lead.key} label="Chat model" {...picker} value={lead.value}
-                  appliesNextTurn={Boolean(leadState?.nextSelection)} disabled={activeChat?.status === "awaiting_model"}
-                  onChange={leadSelection => activeChat
-                    ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
-                    : lead.onChange(leadSelection)} />
-                <WorkerMenuPopover
-                  permissionMode={chatPermissionMode}
-                  onPermissionModeChange={setChatPermissionMode}
-                  outdatedDaemon={outdatedDaemon}
-                  providers={providers}
-                  summary={describeModelChoice(modelCatalog, worker.value, accountLabels).text}
-                  modelPicker={
-                    <ModelPicker key={worker.key} label="Default task model" {...picker} value={worker.value}
-                      onChange={workerSelection => activeChat
-                        ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
-                        : worker.onChange(workerSelection)} />
-                  }
-                  autoWake={activeChat?.autoWake}
-                  onAutoWakeChange={activeChat ? (autoWake) => handleUpdateChat(activeChat.id, { autoWake }) : undefined}
-                  actions={activeChat ? (
-                    <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
-                      saved={chatWorkDrafts[activeChat.id]}
-                      onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
-                      onStart={async (kind, request, selection, permissionMode) => {
-                        const options = { chatSessionId: activeChat.id, selection };
-                        if (kind === "task") return Boolean(await handleStartTask({
-                          workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
-                        }));
-                        const spec = await handleCreateSpec(request, undefined, options);
-                        if (spec) showCreatedSpec(spec);
-                        return Boolean(spec);
-                      }} />
-                  ) : undefined}
+              controls={view === "chat" ? (
+                <ComposerModelMenu key={lead.key} {...picker} appliesNextTurn={Boolean(leadState?.nextSelection)}
+                  model={{
+                    value: lead.value,
+                    disabled: activeChat?.status === "awaiting_model",
+                    onChange: leadSelection => activeChat
+                      ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
+                      : lead.onChange(leadSelection)
+                  }}
+                  worker={{
+                    value: worker.value,
+                    onChange: workerSelection => activeChat
+                      ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
+                      : worker.onChange(workerSelection)
+                  }}
+                  settings={{
+                    permissionMode: chatPermissionMode,
+                    onPermissionModeChange: setChatPermissionMode,
+                    outdatedDaemon,
+                    providers,
+                    autoWake: activeChat?.autoWake,
+                    onAutoWakeChange: activeChat ? (autoWake) => handleUpdateChat(activeChat.id, { autoWake }) : undefined,
+                    actions: activeChat ? (
+                      <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
+                        saved={chatWorkDrafts[activeChat.id]}
+                        onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
+                        onStart={async (kind, request, selection, permissionMode) => {
+                          const options = { chatSessionId: activeChat.id, selection };
+                          if (kind === "task") return Boolean(await handleStartTask({
+                            workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
+                          }));
+                          const spec = await handleCreateSpec(request, undefined, options);
+                          if (spec) showCreatedSpec(spec);
+                          return Boolean(spec);
+                        }} />
+                    ) : undefined
+                  }}
                 />
-              </>) : mode === "guide" ? (
-                <ModelPicker compact key={note.key} label="Note model" {...picker} value={note.value} onChange={note.onChange} />
-              ) : mode === "newTask" ? (<>
-                <ModelPicker compact key={quick.key} label="Task model" {...picker} value={taskSelection} onChange={setTaskSelection} />
-                <WorkerMenuPopover {...workerMenu} summary={permissionModeLabel(permissionMode)}
-                  actions={<>
+              ) : mode === "guide" ? (
+                <ComposerModelMenu key={note.key} {...picker} model={note} />
+              ) : mode === "newTask" ? (
+                <ComposerModelMenu key={quick.key} {...picker} model={{ value: taskSelection, onChange: setTaskSelection }}
+                  settings={{ ...workerMenu, actions: <>
                     <ComposerSelect label="Task type" value={profile} onChange={(id) => selectProfile(id as TaskProfileId)}>
                       {Object.values(TASK_PROFILES).map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
                     </ComposerSelect>
@@ -904,9 +905,9 @@ export function App() {
                     {githubWs === selectedWs && (
                       <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setIssueOpen(true); }}>From issue</Button>
                     )}
-                  </>}
+                  </> }}
                 />
-              </>) : undefined}
+              ) : undefined}
             />
           </>)}
           <div className="mt-auto shrink-0">

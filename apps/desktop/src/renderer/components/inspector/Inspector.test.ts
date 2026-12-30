@@ -22,6 +22,8 @@ it("fits the inspector to the edge with a left border and preserves the overlay 
   expect(html).toContain("shadow-2xl");
   expect(html).toContain('role="separator"');
   expect(html).toContain('role="tablist"');
+  expect(html).not.toContain("clip-path");
+  expect(html).toMatch(/<div(?=[^>]*role="tabpanel")(?=[^>]*data-state="inactive")[^>]*\binert=""/);
   expect(html).toContain("Diff panel");
   expect(html).toContain("Drawer");
 });

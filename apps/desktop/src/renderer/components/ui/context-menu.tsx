@@ -8,7 +8,7 @@ const ContextMenu = ContextMenuPrimitive.Root;
 const ContextMenuTrigger = ContextMenuPrimitive.Trigger;
 
 function ContextMenuContent({ className, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
-  return <ContextMenuPrimitive.Portal><ContextMenuPrimitive.Content {...props} className={cn("z-50 min-w-32 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10", className)} /></ContextMenuPrimitive.Portal>;
+  return <ContextMenuPrimitive.Portal><ContextMenuPrimitive.Content {...props} className={cn("q-popover-motion z-50 min-w-32 origin-(--radix-context-menu-content-transform-origin) rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10", className)} /></ContextMenuPrimitive.Portal>;
 }
 
 function ContextMenuItem({ className, variant, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Item> & { variant?: "default" | "destructive" }) {

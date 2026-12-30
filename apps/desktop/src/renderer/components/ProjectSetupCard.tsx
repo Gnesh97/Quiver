@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import type { SetupInput, SetupProposal } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { buildSetupFromDraft, draftFromSetup, stackLabel, type SetupDraft } from "@/lib/setup-helpers";
+import { cn } from "@/lib/utils";
 
 const fields = [
   ["link", "Link folders"],
@@ -52,6 +53,7 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
     ? `Detected: ${proposal.stacks.map(stackLabel).join(", ")}.`
     : "No tools detected yet.";
   const failure = validation ?? error;
+  const showSummary = mode === "banner" && !expanded;
 
   function update(changes: Partial<SetupDraft>) {
     const next = { ...activeDraft, ...changes };
@@ -77,16 +79,19 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
     <section role="region" aria-label="Project setup"
       data-unsaved={dirty ? "" : undefined}
       className="@container min-w-0 rounded-lg border bg-background px-3 py-2 text-xs [overflow-wrap:anywhere]">
-      {mode === "banner" && !expanded ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="flex-1 basis-48">
-            Set up {projectName} for tasks? <span className="text-muted-foreground">{detected}</span>
-          </p>
-          <Button type="button" size="xs" onClick={() => setExpanded(true)}>Review setup</Button>
-          {onDismiss && <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>Not now</Button>}
-        </div>
-      ) : (
-        <form className="space-y-3" onSubmit={submit}>
+      <div className="grid">
+        {mode === "banner" && (
+          <div data-open={showSummary} inert={!showSummary}
+            className="q-disclosure-content col-start-1 row-start-1 flex flex-wrap items-center gap-2 self-start">
+            <p className="flex-1 basis-48">
+              Set up {projectName} for tasks? <span className="text-muted-foreground">{detected}</span>
+            </p>
+            <Button type="button" size="xs" onClick={() => setExpanded(true)}>Review setup</Button>
+            {onDismiss && <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>Not now</Button>}
+          </div>
+        )}
+        <form data-open={!showSummary} inert={showSummary}
+          className={cn("col-start-1 row-start-1 space-y-3", mode === "banner" && "q-disclosure-content")} onSubmit={submit}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-medium">Review project setup</h3>
@@ -127,7 +132,7 @@ export function ProjectSetupCard({ proposal, projectName, saving, error, mode, o
           {failure && <div role="alert" className="text-destructive">{failure}</div>}
           <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : "Save project setup"}</Button>
         </form>
-      )}
+      </div>
     </section>
   );
 }

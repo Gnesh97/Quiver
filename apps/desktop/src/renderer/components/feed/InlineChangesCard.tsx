@@ -16,7 +16,7 @@ export function InlineChangesCard({ summary, onViewChanges, className }: InlineC
       <button
         type="button"
         onClick={onViewChanges}
-        className={cn("rounded px-2 py-1 text-xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring", className)}
+        className={cn("q-press rounded px-2 py-1 text-xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring", className)}
       >
         Changes · {summary.diffLineCount} changed lines
       </button>
@@ -32,7 +32,7 @@ export function InlineChangesCard({ summary, onViewChanges, className }: InlineC
       onClick={onViewChanges}
       className={cn(
         "flex w-full flex-col gap-1 rounded-lg border border-white/[0.08] px-2.5 py-2 text-left",
-        "transition-colors duration-120 ease-out hover:border-white/[0.14] hover:bg-white/[0.04] active:scale-[0.98]",
+        "q-press hover:border-white/[0.14] hover:bg-white/[0.04]",
         "focus-visible:outline-2 focus-visible:outline-ring",
         className
       )}

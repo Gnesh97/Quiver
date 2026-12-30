@@ -25,7 +25,7 @@ function Row({ row }: { row: ActivityRow }) {
   );
   if (!row.detail) return <div className="py-1">{line}</div>;
   return (
-    <details className="group py-1">
+    <details className="q-disclosure group py-1">
       <summary className="cursor-pointer list-none rounded focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">{line}</summary>
       <pre className="mt-1 ml-5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-card p-2 font-mono text-xs leading-5 text-muted-foreground">{row.detail}</pre>
     </details>
@@ -68,7 +68,7 @@ export function ActivityView({ rows, raw, running, loading }: { rows: ActivityRo
           {rows.length === 0 && (loading
             ? <SkeletonLines label="Loading the activity" className="py-2" />
             : <p className="text-[13px] text-muted-foreground">{running ? "Starting up..." : "Nothing to show for this task."}</p>)}
-          {running && rows.length > 0 && <p className="py-1 text-xs text-muted-foreground motion-safe:animate-pulse">Working...</p>}
+          {running && rows.length > 0 && <p className="q-working-pulse py-1 text-xs text-muted-foreground">Working...</p>}
         </>)}
       </div>
     </section>

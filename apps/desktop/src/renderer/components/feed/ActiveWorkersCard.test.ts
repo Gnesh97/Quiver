@@ -49,7 +49,7 @@ it("renders the companion and a single status glyph per worker with the first pr
     diffSummaries: { running: { available: true, totalAdded: 18, totalRemoved: 4 } as TaskDiffSummary },
     onOpenTask,
   }));
-  expect(html).toMatch(/data-companion.*>Igor<.*Lead orchestrator · isolated worktrees.*>Working</);
+  expect(html).toMatch(/data-companion.*>Igor<.*<p class="[^"]*truncate[^"]*">Lead orchestrator<\/p>.*>Working</);
   const rows = html.match(/<button\b.*?<\/button>/g) ?? [];
   expect(rows).toHaveLength(5);
   expect(rows[0]).toMatch(/>CL<.*>waiting<.*Needs approval.*bg-attention/);

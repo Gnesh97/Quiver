@@ -46,7 +46,7 @@ function List({ title, items }: { title: string; items: string[] }) {
 
 function Text({ title, text }: { title: string; text: string }) {
   return (
-    <details>
+    <details className="q-disclosure">
       <summary className="cursor-pointer font-medium text-foreground">{title}</summary>
       <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{text}</p>
     </details>
@@ -125,7 +125,7 @@ function SpecReviewView({ payload, inputs, onInput, onApprove }: SpecReviewViewP
         </div>
       )}
       {editable && (
-        <Button size="sm" type="button" className="active:scale-[0.98]" disabled={open > 0 || approving}
+        <Button size="sm" type="button" disabled={open > 0 || approving}
           onClick={() => { setApproving(true); void onApprove(resolvedInputs(inputs)).finally(() => setApproving(false)); }}>
           Approve and start
         </Button>
@@ -161,7 +161,7 @@ export function SpecPanel({ specs, selectedId, onSelect, request, onRequestChang
           className={`min-h-20 resize-y ${field}`} />
         <div className="flex flex-wrap items-center gap-2">
           {modelPicker}
-          <Button size="sm" variant="secondary" type="submit" className="active:scale-[0.98]"
+          <Button size="sm" variant="secondary" type="submit"
             disabled={!canCreate || creating || !request.trim()}>
             {creating ? "Creating..." : "Create spec"}
           </Button>

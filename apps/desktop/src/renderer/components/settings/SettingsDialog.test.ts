@@ -6,7 +6,8 @@ import { SettingsDialog } from "./SettingsDialog";
 // Radix portals render only on the client. Keep the real tabs for server rendering.
 vi.mock("@/components/ui/dialog", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/components/ui/dialog")>(),
-  DialogContent: ({ children }: { children: ReactNode }) => children
+  DialogContent: ({ children, className }: { children: ReactNode; className?: string }) =>
+    createElement("div", { role: "dialog", className }, children)
 }));
 
 function render(tab: string, skillsWaiting = 0) {
@@ -17,6 +18,13 @@ function render(tab: string, skillsWaiting = 0) {
     serviceOutdated: false, notes: null, usage: null, skills: "Skill manager", skillsWaiting
   }));
 }
+
+it("caps the larger settings dialog at both viewport sizes", () => {
+  const classes = render("accounts").match(/role="dialog" class="([^"]+)"/)?.[1]?.split(" ");
+  expect(classes).toEqual(expect.arrayContaining([
+    "w-[920px]", "max-w-[90vw]", "sm:max-w-[90vw]", "h-[660px]", "max-h-[85vh]"
+  ]));
+});
 
 it("shows the approval count between Notes and Usage & routing", () => {
   const html = render("accounts", 2);

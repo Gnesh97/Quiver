@@ -36,19 +36,11 @@
   text-overflow: ellipsis;
 }
 
-.model-picker-warning,
-.model-picker-next {
+.model-picker-warning {
   font-size: .6875rem;
   line-height: 1.25;
   white-space: normal;
-}
-
-.model-picker-warning {
   color: var(--attention);
-}
-
-.model-picker-next {
-  color: var(--muted-foreground);
 }
 
 .model-picker-editor {

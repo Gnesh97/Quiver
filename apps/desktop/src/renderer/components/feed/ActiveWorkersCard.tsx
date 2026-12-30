@@ -52,7 +52,7 @@ export function ActiveWorkersCardBody({
           {companion}
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-medium">Igor</h3>
-            <p className="text-xs text-muted-foreground">Lead orchestrator · isolated worktrees</p>
+            <p className="truncate text-xs text-muted-foreground">Lead orchestrator</p>
           </div>
           <span aria-live="polite" className="shrink-0 text-xs text-muted-foreground">{companionStatus}</span>
         </div>

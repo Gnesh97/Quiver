@@ -162,9 +162,7 @@ describe("copy", () => {
   });
 
   it("shows no internal jargon in user-visible text", () => {
-    // The Team Card subtitle is wording the owner asked for exactly.
-    const allowed = "Lead orchestrator · isolated worktrees";
-    const hits = visibleText().filter(({ text }) => JARGON.test(text) && text !== allowed).map(({ file, text }) => `${file}: ${text}`);
+    const hits = visibleText().filter(({ text }) => JARGON.test(text)).map(({ file, text }) => `${file}: ${text}`);
     expect(hits).toEqual([]);
   });
 
