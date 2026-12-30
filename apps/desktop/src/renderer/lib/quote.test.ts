@@ -1,0 +1,20 @@
+import { describe, expect, it } from "vitest";
+import { quoteInto } from "./quote";
+
+describe("quoteInto", () => {
+  it("quotes each line and leaves room for a reply", () => {
+    expect(quoteInto("", "a\nb")).toBe("> a\n> b\n\n");
+    expect(quoteInto("why?", "a")).toBe("why?\n\n> a\n\n");
+  });
+
+  it("preserves the draft for empty or whitespace-only selections", () => {
+    expect(quoteInto("why?\n", "")).toBe("why?\n");
+    expect(quoteInto("why?\n", " \t\r\n")).toBe("why?\n");
+  });
+
+  it("normalizes CRLF and keeps a single blank line between quotes", () => {
+    const first = quoteInto("why?\n", "a\r\nb");
+    expect(quoteInto(first, "c")).toBe("why?\n\n> a\n> b\n\n> c\n\n");
+    expect(quoteInto("why?\n\n\n", "a")).toBe("why?\n\n> a\n\n");
+  });
+});

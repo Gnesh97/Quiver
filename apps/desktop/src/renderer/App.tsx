@@ -59,6 +59,7 @@ import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { canFocusComposer, redirectsToComposer } from "./lib/composer-keys";
+import { quoteInto } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
 import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
@@ -793,6 +794,10 @@ export function App() {
                 onViewChanges={(id) => {
                   openTask(id);
                   ui.setTab("diff");
+                }}
+                onQuote={blocked ? undefined : (selection) => {
+                  writeComposer(quoteInto(composerText, selection));
+                  document.querySelector<HTMLElement>("[data-composer]")?.focus();
                 }}
                 // Only an empty composer takes an opener: a typed draft is never replaced.
                 onSuggest={composerText ? undefined : writeComposer}

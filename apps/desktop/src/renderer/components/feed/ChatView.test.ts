@@ -49,6 +49,20 @@ function renderChat(props: Partial<ComponentProps<typeof ChatView>> = {}) {
 }
 
 describe("ChatView", () => {
+  it("offers one Copy reply button per completed assistant message only", () => {
+    const html = renderChat({
+      messages: [
+        message,
+        { ...message, id: "first", role: "assistant", content: "**Answer**" },
+        { ...message, id: "system", role: "system" },
+        { ...message, id: "second", role: "assistant", content: "`code`" }
+      ],
+      streamingText: "Still writing"
+    });
+    expect(html.match(/Copy reply/g)).toHaveLength(2);
+    expect(html).toMatch(/>Hello<[\s\S]*>Answer<[\s\S]*Copy reply[\s\S]*>code<[\s\S]*Copy reply[\s\S]*Still writing/);
+  });
+
   it.each([
     { branch: "loading", props: { loading: true }, body: 'aria-label="Loading the conversation"' },
     { branch: "empty", props: { empty: true }, body: "Start the conversation" },
