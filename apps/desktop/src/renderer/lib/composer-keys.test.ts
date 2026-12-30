@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { historyStep, redirectsToComposer } from "./composer-keys";
+import { historyStep, promptHistory, redirectsToComposer } from "./composer-keys";
 
 it("walks back and returns to what was typed", () => {
   const up = historyStep(["a", "b"], { index: null, draft: "" }, "up", "")!;
@@ -46,3 +46,18 @@ it.each([
   [{ key: "PageUp" }, false], [{ key: "PageDown" }, false], [{ key: "Home" }, false], [{ key: "End" }, false], [{ key: "ArrowUp" }, false],
   [{ altKey: true }, false], [{ metaKey: true, altGraph: true }, false], [{ key: "\t" }, false]
 ])("%o -> %s", (patch, expected) => expect(redirectsToComposer({ ...base, ...patch })).toBe(expected));
+
+it("offers task prompts only to a new task, never to a note for a running agent", () => {
+  const input = {
+    view: "task" as const, mode: "newTask" as const, workspaceId: "w",
+    messages: [{ role: "user" as const, content: "chat" }],
+    tasks: [
+      { workspaceId: "w", prompt: "second", createdAt: "2026-01-02" },
+      { workspaceId: "w", prompt: "first", createdAt: "2026-01-01" },
+      { workspaceId: "other", prompt: "elsewhere", createdAt: "2026-01-01" }
+    ]
+  };
+  expect(promptHistory(input)).toEqual(["first", "second"]);
+  expect(promptHistory({ ...input, mode: "guide" })).toEqual([]);
+  expect(promptHistory({ ...input, view: "chat", mode: "chat" })).toEqual(["chat"]);
+});

@@ -58,8 +58,8 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { canFocusComposer, redirectsToComposer } from "./lib/composer-keys";
-import { quoteInto } from "./lib/quote";
+import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
+import { quoteWithin } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
 import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
@@ -675,12 +675,8 @@ export function App() {
     waitingForModel: taskWaitingForModel
   });
   const chatMessages = activeChatId ? messagesByChat[activeChatId] : undefined;
-  const history = useMemo(() => {
-    if (view === "chat") return (chatMessages ?? noMessages)
-      .filter((message) => message.role === "user").map((message) => message.content);
-    return tasks.filter((task) => task.workspaceId === selectedWs)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((task) => task.prompt);
-  }, [view, chatMessages, tasks, selectedWs]);
+  const history = useMemo(() => promptHistory({ view, mode, workspaceId: selectedWs, messages: chatMessages ?? noMessages, tasks }),
+    [view, mode, chatMessages, tasks, selectedWs]);
   const stream = activeChatId ? streamingByChat[activeChatId] ?? "" : "";
   const visibleChecks = activeChecks.filter(check => check.status !== "dismissed");
   const emptyChat = view === "chat" && (!activeChat || !conn ||
@@ -796,7 +792,9 @@ export function App() {
                   ui.setTab("diff");
                 }}
                 onQuote={blocked ? undefined : (selection) => {
-                  writeComposer(quoteInto(composerText, selection));
+                  const quoted = quoteWithin(composerText, selection, 8000);
+                  if (quoted === null) return void toast.error("That is too long to quote. Select less text.");
+                  writeComposer(quoted);
                   document.querySelector<HTMLElement>("[data-composer]")?.focus();
                 }}
                 // Only an empty composer takes an opener: a typed draft is never replaced.

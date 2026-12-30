@@ -38,3 +38,17 @@ export function redirectsToComposer(e: FocusContext & {
     && !e.metaKey && (e.altGraph || (!e.ctrlKey && !e.altKey))
     && !e.isComposing && canFocusComposer(e);
 }
+
+/** Oldest first. A note to a running agent has none: another task's prompt must not be sent to it. */
+export function promptHistory({ view, mode, workspaceId, messages, tasks }: {
+  view: string;
+  mode: string;
+  workspaceId: string;
+  messages: readonly { role: string; content: string }[];
+  tasks: readonly { workspaceId: string; prompt: string; createdAt: string }[];
+}): string[] {
+  if (view === "chat") return messages.filter((message) => message.role === "user").map((message) => message.content);
+  if (mode !== "newTask") return [];
+  return tasks.filter((task) => task.workspaceId === workspaceId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((task) => task.prompt);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { quoteInto } from "./quote";
+import { quoteWithin, quoteInto } from "./quote";
 
 describe("quoteInto", () => {
   it("quotes each line and leaves room for a reply", () => {
@@ -17,4 +17,9 @@ describe("quoteInto", () => {
     expect(quoteInto(first, "c")).toBe("why?\n\n> a\n> b\n\n> c\n\n");
     expect(quoteInto("why?\n\n\n", "a")).toBe("why?\n\n> a\n\n");
   });
+});
+
+it("refuses a quote the chat box could not send", () => {
+  expect(quoteWithin("", "a", 8000)).toBe("> a\n\n");
+  expect(quoteWithin("why?", "a".repeat(8000), 8000)).toBeNull();
 });
