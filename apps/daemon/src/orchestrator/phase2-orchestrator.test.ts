@@ -255,12 +255,14 @@ describe("Phase 2 orchestrator", () => {
     // The folder may hold ignored files of the user's, so only they delete it.
     await h.orchestrator.stopAll();
     expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
+    expect(h.repo.listPortBases()).toEqual([]);
   }, 20_000);
 
   it("asks instead of failing when the run could write to an attached folder, and never offers a merge", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.getDiff.mockResolvedValue("");
-    const notes = fs.mkdtempSync(path.join(os.tmpdir(), "acp-notes-"));
+    // The real path: a folder reached through a link (/var on macOS) is skipped.
+    const notes = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-notes-")));
     cleanup.unshift(async () => fs.rmSync(notes, { recursive: true, force: true }));
     h.repo.updateWorkspaceAttachedFolders(h.workspace.id, [{ id: "notes", label: "Notes", path: notes, access: "read-write" }]);
     (h.adapter as { id: string }).id = "claude-code";
@@ -275,6 +277,20 @@ describe("Phase 2 orchestrator", () => {
     expect(h.repo.getTask(task.id)?.status).toBe("done");
   }, 20_000);
 
+  it.each([
+    ["the worktree was edited while the approval waited", () => Promise.resolve("diff --git a/README.md b/README.md\n+x")],
+    ["the diff is too large to read", () => Promise.reject(new Error("stdout maxBuffer length exceeded"))]
+  ])("offers a merge on approval when %s", async (_name, later) => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    h.hasNewCommits.mockResolvedValue(true);
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    h.getDiff.mockImplementation(later);
+    await h.orchestrator.resolveInboxItem(h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
+  });
+
   it("checks for an empty diff again when approving failed verification", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.verify.mockRejectedValue(new Error("verification unavailable"));
@@ -284,6 +300,7 @@ describe("Phase 2 orchestrator", () => {
     h.getDiff.mockResolvedValue("");
     await h.orchestrator.resolveInboxItem(item.id, "approved");
     expect(h.repo.getTask(task.id)?.status).toBe("done");
+    expect(h.repo.listPortBases()).toEqual([]);
   });
 
   it("closes an empty diff even when verification threw before approval", async () => {

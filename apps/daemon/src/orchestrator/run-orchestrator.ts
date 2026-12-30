@@ -2829,12 +2829,13 @@ export class RunOrchestrator {
     const taskId = initial.taskId;
     // The user fixed the cause in their own checkout; no agent may be started for that.
     const backToMerge = initial.kind === "verification_failed" || (initial.kind === "merge_conflict" && initial.payload.retry === true);
-    let emptyDiff = initial.payload.emptyDiff === true || initial.payload.noChanges === true;
-    if (decision === "approved" && initial.kind === "verification_failed" && !emptyDiff) {
-      // The checkout may have changed while waiting, or verification may have failed before reading the diff.
+    let emptyDiff = false;
+    if (decision === "approved" && initial.kind === "verification_failed") {
+      // The worktree may have changed while waiting. A diff that cannot be read counts as a change.
       const task = repo.getTask(taskId)!;
       const workspace = repo.getWorkspace(task.workspaceId)!;
-      emptyDiff = !task.worktreePath || !(await this.deps.worktreeManager.getDiff(task.worktreePath, workspace.mainBranch));
+      emptyDiff = !task.worktreePath ||
+        await this.deps.worktreeManager.getDiff(task.worktreePath, workspace.mainBranch).then((diff) => !diff, () => false);
     }
     if (decision === "approved" && !backToMerge) {
       // Keep the item pending if the paused process cannot be stopped or no
@@ -2864,6 +2865,8 @@ export class RunOrchestrator {
       if (task.status !== "done" && task.status !== "ready_to_merge") this.setTaskStatus(taskId, "failed");
     } else if (backToMerge) {
       // Accepting a run that changed nothing closes it: there is nothing to merge.
+      // Nothing will merge it, so its ports are freed here.
+      if (emptyDiff) repo.setTaskPortBase(taskId, null);
       this.setTaskStatus(taskId, emptyDiff ? "done" : "ready_to_merge");
     } else {
       await this.withTransition(taskId, () => this.continueInboxRun(item)).catch((err: unknown) => {
@@ -3102,6 +3105,7 @@ export class RunOrchestrator {
       // Read-only work changes nothing by design; its answer is the result.
       // The folder stays: it may hold ignored files of the user's.
       if (!diff && context.permissionMode === "ask") {
+        this.deps.repo.setTaskPortBase(taskId, null);
         this.setTaskStatus(taskId, "done");
         return;
       }
