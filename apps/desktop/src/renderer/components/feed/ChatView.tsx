@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { chatMessageText } from "@/lib/copy";
-import type { ActiveWorkersSummary } from "@/lib/active-workers";
+import { withRunProviders, type ActiveWorkersSummary } from "@/lib/active-workers";
 import { extractGithubEntityRefs, parseEntitySegments, type EntityParseContext } from "@/lib/entity-chips";
 import { disambiguateFilePaths } from "@/lib/file-links";
 import { viewOnGithub } from "@/lib/github";
@@ -233,6 +233,24 @@ export function ChatView(props: ChatViewProps) {
     }
   }, [conn, linkedTasks]);
 
+  const [runAdapters, setRunAdapters] = useState<Record<string, string>>({});
+  const askedRunsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!conn) return;
+    for (const item of props.activeWorkers?.items ?? []) {
+      const { id, updatedAt } = item.task;
+      const key = `${conn.baseUrl}:${id}:${updatedAt}`;
+      if (item.providerShort !== "AI" || runAdapters[id] || askedRunsRef.current.has(key)) continue;
+      askedRunsRef.current.add(key);
+      void daemonApi.getTaskDetail(conn, id)
+        .then(({ runs }) => {
+          const adapter = runs.at(-1)?.provider;
+          if (adapter && mountedRef.current) setRunAdapters((prev) => ({ ...prev, [id]: adapter }));
+        })
+        .catch(() => askedRunsRef.current.delete(key));
+    }
+  }, [conn, props.activeWorkers, runAdapters]);
+
   const handleOpenFile = useCallback((filePath: string, opts?: { line?: number; column?: number }) => {
     void window.acpBridge.openFileInVsCode(filePath, opts).catch(() => {
       toast.error("Could not open file", { description: filePath });
@@ -268,7 +286,7 @@ export function ChatView(props: ChatViewProps) {
 
   const workers = props.activeWorkers && (
     <ActiveWorkersCard
-      summary={props.activeWorkers}
+      summary={withRunProviders(props.activeWorkers, runAdapters)}
       diffSummaries={currentDiffSummaries}
       onOpenTask={props.onViewChanges}
       companion={props.empty ? undefined : props.companion}

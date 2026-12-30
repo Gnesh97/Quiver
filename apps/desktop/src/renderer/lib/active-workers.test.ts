@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderState, Task } from "@acp/shared";
-import { selectActiveWorkers } from "./active-workers";
+import { selectActiveWorkers, withRunProviders } from "./active-workers";
 
 const start = "2026-01-01T00:00:00Z";
 const old = "2025-12-31T23:59:59Z";
@@ -83,5 +83,14 @@ describe("selectActiveWorkers", () => {
       ["CL", "First"], ["CX", "Second"], ["AG", null], ["AG", null], ["AI", null], ["GE", null],
     ]);
     expect(headline).toBe("6 queued");
+  });
+});
+
+describe("withRunProviders", () => {
+  it("names the provider that ran a task whose choice was left to Auto", () => {
+    const summary = selectActiveWorkers([{ id: "t", workspaceId: "w", status: "running", updatedAt: "2026-01-01T00:00:00Z" } as never], "w");
+    expect(summary.items[0]!.providerShort).toBe("AI");
+    expect(withRunProviders(summary, { t: "codex-cli" }).items[0]!.providerShort).toBe("CX");
+    expect(withRunProviders(summary, {}).items[0]!.providerShort).toBe("AI");
   });
 });

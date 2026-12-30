@@ -292,7 +292,7 @@ describe("first run to approved change", () => {
     await button("Chat").click();
     const avatar = page.locator("[data-igor-state]");
     await avatar.waitFor();
-    expect((await avatar.boundingBox())?.width).toBe(116);
+    await expect.poll(async () => (await avatar.boundingBox())?.width).toBe(116);
     await page.getByRole("textbox", { name: "Chat message" }).fill("Add a license note");
     await page.getByRole("textbox", { name: "Chat message" }).press("Enter");
     await page.getByText("I started a task for that.").waitFor();
@@ -306,7 +306,7 @@ describe("first run to approved change", () => {
     await card.waitFor();
     await avatar.waitFor();
     expect(await avatar.count()).toBe(1);
-    expect((await avatar.boundingBox())?.width).toBe(64);
+    await expect.poll(async () => (await avatar.boundingBox())?.width).toBe(64);
     await picture("chat-task-card");
     await page.keyboard.press("Escape");
     await card.waitFor({ state: "hidden" });

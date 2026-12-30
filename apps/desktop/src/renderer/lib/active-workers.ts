@@ -114,3 +114,13 @@ export function selectActiveWorkers(
     .join(" · ");
   return { items, counts, headline };
 }
+
+/** A task left to Auto says nothing about who runs it; its latest run does. */
+export function withRunProviders(summary: ActiveWorkersSummary, adapters: Readonly<Record<string, string>>): ActiveWorkersSummary {
+  return {
+    ...summary,
+    items: summary.items.map((item) => item.providerShort === "AI" && adapters[item.task.id]
+      ? { ...item, providerShort: providerShort(adapters[item.task.id]!) }
+      : item)
+  };
+}

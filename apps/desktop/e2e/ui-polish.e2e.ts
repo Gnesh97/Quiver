@@ -101,7 +101,7 @@ it("moves Igor live and opens the team card with a running worker", async ({ dev
     };
   });
   await checkIgor(false);
-  expect((await avatar.boundingBox())?.width).toBe(116);
+  await expect.poll(async () => (await avatar.boundingBox())?.width).toBe(116);
   await shot(page, "empty-chat");
 
   const message = page.getByRole("textbox", { name: "Chat message" });
