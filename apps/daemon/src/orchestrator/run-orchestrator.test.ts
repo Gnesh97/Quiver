@@ -11,6 +11,7 @@ import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { readRunLogs } from "../storage/jsonl-logger.js";
+import { saveAttachment } from "../storage/attachments.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
 
 const tmpDirs: string[] = [];
@@ -84,9 +85,14 @@ describe("RunOrchestrator", () => {
       const buildCommand = vi.spyOn(adapter, "buildCommand").mockImplementation(() => { throw stop; });
       const orchestrator = new RunOrchestrator({ repo, worktreeManager: new WorktreeManager(), dataDir, resolveAdapter: () => adapter });
 
-      await expect(orchestrator.startTask(ws, "p", "claude-code")).rejects.toBe(stop);
+      const { ref } = saveAttachment(dataDir, ws.id, "notes.txt", Uint8Array.of(1));
+      const file = path.join(dataDir, "attachments", ws.id, ref.slice("@attachment:".length));
+      await expect(orchestrator.startTask(ws, ref, "claude-code")).rejects.toBe(stop);
       expect(buildCommand).toHaveBeenCalledTimes(1);
-      const { prompt } = buildCommand.mock.calls[0]![0];
+      const { prompt, addDirs, writableDirs } = buildCommand.mock.calls[0]![0];
+      expect(prompt).toContain(file);
+      expect(addDirs).toContain(path.dirname(file));
+      expect(writableDirs ?? []).not.toContain(path.dirname(file));
       if (hasHint) {
         expect(prompt).toContain("- npm test");
       } else {

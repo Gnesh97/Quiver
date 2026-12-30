@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
+import { pruneAttachments } from "./storage/attachments.js";
 import { serve } from "@hono/node-server";
 import type Database from "better-sqlite3";
 import { ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
@@ -75,6 +76,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const repo = new DaemonRepository(db);
     const worktreeManager = new WorktreeManager();
     await reconcileOnStartup(repo, worktreeManager, dataDir);
+    pruneAttachments(dataDir, Date.now());
 
     const token = options.token ?? crypto.randomBytes(32).toString("hex");
     const mcpTokens = {

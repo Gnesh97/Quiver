@@ -90,6 +90,7 @@ import { daemonPrivatePaths, START_CONFIG_SUFFIX } from "../paths.js";
 import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
+import { attachmentArgvCost, expandAttachmentRefs } from "../storage/attachments.js";
 import { visiblePaths } from "../mcp/inspect-tools.js";
 import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
@@ -372,6 +373,7 @@ interface LaunchRequest {
   promptText: string;
   /** Mandatory prefix (task + chosen skills) excluding optional generated context. */
   requiredPromptText?: string;
+  attachmentDirs?: string[];
   resumeSessionId?: string | null;
   reservation?: WorkerReservation;
   handoffFromRunId?: string;
@@ -2174,15 +2176,21 @@ export class RunOrchestrator {
         testCommands.length > 0 && testHint(testCommands)
       ]
         .filter(Boolean).map((block) => `\n\n${block}`).join("");
-      const requiredCost = promptCost(request.requiredPromptText ?? request.promptText);
+      const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
+      const { text: promptText, dirs } = expand(request.promptText);
+      const req = request.requiredPromptText && expand(request.requiredPromptText).text;
+      const attachmentDirs = [...new Set([...(request.attachmentDirs ?? []), ...dirs])];
+      const requiredCost = promptCost(req ?? promptText);
       const coreHintCost = promptCost(coreHint);
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost));
-      const { fitted: active, skipped, argvCost } = adapter.id === "codex-cli"
+      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost - attachmentCost));
+      const { fitted: active, skipped, argvCost: folderCost } = adapter.id === "codex-cli"
         ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
         : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
+      const argvCost = folderCost + attachmentCost;
       for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
       const codexReadOnlyDowngrade = adapter.id === "codex-cli" && !readOnly && context.permissionMode !== "ask" &&
         active.some((f) => f.access === "read-write");
@@ -2191,7 +2199,7 @@ export class RunOrchestrator {
         this.warnOnce(taskId, "Codex cannot enforce protected-path deny rules inside writable attached folders; keeping attached folders read-only for this run.");
       }
       const attachedReadOnly = active.filter((folder) => forceReadOnly || folder.access === "read-only").map((folder) => folder.path);
-      const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly])];
+      const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly, ...attachmentDirs])];
       const writableDirs = forceReadOnly ? [] : active.filter((folder) => folder.access === "read-write").map((folder) => folder.path);
       writesOutside = writableDirs.length > 0;
       const deniedAbs = [
@@ -2243,17 +2251,16 @@ export class RunOrchestrator {
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
       const promptLimit = Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost);
-      const req = request.requiredPromptText;
-      const body = req && promptCost(req) <= promptLimit && request.promptText.startsWith(req)
-        ? (promptCost(request.promptText) <= promptLimit
-            ? request.promptText
+      const body = req && promptCost(req) <= promptLimit && promptText.startsWith(req)
+        ? (promptCost(promptText) <= promptLimit
+            ? promptText
             : (() => {
                 const spare = promptLimit - promptCost(req);
-                return spare > 22 ? req + clampCliPrompt(request.promptText.slice(req.length), spare) : req;
+                return spare > 22 ? req + clampCliPrompt(promptText.slice(req.length), spare) : req;
               })())
-        : clampCliPrompt(request.promptText, promptLimit);
-      const addDirs = this.deps.skills || active.length > 0
-        ? [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path)])]
+        : clampCliPrompt(promptText, promptLimit);
+      const addDirs = this.deps.skills || active.length > 0 || attachmentDirs.length > 0
+        ? [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path), ...attachmentDirs])]
         : undefined;
       const input = {
         mcpConfigFile, mcpBridge,
@@ -3033,11 +3040,11 @@ export class RunOrchestrator {
         const { promptText, catalog } = handoff;
         const chosen = selectedBlock(context.skills);
         // The last text that must stay: the chosen skills, which follow the task, or else the comment that is being fixed.
-        const last = chosen || (comment ? rawPrompt : "");
+        const last = chosen || (comment ? expandAttachmentRefs(rawPrompt, this.deps.dataDir, context.workspace.id).text : "");
         const head = promptCost(promptText.slice(0, promptText.indexOf(last) + last.length));
         const limit = Math.min(8000 + head + promptCost(catalog?.block ?? ""), MAX_PROMPT_CHARS - reserve);
         // The catalog, the diff and the output make room for the context, the chosen skills do not.
-        prompt = { catalog, promptText: clampCliPrompt(promptText, chosen ? Math.max(limit, head + CUT_MARK) : limit) + expanded };
+        prompt = { ...handoff, promptText: clampCliPrompt(promptText, chosen ? Math.max(limit, head + CUT_MARK) : limit) + expanded };
         contextSummary = compiled.summary;
       }
     }
@@ -3233,7 +3240,7 @@ export class RunOrchestrator {
     this.broadcast({ kind: "diff.comment.updated", comment });
   }
 
-  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog">>> {
+  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog" | "attachmentDirs">>> {
     let diff: string;
     try {
       diff = await this.deps.worktreeManager.getDiff(context.worktreePath, context.workspace.mainBranch);
@@ -3242,8 +3249,11 @@ export class RunOrchestrator {
     }
     // For this account: another CLI loads other skills by itself.
     const catalog = await this.catalogFor(context);
+    const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, context.workspace.id);
+    const original = expand(context.rawPrompt);
+    const steering = context.steering.map(expand);
     const promptText = buildCleanHandoffPrompt({
-      originalPrompt: context.rawPrompt,
+      originalPrompt: original.text,
       diff: scrubSecretsAndPii(diff).text,
       recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
       reason,
@@ -3251,14 +3261,14 @@ export class RunOrchestrator {
       chosenSkills: selectedBlock(context.skills),
       catalog: catalog?.block,
       skills: this.skillsText(context.profile, context.rawPrompt) || undefined,
-      steering: context.steering,
+      steering: steering.map(note => note.text),
       reserve,
       constraints:
         context.profile === "cross_review"
           ? "Do not edit files. This task is a read-only cross-review."
           : undefined
     });
-    return { promptText, catalog };
+    return { promptText, catalog, attachmentDirs: [...original.dirs, ...steering.flatMap(note => note.dirs)] };
   }
 
   setTaskStatus(taskId: string, status: Task["status"]): void {

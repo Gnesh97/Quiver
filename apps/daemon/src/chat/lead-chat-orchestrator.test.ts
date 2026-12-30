@@ -10,6 +10,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, VaultConfigSchema } from "@acp/shared";
+import { saveAttachment } from "../storage/attachments.js";
 import { buildLeadHandoffPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
@@ -744,6 +745,25 @@ describe("LeadChatOrchestrator", () => {
     expect(prompt).toMatch(/^Project directory: /);
     expect(prompt).toContain("END OF REQUEST");
     expect(prompt).not.toContain("prompt truncated");
+  });
+
+  it("expands attachments on launch and resume while keeping chat history portable", async () => {
+    const session = newSession();
+    const { ref } = saveAttachment(dir, workspace.id, "notes.md", Uint8Array.of(1));
+    const file = path.join(dir, "attachments", workspace.id, ref.slice("@attachment:".length));
+    const rulePath = path.dirname(file).replaceAll("\\", "/").replace(/^([A-Z]):\//i, (_, drive: string) => `/${drive.toLowerCase()}/`);
+    onCall = ({ input }) => {
+      const settings = JSON.parse(fs.readFileSync(input.settingsFile!, "utf8"));
+      expect(settings.permissions.deny).toContain(`Edit(${rulePath}/**)`);
+    };
+    await lead.sendMessage(session.id, ref);
+    await lead.sendMessage(session.id, ref);
+    for (const { input } of calls) {
+      expect(input.prompt).toContain(file);
+      expect(input.addDirs).toContain(path.dirname(file));
+      expect(input.writableDirs ?? []).not.toContain(path.dirname(file));
+    }
+    expect(repo.listChatMessages(session.id).filter(m => m.role === "user").map(m => m.content)).toEqual([ref, ref]);
   });
 
   it("resumes the captured external session on the second turn", async () => {
