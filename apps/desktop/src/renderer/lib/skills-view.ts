@@ -120,7 +120,15 @@ export function filterSkills(groups: SkillGroup[], filter: SkillFilter): SkillGr
 
 export function searchSkills(groups: SkillGroup[], query: string): SkillGroup[] {
   const wanted = query.trim().toLowerCase();
-  return wanted ? groups.filter((group) => `${group.name}\n${group.description}`.toLowerCase().includes(wanted)) : groups;
+  return wanted ? groups.filter((group) => [group.name, ...group.items.flatMap(descriptionsOf)]
+    .some((text) => text.toLowerCase().includes(wanted))) : groups;
+}
+
+/** Every copy the row can show, not only the one that speaks for the group. */
+function descriptionsOf(item: SkillItem): string[] {
+  return item.kind === "quiver"
+    ? [item.entry.skill, ...item.moved.map(({ cli }) => cli), ...item.kept].map(({ description }) => description)
+    : [item.entry, ...item.copies].map(({ cli }) => cli.description);
 }
 
 const isWaiting = (item: SkillItem) => item.kind === "found" && item.entry.cli.choice === "pending";

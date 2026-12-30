@@ -124,3 +124,10 @@ describe("searchSkills", () => {
     expect(names("nothing")).toEqual([]);
   });
 });
+
+describe("searchSkills with several copies of one name", () => {
+  it("also matches the description of a later copy", () => {
+    const groups = merge([skill({ description: "Read documents" })], [found("codex", { description: "Fill in forms", hash: "b" })]);
+    expect(searchSkills(groups, "forms").map((group) => group.name)).toEqual(["pdf"]);
+  });
+});
