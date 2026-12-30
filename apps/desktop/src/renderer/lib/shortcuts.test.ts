@@ -5,6 +5,13 @@ const press = (key: string, patch: Partial<Parameters<typeof shortcutFor>[0]> = 
   shortcutFor({ key, ctrlKey: true, metaKey: false, inTerminal: false, modalOpen: false, unsaved: false, ...patch });
 
 describe("shortcutFor", () => {
+  it("maps Ctrl or Cmd with F outside terminals and dialogs", () => {
+    expect(press("f")).toBe("find");
+    expect(press("F", { ctrlKey: false, metaKey: true })).toBe("find");
+    expect(press("f", { inTerminal: true })).toBeNull();
+    expect(press("f", { modalOpen: true })).toBeNull();
+  });
+
   it("maps Ctrl or Cmd with K, B and J", () => {
     expect([press("k"), press("B"), press("j")]).toEqual(["palette", "sidebar", "terminal"]);
     expect(press("k", { ctrlKey: false, metaKey: true })).toBe("palette");
