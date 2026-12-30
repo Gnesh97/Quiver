@@ -203,6 +203,32 @@ export const AuditFindingSchema = z.object({
 });
 export type AuditFinding = z.infer<typeof AuditFindingSchema>;
 
+/** What a person is told about a failure. Internal codes are never shown. */
+export const TASK_FAILURE_REASONS = {
+  REPO_DIRTY: "Commit, stash, or ignore uncommitted changes before starting a task.",
+  NO_CHANGES_PRODUCED: "The worker finished without changing any files.",
+  WORKTREE_ERROR: "The work folder could not be prepared. Check the activity for details, then start the task again."
+} as const;
+
+/** Why a task failed, or why a waiting one cannot start yet. */
+export const TaskFailureSchema = z.object({
+  failureCode: z.string(),
+  failureReason: z.string(),
+  /** The first few files in the way, and how many there are in all. */
+  failureFiles: z.array(z.string()).optional(),
+  failureFileCount: z.number().int().nonnegative().optional()
+});
+export type TaskFailure = z.infer<typeof TaskFailureSchema>;
+
+/** Who the latest run really ran on, also when the task was left to Auto. */
+export const RanWithSchema = z.object({
+  provider: z.string(),
+  accountId: z.string().optional(),
+  accountLabel: z.string().optional(),
+  model: z.string().optional()
+});
+export type RanWith = z.infer<typeof RanWithSchema>;
+
 export const EvidenceBundlePayloadSchema = z.object({
   checks: z.array(VerifyCheckResultSchema),
   audit: z.object({
@@ -214,6 +240,8 @@ export const EvidenceBundlePayloadSchema = z.object({
   }).nullable(),
   riskyFiles: z.array(z.string()),
   diffLineCount: z.number().int().nonnegative(),
+  ranWith: RanWithSchema.optional(),
+  failure: TaskFailureSchema.optional(),
   /** Set when the checks passed: what they ran on, so publishing the same content does not run them again. */
   verified: z.string().optional()
 });
@@ -586,6 +614,8 @@ export const GithubReviewCommentSchema = z.object({
 });
 
 export const TaskSchema = z.object({
+  ...TaskFailureSchema.partial().shape,
+  ...RanWithSchema.partial().shape,
   selectionState: SelectionStateSchema.optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),

@@ -300,13 +300,24 @@ export class WorktreeManager {
     return out.trim().length > 0;
   }
 
+  private async dirtyFiles(repoPath: string): Promise<string[]> {
+    const entries = splitNul(await runGit(["status", "--porcelain", "-z", "--no-renames"], repoPath));
+    return entries.map((entry) => entry.slice(3));
+  }
+
+  /** Whether the worktree's branch holds commits that the base branch does not. */
+  async hasNewCommits(worktreePath: string, baseBranch: string): Promise<boolean> {
+    const base = await this.resolveDiffBase(worktreePath, baseBranch);
+    return (await runGit(["rev-list", "--count", `${base}..HEAD`], worktreePath)).trim() !== "0";
+  }
+
   async createWorktree(input: CreateWorktreeInput): Promise<CreatedWorktree> {
     if (!SAFE_ID_RE.test(input.taskId)) {
       throw new Error(`Invalid taskId for worktree: ${input.taskId}`);
     }
     if (!input.allowDirty && (await this.isDirty(input.repoPath))) {
       throw Object.assign(new Error("Repository has uncommitted changes (dirty working tree). Commit or stash first."),
-        { code: "REPO_DIRTY" });
+        await this.dirtyFiles(input.repoPath).then((files) => ({ code: "REPO_DIRTY", files: files.slice(0, 5), fileCount: files.length })));
     }
 
     const resolvedRoot = path.resolve(input.worktreeRoot);

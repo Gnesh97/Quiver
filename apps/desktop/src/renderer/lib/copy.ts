@@ -1,4 +1,4 @@
-import type { BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
+import type { RanWith, TaskFailure, BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 import type { UpdateState } from "../../main/update-state";
 
 const permissionModes = {
@@ -30,6 +30,18 @@ const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
 
 export function taskStatusLabel(status: TaskStatus, awaitingModel = false): { label: string; tone: Tone } {
   return awaitingModel ? { label: "Waiting for a model", tone: "attention" } : TASK_STATUS[status];
+}
+
+/** Why a task failed or is held back, with the files in the way. */
+export function failureText({ failureReason, failureFiles, failureFileCount = 0 }: Partial<TaskFailure>): string | null {
+  if (!failureReason) return null;
+  if (!failureFiles?.length) return failureReason;
+  const more = failureFileCount - failureFiles.length;
+  return `${failureReason} Affected: ${failureFiles.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+}
+
+export function ranWithText({ provider, accountLabel, model }: Partial<RanWith>): string | null {
+  return provider ? `${accountLabel ?? provider} · ${model ?? "default model"}` : null;
 }
 
 export function conflictWarning(status: BranchRebaseStatus | undefined, mainBranch: string): string | null {

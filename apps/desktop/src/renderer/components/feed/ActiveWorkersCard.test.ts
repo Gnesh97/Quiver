@@ -72,3 +72,12 @@ it("omits the workers divider for an idle companion and omits the lead section w
   expect(workers).not.toContain("Lead orchestrator");
   expect(workers).not.toContain("border-t");
 });
+
+it("takes the badge from the provider that really ran and says why a worker failed", () => {
+  const resolved = { ...task("auto", "failed", ""), provider: "codex-cli", accountLabel: "Codex Primary",
+    failureReason: "The worker finished without changing any files." };
+  const summary = summarize(resolved);
+  expect(summary.items[0]).toMatchObject({ providerShort: "CX", providerLabel: "Codex Primary" });
+  const html = renderToStaticMarkup(createElement(ActiveWorkersCardBody, { summary, onOpenTask }));
+  expect(html).toContain("The worker finished without changing any files.");
+});

@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import type { ProviderState } from "@acp/shared";
+import { TASK_FAILURE_REASONS, type ProviderState } from "@acp/shared";
 import { permissionModeHint, permissionModeLabel } from "./copy";
 import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
-import { accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
+import { failureText, ranWithText, accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
@@ -56,6 +56,18 @@ function visibleText(): { file: string; text: string }[] {
 
 
 describe("copy", () => {
+  it("says what to do about a task that failed", () => {
+    for (const reason of Object.values(TASK_FAILURE_REASONS)) expect(reason).not.toMatch(JARGON);
+    expect(failureText({})).toBeNull();
+    expect(failureText({ failureReason: "The worker finished without changing any files." }))
+      .toBe("The worker finished without changing any files.");
+    expect(failureText({ failureReason: "Commit them.", failureFiles: ["a.ts", "b.ts"], failureFileCount: 4 }))
+      .toBe("Commit them. Affected: a.ts, b.ts and 2 more.");
+    expect(ranWithText({})).toBeNull();
+    expect(ranWithText({ provider: "codex-cli", accountLabel: "Codex Primary", model: "gpt-6.2-sol" })).toBe("Codex Primary · gpt-6.2-sol");
+    expect(ranWithText({ provider: "codex-cli" })).toBe("codex-cli · default model");
+  });
+
   it.each([
     ["ask", "Ask", "Read-only plan mode. No files are edited until you switch to Auto-edit or Full auto."],
     ["auto_edit", "Auto-edit", "Edits files automatically in the work folder."],

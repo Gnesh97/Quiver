@@ -41,6 +41,8 @@ import {
   type SkillRef,
   type SkillRegistry,
   type Task,
+  TASK_FAILURE_REASONS,
+  type TaskFailure,
   type TaskContinuation,
   type TaskProfileId,
   type TaskRun,
@@ -1617,6 +1619,8 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       const stopped = this.stopRequested.has(task.id);
       const error = stopped ? stoppedError(task.id) : toError(err);
+      // Also for a row that only waits: the user has to know what holds it back.
+      if (!stopped && !quotaClaim) this.recordStartFailure(task.id, err);
       if (stopped) {
         // As in startRun.
         if (!taskId) this.setTaskStatus(task.id, "failed");
@@ -1630,6 +1634,21 @@ export class RunOrchestrator {
     } finally {
       this.startAborts.delete(task.id);
     }
+  }
+
+  private recordStartFailure(taskId: string, err: unknown): void {
+    const { code, files, fileCount } = err as { code?: string; files?: string[]; fileCount?: number };
+    const message = scrubSecretsAndPii(toError(err).message).text.slice(0, 500);
+    const failure: TaskFailure = {
+      failureCode: code ?? "WORKTREE_ERROR",
+      failureReason: code === "REPO_DIRTY" ? TASK_FAILURE_REASONS.REPO_DIRTY
+        : code === "UNLANDED" ? message : TASK_FAILURE_REASONS.WORKTREE_ERROR,
+      ...(files && { failureFiles: files, failureFileCount: fileCount })
+    };
+    const task = this.deps.repo.getTask(taskId);
+    if (!task || (task.failureCode === failure.failureCode && task.failureFileCount === failure.failureFileCount)) return;
+    this.deps.repo.setTaskFailure(taskId, failure);
+    this.broadcast({ kind: "task.updated", task: this.deps.repo.getTask(taskId)! });
   }
 
   // The ports are not bound yet, so choosing and recording a block must not interleave with another start.
@@ -2059,6 +2078,12 @@ export class RunOrchestrator {
         model: context.model,
         // What really runs. The context keeps what was asked for, which a later adapter may be able to honour.
         effort: context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort)
+      });
+      this.deps.repo.setTaskFailure(taskId, null);
+      this.deps.repo.setTaskRanWith(taskId, {
+        provider: adapter.id,
+        ...(membership && { accountId: membership.id, accountLabel: membership.label }),
+        ...(context.model && { model: context.model })
       });
       if (context.score !== null && r.effort) {
         this.deps.repo.insights.saveRunRouting(r.id, { score: context.score, tier: context.tier, effort: r.effort });
@@ -3052,6 +3077,8 @@ export class RunOrchestrator {
   }
 
   private persistEvidence(taskId: string, runId: string | null, evidence: EvidenceBundlePayload): Artifact {
+    const { provider, accountId, accountLabel, model } = this.deps.repo.getTask(taskId)!;
+    if (provider) evidence.ranWith = { provider, accountId, accountLabel, model };
     const artifact = this.deps.repo.createArtifact({ taskId, runId, kind: "evidence_bundle", title: "Evidence bundle", payload: evidence });
     this.broadcast({ kind: "artifact.created", artifact });
     this.emitEvent(taskId, runId, "verification.completed", { artifactId: artifact.id, checks: evidence.checks.length,
@@ -3072,6 +3099,19 @@ export class RunOrchestrator {
         // The answer is the result: there is nothing to verify or merge.
         this.setTaskStatus(taskId, "done");
         await this.removeTaskWorktree(taskId, context.acpConfig);
+        return;
+      }
+      // Read-only work changes nothing by design; its answer is the result.
+      if (!diff && context.permissionMode === "ask") {
+        this.setTaskStatus(taskId, "done");
+        await this.removeTaskWorktree(taskId, context.acpConfig);
+        return;
+      }
+      if (!diff && !(await this.deps.worktreeManager.hasNewCommits(worktreePath, workspace.mainBranch))) {
+        const failure: TaskFailure = { failureCode: "NO_CHANGES_PRODUCED", failureReason: TASK_FAILURE_REASONS.NO_CHANGES_PRODUCED };
+        this.deps.repo.setTaskFailure(taskId, failure);
+        this.persistEvidence(taskId, runId, { checks: [], audit: null, riskyFiles: [], diffLineCount: 0, failure });
+        this.setTaskStatus(taskId, "failed");
         return;
       }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);

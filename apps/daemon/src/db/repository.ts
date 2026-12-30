@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import {
   initialSelectionState, ModelSelectionSchema, type ModelSelection,
+  type RanWith,
+  type TaskFailure,
   AcpProjectConfigSchema,
   AttachedFolderSchema,
   type AcpProjectConfig,
@@ -73,6 +75,8 @@ interface DiffCommentRow {
 }
 
 interface TaskRow {
+  failure_json: string | null;
+  ran_with_json: string | null;
   selection_state_json: string | null;
   id: string;
   workspace_id: string;
@@ -306,6 +310,8 @@ const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
 
 const mapTask = (r: TaskRow): Task => ({
   ...(r.selection_state_json != null && { selectionState: readState(r.selection_state_json) }),
+  ...(r.failure_json != null && JSON.parse(r.failure_json) as TaskFailure),
+  ...(r.ran_with_json != null && JSON.parse(r.ran_with_json) as RanWith),
   id: r.id,
   workspaceId: r.workspace_id,
   prompt: r.prompt,
@@ -796,6 +802,15 @@ export class DaemonRepository {
       .prepare("UPDATE tasks SET merge_queued_at = ?, updated_at = ? WHERE id = ?")
       .run(mergeQueuedAt, new Date().toISOString(), id);
     return this.getTask(id);
+  }
+
+  setTaskFailure(id: string, failure: TaskFailure | null): void {
+    this.db.prepare("UPDATE tasks SET failure_json = ?, updated_at = ? WHERE id = ?")
+      .run(failure && JSON.stringify(failure), new Date().toISOString(), id);
+  }
+
+  setTaskRanWith(id: string, ranWith: RanWith): void {
+    this.db.prepare("UPDATE tasks SET ran_with_json = ? WHERE id = ?").run(JSON.stringify(ranWith), id);
   }
 
   updateTaskStatus(id: string, status: TaskStatus): Task | null {

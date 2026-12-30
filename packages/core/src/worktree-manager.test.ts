@@ -123,6 +123,28 @@ describe("readDiffFileContents", () => {
 });
 
 describe("WorktreeManager", () => {
+  it("names the first five uncommitted files and the total when it refuses a dirty repository", async () => {
+    const repo = initTempRepo();
+    for (let i = 1; i <= 7; i++) fs.writeFileSync(path.join(repo, `dirty-${i}.txt`), "x");
+    fs.writeFileSync(path.join(repo, "README.md"), "edited\n");
+    await expect(new WorktreeManager().createWorktree({
+      repoPath: repo, baseBranch: "main", taskId: "task_1", worktreeRoot: path.join(repo, "..", `wt-${path.basename(repo)}`)
+    })).rejects.toMatchObject({
+      code: "REPO_DIRTY", fileCount: 8, files: ["README.md", "dirty-1.txt", "dirty-2.txt", "dirty-3.txt", "dirty-4.txt"]
+    });
+  });
+
+  it("tells whether a branch has commits of its own", async () => {
+    const repo = initTempRepo();
+    const wtRoot = path.join(repo, "..", `wt-${path.basename(repo)}`);
+    tmpDirs.push(wtRoot);
+    const mgr = new WorktreeManager();
+    const { worktreePath } = await mgr.createWorktree({ repoPath: repo, baseBranch: "main", taskId: "task_1", worktreeRoot: wtRoot });
+    expect(await mgr.hasNewCommits(worktreePath, "main")).toBe(false);
+    execFileSync("git", ["commit", "-q", "--no-verify", "--allow-empty", "-m", "work"], { cwd: worktreePath });
+    expect(await mgr.hasNewCommits(worktreePath, "main")).toBe(true);
+  });
+
   it("blocks dirty repos, creates isolated worktree, computes diff, and cleans up", async () => {
     const repo = initTempRepo();
     const wtRoot = path.join(repo, "..", `wt-${path.basename(repo)}`);

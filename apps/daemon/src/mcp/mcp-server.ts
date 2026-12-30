@@ -386,7 +386,15 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
           status: task.status,
           profile: task.profile,
           branchName: task.branchName,
-          runCount: task.runCount
+          runCount: task.runCount,
+          failureCode: task.failureCode,
+          failureReason: task.failureReason,
+          failureFiles: task.failureFiles,
+          failureFileCount: task.failureFileCount,
+          provider: task.provider,
+          accountId: task.accountId,
+          accountLabel: task.accountLabel,
+          model: task.model
         },
         evidence: latest
           ? { id: latest.id, kind: latest.kind, payload: latest.payload, createdAt: latest.createdAt }
@@ -406,8 +414,8 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
       .filter((task) => task.workspaceId === workspaceId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 50)
-      .map(({ id, prompt, status, updatedAt }) => ({
-        id, title: scrub(prompt).slice(0, 120), status, updatedAt
+      .map(({ id, prompt, status, updatedAt, failureCode }) => ({
+        id, title: scrub(prompt).slice(0, 120), status, updatedAt, failureCode
       }));
     return jsonResult({ tasks });
   });
