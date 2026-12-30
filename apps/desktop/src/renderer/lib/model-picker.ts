@@ -44,6 +44,22 @@ export function completeModelDraft(catalog: ModelCatalog, draft: ModelDraft): Mo
   return parsed.success ? parsed.data : null;
 }
 
+export function chooseChatModel(
+  catalog: ModelCatalog, current: ModelSelection, target: Pick<ModelTargetDraft, "accountId" | "model">,
+  effort?: EffortLevel
+): ModelSelection | null {
+  const account = catalog.find(a => a.accountId === target.accountId);
+  const efforts = account?.models.find(m => m.model === target.model)?.efforts;
+  if (!efforts?.length) return null;
+  const previous = current.mode === "pinned" ? current.primary.reasoningEffort : undefined;
+  const reasoningEffort = effort ?? (previous && efforts.includes(previous) ? previous
+    : efforts.includes("medium") ? "medium" : efforts[0]!);
+  const primary = { accountId: target.accountId, model: target.model, reasoningEffort };
+  const fallback = current.mode === "pinned" ? current.fallback : null;
+  return completeModelDraft(catalog, { mode: "pinned", primary, fallback })
+    ?? completeModelDraft(catalog, { mode: "pinned", primary, fallback: null });
+}
+
 export function describeModelChoice(catalog: ModelCatalog, selection: ModelSelection, labels: Readonly<Record<string, string>>) {
   if (selection.mode === "auto") return { text: "Auto", unavailable: false };
   const targetText = (target: typeof selection.primary) =>

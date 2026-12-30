@@ -11,10 +11,10 @@ import { cn } from "@/lib/utils";
 import { ChosenSkills, SkillMenu, useSkillMenu } from "./SkillPicker";
 
 const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: string; limit?: number }> = {
-  chat: { label: "Chat message", placeholder: "Ask anything about this project, or type / to add a skill...", submit: "Send", limit: 8000 },
+  chat: { label: "Chat message", placeholder: "Ask or type / for skills...", submit: "Send", limit: 8000 },
   chatBusy: { label: "Chat message", placeholder: "The reply is on its way...", submit: "Send", limit: 8000 },
-  newTask: { label: "Task prompt", placeholder: "Describe the task, or type / to add a skill...", submit: "Run" },
-  guide: { label: "Note for the agent", placeholder: "Guide the agent, or type / to add a skill...", submit: "Guide", limit: 4000 }
+  newTask: { label: "Task prompt", placeholder: "Describe the task...", submit: "Run" },
+  guide: { label: "Note for the agent", placeholder: "Guide the agent...", submit: "Guide", limit: 4000 }
 };
 
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
@@ -80,14 +80,14 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   const availableSkills = usableSkills(skills);
   const problemId = useId();
   return (
-    <div className="flex shrink-0 flex-col gap-0.5">
+    <div className="@container flex min-w-0 shrink-0 flex-col gap-0.5">
       <form
         ref={form}
         className="rounded-2xl border border-white/[0.10] bg-(--bg-glass) backdrop-blur-md surface-highlight shadow-[0_8px_24px_rgba(0,0,0,0.35)] [&]:[box-shadow:var(--highlight-top),var(--tw-shadow)] transition-[border-color] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] focus-within:border-white/[0.18]"
         onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
         <ChosenSkills skills={chosen.refs} gone={chosen.gone} budget={chosen.budget} problem={chosen.problem} problemId={problemId}
           onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
-        <div className="flex min-h-11 flex-wrap items-center gap-1.5 px-2 py-1.5">
+        <div className="flex min-h-11 items-center gap-1.5 px-2 py-1.5 @max-[28rem]:flex-wrap">
           <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
             <PopoverTrigger asChild>
               <Button type="button" size="icon-xs" variant="ghost" aria-label="Add skill or folder" className={press}
@@ -96,7 +96,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
               </Button>
             </PopoverTrigger>
             <PopoverContent side="top" align="start" sideOffset={8} aria-label="Add skill or folder"
-              className="max-h-[min(16rem,var(--radix-popover-content-available-height))] w-72 max-w-(--radix-popover-content-available-width) p-1"
+              className="composer-pop max-h-[min(16rem,var(--radix-popover-content-available-height))] w-72 max-w-(--radix-popover-content-available-width) p-1"
               onCloseAutoFocus={(event) => {
                 if (!restoreBoxFocus.current) return;
                 restoreBoxFocus.current = false;
@@ -159,9 +159,9 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
               event.preventDefault();
               if (canSubmit) onSubmit();
             }}
-            className="field-sizing-content max-h-44 min-w-28 flex-1 basis-28 resize-none bg-transparent py-1 text-sm leading-6 placeholder:text-subtle-foreground focus:outline-none"
+            className="field-sizing-content max-h-44 min-w-0 flex-1 basis-28 resize-none bg-transparent py-1 text-sm leading-6 placeholder-shown:truncate placeholder:text-subtle-foreground focus:outline-none"
           />
-          {controls && <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">{controls}</div>}
+          {controls && <div className="flex min-w-0 max-w-[45%] items-center gap-1.5 @max-[28rem]:max-w-full">{controls}</div>}
           {options != null && (
             <Popover>
               <PopoverTrigger asChild>
@@ -170,7 +170,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
                 </Button>
               </PopoverTrigger>
               <PopoverContent side="top" align="end" sideOffset={8}
-                className="flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-2.5 border-white/[0.10] bg-(--bg-glass) p-3 backdrop-blur-md surface-highlight">
+                className="composer-pop flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-2.5 border-white/[0.10] bg-(--bg-glass) p-3 backdrop-blur-md surface-highlight">
                 {options}
               </PopoverContent>
             </Popover>

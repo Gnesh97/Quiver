@@ -49,11 +49,11 @@ function displayState(task: Task, opts: SelectActiveWorkersOptions): WorkerDispl
   return null;
 }
 
-function providerShort(adapter: string): string {
-  if (/claude/i.test(adapter)) return "CC";
-  if (/codex/i.test(adapter)) return "CX";
-  if (/antigravity|agy/i.test(adapter)) return "AG";
-  return "AI";
+function providerShort(name: string): string {
+  if (/claude/i.test(name)) return "CL";
+  if (/codex/i.test(name)) return "CX";
+  if (/antigravity|agy/i.test(name)) return "AG";
+  return name.slice(0, 2).toUpperCase() || "AI";
 }
 
 function workerItem(
@@ -66,16 +66,16 @@ function workerItem(
     ? selection[task.selectionState?.activeSlot ?? "primary"]?.accountId
     : undefined;
   const id = task.selectedMembershipId ?? accountId;
-  const name = task.selectedProvider?.toLowerCase();
+  const name = task.selectedProvider?.trim();
   const provider = providers.find((p) => p.membershipId === id)
     ?? providers.find((p) => p.membershipId === task.selectedProvider)
-    ?? providers.find((p) => p.adapter.toLowerCase() === name);
+    ?? providers.find((p) => p.adapter.toLowerCase() === name?.toLowerCase());
 
   return {
     task,
     state,
     providerLabel: provider?.label ?? null,
-    providerShort: providerShort(provider?.adapter ?? name ?? ""),
+    providerShort: providerShort(provider?.adapter.trim() || name || provider?.label.trim() || ""),
   };
 }
 

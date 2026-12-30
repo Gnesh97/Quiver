@@ -76,11 +76,12 @@ describe("selectActiveWorkers", () => {
       { ...task("c", "queued"), selectedProvider: "Antigravity" },
       { ...task("d", "queued"), selectedProvider: "local-AGY" },
       task("e", "queued"),
+      { ...task("f", "queued"), selectedProvider: "  Gemini CLI " },
     ];
     const { items, headline } = selectActiveWorkers(tasks, "one", { providers });
     expect(items.map(({ providerShort, providerLabel }) => [providerShort, providerLabel])).toEqual([
-      ["CC", "First"], ["CX", "Second"], ["AG", null], ["AG", null], ["AI", null],
+      ["CL", "First"], ["CX", "Second"], ["AG", null], ["AG", null], ["AI", null], ["GE", null],
     ]);
-    expect(headline).toBe("5 queued");
+    expect(headline).toBe("6 queued");
   });
 });

@@ -38,8 +38,8 @@ export function AppearanceSection({ prefs, onChange }: {
           onCheckedChange={(showIgor) => onChange({ ...prefs, showIgor })}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium">Placement</span>
-          <div role="group" aria-label="Placement" className="flex rounded-lg bg-canvas p-0.5">
+          <span className="font-medium">Igor placement</span>
+          <div role="group" aria-label="Igor placement" className="flex rounded-lg bg-canvas p-0.5">
             {placements.map(({ value, label }) => (
               <button
                 key={value}

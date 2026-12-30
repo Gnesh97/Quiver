@@ -5,6 +5,7 @@ import { keys } from "@/components/Hint";
 import { BlurSwap } from "@/components/ui/BlurSwap";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useComposerPopover } from "@/lib/composer-popover";
 
 export interface ComposerContextStripProps {
   workspaces: Workspace[];
@@ -21,19 +22,21 @@ export interface ComposerContextStripProps {
 const press = "transition-[background-color,color,transform] active:scale-[0.97] active:[scale:none]! active:transform-[scale(0.97)] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]";
 const trigger = `inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-white/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring ${press}`;
 const item = `flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs enabled:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:text-muted-foreground ${press}`;
-const popover = "w-72 max-w-(--radix-popover-content-available-width) p-1";
+const popover = "composer-pop w-72 max-w-(--radix-popover-content-available-width) p-1";
 
 export function ComposerContextStrip({
   workspaces, project, tasks, onSelectWorkspace, onAddWorkspace, onSelectTask, onReloadSettings, onOpenVsCode, showSendHint = true
 }: ComposerContextStripProps) {
   const projectName = project?.name ?? "Choose a project";
+  const [projectOpen, setProjectOpen] = useComposerPopover("project");
+  const [branchOpen, setBranchOpen] = useComposerPopover("branch", Boolean(project));
   const branches = project ? tasks.filter((task) =>
     task.workspaceId === project.id && task.branchName && task.status !== "done") : [];
 
   return (
     <div className="flex min-h-7 flex-wrap items-center justify-between gap-2 px-1 pt-0.5 text-xs text-muted-foreground">
       <div className="flex min-w-0 items-center gap-1">
-        <Popover>
+        <Popover open={projectOpen} onOpenChange={setProjectOpen}>
           <PopoverTrigger asChild>
             <button type="button" aria-label={`Project: ${projectName}`} className={trigger}>
               <Folder className="size-3.5 shrink-0" aria-hidden="true" />
@@ -67,7 +70,7 @@ export function ComposerContextStrip({
         {project && (
           <>
             <span className="shrink-0 text-white/20" aria-hidden="true">/</span>
-            <Popover>
+            <Popover open={branchOpen} onOpenChange={setBranchOpen}>
               <PopoverTrigger asChild>
                 <button type="button" aria-label={`Branch: ${project.mainBranch}`} className={trigger}>
                   <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />

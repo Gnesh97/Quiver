@@ -31,9 +31,9 @@ export function InlineChangesCard({ summary, onViewChanges, className }: InlineC
       type="button"
       onClick={onViewChanges}
       className={cn(
-        "flex w-full flex-col gap-1 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2.5 py-2 text-left",
+        "flex w-full flex-col gap-1 rounded-lg border border-white/[0.08] px-2.5 py-2 text-left",
         "transition-colors duration-120 ease-out hover:border-white/[0.14] hover:bg-white/[0.04] active:scale-[0.98]",
-        "focus-visible:outline-2 focus-visible:outline-ring surface-highlight",
+        "focus-visible:outline-2 focus-visible:outline-ring",
         className
       )}
     >

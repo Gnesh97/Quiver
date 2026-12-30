@@ -1,13 +1,14 @@
 import { useId, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import type { EffortLevel, ModelCatalog, ModelSelection } from "@acp/shared";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { BlurSwap } from "@/components/ui/BlurSwap";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { field } from "@/lib/field";
+import { useComposerPopover } from "@/lib/composer-popover";
 import {
-  chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
+  chooseChatModel, chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
   type ModelDraft, type ModelTargetDraft
 } from "@/lib/model-picker";
 import { cn } from "@/lib/utils";
@@ -35,6 +36,8 @@ export function ModelPicker({
   label, value, catalog, onChange, accountLabels = {}, disabled = false, appliesNextTurn = false,
   pinnedOnly = false, hideSummary = false, compact = false, side, align
 }: ModelPickerProps) {
+  const chat = label === "Chat model";
+  const [chatOpen, setChatOpen] = useComposerPopover("model", chat);
   const [draft, setDraft] = useState<ModelDraft | null>(null);
   const headingId = useId();
   const summary = describeModelChoice(catalog, value, accountLabels);
@@ -50,7 +53,7 @@ export function ModelPicker({
   }
 
   return (
-    <Popover modal open={draft !== null} onOpenChange={openEditor}>
+    <Popover modal={!chat} open={chat ? chatOpen : draft !== null} onOpenChange={chat ? setChatOpen : openEditor}>
       <PopoverTrigger asChild>
         <Button type="button" variant={compact ? "ghost" : "outline"} size="sm"
           className={compact
@@ -64,7 +67,7 @@ export function ModelPicker({
               <BlurSwap valueKey={summary.text} className="min-w-0">
                 <span className="max-w-28 truncate">{value.mode === "pinned" ? value.primary.model : "Auto"}</span>
               </BlurSwap>
-              {appliesNextTurn && <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">Applies next turn</span>}
+              {appliesNextTurn && <span className="min-w-0 truncate text-[11px] text-muted-foreground">Applies next turn</span>}
             </>
           ) : (
             <>
@@ -82,7 +85,12 @@ export function ModelPicker({
         </Button>
       </PopoverTrigger>
       <PopoverContent side={side ?? "top"} align={align ?? "end"} sideOffset={8}
-        aria-labelledby={headingId} className="model-picker-editor" collisionPadding={8}>
+        aria-labelledby={headingId} className={cn("model-picker-editor", (chat || compact || label === "Default task model") && "composer-pop")} collisionPadding={8}>
+        {chat && <fieldset disabled={disabled} className="min-w-0">
+          <legend id={headingId} className="sr-only">{label}</legend>
+          <ChatModelRows catalog={catalog} accountLabels={accountLabels} value={value} onChange={onChange}
+            onClose={() => setChatOpen(false)} />
+        </fieldset>}
         {draft && <>
           <h2 id={headingId} className="text-sm font-medium">{label}</h2>
           <fieldset disabled={disabled} className="model-picker-fields">
@@ -128,6 +136,48 @@ export function ModelPicker({
       </PopoverContent>
     </Popover>
   );
+}
+
+function ChatModelRows({ catalog, accountLabels, value, onChange, onClose }: Pick<ModelPickerProps,
+  "catalog" | "accountLabels" | "value" | "onChange"> & { onClose: () => void }) {
+  const primary = value.mode === "pinned" ? value.primary : null;
+  const account = catalog.find(a => a.accountId === primary?.accountId);
+  const selected = account?.models.find(m => m.model === primary?.model);
+  const row = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-secondary";
+
+  function apply(next: ModelSelection | null, close: boolean) {
+    if (!next) return;
+    onChange(next);
+    if (close) onClose();
+  }
+
+  return <>
+    <button type="button" className={row} aria-pressed={!primary} onClick={() => apply({ mode: "auto" }, true)}>
+      Auto
+      {!primary && <Check className="ml-auto size-4" aria-hidden="true" />}
+    </button>
+    {catalog.map(({ accountId, models }) => models.map(({ model, efforts }) => {
+      const active = primary?.accountId === accountId && primary.model === model;
+      return <button type="button" key={JSON.stringify([accountId, model])} className={row} aria-pressed={active}
+        disabled={!efforts.length} onClick={() => apply(chooseChatModel(catalog, value, { accountId, model }), true)}>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{model}</span>
+          {catalog.length > 1 && <span className="block truncate text-xs text-muted-foreground">
+            {accountLabels?.[accountId] ?? accountId}
+          </span>}
+        </span>
+        {active && <Check className="size-4 shrink-0" aria-hidden="true" />}
+      </button>;
+    }))}
+    <div role="group" aria-label="Reasoning" className="mt-2 flex gap-0.5 rounded-lg bg-background/60 p-0.5">
+      {QUICK_EFFORTS.map(effort => <button key={effort} type="button" aria-pressed={primary?.reasoningEffort === effort}
+        disabled={!selected?.efforts.includes(effort)}
+        className="flex-1 rounded-md py-1 text-xs enabled:hover:bg-accent aria-pressed:bg-secondary disabled:opacity-50"
+        onClick={() => primary && apply(chooseChatModel(catalog, value, primary, effort), false)}>
+        {effortLabels[effort]}
+      </button>)}
+    </div>
+  </>;
 }
 
 function TargetFields({ catalog, labels, target, backupFor, onChange }: {

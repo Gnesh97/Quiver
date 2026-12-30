@@ -98,6 +98,17 @@ export const trigger = (page: Page, label: string) => page.getByRole("button", {
 export const field = (page: Page, name: string) => page.getByRole("combobox", { name, exact: true });
 export async function choose(page: Page, label: string, model = "gpt-6.2-sol", backup = false) {
   await trigger(page, label).click();
+  if (label === "Chat model") {
+    const menu = page.getByRole("dialog", { name: label });
+    await menu.getByRole("button", { name: model }).click();
+    await menu.waitFor({ state: "hidden" });
+    await vi.waitFor(async () => expect(await trigger(page, label).getAttribute("aria-label")).toContain(model));
+    await trigger(page, label).click();
+    await menu.getByRole("button", { name: "High", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    return;
+  }
   const account = model.startsWith("claude") ? "claude-primary" : "codex-primary";
   if (await field(page, "Selection").count()) await field(page, "Selection").selectOption("pinned");
   await field(page, "Account").selectOption(account);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BookOpen, FolderKanban, Gauge, Palette, Server, Users } from "lucide-react";
+import { BookOpen, FolderKanban, Gauge, NotebookText, Palette, Server, Users } from "lucide-react";
 import { BlurSwap } from "@/components/ui/BlurSwap";
 import type { ProviderState, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,8 @@ import { toastFor } from "@/lib/view";
 const TABS = [
   ["accounts", "AI accounts", Users, "Manage signed-in accounts, limits, and health checks."],
   ["project", "Project", FolderKanban, "Folders, verification commands, and setup for this repository."],
-  ["notes", "Notes", BookOpen, "Vault location, note sync preferences, and project memory."],
+  ["notes", "Notes", NotebookText, "Vault location, note sync preferences, and project memory."],
+  ["skills", "Skills", BookOpen, "Add, allow and manage the skills your agents can use."],
   ["usage", "Usage & routing", Gauge, "Usage history and default model routing behavior."],
   ["service", "Service", Server, "Background service status, updates, and notifications."],
   ["appearance", "Appearance", Palette, "Companion visibility, placement, and motion preferences."]
@@ -61,7 +62,7 @@ const quotaBarClass = {
   danger: "bg-failed"
 };
 
-export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, servicePort, vaultSettings, notes, usage, routingControls, appearance, attachedFolders, workspaceVault, projectSetup, showApprovalSwitch = true }: {
+export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace, error, syncing, onSync, providers, checking, onCheckHealth, onAddAccount, onResetCooldown, connected, serviceOutdated, servicePort, vaultSettings, notes, skills, skillsWaiting = 0, usage, routingControls, appearance, attachedFolders, workspaceVault, projectSetup, showApprovalSwitch = true }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tab?: string;
@@ -82,6 +83,8 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
   appearance?: React.ReactNode;
   vaultSettings?: React.ReactNode;
   notes: React.ReactNode;
+  skills?: React.ReactNode;
+  skillsWaiting?: number;
   usage: React.ReactNode;
   attachedFolders?: React.ReactNode;
   workspaceVault?: React.ReactNode;
@@ -138,6 +141,9 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
                 >
                   <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {label}
+                  {value === "skills" && skillsWaiting > 0 && (
+                    <span className="ml-auto text-xs text-attention">{skillsWaiting} to approve</span>
+                  )}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -225,6 +231,9 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, workspace
             <TabsContent value="notes" forceMount className={`${body} data-[state=inactive]:hidden`}>
               {vaultSettings}
               {notes}
+            </TabsContent>
+            <TabsContent value="skills" className={`${body} [overflow-anchor:none]`}>
+              {skills}
             </TabsContent>
             <TabsContent value="usage" className={body}>
               {routingControls}

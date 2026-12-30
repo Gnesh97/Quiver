@@ -30,7 +30,7 @@ export function inspectorReducer(state: { open: boolean }, action: InspectorActi
 }
 
 export function isInspectorVisible(open: boolean, view: View): boolean {
-  return open && view !== "specs" && view !== "skills";
+  return open && view !== "specs";
 }
 
 /** Below this the panel cannot sit beside the sidebar and a readable conversation. */

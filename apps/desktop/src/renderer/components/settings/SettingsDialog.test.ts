@@ -1,0 +1,32 @@
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it, vi } from "vitest";
+import { SettingsDialog } from "./SettingsDialog";
+
+// Radix portals render only on the client. Keep the real tabs for server rendering.
+vi.mock("@/components/ui/dialog", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/components/ui/dialog")>(),
+  DialogContent: ({ children }: { children: ReactNode }) => children
+}));
+
+function render(tab: string, skillsWaiting = 0) {
+  return renderToStaticMarkup(createElement(SettingsDialog, {
+    open: true, onOpenChange: vi.fn(), tab, workspace: undefined, error: null,
+    syncing: false, onSync: vi.fn(), providers: [], checking: false,
+    onCheckHealth: vi.fn(), onResetCooldown: vi.fn(), connected: true,
+    serviceOutdated: false, notes: null, usage: null, skills: "Skill manager", skillsWaiting
+  }));
+}
+
+it("shows the approval count between Notes and Usage & routing", () => {
+  const html = render("accounts", 2);
+  expect(html).toMatch(/Notes.*Skills.*2 to approve.*Usage &amp; routing/);
+  expect(html).not.toContain("Skill manager");
+});
+
+it("renders the manager in the scrollable Skills panel without a zero count", () => {
+  const html = render("skills");
+  expect(html).toContain("Add, allow and manage the skills your agents can use.");
+  expect(html).toMatch(/role="tabpanel"[^>]*overflow-y-auto[^>]*>Skill manager/);
+  expect(html).not.toContain("to approve");
+});

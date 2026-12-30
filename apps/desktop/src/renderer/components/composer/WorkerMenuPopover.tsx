@@ -6,6 +6,7 @@ import { BlurSwap } from "@/components/ui/BlurSwap";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { summarizeAccounts } from "@/lib/accounts-summary";
+import { useComposerPopover } from "@/lib/composer-popover";
 import { permissionModeHint, permissionModeLabel } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 
@@ -32,8 +33,12 @@ export function WorkerMenuPopover({
   summary, permissionMode, onPermissionModeChange, outdatedDaemon, providers, modelPicker,
   autoWake, onAutoWakeChange, separateWorkFolder, onSeparateWorkFolderChange, actions, disabled, open, onOpenChange
 }: WorkerMenuPopoverProps) {
+  const [sharedOpen, setSharedOpen] = useComposerPopover("worker", open === undefined);
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open ?? sharedOpen} onOpenChange={next => {
+      if (open === undefined) setSharedOpen(next);
+      onOpenChange?.(next);
+    }}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={`Worker · ${summary}`} disabled={disabled}
           className={cn(
@@ -47,7 +52,7 @@ export function WorkerMenuPopover({
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} aria-label="Worker settings"
-        className="flex w-80 max-w-(--radix-popover-content-available-width) flex-col gap-3 border-white/[0.10] bg-(--bg-glass) p-3 backdrop-blur-md surface-highlight">
+        className="composer-pop flex w-80 max-w-(--radix-popover-content-available-width) flex-col gap-3 border-white/[0.10] bg-(--bg-glass) p-3 backdrop-blur-md surface-highlight">
         <div className="flex min-w-0 flex-col items-start gap-1.5">
           {modelPicker}
           <WorkerReadiness providers={providers} />

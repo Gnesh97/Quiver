@@ -23,7 +23,6 @@ describe("Changes panel", () => {
     [true, "chat", true],
     [true, "task", true],
     [true, "specs", false],
-    [true, "skills", false],
     [false, "chat", false],
     [false, "task", false],
   ] as const)("with open=%s in %s, visibility is %s", (open, view, visible) => {

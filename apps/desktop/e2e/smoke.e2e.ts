@@ -152,6 +152,16 @@ afterAll(async () => {
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 
+async function openSkills() {
+  await button("Settings").click();
+  await page.getByRole("tab", { name: /^Skills/ }).click();
+}
+
+async function closeSettings() {
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Settings", includeHidden: true }).waitFor({ state: "detached" });
+}
+
 describe("first run to approved change", () => {
   it("adds a project in the setup wizard", async () => {
     await page.getByText("Set up Quiver").waitFor();
@@ -325,6 +335,10 @@ describe("first run to approved change", () => {
 
   it("answers the keyboard shortcuts", async () => {
     await button("View changes").click();
+    await button("Search or jump").click();
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "detached" });
     await page.keyboard.press("Control+k");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
     await page.keyboard.press("Escape");
@@ -565,12 +579,12 @@ describe("first run to approved change", () => {
     git("commit", "-qm", "skills");
     // Not committed: it is deleted below, and a task needs a clean project.
     writeSkill(path.join(folder, "demo-copy"), "demo", "Use the other demo.");
-    await button("Skills").click();
+    await openSkills();
     const project = page.getByRole("region", { name: "Skill list", exact: true });
     // Two folders hold one name: they are one row, and each copy acts on its own folder.
     await project.getByRole("button", { name: "Show the copies of demo", exact: true }).click();
     await project.getByRole("button", { name: "Delete demo in demo-copy", exact: true }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Delete skill" }).click();
+    await page.getByRole("dialog", { name: /^Delete demo/ }).getByRole("button", { name: "Delete skill" }).click();
     await project.getByRole("button", { name: "Delete demo", exact: true }).waitFor();
     expect(fs.readdirSync(folder)).toEqual(["demo"]);
     const use = project.getByRole("switch", { name: "Use demo" });
@@ -583,10 +597,11 @@ describe("first run to approved change", () => {
     await notice.getByText("Not read yet").waitFor();
     expect(await trust.isDisabled()).toBe(true);
     await notice.getByRole("button", { name: "Read demo before allowing it" }).click();
-    const reader = page.getByRole("dialog");
+    const reader = page.getByRole("dialog", { name: "demo", exact: true });
     await reader.getByText("Use when the demo project changes.").first().waitFor();
     await page.keyboard.press("Escape");
     await reader.waitFor({ state: "detached" });
+    await page.getByRole("dialog", { name: "Settings" }).waitFor();
     if (shoot) await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
     await picture("skills");
     await trust.click();
@@ -597,14 +612,15 @@ describe("first run to approved change", () => {
 
     // A file that changed while the editor was open is not overwritten, and the draft stays.
     await project.getByRole("button", { name: "Edit demo", exact: true }).click();
-    const text = page.getByRole("dialog").getByRole("textbox", { name: "Text of demo" });
+    const editor = page.getByRole("dialog", { name: "Edit demo" });
+    const text = editor.getByRole("textbox", { name: "Text of demo" });
     const draft = `${await text.inputValue()}\nMy draft\n`;
     await text.fill(draft);
     const file = path.join(folder, "demo", "SKILL.md");
     const before = fs.readFileSync(file, "utf8");
     fs.writeFileSync(file, `${before}\nChanged elsewhere\n`);
-    await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
-    await page.getByRole("dialog").getByRole("alert").getByText(/changed on disk since you opened it/).waitFor();
+    await editor.getByRole("button", { name: "Save" }).click();
+    await editor.getByRole("alert").getByText(/changed on disk since you opened it/).waitFor();
     expect(await text.inputValue()).toBe(draft);
     expect(fs.readFileSync(file, "utf8")).toBe(`${before}\nChanged elsewhere\n`);
     fs.writeFileSync(file, before);
@@ -614,6 +630,7 @@ describe("first run to approved change", () => {
     await button("Refresh").click();
     await project.getByText("Not allowed yet").waitFor({ state: "detached" });
     // The daemon refused with a 409, which the browser logs.
+    await closeSettings();
     expect(errors.filter((error) => !error.includes("409"))).toEqual([]);
     errors.length = 0;
   });
@@ -663,7 +680,7 @@ describe("first run to approved change", () => {
       [`${api}/git/blobs/${blob}`]: { encoding: "base64", content: Buffer.from(text).toString("base64") }
     } }));
 
-    await button("Skills").click();
+    await openSkills();
     await button("Add skill").click();
     await page.getByRole("menuitem", { name: "Add from GitHub" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a skill from GitHub" });
@@ -694,6 +711,7 @@ describe("first run to approved change", () => {
   it("moves a skill from the CLI folder", async () => {
     const original = path.join(dirs.user, ".claude", "skills", "house-style");
     writeSkill(original, "house-style", "Use when writing text for this team.");
+    await openSkills();
     await button("Refresh").click();
     const found = page.getByRole("region", { name: "Skill list", exact: true });
     await found.getByText("1 waiting for your choice").waitFor();
@@ -710,6 +728,7 @@ describe("first run to approved change", () => {
     // The original is kept, so that the move can be undone.
     expect(fs.readdirSync(path.join(dirs.data, "skills-backup")).filter((name) => name.startsWith("house-style-"))).toHaveLength(1);
     // The zoom step below starts from a view without a task.
+    await closeSettings();
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
     expect(errors).toEqual([]);
@@ -971,7 +990,7 @@ describe("first run to approved change", () => {
     }
   });
 
-  it("toggles the accounts popover, hides Changes on specs/skills, and opens composer options", async () => {
+  it("toggles the accounts popover, hides Changes on specs, and opens composer options", async () => {
     const accountsPill = page.getByRole("button", { name: /^AI accounts:/ });
     await accountsPill.click();
     await page.getByRole("button", { name: "Check again" }).waitFor();
@@ -989,10 +1008,12 @@ describe("first run to approved change", () => {
     await button("Feature specs").click();
     await inspector.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: /^Project:/ }).waitFor({ state: "visible" });
-    await button("Skills").click();
-    await inspector.waitFor({ state: "hidden" });
     await page.getByRole("navigation", { name: "Projects and conversations" }).getByRole("button", { name: chatTitle, exact: true }).first().click();
     await inspector.waitFor({ state: "visible" });
+    await openSkills();
+    await page.getByRole("tabpanel", { name: /^Skills/ }).waitFor();
+    await inspector.waitFor({ state: "visible" });
+    await closeSettings();
 
     await page.getByRole("button", { name: /^Worker/ }).click();
     await page.getByRole("button", { name: "Default task model" }).waitFor();

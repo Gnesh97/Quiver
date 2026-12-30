@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, FileText, GitPullRequest, Plus, Settings } from "lucide-react";
+import { FileText, GitPullRequest, Plus, Settings } from "lucide-react";
 import type { ChatSession, Task, Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -12,7 +12,7 @@ import { SIDEBAR_WIDTH, sidebarRows } from "@/lib/view";
 import { deletionPrompt, renameAction, renameValue } from "@/lib/sidebar-actions";
 import { StatusDot } from "./StatusDot";
 
-export type View = "chat" | "task" | "specs" | "skills";
+export type View = "chat" | "task" | "specs";
 
 interface SidebarProps {
   open: boolean;
@@ -35,10 +35,7 @@ interface SidebarProps {
   onDeleteChat?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
   onDeleteTask?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
   onOpenSpecs: () => void;
-  onOpenSkills: () => void;
   onOpenSettings: () => void;
-  /** Skills that wait to be approved. */
-  skillsWaiting: number;
   accounts: ReactNode;
   /** A line under a task that needs a look before it is merged. */
   warningFor: (task: Task) => string | null;
@@ -186,10 +183,6 @@ export function Sidebar(props: SidebarProps) {
 
           <button type="button" aria-pressed={props.view === "specs"} onClick={props.onOpenSpecs} className={cn(row, props.view === "specs" && selected)}>
             <FileText aria-hidden="true" className="size-3.5" />Feature specs
-          </button>
-          <button type="button" aria-pressed={props.view === "skills"} onClick={props.onOpenSkills} className={cn(row, props.view === "skills" && selected)}>
-            <BookOpen aria-hidden="true" className="size-3.5" />Skills
-            {props.skillsWaiting > 0 && <span className="ml-auto text-xs text-attention">{props.skillsWaiting} to approve</span>}
           </button>
           {props.igorDock && <div className="shrink-0">{props.igorDock}</div>}
           <div className="border-t pt-2">{props.accounts}</div>

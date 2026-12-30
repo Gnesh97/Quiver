@@ -33,7 +33,9 @@ interface ChatViewProps {
   attachedFolders?: readonly string[];
   activeWorkers?: ActiveWorkersSummary;
   empty: boolean;
+  header?: ReactNode;
   companion?: ReactNode;
+  companionStatus?: string;
   taskWaitingForModel?: (taskId: string) => boolean;
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
@@ -243,110 +245,105 @@ export function ChatView(props: ChatViewProps) {
     });
   }, []);
 
+  const showLoading = props.loading && messages.length === 0 && !streamingText;
+  const showMessages = !showLoading && !props.empty;
   useEffect(() => {
     const el = feedRef.current;
     // A message just sent always comes into view.
     if (el && (stickToBottomRef.current || messages.at(-1)?.role === "user")) el.scrollTop = el.scrollHeight;
-  }, [messages, streamingText, props.tasks, props.loading, requests.length]);
+  }, [messages, streamingText, props.tasks, props.loading, showMessages, requests.length]);
 
   // A request grows while its files are read and when it has a question.
   const requestsRef = useRef<HTMLDivElement | null>(null);
   const hasRequests = requests.length > 0;
   useEffect(() => {
-    if (!requestsRef.current) return;
+    if (!showMessages || !requestsRef.current) return;
     const observer = new ResizeObserver(() => {
       const el = feedRef.current;
       if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(requestsRef.current);
     return () => observer.disconnect();
-  }, [hasRequests]);
+  }, [hasRequests, showMessages]);
 
-  if (props.loading && messages.length === 0 && !streamingText) {
-    return <SkeletonLines label="Loading the conversation" className="min-h-0 flex-1 px-1 py-2" />;
-  }
-
-  if (props.empty) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col gap-2">
-        {props.activeWorkers && props.activeWorkers.items.length > 0 && (
-          <div className="flex shrink-0 justify-end px-1 pt-1">
-            <ActiveWorkersCard
-              summary={props.activeWorkers}
-              diffSummaries={currentDiffSummaries}
-              onOpenTask={props.onViewChanges}
-            />
-          </div>
-        )}
+  const workers = props.activeWorkers && (
+    <ActiveWorkersCard
+      summary={props.activeWorkers}
+      diffSummaries={currentDiffSummaries}
+      onOpenTask={props.onViewChanges}
+      companion={props.empty ? undefined : props.companion}
+      companionStatus={props.companionStatus}
+    />
+  );
+  return (
+    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col">
+      {props.header != null ? (
+        <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] bg-canvas px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2">{props.header}</div>
+          {workers}
+        </header>
+      ) : workers && (
+        <div className="relative z-10 flex shrink-0 justify-end px-4">{workers}</div>
+      )}
+      {showLoading ? (
+        <SkeletonLines label="Loading the conversation" className="mx-auto w-full max-w-[760px] min-h-0 flex-1 justify-center px-4 py-6" />
+      ) : props.empty ? (
         <EmptyState companion={props.companion} title="Start the conversation" onSuggest={props.onSuggest}>
           The lead reads your repository, plans the work and starts tasks in separate copies of it.
         </EmptyState>
-      </div>
-    );
-  }
-
-  const showWorkers = Boolean(props.activeWorkers && props.activeWorkers.items.length > 0);
-  return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      {showWorkers && props.activeWorkers && (
-        <div className="flex shrink-0 justify-end px-1 pt-1">
-          <ActiveWorkersCard
-            summary={props.activeWorkers}
-            companion={props.companion}
-            diffSummaries={currentDiffSummaries}
-            onOpenTask={props.onViewChanges}
-          />
+      ) : (
+        <div
+          ref={feedRef}
+          tabIndex={-1}
+          role="log"
+          aria-label="Chat messages"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}
+          className="min-h-0 w-full flex-1 overflow-y-auto outline-none"
+        >
+          <div className="mx-auto w-full max-w-[760px] flex min-w-0 flex-col gap-6 px-4 py-6">
+            {messages.map((message, index) => (
+              <div key={message.id} className="flex flex-col gap-2">
+                {message.role === "assistant"
+                  ? (
+                    <Markdown
+                      text={message.content}
+                      entityContext={entityContext}
+                      entitySummaries={entitySummaries}
+                      parentSuffixByPath={parentSuffixByPath}
+                      onOpenGithub={viewOnGithub}
+                      onOpenFile={handleOpenFile}
+                      onOpenVaultNote={handleOpenVaultNote}
+                    />
+                  )
+                  : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
+                {messageTime(messages, index)}
+                {message.linkedTaskIds.map((taskId) => {
+                  const task = props.tasks.find((entry) => entry.id === taskId);
+                  return task && (
+                    <TaskCard key={task.id} task={task} warning={props.warningFor(task)} selected={task.id === props.selectedTaskId} busy={running || Boolean(paused)}
+                      awaitingModel={props.taskWaitingForModel?.(task.id)}
+                      diffSummary={diffSummaries[task.id]?.version === task.updatedAt ? diffSummaries[task.id]!.summary : null}
+                      onOpen={() => props.onSelectTask(task.id)} onViewChanges={() => props.onViewChanges(task.id)}
+                      onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
+                  );
+                })}
+              </div>
+            ))}
+            {streamingText && <div aria-busy="true"><Markdown text={streamingText} /></div>}
+            {running && !paused && !streamingText && (
+              <p className="self-start text-xs tabular-nums text-muted-foreground thinking-shimmer" title={formatFullTimestamp(startMs)}>
+                <span className="sr-only">Thinking</span>
+                <span ref={thinkingRef} aria-hidden="true" />
+              </p>
+            )}
+            {/* Too long to be read out whole when it arrives. */}
+            {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
+          </div>
         </div>
       )}
-      <div
-        ref={feedRef}
-        tabIndex={-1}
-        role="log"
-        aria-label="Chat messages"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-        }}
-        className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 py-2 outline-none"
-      >
-      {messages.map((message, index) => (
-        <div key={message.id} className="flex flex-col gap-2">
-          {message.role === "assistant"
-            ? (
-              <Markdown
-                text={message.content}
-                entityContext={entityContext}
-                entitySummaries={entitySummaries}
-                parentSuffixByPath={parentSuffixByPath}
-                onOpenGithub={viewOnGithub}
-                onOpenFile={handleOpenFile}
-                onOpenVaultNote={handleOpenVaultNote}
-              />
-            )
-            : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
-          {messageTime(messages, index)}
-          {message.linkedTaskIds.map((taskId) => {
-            const task = props.tasks.find((entry) => entry.id === taskId);
-            return task && (
-              <TaskCard key={task.id} task={task} warning={props.warningFor(task)} selected={task.id === props.selectedTaskId} busy={running || Boolean(paused)}
-                awaitingModel={props.taskWaitingForModel?.(task.id)}
-                diffSummary={diffSummaries[task.id]?.version === task.updatedAt ? diffSummaries[task.id]!.summary : null}
-                onOpen={() => props.onSelectTask(task.id)} onViewChanges={() => props.onViewChanges(task.id)}
-                onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
-            );
-          })}
-        </div>
-      ))}
-      {streamingText && <div aria-busy="true"><Markdown text={streamingText} /></div>}
-      {running && !paused && !streamingText && (
-        <p className="self-start text-xs tabular-nums text-muted-foreground thinking-shimmer" title={formatFullTimestamp(startMs)}>
-          <span className="sr-only">Thinking</span>
-          <span ref={thinkingRef} aria-hidden="true" />
-        </p>
-      )}
-      {/* Too long to be read out whole when it arrives. */}
-      {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
-      </div>
     </div>
   );
 }

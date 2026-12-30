@@ -26,6 +26,7 @@ import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
 import { CheckCard } from "./components/feed/CheckCard";
 import { IgorAvatar } from "./components/igor/IgorAvatar";
+import { IgorStatusCard } from "./components/igor/IgorStatusCard";
 import { useIgor } from "./components/igor/useIgor";
 import { EmptyState } from "./components/feed/EmptyState";
 import { DiscardTaskButton } from "./components/feed/TaskCard";
@@ -57,9 +58,10 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { applyReduceMotionAttribute, loadAppearancePrefs, saveAppearancePrefs, type AppearancePrefs } from "./lib/appearance";
+import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
 import { describeModelChoice } from "./lib/model-picker";
 import { conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
+import { igorStatusLabel } from "./lib/igor-state";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
@@ -74,7 +76,9 @@ import { useDaemon } from "./state/useDaemon";
 import { useUi } from "./state/useUi";
 
 const noMessages: ChatMessage[] = [];
-type SettingsTab = "accounts" | "project" | "notes" | "usage" | "service" | "appearance";
+/** The one reading column that messages, composer and context strip share. */
+const column = "mx-auto flex min-h-0 w-full max-w-[760px] flex-col gap-3 px-4";
+type SettingsTab = "accounts" | "project" | "notes" | "skills" | "usage" | "service" | "appearance";
 
 export function App() {
   const ui = useUi();
@@ -83,11 +87,7 @@ export function App() {
     paletteOpen, setPaletteOpen, wizardOpen, setWizardOpen, settingsOpen, setSettingsOpen
   } = ui;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("accounts");
-  const [appearance, setAppearance] = useState<AppearancePrefs>(() => loadAppearancePrefs());
-  function updateAppearance(next: AppearancePrefs) {
-    setAppearance(next);
-    saveAppearancePrefs(next);
-  }
+  const [appearance, updateAppearance] = useAppearancePrefs();
   useEffect(() => applyReduceMotionAttribute(appearance.reduceMotionOverride), [appearance.reduceMotionOverride]);
 
   const chatStore = useChatStore();
@@ -358,7 +358,7 @@ export function App() {
   }, []);
 
   function toggleTerminal() {
-    if (!canOpenWorktree || view === "specs" || view === "skills") return;
+    if (!canOpenWorktree || view === "specs") return;
     // Behind a closed panel an open terminal is only shown, not closed.
     if (!inspectorOpen) {
       dispatchInspector("toggle");
@@ -611,8 +611,6 @@ export function App() {
   const visibleChecks = activeChecks.filter(check => check.status !== "dismissed");
   const emptyChat = view === "chat" && (!activeChat || !conn ||
     (chatMessages?.length === 0 && (chatPaused || !stream) && !isChatRunning && !chatInstalls.length && !visibleChecks.length));
-  const teamDock = view === "chat" && activeChat && conn && (chatMessages || stream) &&
-    appearance.igorPlacement === "team-card" && activeWorkers.items.length > 0;
   const igor = useIgor({
     workspace: selectedWs, chat: activeChatId, empty: emptyChat, verificationFailure,
     tasks: activeWorkers.items.map(item => item.task), checks: activeChecks
@@ -623,7 +621,12 @@ export function App() {
     activeWorkers: activeWorkers.counts.working,
     thinking: isChatRunning && !stream
   }, appearance.showIgor, appearance.reduceMotionOverride);
-  const companion = appearance.showIgor && <IgorAvatar {...igor} size={emptyChat ? 68 : 44} />;
+  // One Igor at a time: the empty chat's welcome, else the chosen dock.
+  const companion = (size: number) => appearance.showIgor && <IgorAvatar {...igor} size={size} />;
+  const igorStatus = igorStatusLabel(igor.state);
+  const teamCompanion = view === "chat" && !emptyChat && appearance.igorPlacement === "team-card" && companion(64);
+  const sidebarIgor = !emptyChat && appearance.igorPlacement === "sidebar" && appearance.showIgor &&
+    <IgorStatusCard companion={companion(84)} status={igorStatus} />;
   const leadVisualState: LeadVisualState =
     activeChatStatus === "awaiting_model"
       ? "waiting_approval"
@@ -637,7 +640,7 @@ export function App() {
     <MotionConfig reducedMotion={appearance.reduceMotionOverride ? "always" : "user"}>
     <div className="relative flex h-screen flex-col overflow-hidden bg-frame font-sans text-sm text-foreground">
       <TitleBar onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={() => setSidebarOpen((prev) => !prev)} sidebarOpen={sidebarOpen}>
-        {view !== "specs" && view !== "skills" && (
+        {view !== "specs" && (
           <Button variant={showInspector ? "secondary" : "ghost"} size="xs" aria-pressed={showInspector} onClick={() => dispatchInspector("toggle")}>
             <PanelRight aria-hidden="true" />Changes
           </Button>
@@ -649,9 +652,9 @@ export function App() {
           The background service is from another version of the app. When running tasks are finished, open Settings, choose Stop background service and quit, then start the app again.
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1 px-2 pb-2">
+      <div className="relative flex min-h-0 flex-1">
         <Sidebar
-          igorDock={!emptyChat && !teamDock && companion}
+          igorDock={sidebarIgor}
           open={sidebarOpen} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
           selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
           onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
@@ -660,19 +663,16 @@ export function App() {
           onRenameChat={(id, title) => handleUpdateChat(id, { title })}
           onDeleteChat={handleDeleteChat}
           onDeleteTask={handleDeleteTask}
-          onOpenSpecs={() => setView("specs")} onOpenSkills={() => setView("skills")} onOpenSettings={openSettings}
-          skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
+          onOpenSpecs={() => setView("specs")} onOpenSettings={openSettings}
           warningFor={warningFor} taskWaitingForModel={taskWaitingForModel}
           accounts={<AccountsStrip providers={providers} checking={checkingHealth} onCheckHealth={handleCheckHealth} onResetCooldown={handleResetCooldown}
             onAddAccount={conn ? () => setAddAccountOpen(true) : undefined}
             canAddAccount={Boolean(conn && !conn.outdated)}
             addAccountHint={conn?.outdated ? "Restart the background service to add an account." : undefined} />}
         />
-        {/* No scroll anchoring on Skills: a row that changes must not carry the view along. */}
-        <div className="flex min-h-0 min-w-0 flex-1">
-        <main className={cn("mx-auto flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto rounded-[10px] border border-white/[0.06] bg-canvas px-4 pt-3 pb-4 surface-highlight", view !== "specs" && view !== "skills" && "max-w-4xl", view === "skills" && "[overflow-anchor:none]")}>
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas">
           {/* Stays mounted so a typed request and resolutions survive a mode switch. */}
-          <div className={view === "specs" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          <div className={view === "specs" ? cn(column, "flex-1 pt-3") : "hidden"}>
             <SpecPanel key={selectedWs} specs={workspaceSpecs} selectedId={selectedSpecId} onSelect={selectSpec}
               notice={selectedSpec && quotaCard("spec", selectedSpec.id, specData?.selectionState, specPaused ? specData.pauseId : undefined)}
               request={requests[selectedWs] ?? ""}
@@ -690,16 +690,15 @@ export function App() {
               inputsBySpec={resolutionsBySpec}
               onInput={(specId, id, text) => setResolutionsBySpec((prev) => ({ ...prev, [specId]: { ...prev[specId], [id]: text } }))} />
           </div>
-          {view === "skills" && <SkillsView key={selectedWs} conn={conn} project={project} workspaces={workspaces} revision={skillsRevision} onRefresh={refreshSkills} installs={skillInstalls} seen={seenSkills} onSeen={setSeenSkills} />}
           {view === "chat" && (activeChat && conn ? (
-            <>
-              <header className="flex items-center gap-2 px-1">
-                <LeadStatusMark state={leadVisualState} />
-                <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
-                {folderBadge(project?.attachedFolders ?? [])}
-              </header>
               <ChatView
                 key={activeChat.id}
+                header={<>
+                  <LeadStatusMark state={leadVisualState} />
+                  <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
+                  {folderBadge(project?.attachedFolders ?? [])}
+                </>}
+                companionStatus={igorStatus}
                 paused={chatPaused} accountLabels={accountLabels}
                 conn={conn}
                 workspaceId={selectedWs}
@@ -708,7 +707,7 @@ export function App() {
                 attachedFolders={project?.attachedFolders?.map((folder) => folder.path)}
                 activeWorkers={activeWorkers}
                 empty={emptyChat}
-                companion={(emptyChat || teamDock) && companion}
+                companion={emptyChat ? companion(116) : teamCompanion}
                 taskWaitingForModel={taskWaitingForModel}
                 messages={chatMessages ?? noMessages}
                 loading={!chatMessages}
@@ -739,15 +738,18 @@ export function App() {
                   ))
                 ]}
               />
-            </>
           ) : (
-            <EmptyState companion={companion} title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project && !composerText ? writeComposer : undefined}>
+            <div className={cn(column, "flex-1 pt-3")}>
+            <EmptyState companion={companion(116)} title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project && !composerText ? writeComposer : undefined}>
               {project
                 ? "The lead reads your repository, plans the work and starts tasks in separate copies of it."
                 : "Choose a local git repository from the project menu."}
             </EmptyState>
+            </div>
           ))}
-          {view === "task" && (activeTask ? (
+          {view === "task" && (
+          <div className={cn(column, "flex-1 pt-3")}>
+          {activeTask ? (
             <>
               <header className="flex flex-wrap items-start gap-2 px-1">
                 <div className="min-w-0 flex-1 basis-32">
@@ -785,7 +787,10 @@ export function App() {
             <EmptyState title="Run a quick task">
               One agent works on it in a separate copy of {project?.name ?? "your repository"}. You review the changes before they are merged.
             </EmptyState>
-          ))}
+          )}
+          </div>
+          )}
+          <div className={cn(column, "pt-3 pb-3", view !== "chat" && view !== "task" && "shrink-0")}>
           {view === "chat" && activeChat && quotaCard("chat", activeChat.id, leadState, chatPaused ? activeChat.pauseId : undefined)}
           {view === "task" && activeTask && quotaCard("task", activeTask.id, savedTask, taskPause?.id)}
           <ApprovalBar blocked={blocked} allowFullAutoUpgrade={!outdatedDaemon} items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
@@ -810,7 +815,7 @@ export function App() {
                 }} />
             </div>
           )}
-          {view !== "specs" && view !== "skills" && !blocked && (<>
+          {view !== "specs" && !blocked && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate" title={instruction}>Unsent note: {instruction}</span>
@@ -909,10 +914,10 @@ export function App() {
               onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace} onSelectTask={selectSidebarTask}
               onReloadSettings={project ? () => handleSyncConfig() : undefined}
               onOpenVsCode={canOpenWorktree ? handleOpenVsCode : undefined}
-              showSendHint={view !== "specs" && view !== "skills" && !blocked} />
+              showSendHint={view !== "specs" && !blocked} />
+          </div>
           </div>
         </main>
-        </div>
         <Inspector
           open={showInspector} overlay={ui.overlay} width={ui.panelWidth} onResize={ui.resizePanel}
           tab={ui.tab} onTabChange={ui.setTab} hasNotices={notices.length > 0 || activeRebase?.status === "conflict"}
@@ -1013,6 +1018,8 @@ export function App() {
           />
         }
         notes={notesPanel}
+        skills={<SkillsView key={selectedWs} conn={conn} project={project} workspaces={workspaces} revision={skillsRevision} onRefresh={refreshSkills} installs={skillInstalls} seen={seenSkills} onSeen={setSeenSkills} />}
+        skillsWaiting={skillInstalls.requests.filter((request) => request.status === "pending").length}
         usage={conn ? <UsagePanel conn={conn} providers={providers} /> : <p className="text-muted-foreground">Not connected.</p>}
         onOpenChange={(open) => {
           setSettingsOpen(open);
@@ -1091,10 +1098,10 @@ export function App() {
           onAddWorkspace={handleAddWorkspace}
           onSelectProfile={pickProfile}
           onOpenVsCode={handleOpenVsCode}
-          onToggleTerminal={view !== "specs" && view !== "skills" ? toggleTerminal : undefined}
+          onToggleTerminal={view !== "specs" ? toggleTerminal : undefined}
           onCheckHealth={handleCheckHealth}
           onNewChat={conn && selectedWs ? newChat : undefined}
-          onToggleChanges={view !== "specs" && view !== "skills" ? () => dispatchInspector("toggle") : undefined}
+          onToggleChanges={view !== "specs" ? () => dispatchInspector("toggle") : undefined}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSettings={openSettings}
           canOpenWorktree={canOpenWorktree}

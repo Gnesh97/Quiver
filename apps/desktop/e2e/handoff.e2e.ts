@@ -14,7 +14,8 @@ it("hands off once with chosen skills and a fresh catalog", async ({ device }) =
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   writeSkill(path.join(device.dir, "codex"), "codex-notes");
   writeSkill(path.join(device.dir, "home", ".claude"), "claude-notes");
-  await button("Skills").click();
+  await button("Settings").click();
+  await page.getByRole("tab", { name: /^Skills/ }).click();
   await button("Refresh").click();
   for (const skill of ["codex-notes", "claude-notes"]) {
     await button(`Choose what to do with ${skill}`).click();
@@ -22,6 +23,8 @@ it("hands off once with chosen skills and a fresh catalog", async ({ device }) =
     await button(`Change what to do with ${skill}`).waitFor();
   }
 
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Settings", includeHidden: true }).waitFor({ state: "detached" });
   await button("New").click();
   await page.getByRole("menuitem", { name: "New quick task" }).click();
   await choose(page, "Task model", "gpt-6.2-sol", true);

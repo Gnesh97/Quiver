@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 export type IgorPlacement = "team-card" | "sidebar";
 
 export interface AppearancePrefs {
@@ -44,6 +46,39 @@ export function saveAppearancePrefs(prefs: AppearancePrefs, storage?: Pick<Stora
   } catch {
     // Storage can be blocked or full. Preferences still apply for this session.
   }
+}
+
+let snapshot = loadAppearancePrefs();
+const subscribers = new Set<() => void>();
+
+function publish(next: AppearancePrefs): void {
+  snapshot = next;
+  subscribers.forEach((listener) => listener());
+}
+
+export function subscribe(listener: () => void): () => void {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+
+export function getSnapshot(): AppearancePrefs {
+  return snapshot;
+}
+
+export function setAppearancePrefs(next: AppearancePrefs): void {
+  saveAppearancePrefs(next);
+  publish(next);
+}
+
+function onStorage(event: StorageEvent): void {
+  if (event.key === APPEARANCE_KEY) publish(loadAppearancePrefs());
+}
+
+globalThis.window?.addEventListener("storage", onStorage);
+import.meta.hot?.dispose(() => globalThis.window?.removeEventListener("storage", onStorage));
+
+export function useAppearancePrefs(): [AppearancePrefs, (next: AppearancePrefs) => void] {
+  return [useSyncExternalStore(subscribe, getSnapshot, () => DEFAULT_APPEARANCE_PREFS), setAppearancePrefs];
 }
 
 export function applyReduceMotionAttribute(reduce: boolean, root?: HTMLElement | null): void {

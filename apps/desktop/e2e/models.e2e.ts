@@ -3,7 +3,7 @@ import { choose, field, it, trigger } from "./model-fixture";
 
 it("keeps chat and task models separate across restart", async ({ device }) => {
   const { page } = device;
-  await choose(page, "Chat model", "gpt-6.2-sol", true);
+  await choose(page, "Chat model", "gpt-6.2-sol");
   await trigger(page, "Worker").click();
   await choose(page, "Default task model", "gpt-6-luna", true);
   await page.keyboard.press("Escape");
@@ -15,10 +15,7 @@ it("keeps chat and task models separate across restart", async ({ device }) => {
   await device.restart();
   const reopened = device.page;
   await reopened.getByRole("button", { name: /Independent models/ }).click();
-  await trigger(reopened, "Chat model").click();
-  expect(await field(reopened, "Model").inputValue()).toBe("gpt-6.2-sol");
-  expect(await field(reopened, "Backup Model").inputValue()).toBe("claude-haiku-5-5");
-  await reopened.keyboard.press("Escape");
+  expect(await trigger(reopened, "Chat model").getAttribute("aria-label")).toContain("gpt-6.2-sol · High");
   await trigger(reopened, "Worker").click();
   await trigger(reopened, "Default task model").click();
   expect(await field(reopened, "Model").inputValue()).toBe("gpt-6-luna");

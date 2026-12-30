@@ -11,7 +11,7 @@ export function EmptyState({ title, children, companion, onSuggest }: {
   onSuggest?: (text: string) => void;
 }) {
   return (
-    <div className="canvas-dot-grid flex min-h-0 flex-1 flex-col items-center justify-end gap-2 overflow-hidden rounded-xl pb-6 text-center">
+    <div className="mx-auto w-full max-w-[760px] flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center">
       {companion}
       <h1 className="text-xl font-semibold tracking-tight text-balance">{title}</h1>
       <p className="max-w-md text-sm leading-6 text-pretty text-muted-foreground">{children}</p>
