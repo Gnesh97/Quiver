@@ -31,7 +31,7 @@ import type { SkillInstaller } from "../skills/skill-install.js";
 import type { SkillService } from "../skills/skill-service.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import type { CheckProposalService } from "./check-proposals.js";
-import { registerInspectTools } from "./inspect-tools.js";
+import { registerInspectTools, visiblePaths } from "./inspect-tools.js";
 import { registerSkillTools } from "./skill-tools.js";
 
 export interface McpServerDeps {
@@ -389,7 +389,7 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
           runCount: task.runCount,
           failureCode: task.failureCode,
           failureReason: task.failureReason,
-          failureFiles: task.failureFiles,
+          failureFiles: task.failureFiles && visiblePaths(requireWorkspace(deps, workspaceId).rootPath, deps.dataDir, task.failureFiles),
           failureFileCount: task.failureFileCount,
           provider: task.provider,
           accountId: task.accountId,

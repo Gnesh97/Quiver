@@ -237,12 +237,72 @@ describe("Phase 2 orchestrator", () => {
     expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
   }, 20_000);
 
+  it("keeps the worktree for an empty Ask cross-review", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    const { task } = await h.orchestrator.startTask(h.workspace, "review README.md", { profile: "cross_review", permissionMode: "ask" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    await h.orchestrator.stopAll();
+    expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
+  });
+
   it("finishes a task in read-only permission mode that changed nothing", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.getDiff.mockResolvedValue("");
     const { task } = await h.orchestrator.startTask(h.workspace, "explain README.md", { permissionMode: "ask" });
     await waitFor(() => h.repo.getTask(task.id)?.status === "done");
     expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
+    // The folder may hold ignored files of the user's, so only they delete it.
+    await h.orchestrator.stopAll();
+    expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
+  }, 20_000);
+
+  it("asks instead of failing when the run could write to an attached folder, and never offers a merge", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    const notes = fs.mkdtempSync(path.join(os.tmpdir(), "acp-notes-"));
+    cleanup.unshift(async () => fs.rmSync(notes, { recursive: true, force: true }));
+    h.repo.updateWorkspaceAttachedFolders(h.workspace.id, [{ id: "notes", label: "Notes", path: notes, access: "read-write" }]);
+    (h.adapter as { id: string }).id = "claude-code";
+    const workspace = h.repo.getWorkspace(h.workspace.id)!;
+    const { task } = await h.orchestrator.startTask(workspace, "write the notes");
+    expect(h.builds[0]?.writableDirs).toEqual([notes]);
+    h.repo.updateWorkspaceAttachedFolders(workspace.id, []);
+    await waitFor(() => ["failed", "needs_approval"].includes(h.repo.getTask(task.id)!.status));
+    expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
+    await h.orchestrator.resolveInboxItem(h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+  }, 20_000);
+
+  it("checks for an empty diff again when approving failed verification", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.verify.mockRejectedValue(new Error("verification unavailable"));
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    const item = h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!;
+    h.getDiff.mockResolvedValue("");
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+  });
+
+  it("closes an empty diff even when verification threw before approval", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    h.hasNewCommits.mockResolvedValue(true);
+    h.verify.mockRejectedValue(new Error("verification unavailable"));
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    const item = h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!;
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+  });
+
+  it("keeps protected file names out of the failure", async () => {
+    const h = setup(["done"]);
+    h.createWorktree.mockRejectedValue(Object.assign(new Error("dirty"), { code: "REPO_DIRTY", files: [".env", "a.ts"], fileCount: 2 }));
+    await expect(h.orchestrator.startTask(h.workspace, "fix README.md parser")).rejects.toThrow("dirty");
+    expect(h.repo.listTasks()[0]).toMatchObject({ failureFiles: ["a.ts"], failureFileCount: 2 });
   }, 20_000);
 
   it("records which account and model a quick fix really ran on", async () => {
@@ -290,7 +350,7 @@ describe("Phase 2 orchestrator", () => {
     expect(item.payload.noChanges).toBe(true);
     expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
     await h.orchestrator.resolveInboxItem(item.id, "approved");
-    expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
   });
 
   it("opens a doom-loop inbox for a diff exceeding the configured limit", async () => {

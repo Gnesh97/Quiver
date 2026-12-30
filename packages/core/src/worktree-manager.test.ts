@@ -123,14 +123,18 @@ describe("readDiffFileContents", () => {
 });
 
 describe("WorktreeManager", () => {
-  it("names the first five uncommitted files and the total when it refuses a dirty repository", async () => {
+  it("returns no dirty error for a clean checkout", async () => {
+    expect(await new WorktreeManager().dirtyError(initTempRepo())).toBeNull();
+  });
+
+  it("names the uncommitted files and the total when it refuses a dirty repository", async () => {
     const repo = initTempRepo();
     for (let i = 1; i <= 7; i++) fs.writeFileSync(path.join(repo, `dirty-${i}.txt`), "x");
     fs.writeFileSync(path.join(repo, "README.md"), "edited\n");
     await expect(new WorktreeManager().createWorktree({
       repoPath: repo, baseBranch: "main", taskId: "task_1", worktreeRoot: path.join(repo, "..", `wt-${path.basename(repo)}`)
     })).rejects.toMatchObject({
-      code: "REPO_DIRTY", fileCount: 8, files: ["README.md", "dirty-1.txt", "dirty-2.txt", "dirty-3.txt", "dirty-4.txt"]
+      code: "REPO_DIRTY", fileCount: 8, files: expect.arrayContaining(["README.md", "dirty-7.txt"])
     });
   });
 

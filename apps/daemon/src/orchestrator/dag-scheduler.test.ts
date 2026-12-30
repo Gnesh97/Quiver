@@ -176,11 +176,17 @@ describe("DagScheduler", () => {
   });
 
   it("skips a dirty root repository", async () => {
-    const { scheduler, workspace, spec, repoDir, statuses } = await setup();
+    const { repo, scheduler, workspace, spec, repoDir, statuses } = await setup();
     const tasks = scheduler.materialize(spec);
     fs.writeFileSync(path.join(repoDir, "untracked.txt"), "x");
     await scheduler.tick(workspace.id);
     expect(statuses(tasks)).toEqual(["queued", "queued", "queued"]);
+    expect(repo.getTask(tasks[0]!.id)).toMatchObject({ failureCode: "REPO_DIRTY", failureFiles: ["untracked.txt"], failureFileCount: 1 });
+    expect(repo.getTask(tasks[1]!.id)?.failureCode).toBe("REPO_DIRTY");
+    expect(repo.getTask(tasks[2]!.id)?.failureCode).toBeUndefined();
+    fs.renameSync(path.join(repoDir, "untracked.txt"), path.join(repoDir, "renamed.txt"));
+    await scheduler.tick(workspace.id);
+    expect(repo.getTask(tasks[0]!.id)?.failureFiles).toEqual(["renamed.txt"]);
   });
 
   it("keeps a node queued when the repo turns dirty while it is starting", async () => {

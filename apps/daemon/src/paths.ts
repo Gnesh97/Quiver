@@ -4,6 +4,22 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CONFIG_FILES = ["providers.yaml", "routing.yaml", "skills.yaml"];
+export const START_CONFIG_SUFFIX = ".acp.json";
+
+/**
+ * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
+ * the start configs say how to clean up a worktree, and providers.yaml in the config dir names the binaries it executes.
+ */
+export function daemonPrivatePaths(dataDir: string): string[] {
+  const worktrees = path.resolve(dataDir, "worktrees");
+  const dirs = fs.existsSync(worktrees) ? fs.readdirSync(worktrees, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+  const startConfigs = dirs.flatMap(({ name }) => fs.readdirSync(path.join(worktrees, name))
+    .filter((file) => file.endsWith(START_CONFIG_SUFFIX)).map((file) => path.join(worktrees, name, file)));
+  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "daemon.log", "desktop-connection.bin", "runs", "vault-snapshots"]
+    .map((name) => path.resolve(dataDir, name));
+  const configDir = path.resolve(resolveConfigDir(process.env, resolveDefaultsDir(process.env)));
+  return [...files, configDir, ...startConfigs];
+}
 
 /** ACP_DEFAULTS_DIR in the packaged app, else the repo's config/. */
 export function resolveDefaultsDir(env: NodeJS.ProcessEnv): string {

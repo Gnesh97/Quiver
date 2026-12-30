@@ -155,6 +155,18 @@ describe("MCP HTTP server", () => {
     for (const text of ["NO_CHANGES_PRODUCED", "without changing any files", "Codex Primary"]) expect(prompt).toContain(text);
   });
 
+  it("filters stored failure paths against the current Lead policy", async () => {
+    const root = repo.getWorkspace(wsA)!.rootPath;
+    fs.mkdirSync(root);
+    const task = repo.createTask({ workspaceId: wsA, prompt: "Fix parser" });
+    repo.setTaskFailure(task.id, {
+      failureCode: "REPO_DIRTY", failureReason: "dirty", failureFiles: [".env", "hidden/file", "a.ts"], failureFileCount: 3
+    });
+    fs.writeFileSync(path.join(root, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [hidden]\n");
+    const result = await call("lead", "acp_get_evidence", { taskId: task.id });
+    expect(result.data.task.failureFiles).toEqual(["a.ts"]);
+  });
+
   it("lists only the 50 most recently updated workspace tasks with scrubbed titles", async () => {
     const tasks = Array.from({ length: 51 }, (_, i) => repo.createTask({ workspaceId: wsA, prompt: `Task ${i} ${SECRET}` }));
     repo.createTask({ workspaceId: wsB, prompt: "foreign" });
