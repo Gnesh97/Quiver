@@ -1,6 +1,6 @@
 import type { ModelCatalog, ModelSelection } from "@acp/shared";
 import { expect, it } from "vitest";
-import { chooseChatModel } from "./model-picker";
+import { chatEfforts, chooseChatModel } from "./model-picker";
 
 const catalog: ModelCatalog = [
   { accountId: "a", adapter: "codex-cli", backupAccountIds: ["b"], models: [
@@ -35,4 +35,10 @@ it("applies a requested effort and preserves a valid backup", () => {
   expect(chooseChatModel(catalog, current, current.primary, "low")).toEqual({
     ...current, primary: { ...current.primary, reasoningEffort: "low" }
   });
+});
+
+it("shows Low, Medium and High, plus any higher level the model offers", () => {
+  expect(chatEfforts(undefined)).toEqual(["low", "medium", "high"]);
+  expect(chatEfforts(["low", "medium", "high"])).toEqual(["low", "medium", "high"]);
+  expect(chatEfforts(["xhigh", "max"])).toEqual(["low", "medium", "high", "xhigh", "max"]);
 });

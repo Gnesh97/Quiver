@@ -67,3 +67,7 @@ export function describeModelChoice(catalog: ModelCatalog, selection: ModelSelec
   const backup = selection.fallback ? ` · Backup ${targetText(selection.fallback)}` : "";
   return { text: `${targetText(selection.primary)}${backup}`, unavailable: completeModelDraft(catalog, selection) === null };
 }
+
+export function chatEfforts(supported: readonly EffortLevel[] = []): EffortLevel[] {
+  return ["low", "medium", "high", ...supported.filter((effort) => effort === "xhigh" || effort === "max")];
+}

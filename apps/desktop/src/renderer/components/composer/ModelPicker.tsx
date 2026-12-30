@@ -8,7 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { field } from "@/lib/field";
 import { useComposerPopover } from "@/lib/composer-popover";
 import {
-  chooseChatModel, chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
+  chooseChatModel, chatEfforts, chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
   type ModelDraft, type ModelTargetDraft
 } from "@/lib/model-picker";
 import { cn } from "@/lib/utils";
@@ -170,7 +170,7 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, onClose }: Pic
       </button>;
     }))}
     <div role="group" aria-label="Reasoning" className="mt-2 flex gap-0.5 rounded-lg bg-background/60 p-0.5">
-      {QUICK_EFFORTS.map(effort => <button key={effort} type="button" aria-pressed={primary?.reasoningEffort === effort}
+      {chatEfforts(selected?.efforts).map(effort => <button key={effort} type="button" aria-pressed={primary?.reasoningEffort === effort}
         disabled={!selected?.efforts.includes(effort)}
         className="flex-1 rounded-md py-1 text-xs enabled:hover:bg-accent aria-pressed:bg-secondary disabled:opacity-50"
         onClick={() => primary && apply(chooseChatModel(catalog, value, primary, effort), false)}>
