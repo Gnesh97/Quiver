@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMMIT_NOTE, folderName, groupSkills, markRead, readState, readVersions, skillFailure, untrustedSkills, type SeenSkills } from "@/lib/skills";
-import { filterSkills, mergeSkills, waitingSkills, type SkillFilter } from "@/lib/skills-view";
+import { filterSkills, mergeSkills, searchSkills, waitingSkills, type SkillFilter } from "@/lib/skills-view";
 import { importFailure, openInstalls, SCRIPTS_NOTE, type InstallScope } from "@/lib/skill-install";
 import { pickFolder } from "@/lib/folder-picker";
 import { cn } from "@/lib/utils";
@@ -139,7 +139,8 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
 
   const [filter, setFilter] = useState<SkillFilter>("all");
   const merged = mergeSkills(groupSkills(list?.skills ?? [], list?.cli ?? []));
-  const shownGroups = filterSkills(merged, filter);
+  const [query, setQuery] = useState("");
+  const shownGroups = searchSkills(filterSkills(merged, filter), query);
   const untrusted = untrustedSkills(list?.skills ?? []);
   const waiting = waitingSkills(merged);
 
@@ -201,6 +202,10 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
             ))}
           </div>
         )}
+        {list && (
+          <input type="search" aria-label="Search skills" placeholder="Search skills" value={query} onChange={(event) => setQuery(event.target.value)}
+            className="h-7 min-w-0 flex-1 basis-40 rounded-md border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring" />
+        )}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <Button type="button" size="sm" variant="ghost" disabled={!conn || loading} onClick={onRefresh}>{loading && list ? "Refreshing..." : "Refresh"}</Button>
           <DropdownMenu>
@@ -245,7 +250,7 @@ export function SkillsView({ conn, project, workspaces, revision, onRefresh, ins
         <section aria-label="Skill list" className="flex flex-col gap-2">
           {waiting > 0 && <p className="px-1 text-xs text-attention">{waiting} waiting for your choice</p>}
           {shownGroups.length === 0 ? (
-            <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-5 text-muted-foreground">{FILTERS.find(({ value }) => value === filter)!.empty}</p>
+            <p className="rounded-lg border border-dashed px-3 py-2.5 text-xs leading-5 text-muted-foreground">{query.trim() ? `No skills match "${query.trim()}".` : FILTERS.find(({ value }) => value === filter)!.empty}</p>
           ) : (
             <ul className="flex flex-col divide-y rounded-lg border">
               {shownGroups.map((group) => (

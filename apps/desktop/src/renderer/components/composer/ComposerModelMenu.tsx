@@ -1,4 +1,5 @@
 import type { ModelCatalog, ModelSelection } from "@acp/shared";
+import { useState } from "react";
 import { Check } from "lucide-react";
 import { StatusDot } from "@/components/shell/StatusDot";
 import { BlurSwap } from "@/components/ui/BlurSwap";
@@ -6,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useComposerPopover } from "@/lib/composer-popover";
-import { chatEfforts, chooseChatModel, describeModelChoice, effortLabels } from "@/lib/model-picker";
+import { chatEfforts, chooseChatModel, describeModelChoice, effortLabels, MODEL_FAMILIES, modelFamily, type ModelFamily } from "@/lib/model-picker";
 import { cn } from "@/lib/utils";
 import { WorkerSettings, type WorkerSettingsProps } from "./WorkerMenuPopover";
 
@@ -92,6 +93,11 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onCl
   const selected = account?.models.find(m => m.model === primary?.model);
   const row = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-secondary";
 
+  const [family, setFamily] = useState<ModelFamily | "All">("All");
+  const present = MODEL_FAMILIES.filter(name => catalog.some(({ models }) => models.some(({ model }) => modelFamily(model) === name)));
+  // A family that has since left the catalog must not leave the list empty.
+  const shown = family !== "All" && present.includes(family) ? family : "All";
+
   function apply(next: ModelSelection | null, close: boolean) {
     if (!next) return;
     onChange(next);
@@ -99,12 +105,18 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onCl
   }
 
   return <fieldset disabled={disabled} className="flex min-h-20 min-w-0 flex-col">
+    {present.length > 1 && <div role="group" aria-label="Model family" className="my-1.5 flex shrink-0 gap-1">
+      {(["All", ...present] as const).map(name => <button key={name} type="button" aria-pressed={shown === name} onClick={() => setFamily(name)}
+        className="rounded-full border border-white/[0.08] px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-secondary aria-pressed:text-foreground">
+        {name}
+      </button>)}
+    </div>}
     <div className="min-h-0 max-h-[280px] overflow-y-auto overscroll-contain">
       <button type="button" className={row} aria-pressed={!primary} onClick={() => apply({ mode: "auto" }, true)}>
         Auto
         {!primary && <Check className="ml-auto size-4" aria-hidden="true" />}
       </button>
-      {catalog.map(({ accountId, models }) => models.map(({ model, efforts }) => {
+      {catalog.map(({ accountId, models }) => models.filter(({ model }) => shown === "All" || modelFamily(model) === shown).map(({ model, efforts }) => {
         const active = primary?.accountId === accountId && primary.model === model;
         return <button type="button" key={JSON.stringify([accountId, model])} className={row} aria-pressed={active}
           disabled={!efforts.length} onClick={() => apply(chooseChatModel(catalog, value, { accountId, model }), true)}>

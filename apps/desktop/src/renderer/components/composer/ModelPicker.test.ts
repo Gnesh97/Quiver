@@ -47,6 +47,17 @@ describe("ComposerModelMenu", () => {
     expect(html).not.toContain("<select");
   });
 
+  it("offers a filter per model family only when there is more than one", () => {
+    const render = (entries: typeof catalog) => renderToStaticMarkup(createElement(ComposerModelMenuBody, { catalog: entries, model, onClose: () => {} }));
+    const one = catalog[0]!;
+    const mixed = [{ ...one, models: [{ model: "gpt-6-luna", efforts: ["low" as const] }, { model: "claude-haiku-5-5", efforts: ["low" as const] }] }];
+    const html = render(mixed);
+    expect(html).toContain('aria-label="Model family"');
+    for (const name of ["All", "GPT", "Claude"]) expect(html).toContain(`>${name}</button>`);
+    expect(html).not.toContain(">Gemini</button>");
+    expect(render([{ ...one, models: mixed[0]!.models.slice(0, 1) }])).not.toContain('aria-label="Model family"');
+  });
+
   it("uses instant rows without tabs for notes and quick tasks, with worker settings only for tasks", () => {
     const props = { catalog, model: worker, onClose: () => {} };
     const note = renderToStaticMarkup(createElement(ComposerModelMenuBody, props));

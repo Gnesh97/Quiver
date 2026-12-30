@@ -46,6 +46,10 @@ it("opens one composer menu at a time and offers direct model and effort choices
       expect(await rows.filter({ has: page.getByText(model, { exact: true }) }).count()).toBe(1);
     }
   });
+  const families = orchestrator.getByRole("group", { name: "Model family", exact: true });
+  await families.getByRole("button", { name: "Claude", exact: true }).click();
+  await vi.waitFor(async () => expect(await rows.count()).toBe(catalog.filter(({ model }) => model.startsWith("claude-")).length));
+  await families.getByRole("button", { name: "All", exact: true }).click();
   const pinned = orchestrator.getByRole("button", { name: "gpt-6.2-sol Codex Primary", exact: true });
   await pinned.click();
   await picker.waitFor({ state: "detached" });
@@ -129,6 +133,11 @@ it("opens the command palette and moves Skills into Settings", async ({ device }
   await controls.getByRole("group", { name: "Show", exact: true }).getByRole("button", { pressed: true }).waitFor();
   await controls.getByRole("button", { name: "Refresh", exact: true }).waitFor();
   await controls.getByRole("button", { name: "Add skill", exact: true }).waitFor();
+  const skillSearch = settings.getByRole("searchbox", { name: "Search skills", exact: true });
+  await skillSearch.fill("bug-fix");
+  const listed = settings.getByRole("region", { name: "Skill list" }).getByRole("listitem");
+  await vi.waitFor(async () => expect(await listed.count()).toBe(1));
+  await skillSearch.fill("");
   await shot(page, "settings-skills");
 });
 

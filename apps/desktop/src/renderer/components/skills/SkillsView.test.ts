@@ -24,5 +24,5 @@ it("puts the filters and actions in a wrapping row without repeating the Skills 
   expect(html).not.toContain("Instructions that agents open when a task calls for them.");
   const row = html.match(/<div[^>]*aria-label="Skill controls"[^>]*>.*?<\/div><\/div>/)?.[0];
   expect(row).toMatch(/flex-wrap[^>]*><div[^>]*aria-label="Show"[^>]*>.*>All<.*>In Quiver<.*>Detected</);
-  expect(row).toMatch(/<\/div><div[^>]*ml-auto[^>]*>.*>Refresh<\/button>.*>Add skill</);
+  expect(row).toMatch(/<\/div><input[^>]*aria-label="Search skills"[^>]*><div[^>]*ml-auto[^>]*>.*>Refresh<\/button>.*>Add skill</);
 });

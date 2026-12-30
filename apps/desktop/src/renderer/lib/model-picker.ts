@@ -68,6 +68,13 @@ export function describeModelChoice(catalog: ModelCatalog, selection: ModelSelec
   return { text: `${targetText(selection.primary)}${backup}`, unavailable: completeModelDraft(catalog, selection) === null };
 }
 
+export const MODEL_FAMILIES = ["GPT", "Claude", "Gemini", "Other"] as const;
+export type ModelFamily = (typeof MODEL_FAMILIES)[number];
+
+export function modelFamily(model: string): ModelFamily {
+  return model.startsWith("gpt-") ? "GPT" : model.startsWith("claude-") ? "Claude" : model.startsWith("gemini-") ? "Gemini" : "Other";
+}
+
 export function chatEfforts(supported: readonly EffortLevel[] = []): EffortLevel[] {
   return ["low", "medium", "high", ...supported.filter((effort) => effort === "xhigh" || effort === "max")];
 }

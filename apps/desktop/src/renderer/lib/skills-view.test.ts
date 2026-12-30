@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CliSkill, SkillSummary } from "@acp/shared";
 import { groupSkills } from "./skills";
-import { filterSkills, groupTags, mergeSkills, waitingSkills } from "./skills-view";
+import { filterSkills, groupTags, mergeSkills, searchSkills, waitingSkills } from "./skills-view";
 
 const skill = (patch: Partial<SkillSummary>): SkillSummary => ({
   scope: "global", name: "pdf", description: "", dir: "/data/skills/pdf", hash: "a", enabled: true, trusted: true,
@@ -110,5 +110,17 @@ describe("a kept copy behind a Quiver row", () => {
     const other = skill({ scope: "cli", dir: "/home/.codex/skills/pdf", hash: "b" });
     const [group] = merge([skill({ enabled: false }), kept, other], [found("claude", { choice: "keep" }), found("codex", { choice: "keep", hash: "b" })]);
     expect(group!.items).toMatchObject([{ kind: "quiver", kept: [], entry: { skill: { enabled: false } } }, { kind: "found" }]);
+  });
+});
+
+describe("searchSkills", () => {
+  const groups = merge([skill({ name: "pdf", description: "Read documents" }), skill({ name: "test-first", dir: "/data/skills/test-first", description: "Write the test before the code" })], []);
+  const names = (query: string) => searchSkills(groups, query).map((group) => group.name);
+
+  it("matches the name or the description, ignoring case and outer spaces", () => {
+    expect(names("  PDF ")).toEqual(["pdf"]);
+    expect(names("before the CODE")).toEqual(["test-first"]);
+    expect(names("")).toEqual(["pdf", "test-first"]);
+    expect(names("nothing")).toEqual([]);
   });
 });

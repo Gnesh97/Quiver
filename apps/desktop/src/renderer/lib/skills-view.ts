@@ -118,6 +118,11 @@ export function filterSkills(groups: SkillGroup[], filter: SkillFilter): SkillGr
   return filter === "all" ? groups : groups.filter((group) => (filter === "quiver" ? group.inQuiver : group.detected));
 }
 
+export function searchSkills(groups: SkillGroup[], query: string): SkillGroup[] {
+  const wanted = query.trim().toLowerCase();
+  return wanted ? groups.filter((group) => `${group.name}\n${group.description}`.toLowerCase().includes(wanted)) : groups;
+}
+
 const isWaiting = (item: SkillItem) => item.kind === "found" && item.entry.cli.choice === "pending";
 
 export function waitingSkills(groups: SkillGroup[]): number {
