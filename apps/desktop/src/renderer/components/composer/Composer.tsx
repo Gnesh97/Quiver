@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/Hint";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
+import { historyStep, type HistoryState } from "@/lib/composer-keys";
 import { skillScopeLabel } from "@/lib/copy";
 import { usableSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
@@ -20,12 +21,13 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit, canSubmit, skills, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, footer, hasProject }: {
+export function Composer({ view, onView, mode, taskId, history, value, onChange, onSubmit, canSubmit, skills, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, footer, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
   /** The selected task, whose state can change the mode by itself. */
   taskId: string | null;
+  history: string[];
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -51,8 +53,12 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   const form = useRef<HTMLFormElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const before = useRef({ taskId, mode, value });
+  const [walking, setWalking] = useState<HistoryState>({ index: null, draft: "" });
   // Further keys, Enter above all, must not land in a box the user did not choose.
   useLayoutEffect(() => {
+    if (before.current.taskId !== taskId || before.current.mode !== mode) {
+      setWalking({ index: null, draft: "" });
+    }
     if (boxSwapped(before.current, { taskId, mode, value })) box.current?.blur();
     before.current = { taskId, mode, value };
   });
@@ -60,6 +66,7 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
   const menu = useSkillMenu({
     box, value, skills,
     onPick: (skill, rest) => {
+      setWalking({ index: null, draft: "" });
       nextCaret.current = rest.caret;
       onChange(rest.text);
       onAddSkill(skill);
@@ -151,10 +158,27 @@ export function Composer({ view, onView, mode, taskId, value, onChange, onSubmit
             aria-describedby={chosen.problem ? problemId : undefined}
             aria-invalid={chosen.problem ? true : undefined}
             {...menu.boxProps}
-            onChange={(event) => onChange(event.target.value)}
+            onChange={(event) => {
+              setWalking({ index: null, draft: "" });
+              onChange(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (menu.onKeyDown(event)) return;
-              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              if (event.shiftKey || event.nativeEvent.isComposing) return;
+              if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                if (event.ctrlKey || event.altKey || event.metaKey) return;
+                const up = event.key === "ArrowUp";
+                const { selectionStart, selectionEnd } = event.currentTarget;
+                if (up ? value.slice(0, selectionStart).includes("\n") : value.slice(selectionEnd).includes("\n")) return;
+                const step = historyStep(history, walking, up ? "up" : "down", value);
+                if (!step) return;
+                event.preventDefault();
+                nextCaret.current = step.text.length;
+                setWalking(step.state);
+                onChange(step.text);
+                return;
+              }
+              if (event.key !== "Enter") return;
               event.preventDefault();
               if (canSubmit) onSubmit();
             }}

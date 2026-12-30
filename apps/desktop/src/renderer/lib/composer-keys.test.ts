@@ -1,0 +1,48 @@
+import { expect, it } from "vitest";
+import { historyStep, redirectsToComposer } from "./composer-keys";
+
+it("walks back and returns to what was typed", () => {
+  const up = historyStep(["a", "b"], { index: null, draft: "" }, "up", "")!;
+  expect(up.text).toBe("b");
+  expect(historyStep(["a", "b"], up.state, "down", "b")!.text).toBe("");
+});
+
+it("leaves a box with text alone", () => {
+  expect(historyStep(["a"], { index: null, draft: "" }, "up", "half written")).toBeNull();
+});
+
+it("stops at the oldest entry and walks forward to the draft", () => {
+  const entries = ["a", "b"];
+  const newest = historyStep(entries, { index: null, draft: "" }, "up", "")!;
+  const oldest = historyStep(entries, newest.state, "up", "b")!;
+  expect(oldest.text).toBe("a");
+  expect(historyStep(entries, oldest.state, "up", "a")).toBeNull();
+  expect(historyStep(entries, oldest.state, "down", "a")).toEqual(newest);
+  expect(historyStep(entries, newest.state, "down", "b")).toEqual({ text: "", state: { index: null, draft: "" } });
+});
+
+it("ignores down before walking and up with no entries", () => {
+  const initial = { index: null, draft: "" };
+  expect(historyStep(["a"], initial, "down", "")).toBeNull();
+  expect(historyStep([], initial, "up", "")).toBeNull();
+});
+
+it("stops walking when recalled text is edited", () => {
+  const state = { index: 0, draft: "" };
+  expect(historyStep(["a"], state, "down", "ab")).toBeNull();
+  expect(historyStep(["a"], state, "up", "ab")).toBeNull();
+  expect(historyStep(["a"], state, "up", "")?.text).toBe("a");
+});
+
+const base = {
+  key: "a", ctrlKey: false, metaKey: false, altKey: false, altGraph: false,
+  isComposing: false, inEditable: false, inTerminal: false, modalOpen: false
+};
+
+it.each([
+  [{}, true], [{ key: "@", ctrlKey: true, altKey: true, altGraph: true }, true],
+  [{ key: "k", ctrlKey: true }, false], [{ inEditable: true }, false], [{ inTerminal: true }, false],
+  [{ modalOpen: true }, false], [{ isComposing: true }, false], [{ key: "Enter" }, false], [{ key: " " }, false],
+  [{ key: "PageUp" }, false], [{ key: "PageDown" }, false], [{ key: "Home" }, false], [{ key: "End" }, false], [{ key: "ArrowUp" }, false],
+  [{ altKey: true }, false], [{ metaKey: true, altGraph: true }, false], [{ key: "\t" }, false]
+])("%o -> %s", (patch, expected) => expect(redirectsToComposer({ ...base, ...patch })).toBe(expected));
