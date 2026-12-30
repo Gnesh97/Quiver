@@ -11,6 +11,7 @@ export interface ActiveWorkersCardProps {
   summary: ActiveWorkersSummary;
   diffSummaries?: Readonly<Record<string, TaskDiffSummary>>;
   onOpenTask: (taskId: string) => void;
+  onOpenChange?: (open: boolean) => void;
   companion?: ReactNode;
   companionStatus?: string;
   className?: string;
@@ -97,6 +98,11 @@ export function ActiveWorkersCard({ className, ...props }: ActiveWorkersCardProp
   const [open, setOpen] = useState(false);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
   const { summary, companion, companionStatus = "Idle", onOpenTask } = props;
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    props.onOpenChange?.(next);
+  }
+
   const hasWorkers = summary.items.length > 0;
   if (!hasWorkers && !companion) return null;
 
@@ -106,7 +112,7 @@ export function ActiveWorkersCard({ className, ...props }: ActiveWorkersCardProp
     : hasWorkers ? "bg-ready" : "bg-ready/40";
   return (
     <div className={cn("relative shrink-0", className)}>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={changeOpen}>
         <PopoverTrigger className="flex h-7 max-w-[min(15rem,42vw)] items-center gap-2 rounded-full border border-white/[0.08] bg-surface px-2.5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
           <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} />
           <BlurSwap valueKey={headline} className="min-w-0">
@@ -118,7 +124,7 @@ export function ActiveWorkersCard({ className, ...props }: ActiveWorkersCardProp
         {!content && companion && <span hidden>{companion}</span>}
         <PopoverContent ref={setContent} side="bottom" align="end" sideOffset={10} className="z-30 w-[296px] max-w-[calc(100vw-2rem)] bg-surface p-0">
           <ActiveWorkersCardBody {...props} companion={content ? companion : undefined} onOpenTask={(taskId) => {
-            setOpen(false);
+            changeOpen(false);
             onOpenTask(taskId);
           }} />
         </PopoverContent>
