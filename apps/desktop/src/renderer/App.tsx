@@ -16,7 +16,7 @@ import { ModelPicker } from "./components/composer/ModelPicker";
 import { ChatWork, emptyChatWorkDraft, type ChatWorkDraft } from "./components/composer/ChatWork";
 import { useModelDrafts } from "./state/useModelDrafts";
 import { activeWarning } from "./lib/active-quota";
-import { pendingQuota } from "./lib/approvals";
+import { pendingApprovals, pendingQuota } from "./lib/approvals";
 import { QuotaNotice } from "./components/QuotaNotice";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { PlanDrawer } from "./components/composer/PlanDrawer";
@@ -25,6 +25,8 @@ import { IssueDialog } from "./components/composer/IssueDialog";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
 import { CheckCard } from "./components/feed/CheckCard";
+import { IgorAvatar } from "./components/igor/IgorAvatar";
+import { useIgor } from "./components/igor/useIgor";
 import { EmptyState } from "./components/feed/EmptyState";
 import { DiscardTaskButton } from "./components/feed/TaskCard";
 import { MemoryPanel } from "./components/MemoryPanel";
@@ -105,7 +107,7 @@ export function App() {
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
     vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
     , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
     setView(sidebarView(view, "removed"));
@@ -604,6 +606,24 @@ export function App() {
     sessionStartedAtMs: sessionStartedAtRef.current,
     waitingForModel: taskWaitingForModel
   });
+  const chatMessages = activeChatId ? messagesByChat[activeChatId] : undefined;
+  const stream = activeChatId ? streamingByChat[activeChatId] ?? "" : "";
+  const visibleChecks = activeChecks.filter(check => check.status !== "dismissed");
+  const emptyChat = view === "chat" && (!activeChat || !conn ||
+    (chatMessages?.length === 0 && (chatPaused || !stream) && !isChatRunning && !chatInstalls.length && !visibleChecks.length));
+  const teamDock = view === "chat" && activeChat && conn && (chatMessages || stream) &&
+    appearance.igorPlacement === "team-card" && activeWorkers.items.length > 0;
+  const igor = useIgor({
+    workspace: selectedWs, chat: activeChatId, empty: emptyChat, verificationFailure,
+    tasks: activeWorkers.items.map(item => item.task), checks: activeChecks
+  }, {
+    waitingApproval: !blocked && pendingApprovals(inboxItems).length > 0,
+    reviewing: Boolean(verifyingTaskId || runningCheckId) || activeChecks.some(check => check.status === "running") ||
+      activeWorkers.items.some(item => item.task.status === "verifying"),
+    activeWorkers: activeWorkers.counts.working,
+    thinking: isChatRunning && !stream
+  }, appearance.showIgor, appearance.reduceMotionOverride);
+  const companion = appearance.showIgor && <IgorAvatar {...igor} size={emptyChat ? 68 : 44} />;
   const leadVisualState: LeadVisualState =
     activeChatStatus === "awaiting_model"
       ? "waiting_approval"
@@ -631,6 +651,7 @@ export function App() {
       )}
       <div className="relative flex min-h-0 flex-1 px-2 pb-2">
         <Sidebar
+          igorDock={!emptyChat && !teamDock && companion}
           open={sidebarOpen} workspaceId={selectedWs} chats={workspaceChats} tasks={tasks} view={view}
           selectedChatId={selectedChatId} selectedTaskId={selectedTaskId} canCreate={Boolean(conn && selectedWs)}
           onNewChat={newChat} onNewTask={() => { setView("task"); selectTask(null); }}
@@ -686,12 +707,14 @@ export function App() {
                 vaultRoot={vaultConfig?.rootPath ?? null}
                 attachedFolders={project?.attachedFolders?.map((folder) => folder.path)}
                 activeWorkers={activeWorkers}
+                empty={emptyChat}
+                companion={(emptyChat || teamDock) && companion}
                 taskWaitingForModel={taskWaitingForModel}
-                messages={messagesByChat[activeChat.id] ?? noMessages}
-                loading={!messagesByChat[activeChat.id]}
+                messages={chatMessages ?? noMessages}
+                loading={!chatMessages}
                 tasks={tasks}
                 warningFor={warningFor}
-                streamingText={streamingByChat[activeChat.id] ?? ""}
+                streamingText={stream}
                 selectedTaskId={selectedTaskId}
                 running={activeChat.status === "running"}
                 onSelectTask={openTask}
@@ -708,7 +731,7 @@ export function App() {
                     <InstallCard key={request.id} conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
                       onGone={() => document.querySelector<HTMLElement>("[role=log]")?.focus()} />
                   )),
-                  ...activeChecks.filter((check) => check.status !== "dismissed").map((check) => (
+                  ...visibleChecks.map((check) => (
                     <CheckCard key={check.id} check={check}
                       busy={activeChat.status === "running" || runningCheckId !== null}
                       onRun={() => void handleRunCheck(check.id)}
@@ -718,7 +741,7 @@ export function App() {
               />
             </>
           ) : (
-            <EmptyState title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project && !composerText ? writeComposer : undefined}>
+            <EmptyState companion={companion} title={project ? `Ask about ${project.name}` : "Add a project to start"} onSuggest={project && !composerText ? writeComposer : undefined}>
               {project
                 ? "The lead reads your repository, plans the work and starts tasks in separate copies of it."
                 : "Choose a local git repository from the project menu."}

@@ -12,4 +12,9 @@ describe("buildDynamicCsp", () => {
   it("allows the bundled font and no remote one", () => {
     expect(buildDynamicCsp(45123)).toContain("font-src 'self' data:;");
   });
+
+  it.each([undefined, "http://localhost:5173"])("allows local media with dev origin %s", (devOrigin) => {
+    const mediaSources = buildDynamicCsp(45123, devOrigin).split("; ").find((directive) => directive.startsWith("media-src "));
+    expect(mediaSources).toBe("media-src 'self' data: blob:");
+  });
 });

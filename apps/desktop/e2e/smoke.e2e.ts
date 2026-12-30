@@ -248,6 +248,7 @@ describe("first run to approved change", () => {
   });
 
   it("asks for approval and takes the answer", async () => {
+    await page.locator('nav [data-igor-state="waiting_approval"]').waitFor();
     await button("Accept anyway").click();
     await page.getByRole("region", { name: "Waiting for your approval" }).waitFor({ state: "detached" });
   });
@@ -271,6 +272,9 @@ describe("first run to approved change", () => {
 
   it("starts a task from the chat and shows it as a card", async () => {
     await button("Chat").click();
+    const avatar = page.locator("[data-igor-state]");
+    await avatar.waitFor();
+    expect((await avatar.boundingBox())?.width).toBe(68);
     await page.getByRole("textbox", { name: "Chat message" }).fill("Add a license note");
     await page.getByRole("textbox", { name: "Chat message" }).press("Enter");
     await page.getByText("I started a task for that.").waitFor();
@@ -278,7 +282,21 @@ describe("first run to approved change", () => {
     await page.getByText("Needs your approval").first().waitFor();
     // Earlier confirmations fade by themselves; the picture waits for that.
     await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
+    await page.locator("button [data-igor-state]").waitFor();
+    expect(await avatar.count()).toBe(1);
+    expect((await avatar.boundingBox())?.width).toBe(44);
     await picture("chat-task-card");
+
+    await button("Settings").click();
+    const settings = page.getByRole("dialog", { name: "Settings", includeHidden: true });
+    await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
+    await settings.getByRole("button", { name: "Sidebar dock" }).click();
+    await page.locator("nav [data-igor-state]").waitFor({ state: "attached" });
+    expect(await avatar.count()).toBe(1);
+    await settings.getByRole("button", { name: "Team card" }).click();
+    await page.locator("button [data-igor-state]").waitFor({ state: "attached" });
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
   });
 
   it("renames a chat from its menu, by mouse and by keyboard", async () => {
@@ -1005,9 +1023,20 @@ describe("first run to approved change", () => {
     await page.keyboard.press("ArrowUp");
     await settings.getByRole("tab", { name: "AI accounts", exact: true, selected: true }).waitFor();
     await settings.getByRole("tab", { name: "Appearance", exact: true }).click();
-    for (const name of ["Show Igor", "Follow cursor", "Reduce motion"]) {
+    expect(await settings.getByText("Follow cursor").count()).toBe(0);
+    for (const name of ["Show Igor", "Reduce motion"]) {
       await settings.getByRole("switch", { name, exact: true }).waitFor();
     }
+    const show = settings.getByRole("switch", { name: "Show Igor" });
+    await show.click();
+    await page.locator("[data-igor-state]").waitFor({ state: "detached" });
+    await show.click();
+    await settings.getByRole("button", { name: "Sidebar dock" }).click();
+    await page.locator("[data-igor-state]").waitFor({ state: "attached" });
+    expect(await page.locator("[data-igor-state]").count()).toBe(1);
+    const prefs = await page.evaluate(() => JSON.parse(localStorage.getItem("quiver.appearance.v1")!));
+    expect(prefs).toMatchObject({ showIgor: true, igorPlacement: "sidebar" });
+    await settings.getByRole("button", { name: "Team card" }).click();
     for (const name of ["Team card", "Sidebar dock"]) {
       await settings.getByRole("button", { name, exact: true }).waitFor();
     }
