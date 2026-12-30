@@ -61,7 +61,7 @@ export function ComposerModelMenu(props: MenuProps) {
 
 export function ComposerModelMenuBody({ model, worker, settings, catalog, accountLabels, onClose }: MenuProps & { onClose: () => void }) {
   const rows = { catalog, accountLabels, onClose };
-  const panel = "flex min-h-0 flex-col overflow-y-auto";
+  const panel = "flex min-h-0 flex-col overflow-x-hidden overflow-y-auto";
   const controls = settings && <WorkerSettings {...settings} />;
 
   if (!worker) return <div className={panel}>
@@ -121,7 +121,7 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onCl
     <div role="group" aria-label="Reasoning" className="mt-2 flex shrink-0 gap-0.5 rounded-lg bg-background/60 p-0.5">
       {chatEfforts(selected?.efforts).map(effort => <button key={effort} type="button" aria-pressed={primary?.reasoningEffort === effort}
         disabled={!selected?.efforts.includes(effort)}
-        className="flex-1 rounded-md py-1 text-xs enabled:aria-[pressed=false]:hover:bg-accent aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+        className="flex-auto whitespace-nowrap rounded-md px-1 py-1 text-xs enabled:aria-[pressed=false]:hover:bg-accent aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
         onClick={() => primary && apply(chooseChatModel(catalog, value, primary, effort), false)}>
         {effortLabels[effort]}
       </button>)}
