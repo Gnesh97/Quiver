@@ -52,3 +52,8 @@ export function promptHistory({ view, mode, workspaceId, messages, tasks }: {
   return tasks.filter((task) => task.workspaceId === workspaceId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((task) => task.prompt);
 }
+
+/** In a box of several rows Up and Down move the caret until it reaches the start or the end. */
+export function canRecall(direction: "up" | "down", box: { selectionStart: number; selectionEnd: number; length: number; oneRow: boolean }): boolean {
+  return box.oneRow || (direction === "up" ? box.selectionStart === 0 : box.selectionEnd === box.length);
+}

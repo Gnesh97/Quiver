@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { historyStep, promptHistory, redirectsToComposer } from "./composer-keys";
+import { canRecall, historyStep, promptHistory, redirectsToComposer } from "./composer-keys";
 
 it("walks back and returns to what was typed", () => {
   const up = historyStep(["a", "b"], { index: null, draft: "" }, "up", "")!;
@@ -60,4 +60,13 @@ it("offers task prompts only to a new task, never to a note for a running agent"
   expect(promptHistory(input)).toEqual(["first", "second"]);
   expect(promptHistory({ ...input, mode: "guide" })).toEqual([]);
   expect(promptHistory({ ...input, view: "chat", mode: "chat" })).toEqual(["chat"]);
+});
+
+it("leaves Up and Down to the caret inside a wrapped or multi-line prompt", () => {
+  const end = { selectionStart: 40, selectionEnd: 40, length: 40 };
+  expect(canRecall("up", { ...end, oneRow: false })).toBe(false);
+  expect(canRecall("up", { selectionStart: 0, selectionEnd: 0, length: 40, oneRow: false })).toBe(true);
+  expect(canRecall("down", { ...end, oneRow: false })).toBe(true);
+  expect(canRecall("down", { selectionStart: 3, selectionEnd: 3, length: 40, oneRow: false })).toBe(false);
+  expect(canRecall("up", { ...end, oneRow: true })).toBe(true);
 });

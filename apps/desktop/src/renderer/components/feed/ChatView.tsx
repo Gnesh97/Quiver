@@ -11,6 +11,7 @@ import { viewOnGithub } from "@/lib/github";
 import { tickTextContent } from "@/lib/live-clock";
 import { deriveReplyDurationMs, formatDuration, formatFullTimestamp, formatLiveElapsed, formatMessageTimestamp, previousUserMessage } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { quoteAnchorTop } from "@/lib/quote";
 import { Button } from "@/components/ui/button";
 import { SkeletonLines } from "@/components/ui/skeleton";
 import { ActiveWorkersCard } from "./ActiveWorkersCard";
@@ -69,8 +70,9 @@ function selectedReply(feed: HTMLElement | null) {
   if (!reply || !feed?.contains(reply)) return null;
   const text = selection.toString();
   if (!text.trim()) return null;
-  const { top, left, width } = range.getBoundingClientRect();
-  return { text, top, left: left + width / 2 };
+  const rect = range.getBoundingClientRect();
+  const top = quoteAnchorTop(rect, feed.getBoundingClientRect());
+  return top === null ? null : { text, top, left: rect.left + rect.width / 2 };
 }
 
 function messageTime(messages: ChatMessage[], index: number) {

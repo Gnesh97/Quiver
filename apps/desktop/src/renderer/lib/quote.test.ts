@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { quoteWithin, quoteInto } from "./quote";
+import { quoteAnchorTop, quoteWithin, quoteInto } from "./quote";
 
 describe("quoteInto", () => {
   it("quotes each line and leaves room for a reply", () => {
@@ -22,4 +22,12 @@ describe("quoteInto", () => {
 it("refuses a quote the chat box could not send", () => {
   expect(quoteWithin("", "a", 8000)).toBe("> a\n\n");
   expect(quoteWithin("why?", "a".repeat(8000), 8000)).toBeNull();
+});
+
+it("keeps the quote button inside the visible feed", () => {
+  const feed = { top: 100, bottom: 500 };
+  expect(quoteAnchorTop({ top: 300, bottom: 320 }, feed)).toBe(300);
+  expect(quoteAnchorTop({ top: -200, bottom: 320 }, feed)).toBe(132);
+  expect(quoteAnchorTop({ top: -200, bottom: 50 }, feed)).toBeNull();
+  expect(quoteAnchorTop({ top: 600, bottom: 620 }, feed)).toBeNull();
 });

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/Hint";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
-import { historyStep, type HistoryState } from "@/lib/composer-keys";
+import { canRecall, historyStep, type HistoryState } from "@/lib/composer-keys";
 import { skillScopeLabel } from "@/lib/copy";
 import { usableSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
@@ -168,8 +168,9 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
               if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                 if (event.ctrlKey || event.altKey || event.metaKey) return;
                 const up = event.key === "ArrowUp";
-                const { selectionStart, selectionEnd } = event.currentTarget;
-                if (up ? value.slice(0, selectionStart).includes("\n") : value.slice(selectionEnd).includes("\n")) return;
+                const { selectionStart, selectionEnd, scrollHeight } = event.currentTarget;
+                const oneRow = scrollHeight < 2 * parseFloat(getComputedStyle(event.currentTarget).lineHeight);
+                if (!canRecall(up ? "up" : "down", { selectionStart, selectionEnd, length: value.length, oneRow })) return;
                 const step = historyStep(history, walking, up ? "up" : "down", value);
                 if (!step) return;
                 event.preventDefault();

@@ -10,3 +10,9 @@ export function quoteWithin(draft: string, selection: string, limit: number): st
   const next = quoteInto(draft, selection);
   return next.trim().length > limit ? null : next;
 }
+
+/** Where the quote button hangs: above the selection, but never outside the feed. Null when nothing of it shows. */
+export function quoteAnchorTop(selection: { top: number; bottom: number }, feed: { top: number; bottom: number }): number | null {
+  if (selection.bottom <= feed.top || selection.top >= feed.bottom) return null;
+  return Math.max(selection.top, feed.top + 32);
+}
