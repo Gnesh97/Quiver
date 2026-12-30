@@ -447,7 +447,7 @@ export class VaultSyncService {
             return [folder, folder + "/**"];
           }))
       ];
-      const settings = buildCliSettingsPayload(adapter.id, denied);
+      const settings = buildCliSettingsPayload(adapter.id, denied, { readOnly: true });
       if (settings) {
         settingsFile = path.join(this.deps.dataDir, "runs", `vault-${crypto.randomUUID()}-settings.json`);
         writePrivateJson(settingsFile, settings);

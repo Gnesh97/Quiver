@@ -37,10 +37,16 @@ function allowRules(adapterId: string, commands: string[]): string[] {
   return [];
 }
 
+export interface CliMcpSettings {
+  serverName?: string;
+  readOnly: boolean;
+  deniedServers?: string[];
+}
+
 export function buildCliSettingsPayload(
   adapterId: string,
   deniedAbsPaths: string[],
-  mcp?: { serverName: string; readOnly: boolean },
+  mcp?: CliMcpSettings,
   readOnlyPaths: string[] = [],
   /** Command lines the CLI may run without asking. */
   allowedCommands: string[] = [],
@@ -49,10 +55,25 @@ export function buildCliSettingsPayload(
 ): Record<string, unknown> | null {
   const clean = (paths: string[]) => paths.map((p) => p.trim()).filter(Boolean);
   const deny = denyRules(adapterId, clean(deniedAbsPaths), clean(readOnlyPaths));
-  // Headless agy auto-denies MCP tools without an allow rule.
+  // Headless agy auto-denies unconfigured MCP tools and has no --strict-mcp-config flag.
   const agyMcp = adapterId === "antigravity-cli" ? mcp : undefined;
-  if (agyMcp?.readOnly) deny.push("write_file(*)", "command(*)", "unsandboxed(*)");
-  const allow = [...(agyMcp ? [`mcp(${agyMcp.serverName}/*)`] : []), ...allowRules(adapterId, allowedCommands)];
+  const allow: string[] = [];
+  if (agyMcp?.readOnly) {
+    deny.push("write_file(*)", "command(*)", "unsandboxed(*)");
+    if (!agyMcp.serverName) {
+      deny.push("mcp(*)");
+    } else {
+      allow.push(`mcp(${agyMcp.serverName}/*)`);
+      for (const server of agyMcp.deniedServers ?? []) {
+        const name = server.trim();
+        if (name && name !== agyMcp.serverName) deny.push(`mcp(${name}/*)`);
+      }
+    }
+  } else if (agyMcp) {
+    // Deny > Ask > Allow keeps explicit Quiver and user deny/ask rules in force.
+    allow.push("mcp(*)");
+  }
+  allow.push(...allowRules(adapterId, allowedCommands));
   const hooks = adapterId === "claude-code" && shellGuardCommand
     ? { PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: shellGuardCommand }] }] }
     : undefined;

@@ -46,7 +46,7 @@ import {
 import type { DaemonRepository } from "../db/repository.js";
 import { activated, pickModel, validateStoredSelection } from "../orchestrator/model-choice.js";
 import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
-import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
+import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, readAgyMcpServerNames, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
 import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
@@ -850,7 +850,11 @@ export class LeadChatOrchestrator {
         shellGuardCommand = `"${process.env.ACP_NODE_BIN ?? process.execPath}" "${entry}"`;
       }
       const settings = buildCliSettingsPayload(adapter.id, deniedPaths,
-        mcpBridge && { serverName: mcpBridge.serverName, readOnly: true },
+        adapter.id === "antigravity-cli"
+          ? (mcpBridge
+              ? { serverName: mcpBridge.serverName, readOnly: true, deniedServers: readAgyMcpServerNames({ cwd: workspace.rootPath, exclude: mcpBridge.serverName }) }
+              : { readOnly: true })
+          : (mcpBridge && { serverName: mcpBridge.serverName, readOnly: true }),
         [...new Set([...(skillReadOnlyPaths ?? []), ...attachedPaths])],
         [], shellGuardCommand);
       if (settings && guardFile) {
