@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchIssue, githubState, parseIssueRef, runGh } from "./github.js";
+import { fetchFailedChecks, fetchIssue, fetchReviewComments, githubState, parseIssueRef, runGh } from "./github.js";
 
 const script = fileURLToPath(new URL("./test-fixtures/fake-gh.mjs", import.meta.url));
 let dir: string;
@@ -39,6 +39,56 @@ afterEach(() => {
 });
 
 describe("local gh", () => {
+  it("skips resolved review threads across pages and counts outdated comments separately", async () => {
+    const comment = { path: "src/app.ts", line: 3, body: "Fix this", user: null };
+    const page = (databaseId: number, isResolved: boolean) => ({
+      data: { repository: { pullRequest: { reviewThreads: {
+        nodes: [{ isResolved, comments: { nodes: [{ databaseId }] } }]
+      } } } }
+    });
+    answer({
+      reviewComments: [[{ ...comment, id: 1 }, { ...comment, id: 2 }, { ...comment, id: 3, line: null }]],
+      reviewThreads: [page(1, false), page(2, true)]
+    });
+    expect(await fetchReviewComments(dir, "acme/app", 5)).toEqual({
+      comments: [expect.objectContaining({ id: "1" })], resolved: 1, outdated: 1
+    });
+    const graphql = calls().find(({ args }) => args[1] === "graphql")!.args;
+    expect(graphql).toContain("--paginate");
+    expect(graphql.join(" ")).toContain("pageInfo");
+  });
+
+  it("reads failed checks on exit 1 and keeps the last 6000 cleaned log characters", async () => {
+    const link = "https://github.com/acme/app/actions/runs/42/job/73";
+    const token = "ghp_" + "a".repeat(36);
+    const lastLine = "Build failed";
+    answer({
+      checksExit: 1,
+      checks: [{ name: "Build", bucket: "fail", link }],
+      logs: { 73: "x".repeat(20_000) + "\r\n" + token + "\r\n" + lastLine }
+    });
+    const tail = "\n[REDACTED_SECRET]\n" + lastLine;
+    expect(await fetchFailedChecks(dir, "acme/app", 5)).toEqual([
+      { name: "Build", url: link, log: "x".repeat(6000 - tail.length) + tail }
+    ]);
+    expect(calls()[1]!.args).toEqual(expect.arrayContaining(["--job", "73", "--log-failed"]));
+  });
+
+  it("returns no failures for pending checks on exit 8", async () => {
+    answer({ checksExit: 8, checks: [{ name: "Build", bucket: "pending", link: "" }] });
+    expect(await fetchFailedChecks(dir, "acme/app", 5)).toEqual([]);
+  });
+
+  it("limits failures to five and skips log requests for other links", async () => {
+    const link = "https://example.org/check";
+    const failures = Array.from({ length: 6 }, (_, index) => ({ name: String(index), bucket: "fail", link }));
+    answer({ checks: [{ name: "OK", bucket: "pass", link }, ...failures] });
+    expect(await fetchFailedChecks(dir, "acme/app", 5)).toEqual(
+      failures.slice(0, 5).map(({ name }) => ({ name, url: link, log: "" }))
+    );
+    expect(calls()).toHaveLength(1);
+  });
+
   it("reads owner and name from https and ssh remotes", async () => {
     git("remote", "add", "origin", "https://github.com/acme/app.git");
     for (const url of ["https://github.com/acme/app.git", "https://user@github.com/acme/app", "git@github.com:acme/app.git", "ssh://git@github.com/acme/app.git"]) {

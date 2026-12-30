@@ -1,4 +1,4 @@
-import { DiffCommentSchema, GithubIssueSchema, GithubReviewCommentSchema, type GithubIssue } from "@acp/shared";
+import { DiffCommentSchema, GithubCheckSchema, GithubIssueSchema, GithubReviewCommentSchema, GithubReviewThreadsPageSchema, type GithubIssue } from "@acp/shared";
 import { cleanOutsideText, clip } from "./issue-context.js";
 import { childEnv, ProcessError, runProcess } from "./process-tree.js";
 
@@ -130,11 +130,60 @@ function commentText(text: string): string {
   return cleaned.length > MAX_COMMENT_CHARS ? clip(cleaned, MAX_COMMENT_CHARS - CUT.length) + CUT : cleaned;
 }
 
+export interface FailedCheck {
+  name: string;
+  url: string;
+  log: string;
+}
+
+export async function fetchFailedChecks(repoPath: string, repo: string, pr: number): Promise<FailedCheck[]> {
+  const repository = ["--repo", `github.com/${repo}`];
+  let output: string;
+  try {
+    output = await runGh(["pr", "checks", String(pr), ...repository, "--json", "name,bucket,link"], repoPath);
+  } catch (err: unknown) {
+    if (!(err instanceof ProcessError)) throw err;
+    if (err.reason === "8") return [];
+    if (err.reason !== "1" || !err.stdout.trim()) throw err;
+    output = err.stdout;
+  }
+
+  const checks = GithubCheckSchema.array().parse(JSON.parse(output));
+  const failed: FailedCheck[] = [];
+  for (const { name, link } of checks.filter(({ bucket }) => bucket === "fail").slice(0, 5)) {
+    const job = /\/actions\/runs\/\d+\/job\/(\d+)(?:[?#].*)?$/.exec(link)?.[1];
+    const log = job ? await runGh(["run", "view", ...repository, "--job", job, "--log-failed"], repoPath) : "";
+    failed.push({ name, url: link, log: cleanOutsideText(log).slice(-6000).replace(/^[\uDC00-\uDFFF]/, "") });
+  }
+  return failed;
+}
+
+async function resolvedThreadIds(repoPath: string, repo: string, pr: number): Promise<Set<number>> {
+  const [owner, name] = repo.split("/");
+  const query = "query($owner:String!,$name:String!,$number:Int!,$endCursor:String){" +
+    "repository(owner:$owner,name:$name){pullRequest(number:$number){" +
+    "reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} " +
+    "nodes{isResolved comments(first:1){nodes{databaseId}}}}}}}";
+  const output = await runGh([
+    "api", "graphql", "--hostname", "github.com", "--paginate", "--slurp",
+    "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr}`
+  ], repoPath);
+  const pages = GithubReviewThreadsPageSchema.array().parse(JSON.parse(output));
+  const ids = new Set<number>();
+  for (const page of pages) {
+    for (const thread of page.data.repository.pullRequest.reviewThreads.nodes) {
+      const id = thread.comments.nodes[0]?.databaseId;
+      if (thread.isResolved && id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 /**
- * The line comments of a pull request that still point at a line, without the answers to them. `outdated` counts
+ * The line comments of a pull request that still point at a line, excluding replies and resolved threads. `outdated` counts
  * those that no longer do, or point at a removed one. A path that is not inside the repository is refused.
  */
-export async function fetchReviewComments(repoPath: string, repo: string, pr: number): Promise<{ comments: ReviewComment[]; outdated: number }> {
+export async function fetchReviewComments(repoPath: string, repo: string, pr: number): Promise<{ comments: ReviewComment[]; outdated: number; resolved: number }> {
   let output: string;
   try {
     // --slurp keeps the pages apart, whatever the version of gh does with them otherwise.
@@ -145,10 +194,16 @@ export async function fetchReviewComments(repoPath: string, repo: string, pr: nu
     }
     throw err;
   }
+  const resolvedIds = await resolvedThreadIds(repoPath, repo, pr);
   const comments: ReviewComment[] = [];
+  let resolved = 0;
   let outdated = 0;
   for (const raw of GithubReviewCommentSchema.array().parse((JSON.parse(output) as unknown[]).flat())) {
     if (raw.in_reply_to_id) continue;
+    if (resolvedIds.has(raw.id)) {
+      resolved++;
+      continue;
+    }
     // A comment on a removed line carries that line's number in the old file, which is another line now.
     if (raw.line === null || raw.side === "LEFT") {
       outdated++;
@@ -168,5 +223,5 @@ export async function fetchReviewComments(repoPath: string, repo: string, pr: nu
       codeSnippet: commentText(hunk.slice(-Math.min(raw.line - startLine + 1, 100)).join("\n"))
     });
   }
-  return { comments, outdated };
+  return { comments, outdated, resolved };
 }

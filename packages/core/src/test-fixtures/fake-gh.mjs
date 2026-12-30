@@ -25,6 +25,17 @@ else if (args[0] === "auth") {
   const issue = scenario.issues?.[args[2]];
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
+} else if (args[0] === "api" && args[1] === "graphql") {
+  process.stdout.write(JSON.stringify(scenario.reviewThreads ?? [
+    { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }
+  ]));
+} else if (args[0] === "pr" && args[1] === "checks") {
+  process.stdout.write(JSON.stringify(scenario.checks ?? []));
+  process.exitCode = scenario.checksExit ?? 0;
+} else if (args[0] === "run" && args[1] === "view") {
+  const log = scenario.logs?.[option("--job")];
+  if (log === undefined || !args.includes("--log-failed")) fail("Missing failed job log.");
+  process.stdout.write(log);
 } else if (args[0] === "api" && scenario.api) {
   const body = scenario.api[args.at(-1)];
   if (body === undefined) fail("gh: Not Found (HTTP 404)");
