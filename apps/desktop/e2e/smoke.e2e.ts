@@ -258,9 +258,17 @@ describe("first run to approved change", () => {
   });
 
   it("asks for approval and takes the answer", async () => {
-    await page.locator('nav [data-igor-state="waiting_approval"]').waitFor();
-    await button("Accept anyway").click();
-    await page.getByRole("region", { name: "Waiting for your approval" }).waitFor({ state: "detached" });
+    const approvals = page.getByRole("region", { name: "Waiting for your approval" });
+    await approvals.waitFor();
+    await button("Settings").click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("tab", { name: "Appearance" }).click();
+    await settings.getByRole("button", { name: "Sidebar dock" }).click();
+    await page.locator('nav [data-igor-state="waiting_approval"]').waitFor({ state: "attached" });
+    await settings.getByRole("button", { name: "Team card" }).click();
+    await closeSettings();
+    await approvals.getByRole("button", { name: "Accept anyway" }).click();
+    await approvals.waitFor({ state: "detached" });
   });
 
   it("starts a new task from a restore point", async () => {
@@ -284,7 +292,7 @@ describe("first run to approved change", () => {
     await button("Chat").click();
     const avatar = page.locator("[data-igor-state]");
     await avatar.waitFor();
-    expect((await avatar.boundingBox())?.width).toBe(68);
+    expect((await avatar.boundingBox())?.width).toBe(116);
     await page.getByRole("textbox", { name: "Chat message" }).fill("Add a license note");
     await page.getByRole("textbox", { name: "Chat message" }).press("Enter");
     await page.getByText("I started a task for that.").waitFor();
@@ -292,10 +300,16 @@ describe("first run to approved change", () => {
     await page.getByText("Needs your approval").first().waitFor();
     // Earlier confirmations fade by themselves; the picture waits for that.
     await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
-    await page.locator("button [data-igor-state]").waitFor();
+    const pill = page.locator("main header").getByRole("button", { name: /\d+ waiting/ });
+    const card = page.getByRole("dialog").filter({ has: avatar });
+    await pill.click();
+    await card.waitFor();
+    await avatar.waitFor();
     expect(await avatar.count()).toBe(1);
-    expect((await avatar.boundingBox())?.width).toBe(44);
+    expect((await avatar.boundingBox())?.width).toBe(64);
     await picture("chat-task-card");
+    await page.keyboard.press("Escape");
+    await card.waitFor({ state: "hidden" });
 
     await button("Settings").click();
     const settings = page.getByRole("dialog", { name: "Settings", includeHidden: true });
@@ -304,9 +318,14 @@ describe("first run to approved change", () => {
     await page.locator("nav [data-igor-state]").waitFor({ state: "attached" });
     expect(await avatar.count()).toBe(1);
     await settings.getByRole("button", { name: "Team card" }).click();
-    await page.locator("button [data-igor-state]").waitFor({ state: "attached" });
+    await page.locator("nav [data-igor-state]").waitFor({ state: "detached" });
+    expect(await avatar.count()).toBe(1);
+    await closeSettings();
+    await pill.click();
+    await card.waitFor();
+    await avatar.waitFor();
     await page.keyboard.press("Escape");
-    await settings.waitFor({ state: "detached" });
+    await card.waitFor({ state: "hidden" });
   });
 
   it("renames a chat from its menu, by mouse and by keyboard", async () => {
@@ -705,6 +724,7 @@ describe("first run to approved change", () => {
     expect(await page.getByRole("dialog", { name: "Command palette" }).count()).toBe(0);
     await button("Discard changes").click();
     await page.getByRole("region", { name: "Skill list", exact: true }).getByRole("switch", { name: "Use release-notes", checked: true }).waitFor();
+    await closeSettings();
     expect(errors).toEqual([]);
   });
 

@@ -54,7 +54,8 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   const original = await waitForCall(args => args.at(-1)?.includes(task) ?? false);
   expect(original).toEqual(expect.arrayContaining(["-m", "gpt-6-luna", 'model_reasoning_effort="xhigh"']));
 
-  await page.getByTitle(task, { exact: true }).click();
+  const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
+  await sidebar.getByTitle(task, { exact: true }).click();
   await button(page, "Quick task").click();
   expect(await trigger(page, "Note model").getAttribute("aria-label")).toContain("gpt-6-luna");
   await choose(page, "Note model", "claude-haiku-5-5");
@@ -80,7 +81,7 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   });
   expect(child).toEqual(expect.arrayContaining(["-m", "gpt-6.2-sol", 'model_reasoning_effort="high"']));
 
-  await page.getByTitle(chat, { exact: true }).click();
+  await sidebar.getByTitle(chat, { exact: true }).click();
   expect(await trigger(page, "Chat model").getAttribute("aria-label")).toContain("claude-opus-5-6");
   await trigger(page, "Worker").click();
   expect(await trigger(page, "Default task model").getAttribute("aria-label")).toContain("gpt-5.6-luna");

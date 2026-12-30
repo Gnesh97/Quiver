@@ -6,10 +6,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 import { expect, test, vi } from "vitest";
+import { buildModelCatalog } from "../../../packages/core/src/model-selection";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.dirname(here);
 const electron = createRequire(path.join(desktop, "package.json"))("electron") as string;
+
+export function fixtureModels() {
+  const cliVersion = execFileSync(process.execPath, [path.join(here, "fake-model.mjs"), "--version"], {
+    encoding: "utf8"
+  }).trim();
+  return buildModelCatalog([
+    { id: "codex-primary", adapter: "codex-cli", enabled: true, cliVersion },
+    { id: "claude-primary", adapter: "claude-code", enabled: true, cliVersion }
+  ]).flatMap(account => account.models);
+}
 
 type Scenario = { limit?: boolean; used?: number; hold?: boolean; reset?: number };
 type Device = {
