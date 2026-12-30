@@ -3,60 +3,60 @@
     "mode": "loop",
     "file": "idle.webm",
     "nextState": null,
-    "durationMs": 4000
+    "durationMs": 2500
   },
   "alert_start": {
     "mode": "one-shot",
     "file": "alert_start.webm",
     "nextState": "live",
-    "durationMs": 600
+    "durationMs": 792
   },
   "thinking": {
     "mode": "loop",
     "file": "thinking.webm",
     "nextState": null,
-    "durationMs": 3000
+    "durationMs": 2000
   },
   "working_typing": {
     "mode": "loop",
     "file": "working_typing.webm",
     "nextState": null,
-    "durationMs": 2000
+    "durationMs": 1583
   },
   "working_overdrive": {
     "mode": "loop",
     "file": "working_overdrive.webm",
     "nextState": null,
-    "durationMs": 1500
+    "durationMs": 1208
   },
   "reviewing": {
     "mode": "loop",
     "file": "reviewing.webm",
     "nextState": null,
-    "durationMs": 3000
+    "durationMs": 2208
   },
   "waiting_approval": {
     "mode": "loop",
     "file": "waiting_approval.webm",
     "nextState": null,
-    "durationMs": 3000
+    "durationMs": 2417
   },
   "done_celebrate": {
     "mode": "one-shot",
     "file": "done_celebrate.webm",
     "nextState": "idle",
-    "durationMs": 1800
+    "durationMs": 1417
   },
   "failed": {
     "mode": "one-shot",
     "file": "failed.webm",
     "nextState": "idle",
-    "durationMs": 1600
+    "durationMs": 1583
   },
   "greeting_wave": {
     "mode": "one-shot",
     "file": "greeting_wave.webm",
     "nextState": "idle",
-    "durationMs": 1500
+    "durationMs": 1292
   }
 }
