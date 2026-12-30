@@ -635,6 +635,7 @@ export const TaskSchema = z.object({
   prompt: z.string().min(1),
   profile: TaskProfileIdSchema.default("quick_fix"),
   status: TaskStatusSchema,
+  archivedAt: z.string().datetime().nullable().default(null),
   chatSessionId: z.string().nullable().default(null),
   worktreePath: z.string().nullable(),
   branchName: z.string().nullable(),
@@ -1022,6 +1023,8 @@ export const ContinueModelInputSchema = UpdateSelectionInputSchema.extend({
   pauseId: z.string().trim().min(1)
 });
 export type ContinueModelInput = z.infer<typeof ContinueModelInputSchema>;
+
+export const ArchiveTaskInputSchema = z.strictObject({ archived: z.boolean() });
 
 export const DeleteInputSchema = z.strictObject({
   stopRunning: z.boolean().optional(),

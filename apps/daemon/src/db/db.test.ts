@@ -35,7 +35,7 @@ describe("SQLite WAL connection & repository", () => {
     const { id } = repo.createWorkspace({ name: "demo", rootPath: dir });
 
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(21);
+    expect(db.pragma("user_version", { simple: true })).toBe(22);
     expect(repo.getWorkspace(id)?.attachedFolders).toEqual([]);
     expect(repo.getWorkspace(id)?.vaultSubpath).toBeNull();
     const folders = [
@@ -85,7 +85,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(21);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(22);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -268,7 +268,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(21);
+    expect(db.pragma("user_version", { simple: true })).toBe(22);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", permissionMode: "auto_edit", runCount: 1, handoffCount: 0
@@ -370,7 +370,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(21);
+    expect(db.pragma("user_version", { simple: true })).toBe(22);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -466,6 +466,19 @@ describe("SQLite WAL connection & repository", () => {
     expect(repo.listTasks()).toHaveLength(2);
     expect(repo.listTasks()).toEqual(expect.arrayContaining([countedTask, emptyTask]));
   });
+});
+
+it("keeps archived chat tasks and clears the archive when reopened", () => {
+  const { repo, ws } = openRepo("acp-archive-");
+  const chat = repo.createChatSession({ workspaceId: ws.id });
+  const task = repo.createTask({ workspaceId: ws.id, prompt: "p", chatSessionId: chat.id });
+  expect(task.archivedAt).toBeNull();
+  repo.updateTaskStatus(task.id, "done");
+  const archived = repo.setTaskArchived(task.id, true);
+  expect(archived?.archivedAt).toEqual(expect.any(String));
+  expect(repo.listTasksByChatSession(chat.id)).toEqual([archived]);
+  expect(repo.updateTaskStatus(task.id, "failed")?.archivedAt).toBe(archived?.archivedAt);
+  expect(repo.updateTaskStatus(task.id, "running")?.archivedAt).toBeNull();
 });
 
 function openRepo(prefix: string) {
@@ -912,7 +925,7 @@ describe("GitHub columns", () => {
 
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(21);
+    expect(db.pragma("user_version", { simple: true })).toBe(22);
     expect(new DaemonRepository(db).getTask("t")).toMatchObject({ issueNumber: null, prNumber: null, prUrl: null, prHeadBranch: null, prHeadOid: null, branchPushed: false });
     const comment = db.prepare(
       "INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, body, status, created_at, external_id) VALUES (?, 't', 'a', 1, 1, 'b', 'open', ?, ?)"

@@ -31,6 +31,7 @@ interface SidebarProps {
   onWrite: () => void;
   onSelectChat: (id: string) => void;
   onSelectTask: (task: Task) => void;
+  onArchiveTask?: (id: string) => void;
   onRenameChat?: (id: string, title: string) => void;
   onDeleteChat?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
   onDeleteTask?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
@@ -59,7 +60,8 @@ export function Sidebar(props: SidebarProps) {
     setPendingDelete({ kind: "task", id: task.id, ...deletionPrompt([task]) });
   }
 
-  function askDeleteChat(chat: ChatSession, tasks: Task[]) {
+  function askDeleteChat(chat: ChatSession) {
+    const tasks = props.tasks.filter((task) => task.chatSessionId === chat.id);
     setPendingDelete({ kind: "chat", id: chat.id, ...deletionPrompt(tasks, chat.status) });
   }
 
@@ -67,23 +69,35 @@ export function Sidebar(props: SidebarProps) {
     const status = taskStatusLabel(task.status, props.taskWaitingForModel(task.id));
     const active = task.id === props.selectedTaskId && props.view === "task";
     const warning = props.warningFor(task);
+    const canArchive = props.onArchiveTask && (task.status === "done" || task.status === "failed");
     return (
       <ContextMenu key={task.id}>
-        <ContextMenuTrigger asChild><button type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
-          className={cn(row, "flex-wrap", active && selected)}>
-        <StatusDot tone={status.tone} label={status.label} />
-        <span className="min-w-0 flex-1 truncate">{task.prompt}</span>
-        {task.prUrl && (
-          <span role="img" aria-label="Has pull request" title="Has pull request" className="inline-flex shrink-0 text-muted-foreground">
-            <GitPullRequest aria-hidden="true" className="size-3" />
-          </span>
-        )}
-        {taskBadges(task, props.tasks).map((badge, index) => (
-          <span key={index} className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-subtle-foreground">{badge}</span>
-        ))}
-        {warning && <span className="w-full truncate pl-4 text-xs text-attention">{warning}</span>}
-        </button></ContextMenuTrigger>
+        <ContextMenuTrigger asChild>
+          <div className="group relative">
+            <button type="button" title={task.prompt} aria-pressed={active} onClick={() => props.onSelectTask(task)}
+              className={cn(row, "flex-wrap", canArchive && "pr-16", active && selected)}>
+              <StatusDot tone={status.tone} label={status.label} />
+              <span className="min-w-0 flex-1 truncate">{task.prompt}</span>
+              {task.prUrl && (
+                <span role="img" aria-label="Has pull request" title="Has pull request" className="inline-flex shrink-0 text-muted-foreground">
+                  <GitPullRequest aria-hidden="true" className="size-3" />
+                </span>
+              )}
+              {taskBadges(task, props.tasks).map((badge, index) => (
+                <span key={index} className="ml-auto max-w-[50%] shrink-0 truncate text-xs text-subtle-foreground">{badge}</span>
+              ))}
+              {warning && <span className="w-full truncate pl-4 text-xs text-attention">{warning}</span>}
+            </button>
+            {canArchive && (
+              <button type="button" onClick={() => props.onArchiveTask?.(task.id)}
+                className="absolute right-1 top-1 rounded px-1.5 py-0.5 text-xs opacity-0 hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100">
+                Archive
+              </button>
+            )}
+          </div>
+        </ContextMenuTrigger>
         <ContextMenuContent className={cn(pendingDelete?.id === task.id && handOffFocus)}>
+          {canArchive && <ContextMenuItem onSelect={() => props.onArchiveTask?.(task.id)}>Archive</ContextMenuItem>}
           <ContextMenuItem variant="destructive" onSelect={() => askDeleteTask(task)}>Delete</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -162,7 +176,7 @@ export function Sidebar(props: SidebarProps) {
                       startRename();
                     }}>
                       <ContextMenuItem onSelect={() => setRenameChosen(chat.id)}>Rename</ContextMenuItem>
-                      <ContextMenuItem variant="destructive" onSelect={() => askDeleteChat(chat, tasks)}>Delete</ContextMenuItem>
+                      <ContextMenuItem variant="destructive" onSelect={() => askDeleteChat(chat)}>Delete</ContextMenuItem>
                     </ContextMenuContent>
                   </ContextMenu>
                   {tasks.length > 0 && (

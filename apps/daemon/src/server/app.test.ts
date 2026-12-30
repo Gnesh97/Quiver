@@ -1324,6 +1324,35 @@ function createLeadFixture(script: () => string) {
   return { ...f, ...daemon, adapter, leadChat, checkProposals, send };
 }
 
+describe("Task archive", () => {
+  it("archives and restores finished tasks, rejects unfinished tasks and deletes archived chat tasks", async () => {
+    const f = createLeadFixture(() => "");
+    try {
+      const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+      const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p", chatSessionId: chat.id });
+      const archive = (archived: boolean) => f.send("POST", `/api/tasks/${task.id}/archive`, { archived });
+      for (const status of ["running", "ready_to_merge"] as const) {
+        f.repo.updateTaskStatus(task.id, status);
+        const response = await archive(true);
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: "Only a finished task can be archived." });
+      }
+      f.repo.updateTaskStatus(task.id, "done");
+      expect((await f.send("POST", `/api/tasks/${task.id}/archive`, { archived: "yes" })).status).toBe(400);
+      const response = await archive(true);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ task: { id: task.id, archivedAt: expect.any(String) } });
+      expect(await (await archive(false)).json()).toMatchObject({ task: { id: task.id, archivedAt: null } });
+      f.repo.updateTaskStatus(task.id, "failed");
+      expect((await archive(true)).status).toBe(200);
+      expect((await f.send("DELETE", `/api/chats/${chat.id}`)).status).toBe(200);
+      expect(f.repo.getTask(task.id)).toBeNull();
+    } finally {
+      f.db.close();
+    }
+  });
+});
+
 describe("Daemon Phase 3A routes", () => {
   it("lists, runs, dismisses and clears chat checks with scoped 404 and 409 responses", async () => {
     const f = createLeadFixture(() => "");

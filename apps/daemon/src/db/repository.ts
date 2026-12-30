@@ -75,6 +75,7 @@ interface DiffCommentRow {
 }
 
 interface TaskRow {
+  archived_at: string | null;
   failure_json: string | null;
   ran_with_json: string | null;
   selection_state_json: string | null;
@@ -311,6 +312,7 @@ const mapDiffComment = (r: DiffCommentRow): DiffComment => ({
 });
 
 const mapTask = (r: TaskRow): Task => ({
+  archivedAt: r.archived_at,
   ...(r.selection_state_json != null && { selectionState: readState(r.selection_state_json) }),
   ...(r.failure_json != null && JSON.parse(r.failure_json) as TaskFailure),
   ...(r.ran_with_json != null && JSON.parse(r.ran_with_json) as RanWith),
@@ -835,9 +837,20 @@ export class DaemonRepository {
     this.db.prepare("UPDATE tasks SET ran_with_json = ? WHERE id = ?").run(JSON.stringify(ranWith), id);
   }
 
+  setTaskArchived(id: string, archived: boolean): Task | null {
+    const now = new Date().toISOString();
+    this.db.prepare("UPDATE tasks SET archived_at = ?, updated_at = ? WHERE id = ?")
+      .run(archived ? now : null, now, id);
+    return this.getTask(id);
+  }
+
   updateTaskStatus(id: string, status: TaskStatus): Task | null {
     const now = new Date().toISOString();
-    this.db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?").run(status, now, id);
+    this.db.prepare(`
+      UPDATE tasks SET status = ?, updated_at = ?,
+        archived_at = CASE WHEN ? IN ('done', 'failed') THEN archived_at ELSE NULL END
+      WHERE id = ?
+    `).run(status, now, status, id);
     return this.getTask(id);
   }
 
