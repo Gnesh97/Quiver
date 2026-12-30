@@ -7,12 +7,13 @@ type Slot = 0 | 1;
 const FADE_MS = 120;
 const HAVE_FUTURE_DATA = 3;
 const layer: CSSProperties = {
-  position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain"
+  position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain",
+  transform: "scale(1.22)", transformOrigin: "50% 35%"
 };
 
 interface IgorAvatarProps {
   state: IgorState;
-  size: 44 | 68;
+  size: number;
   reduceMotion: boolean;
   onEnded: () => void;
 }
@@ -146,9 +147,9 @@ export function IgorAvatar({ state, size, reduceMotion, onEnded }: IgorAvatarPro
     };
   }, [state, source, oneShot, durationMs]);
 
-  const transition = shown === null ? undefined : `opacity ${FADE_MS}ms ease`;
+  const transition = shown === null ? undefined : `opacity ${FADE_MS}ms var(--motion-ease)`;
   return (
-    <span aria-hidden="true" data-igor-state={state} style={{ display: "inline-block", flexShrink: 0, position: "relative", width: size, height: size }}>
+    <span aria-hidden="true" data-igor-state={state} style={{ display: "inline-block", flexShrink: 0, position: "relative", overflow: "hidden", width: size, height: size }}>
       <img alt="" draggable={false} src={posterUrl} style={{ ...layer, opacity: shown === null ? 1 : 0, transition }} />
       {hasVideo && [first, second].map((ref, slot) => (
         <video key={slot} ref={ref} data-igor-active={shown === slot} muted playsInline preload="auto"

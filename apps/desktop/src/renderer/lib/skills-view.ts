@@ -118,6 +118,19 @@ export function filterSkills(groups: SkillGroup[], filter: SkillFilter): SkillGr
   return filter === "all" ? groups : groups.filter((group) => (filter === "quiver" ? group.inQuiver : group.detected));
 }
 
+export function searchSkills(groups: SkillGroup[], query: string): SkillGroup[] {
+  const wanted = query.trim().toLowerCase();
+  return wanted ? groups.filter((group) => [group.name, ...group.items.flatMap(descriptionsOf)]
+    .some((text) => text.toLowerCase().includes(wanted))) : groups;
+}
+
+/** Every copy the row can show, not only the one that speaks for the group. Undo backups are not shown. */
+function descriptionsOf(item: SkillItem): string[] {
+  return item.kind === "quiver"
+    ? [item.entry.skill, ...item.kept].map(({ description }) => description)
+    : [item.entry, ...item.copies].map(({ cli }) => cli.description);
+}
+
 const isWaiting = (item: SkillItem) => item.kind === "found" && item.entry.cli.choice === "pending";
 
 export function waitingSkills(groups: SkillGroup[]): number {

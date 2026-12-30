@@ -86,7 +86,7 @@ export function SkillMenu({ menu, anchor }: { menu: ReturnType<typeof useSkillMe
       <PopoverAnchor virtualRef={anchor as RefObject<HTMLElement>} />
       <PopoverContent
         ref={list} id={LIST_ID} role="listbox" aria-label="Skills" side="top"
-        className="max-h-[min(18rem,var(--radix-popover-content-available-height))] w-(--radix-popover-trigger-width) min-w-72 p-1 data-[state=open]:animate-none"
+        className="composer-pop max-h-[min(18rem,var(--radix-popover-content-available-height))] w-(--radix-popover-trigger-width) min-w-72 p-1"
         // The text box keeps the focus and decides when the menu closes.
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}

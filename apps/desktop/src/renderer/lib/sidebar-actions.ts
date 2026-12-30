@@ -8,7 +8,7 @@ export function renameAction(key: string, finished = false): "save" | "cancel" |
   return key === "Enter" || key === "blur" ? "save" : key === "Escape" ? "cancel" : "none";
 }
 
-export function sidebarView(current: "chat" | "task" | "specs" | "skills", action: "selectTask" | "removed") {
+export function sidebarView(current: "chat" | "task" | "specs", action: "selectTask" | "removed") {
   if (action === "selectTask") return "task";
   return current === "task" ? "chat" : current;
 }

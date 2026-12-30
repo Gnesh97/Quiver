@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div aria-hidden="true" className={cn("rounded-md bg-muted motion-safe:animate-pulse", className)} />;
+  return <div aria-hidden="true" className={cn("q-working-pulse rounded-md bg-muted", className)} />;
 }
 
 /** The grey outline of text that is on its way. */

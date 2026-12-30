@@ -19,6 +19,18 @@ function render(props: Partial<Parameters<typeof IgorAvatar>[0]> = {}) {
 }
 
 describe("IgorAvatar", () => {
+  it.each([64, 84, 116])("contains and scales the poster and both video layers at %ipx", (size) => {
+    const html = render({ size });
+    expect(html).toMatch(new RegExp(`<span [^>]*overflow:hidden[^>]*width:${size}px;height:${size}px`));
+    const layers = html.match(/<(?:img|video) [^>]*>/g) ?? [];
+    expect(layers).toHaveLength(3);
+    for (const layer of layers) {
+      expect(layer).toContain("object-fit:contain");
+      expect(layer).toContain("transform:scale(1.22)");
+      expect(layer).toContain("transform-origin:50% 35%");
+    }
+  });
+
   it("mounts two inline muted slots and keeps a poster until a clip is ready", () => {
     const html = render();
     expect(html.match(/<video [^>]*>/g)).toEqual([

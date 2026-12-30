@@ -3,11 +3,27 @@ import {
   type IgorManifest,
   type IgorSignals,
   type IgorState,
+  igorStatusLabel,
   nextIgorState,
   resolveIgorClip,
   resolveIgorState,
   transitionIgorState
 } from "./igor-state";
+
+it.each([
+  ["idle", "Idle"],
+  ["alert_start", "Working"],
+  ["thinking", "Working"],
+  ["working_typing", "Working"],
+  ["working_overdrive", "Working"],
+  ["reviewing", "Reviewing"],
+  ["waiting_approval", "Waiting"],
+  ["done_celebrate", "Idle"],
+  ["failed", "Failed"],
+  ["greeting_wave", "Idle"],
+] as const)("labels %s as %s", (state, label) => {
+  expect(igorStatusLabel(state)).toBe(label);
+});
 
 describe("resolveIgorState", () => {
   const cases: [IgorSignals, IgorState][] = [

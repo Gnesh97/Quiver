@@ -18,7 +18,7 @@ function PreferenceSwitch({ label, description, ...props }: {
         <span className="font-medium">{label}</span>
         <span className="text-xs text-muted-foreground">{description}</span>
       </span>
-      <Switch {...props} aria-label={label} className="transition-[background-color,border-color,transform,scale] active:scale-[0.97] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]" />
+      <Switch {...props} aria-label={label} className="q-press" />
     </label>
   );
 }
@@ -38,8 +38,8 @@ export function AppearanceSection({ prefs, onChange }: {
           onCheckedChange={(showIgor) => onChange({ ...prefs, showIgor })}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium">Placement</span>
-          <div role="group" aria-label="Placement" className="flex rounded-lg bg-canvas p-0.5">
+          <span className="font-medium">Igor placement</span>
+          <div role="group" aria-label="Igor placement" className="flex rounded-lg bg-canvas p-0.5">
             {placements.map(({ value, label }) => (
               <button
                 key={value}
@@ -47,7 +47,7 @@ export function AppearanceSection({ prefs, onChange }: {
                 disabled={!prefs.showIgor}
                 aria-pressed={prefs.igorPlacement === value}
                 onClick={() => onChange({ ...prefs, igorPlacement: value })}
-                className="rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground enabled:hover:text-foreground aria-pressed:bg-elevated aria-pressed:text-foreground disabled:opacity-50 transition-[color,background-color,transform,scale] active:scale-[0.97] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
+                className="rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground enabled:hover:text-foreground aria-pressed:bg-elevated aria-pressed:text-foreground disabled:opacity-50 q-press"
               >
                 {label}
               </button>

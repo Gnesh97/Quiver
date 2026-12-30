@@ -48,7 +48,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
         <h3 className="font-medium text-foreground">Checks</h3>
         {bundle.checks.length === 0 && <p className="text-subtle-foreground">No checks configured.</p>}
         {bundle.checks.map((check, index) => (
-          <details key={index} className="rounded-md border border-border p-2">
+          <details key={index} className="q-disclosure rounded-md border border-border p-2">
             <summary className="cursor-pointer break-words text-foreground">
               <span className={`mr-2 rounded-md px-1.5 py-0.5 ${check.ok ? "bg-ready/10 text-ready" : "bg-failed/10 text-failed"}`}>
                 {check.name} · {check.ok ? "Pass" : "Fail"}

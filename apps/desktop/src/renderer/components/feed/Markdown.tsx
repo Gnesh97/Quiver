@@ -70,7 +70,7 @@ function QuiverEntityNode({ node }: { node?: { properties?: Record<string, unkno
 
 const baseComponents: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-  code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{children}</code>,
+  code: ({ children }) => <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.9em]">{children}</code>,
   // The window blocks navigation, so an address is shown to be read and copied.
   a: ({ href, node, children }) => {
     const label = textOf(children);

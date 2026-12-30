@@ -383,6 +383,8 @@ function FileCard({ file, eager, hidden, collapsed, viewed, fold, setViewed, ...
 }) {
   const card = useRef<HTMLElement>(null);
   const [near, setNear] = useState(eager);
+  const expanded = !collapsed && !hidden;
+  const [keepRows, setKeepRows] = useState(expanded);
   const reason = autoCollapsedReason(file);
   useEffect(() => {
     if (near || eager || !card.current) return;
@@ -396,6 +398,16 @@ function FileCard({ file, eager, hidden, collapsed, viewed, fold, setViewed, ...
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [near, eager]);
+
+  useEffect(() => {
+    if (expanded || hidden) {
+      setKeepRows(expanded);
+      return;
+    }
+    // Keep the rendered rows through the disclosure's fade on collapse.
+    const timer = setTimeout(() => setKeepRows(false), 120);
+    return () => clearTimeout(timer);
+  }, [expanded, hidden]);
 
   return (
     <article hidden={hidden} ref={card} data-file={file.key} className="rounded-md border border-border">
@@ -415,20 +427,25 @@ function FileCard({ file, eager, hidden, collapsed, viewed, fold, setViewed, ...
           <Button size="sm" variant="outline" type="button" className="ml-auto" onClick={() => fold(file.key, false)}>Show diff</Button>
         </div>
       )}
-      {(eager || near) && <FileBody {...props} file={file} expanded={!collapsed && !hidden} />}
+      {(eager || near) && (
+        <div className="q-disclosure-content" data-open={expanded} inert={!expanded}>
+          <FileBody {...props} file={file} expanded={expanded || (!hidden && keepRows)} />
+        </div>
+      )}
     </article>
   );
 }
 
-function FileTree({ files, open }: { files: ParsedDiffFile[]; open: (key: string) => void }) {
+function FileTree({ files, visible, open }: { files: ParsedDiffFile[]; visible: boolean; open: (key: string) => void }) {
   return (
-    <nav aria-label="Changed files" className="w-2/5 max-w-60 shrink-0 overflow-auto border-r border-border bg-card p-2">
+    <nav aria-label="Changed files" data-open={visible} inert={!visible}
+      className="q-disclosure-content w-2/5 max-w-60 shrink-0 overflow-auto border-r border-border bg-card p-2">
       {groupFilesByDir(files).map(({ dir, files }) => (
         <div key={dir} className="mb-2">
           <div className="break-all px-1 py-1 text-muted-foreground">{dir || "/"}</div>
           {files.map((file) => (
             <button type="button" key={file.key} title={file.path} onClick={() => open(file.key)}
-              className="flex w-full items-center gap-1 rounded px-1 py-1 text-left hover:bg-secondary">
+              className="q-press flex w-full items-center gap-1 rounded px-1 py-1 text-left hover:bg-secondary">
               <Status status={file.status} />
               <span className="min-w-0 flex-1 truncate">{file.path.split("/").at(-1)}</span>
               <Counts additions={file.additions} deletions={file.deletions} />
@@ -547,7 +564,7 @@ function DiffFiles({ files, selection, onSelect, onLoadFileContents, revision }:
       </Button>
     </div>
     <div className="flex min-h-0 flex-1">
-      {tree && <FileTree files={visible} open={open} />}
+      <FileTree files={visible} visible={tree} open={open} />
       <div ref={list} className="min-w-0 flex-1 space-y-2 overflow-auto p-2" aria-label="Read-only unified diff">
         {files.map((file) => (
           <FileCard key={revision + ":" + file.key} file={file} hidden={!visibleKeys.has(file.key)} eager={eagerKeys.has(file.key)}

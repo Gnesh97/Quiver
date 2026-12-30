@@ -48,7 +48,7 @@ export function CheckCard({ check, busy, onRun, onDismiss }: {
         </div>
       )}
       {check.output && (
-        <details>
+        <details className="q-disclosure">
           <summary className="cursor-pointer text-xs font-medium">View output</summary>
           <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-xs">
             {visibleText(check.output)}

@@ -26,7 +26,7 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
     : [];
 
   return (
-    <div className="flex animate-in flex-col gap-3 rounded-xl border bg-card p-3 text-[13px] duration-200 ease-out fade-in slide-in-from-bottom-2">
+    <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 text-[13px]">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold">Plan</h2>
         <Button size="xs" variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
@@ -49,7 +49,7 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
       </dl>
       {preview.dirtyRepo && <p className="text-attention">Uncommitted changes in this project. Commit or stash first.</p>}
       {warnings.map((warning) => <p key={warning} className="text-attention">{planWarning(warning)}</p>)}
-      <details className="text-xs text-muted-foreground">
+      <details className="q-disclosure text-xs text-muted-foreground">
         <summary className="cursor-pointer text-foreground">Why this model?</summary>
         {routing?.rationale.length ? (
           <ul className="mt-2 list-disc space-y-1 pl-4">
@@ -57,7 +57,7 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
           </ul>
         ) : <p className="mt-2">No reason is available for this task.</p>}
       </details>
-      <details className="text-xs text-muted-foreground">
+      <details className="q-disclosure text-xs text-muted-foreground">
         <summary className="cursor-pointer text-foreground">Details</summary>
         <div className="mt-2 flex flex-col gap-2">
           <p>Task type: {TASK_PROFILES[preview.profile].label}{preview.adapter && `, ${preview.adapter}`}</p>

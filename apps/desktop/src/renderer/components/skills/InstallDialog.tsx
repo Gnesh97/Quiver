@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { Workspace } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,13 +10,33 @@ import { ScopePicker } from "./ScopePicker";
 /** Where a new skill comes from: a link, or a folder or file that was picked. */
 export type InstallSource = { kind: "github" } | { kind: "local"; path: string };
 
-export function InstallDialog({ source, project, onDownload, onImport, onClose }: {
-  source: InstallSource;
+interface InstallProps {
+  source: InstallSource | null;
   project: Workspace | undefined;
   /** These resolve to what went wrong, or null. */
   onDownload: (url: string) => Promise<string | null>;
   onImport: (path: string, scope: InstallScope) => Promise<string | null>;
   onClose: () => void;
+  onClosed: () => void;
+}
+
+export function InstallDialog({ source, onClosed, ...props }: InstallProps) {
+  // Keep the source visible while Radix finishes the exit animation.
+  const [lastSource, setLastSource] = useState(source);
+  if (source && source !== lastSource) setLastSource(source);
+  return (
+    <Dialog open={source !== null} onOpenChange={(open) => { if (!open) props.onClose(); }}>
+      {lastSource && <InstallForm {...props} source={lastSource} open={source !== null} onClosed={() => {
+        setLastSource(null);
+        onClosed();
+      }} />}
+    </Dialog>
+  );
+}
+
+function InstallForm({ source, project, onDownload, onImport, onClose, onClosed, open }: Omit<InstallProps, "source"> & {
+  source: InstallSource;
+  open: boolean;
 }) {
   const github = source.kind === "github";
   const [url, setUrl] = useState("");
@@ -24,10 +44,10 @@ export function InstallDialog({ source, project, onDownload, onImport, onClose }
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const openRef = useRef(true);
-  useEffect(() => {
-    openRef.current = true;
+  useLayoutEffect(() => {
+    openRef.current = open;
     return () => { openRef.current = false; };
-  }, []);
+  }, [open]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -44,11 +64,11 @@ export function InstallDialog({ source, project, onDownload, onImport, onClose }
 
   return (
     // A download goes on without the dialog; a copy is over in a moment.
-    <Dialog open onOpenChange={(open) => { if (!open && (github || !busy)) onClose(); }}>
-      <DialogContent showCloseButton={false} className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-xl"
-        // The page puts the focus on what was added.
-        onCloseAutoFocus={(event) => event.preventDefault()}>
-        <form onSubmit={(event) => void submit(event)} className="contents">
+    <DialogContent showCloseButton={false} className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-xl"
+      onEscapeKeyDown={(event) => { if (busy && !github) event.preventDefault(); }}
+      onInteractOutside={(event) => { if (busy && !github) event.preventDefault(); }}
+      onCloseAutoFocus={(event) => { event.preventDefault(); onClosed(); }}>
+        <form inert={!open} onSubmit={(event) => void submit(event)} className="contents">
           <DialogHeader>
             <DialogTitle>{github ? "Add a skill from GitHub" : "Add a skill from this computer"}</DialogTitle>
             <DialogDescription>
@@ -78,7 +98,6 @@ export function InstallDialog({ source, project, onDownload, onImport, onClose }
             </Button>
           </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+    </DialogContent>
   );
 }

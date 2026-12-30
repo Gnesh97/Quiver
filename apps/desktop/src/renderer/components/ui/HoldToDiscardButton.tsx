@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -101,7 +101,7 @@ export function HoldToDiscardButton({
       aria-label={ariaLabel}
       title={title}
       disabled={disabled}
-      className={cn("relative overflow-hidden border-destructive/30 select-none active:scale-[0.97]", className)}
+      className={cn("relative overflow-hidden border-destructive/30 select-none", className)}
       onPointerDown={(event) => {
         if (event.button !== 0) return
 
@@ -129,11 +129,9 @@ export function HoldToDiscardButton({
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-destructive/25"
-        style={{
-          clipPath: holding ? "inset(0 0% 0 0)" : "inset(0 100% 0 0)",
-          transition: holding ? `clip-path ${holdMs}ms linear` : "clip-path 200ms ease-out",
-        }}
+        className="q-hold-progress pointer-events-none absolute inset-0 bg-destructive/25"
+        data-holding={holding}
+        style={{ "--hold-duration": `${holdMs}ms` } as CSSProperties}
       />
       <span className="relative">{label}</span>
     </Button>

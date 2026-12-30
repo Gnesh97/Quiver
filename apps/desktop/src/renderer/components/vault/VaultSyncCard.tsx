@@ -21,8 +21,6 @@ export interface VaultSyncCardProps {
   onUndo: (syncId: string) => Promise<boolean>;
 }
 
-const btnClass = "transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97]";
-
 export function VaultSyncCard({
   vaultSubpath, sync, previousUndoable = null, canPropose = true, canApply = true,
   busy, disabled, error, onClearError, onPropose, onApply, onDiscard, onUndo
@@ -59,21 +57,21 @@ export function VaultSyncCard({
         {!inFlight && (
           <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
             {(!sync || status === "undone" || status === "discarded" || status === "failed") && (
-              <Button type="button" size="xs" variant="outline" disabled={controlsDisabled || !canPropose} className={btnClass} onClick={propose}>
+              <Button type="button" size="xs" variant="outline" disabled={controlsDisabled || !canPropose} onClick={propose}>
                 <RefreshCw className="size-3" aria-hidden="true" />
                 {status === "failed" ? "Try again" : "Update notes"}
               </Button>
             )}
             {sync?.status === "pending_review" && (
               <>
-                <Button type="button" size="xs" disabled={controlsDisabled || !canApply} className={btnClass} onClick={() => {
+                <Button type="button" size="xs" disabled={controlsDisabled || !canApply} onClick={() => {
                   onClearError();
                   void onApply(sync.id);
                 }}>
                   <Check className="size-3" aria-hidden="true" />
                   Apply
                 </Button>
-                <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled} className={btnClass} onClick={() => {
+                <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled} onClick={() => {
                   onClearError();
                   void onDiscard(sync.id);
                 }}>
@@ -85,7 +83,7 @@ export function VaultSyncCard({
             {sync?.status === "applied" && (
               <>
                 {canUndoVaultSync(sync) && (
-                  <Button type="button" size="xs" variant="outline" disabled={controlsDisabled} className={btnClass} onClick={() => {
+                  <Button type="button" size="xs" variant="outline" disabled={controlsDisabled} onClick={() => {
                     onClearError();
                     void onUndo(sync.id);
                   }}>
@@ -93,7 +91,7 @@ export function VaultSyncCard({
                     Undo
                   </Button>
                 )}
-                <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled || !canPropose} className={btnClass} onClick={propose}>
+                <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled || !canPropose} onClick={propose}>
                   Update notes
                 </Button>
               </>
@@ -112,7 +110,7 @@ export function VaultSyncCard({
           <ul className="mt-2 flex flex-col divide-y border-t pt-1">
             {sync.edits.map((edit) => (
               <li key={edit.relPath}>
-                <details className="py-1.5">
+                <details className="q-disclosure py-1.5">
                   <summary className="flex cursor-pointer flex-wrap items-center gap-1.5 text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                     <span className={cn("rounded-sm px-1.5 py-0.5 text-[11px] font-medium", edit.action === "create" ? "bg-ready/15 text-ready" : "bg-secondary text-foreground")}>
                       {edit.action === "create" ? "Create" : "Update"}
@@ -142,7 +140,7 @@ export function VaultSyncCard({
           <span className="min-w-0 truncate">
             Earlier update in <span className="font-mono text-[11px]">{previousUndoable.vaultSubpath}</span>
           </span>
-          <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled} className={btnClass} onClick={() => {
+          <Button type="button" size="xs" variant="ghost" disabled={controlsDisabled} onClick={() => {
             onClearError();
             void onUndo(previousUndoable.id);
           }}>

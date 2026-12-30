@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import { choose, field, it, trigger } from "./model-fixture";
+import { chooseComposerModel, it } from "./model-fixture";
 
 function writeSkill(root: string, name: string) {
   const dir = path.join(root, "skills", name);
@@ -14,20 +14,25 @@ it("hands off once with chosen skills and a fresh catalog", async ({ device }) =
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   writeSkill(path.join(device.dir, "codex"), "codex-notes");
   writeSkill(path.join(device.dir, "home", ".claude"), "claude-notes");
-  await button("Skills").click();
-  await button("Refresh").click();
+  await button("Settings").click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true, includeHidden: true });
+  await settings.getByRole("tab", { name: /^Skills/ }).click();
+  const controls = settings.getByRole("group", { name: "Skill controls", exact: true });
+  await controls.getByRole("button", { name: "Refresh", exact: true }).click();
+  const menu = page.getByRole("menu", { includeHidden: true });
   for (const skill of ["codex-notes", "claude-notes"]) {
     await button(`Choose what to do with ${skill}`).click();
-    await page.getByRole("menuitem", { name: /^Keep where it is/ }).click();
+    await menu.getByRole("menuitem", { name: /^Keep where it is/ }).click();
+    await menu.waitFor({ state: "detached" });
     await button(`Change what to do with ${skill}`).waitFor();
   }
 
-  await button("New").click();
-  await page.getByRole("menuitem", { name: "New quick task" }).click();
-  await choose(page, "Task model", "gpt-6.2-sol", true);
-  await trigger(page, "Task model").click();
-  expect(await field(page, "Backup Account").getByRole("option", { name: "Codex Primary", exact: true }).evaluate(option => option.matches(":disabled"))).toBe(true);
   await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "detached" });
+  await button("New").click();
+  await menu.getByRole("menuitem", { name: "New quick task", exact: true }).click();
+  await menu.waitFor({ state: "detached" });
+  await chooseComposerModel(page, "Task model", "gpt-6.2-sol");
 
   const task = "Update the README after reaching an account limit";
   const box = page.getByRole("textbox", { name: "Task prompt", exact: true });
@@ -37,6 +42,17 @@ it("hands off once with chosen skills and a fresh catalog", async ({ device }) =
   await page.getByRole("listbox", { name: "Skills" }).getByRole("option", { name: /^bug-fix/ }).click();
   await page.getByRole("list", { name: "Chosen skills" }).getByText("bug-fix", { exact: true }).waitFor();
 
+  // Seed the backup that this composer cannot set so the real daemon can exercise the handoff.
+  await page.route("**/api/tasks", async route => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    const body = request.postDataJSON();
+    if (body.prompt !== task) return route.fallback();
+    await route.continue({ postData: {
+      ...body,
+      selection: { ...body.selection, fallback: { accountId: "claude-primary", model: "claude-haiku-5-5", reasoningEffort: "low" } }
+    } });
+  });
   device.script({ limit: true }, {});
   await button("Run").click();
   const history = page.getByRole("region", { name: "Activity log" });

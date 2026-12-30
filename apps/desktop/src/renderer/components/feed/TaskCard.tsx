@@ -70,10 +70,10 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
 }) {
   const status = taskStatusLabel(task.status, awaitingModel);
   return (
-    <div className={cn("flex flex-col gap-2 rounded-lg border bg-card p-3 text-[13px]", selected && "border-ring/60")}>
+    <div className="flex flex-col gap-2 text-[13px]">
       <button type="button" onClick={onOpen} title={task.prompt} aria-pressed={selected}
-        className="flex min-w-0 items-start gap-2 rounded text-left active:scale-[0.97] transition-[color,transform] duration-[140ms] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-none! active:transform-[scale(0.97)] focus-visible:outline-2 focus-visible:outline-ring">
-        <span className="min-w-0 flex-1 truncate font-medium">{task.prompt}</span>
+        className="q-press flex min-w-0 items-start gap-2 rounded text-left focus-visible:outline-2 focus-visible:outline-ring">
+        <span className={cn("min-w-0 flex-1 truncate font-medium", selected && "underline underline-offset-4")}>{task.prompt}</span>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <StatusDot tone={status.tone} label={status.label} />{status.label}
           {task.permissionMode === "full_auto" && (

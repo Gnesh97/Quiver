@@ -44,10 +44,12 @@ export function SkillGroupRow({ group, ...actions }: { group: SkillGroup } & Act
         <RowLayout name={group.name} tags={groupTags(group)} description={group.description} problem={null}>
           <Button type="button" size="xs" variant="ghost" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the copies of ${group.name}`}
             onClick={() => setOpen(!open)}>
-            {open ? "Hide" : "Show"}<ChevronDown aria-hidden="true" data-icon="inline-end" className={cn(open && "rotate-180")} />
+            {open ? "Hide" : "Show"}<ChevronDown aria-hidden="true" data-icon="inline-end" className={cn("q-chevron", open && "rotate-180")} />
           </Button>
         </RowLayout>
-        {open && <ul className="ml-3 flex flex-col divide-y border-t border-l">{rows.map((row) => <li key={row.key}>{row}</li>)}</ul>}
+        <ul data-open={open} inert={!open} className="q-disclosure-content ml-3 flex flex-col divide-y border-t border-l">
+          {rows.map((row) => <li key={row.key}>{row}</li>)}
+        </ul>
       </>)}
     </li>
   );

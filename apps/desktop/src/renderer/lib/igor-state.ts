@@ -10,6 +10,20 @@ export type IgorState =
   | "failed"
   | "greeting_wave";
 
+export function igorStatusLabel(state: IgorState): "Idle" | "Working" | "Reviewing" | "Waiting" | "Failed" {
+  switch (state) {
+    case "alert_start":
+    case "thinking":
+    case "working_typing":
+    case "working_overdrive":
+      return "Working";
+    case "reviewing": return "Reviewing";
+    case "waiting_approval": return "Waiting";
+    case "failed": return "Failed";
+    default: return "Idle";
+  }
+}
+
 export interface IgorSignals {
   waitingApproval?: boolean;
   failed?: boolean;

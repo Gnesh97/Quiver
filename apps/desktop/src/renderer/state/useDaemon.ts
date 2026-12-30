@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { serialSaves } from "../lib/serial-saves";
 import { checksSummary } from "../lib/checks";
 import { EvidenceBundlePayloadSchema, selectionSchema, WsServerMessageSchema } from "@acp/shared";
 import type { Artifact, AttachedFolderInput, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
@@ -62,6 +63,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const { chats, setChats, selectedChatId, setSelectedChatId, setMessagesByChat, setStreamingByChat, updateChatSession: storeChat, addChatMessage, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
   const removal = useRef({ removeTask, removeChat });
   removal.current = { removeTask, removeChat };
+  const chatSaves = useRef(serialSaves());
   const onTaskChangeRef = useRef(options.onTaskChange);
   onTaskChangeRef.current = options.onTaskChange;
   const onNoWorkspaceRef = useRef(options.onNoWorkspace);
@@ -853,6 +855,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   function handleChatTurn(turn: () => ReturnType<typeof daemonApi.sendChatMessage>): Promise<boolean> {
     return runAction(async () => {
+      // A model chosen just before Send must be saved first.
+      await chatSaves.current.idle();
       const { session, message } = await turn();
       addChatMessage(message);
       updateChatSession(session);
@@ -861,9 +865,12 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   function handleUpdateChat(chatId: string, patch: UpdateChatSessionInput) {
     if (!conn) return;
-    void runAction(async () => {
+    void runAction(() => chatSaves.current.run(chatId, async (saved) => {
+      const body = "revision" in patch && saved !== undefined ? { ...patch, revision: Math.max(saved, patch.revision ?? 0) } : patch;
       try {
-        updateChatSession((await daemonApi.updateChat(conn, chatId, patch)).session);
+        const { session } = await daemonApi.updateChat(conn, chatId, body);
+        updateChatSession(session);
+        return session.leadState?.revision;
       } catch (e: unknown) {
         if (e instanceof RequestError && e.status === 409) {
           const { session } = await daemonApi.getChatDetail(conn, chatId);
@@ -871,7 +878,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         }
         throw e;
       }
-    });
+    }));
   }
 
   function handleStopChat(chatId: string) {

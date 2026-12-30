@@ -3,7 +3,8 @@ import type { AccountLoginAdapter, AccountLoginWsMessage, ProviderState } from "
 import { daemonApi, type DaemonConnection } from "@/api";
 import { TerminalView } from "@/components/TerminalView";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { XIcon } from "lucide-react";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface AddAccountDialogProps {
   open: boolean;
@@ -24,12 +25,15 @@ type Step =
 export function AddAccountDialog({ open, onOpenChange, conn, providers }: AddAccountDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {open && <AccountSignIn conn={conn} providers={providers} close={() => onOpenChange(false)} />}
+      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md" showCloseButton={false}>
+        <AccountSignIn open={open} conn={conn} providers={providers} close={() => onOpenChange(false)} />
+      </DialogContent>
     </Dialog>
   );
 }
 
-function AccountSignIn({ conn, providers, close }: {
+function AccountSignIn({ open, conn, providers, close }: {
+  open: boolean;
   conn: DaemonConnection | null;
   providers: ProviderState[];
   close: () => void;
@@ -50,12 +54,13 @@ function AccountSignIn({ conn, providers, close }: {
   }
 
   useLayoutEffect(() => {
+    if (!open) return;
     closed.current = false;
     return () => {
       closed.current = true;
       cancelActive();
     };
-  }, []);
+  }, [open]);
 
   async function start() {
     if (!conn || !label.trim() || starting) return;
@@ -99,7 +104,7 @@ function AccountSignIn({ conn, providers, close }: {
   }
 
   return (
-    <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md" showCloseButton={step.kind !== "error"}>
+    <>
       <DialogHeader>
         <DialogTitle>Add an AI account</DialogTitle>
         <DialogDescription aria-live="polite">
@@ -149,6 +154,11 @@ function AccountSignIn({ conn, providers, close }: {
           </div>
         </>
       )}
-    </DialogContent>
+      {step.kind !== "error" && (
+        <DialogClose asChild>
+          <Button variant="ghost" size="icon-sm" className="absolute top-2 right-2" aria-label="Close"><XIcon /></Button>
+        </DialogClose>
+      )}
+    </>
   );
 }
