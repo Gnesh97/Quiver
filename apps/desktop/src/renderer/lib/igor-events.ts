@@ -7,7 +7,7 @@ export interface IgorSnapshot {
   chat: string | null;
   empty: boolean;
   verificationFailure?: { workspace: string } | null;
-  tasks: Status[];
+  tasks: (Status & { mergeQueuedAt?: string | null })[];
   checks: Status[];
 }
 
@@ -20,12 +20,14 @@ export function igorEvents(previous: IgorSnapshot | null, current: IgorSnapshot)
 
   if (current.verificationFailure?.workspace === current.workspace &&
       current.verificationFailure !== previous.verificationFailure) events.failed = true;
-  const priorTasks = new Map(previous.tasks.map(task => [task.id, task.status]));
+  const priorTasks = new Map(previous.tasks.map(task => [task.id, task]));
   for (const task of current.tasks) {
     const before = priorTasks.get(task.id);
-    if (!before || before === task.status) continue;
+    if (!before || before.status === task.status) continue;
     if (task.status === "failed") events.failed = true;
-    if (task.status === "ready_to_merge" || task.status === "done") events.completed = true;
+    // Stopping a queued merge restores ready_to_merge without landing the change.
+    const stoppedMerge = before.status === "verifying" && before.mergeQueuedAt;
+    if (task.status === "done" || (task.status === "ready_to_merge" && !stoppedMerge)) events.completed = true;
   }
   if (current.checks.some(check => check.status === "failed" &&
     previous.checks.some(old => old.id === check.id && old.status !== "failed"))) events.failed = true;

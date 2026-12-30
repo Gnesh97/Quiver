@@ -31,3 +31,12 @@ it("reports a failed manual verification once even if the task status stays the 
   expect(igorEvents(initial, failed)).toEqual({ failed: true });
   expect(igorEvents(failed, failed)).toEqual({});
 });
+
+it("distinguishes cancelled merges from a passed check and a landed merge", () => {
+  const checking = { ...initial, tasks: [{ id: "t", status: "verifying" }] };
+  const merging = { ...initial, tasks: [{ id: "t", status: "verifying", mergeQueuedAt: "2026-01-01T00:00:00Z" }] };
+  const ready = { ...initial, tasks: [{ id: "t", status: "ready_to_merge" }] };
+  expect(igorEvents(merging, ready)).toEqual({});
+  expect(igorEvents(checking, ready)).toEqual({ completed: true });
+  expect(igorEvents(merging, { ...initial, tasks: [{ id: "t", status: "done" }] })).toEqual({ completed: true });
+});

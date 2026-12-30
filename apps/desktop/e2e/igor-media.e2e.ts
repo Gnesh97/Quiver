@@ -56,8 +56,8 @@ beforeAll(async () => {
   mkdirSync(cache);
   app = await _electron.launch({
     executablePath: desktopRequire("electron"),
+    chromiumSandbox: true,
     args: [
-      ...(linux ? ["--no-sandbox"] : []),
       ...(headless ? ["--ozone-platform=headless", "--disable-gpu"] : []),
       `--user-data-dir=${path.join(temp, "profile")}`,
       archive
@@ -65,6 +65,7 @@ beforeAll(async () => {
     env: { ...process.env, XDG_CACHE_HOME: cache }
   });
   page = await app.firstWindow();
+  expect(await app.evaluate(({ app }) => app.commandLine.hasSwitch("no-sandbox"))).toBe(false);
   page.on("pageerror", (error) => consoleErrors.push(String(error)));
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
