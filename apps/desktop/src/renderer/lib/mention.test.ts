@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { mentionQuery, takeMention } from "./mention";
+
+describe("mentionQuery", () => {
+  it("reads the query up to the caret", () => {
+    expect(mentionQuery("see @sr", 7)).toEqual({ query: "sr", start: 4 });
+    expect(mentionQuery("@", 1)).toEqual({ query: "", start: 0 });
+  });
+
+  it.each(["a@b.com", "@a.ts:12-20", "@attachment:x/y"])("ignores %s", (text) => {
+    expect(mentionQuery(text, text.length)).toBeNull();
+  });
+});
+
+describe("takeMention", () => {
+  it("preserves surrounding text and places the caret after the path", () => {
+    expect(takeMention("see @sr now", 4, 7, "src/a.ts")).toEqual({
+      text: "see @src/a.ts now",
+      caret: 13,
+    });
+  });
+
+  it("quotes paths containing spaces", () => {
+    expect(takeMention("@", 0, 1, "my dir/a.ts")).toEqual({
+      text: '@"my dir/a.ts"',
+      caret: 14,
+    });
+  });
+});
