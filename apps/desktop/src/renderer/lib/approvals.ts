@@ -18,12 +18,13 @@ export function approvalView(item: InboxItem): ApprovalView {
       return { title: "The agent is asking for permission", approve: "Allow", reject: "Deny", consequence: `Deny ${REJECT}.` };
     case "doom_loop":
       return { title: "Stuck on the same error", approve: "Try again", reject: "Stop task", consequence: `Stop task ${REJECT}.` };
-    case "verification_failed":
-      return item.payload.noChanges === true
-        ? { title: "Nothing was changed", approve: "Accept anyway", reject: "Stop task",
-          consequence: `Accept anyway makes the task ready to merge. Stop task ${REJECT}.` }
-        : { title: "Checks did not pass", approve: "Accept anyway", reject: "Reject changes",
-          consequence: `Accept anyway makes the task ready to merge. Reject changes ${REJECT}.` };
+    case "verification_failed": {
+      const noChanges = item.payload.noChanges === true;
+      const reject = noChanges ? "Stop task" : "Reject changes";
+      const outcome = noChanges || item.payload.emptyDiff === true ? "finishes the task" : "makes the task ready to merge";
+      return { title: noChanges ? "No files changed" : "Checks did not pass", approve: "Accept anyway", reject,
+        consequence: `Accept anyway ${outcome}. ${reject} ${REJECT}.` };
+    }
     case "merge_conflict":
       return item.payload.retry === true
         ? { title: "The merge could not run", approve: "Back to merge queue", reject: "Reject changes",

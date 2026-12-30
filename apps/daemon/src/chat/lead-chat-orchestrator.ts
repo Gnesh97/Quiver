@@ -44,6 +44,7 @@ import {
   type RoutingConfigLoader
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
+import { visiblePaths } from "../mcp/inspect-tools.js";
 import { activated, pickModel, validateStoredSelection } from "../orchestrator/model-choice.js";
 import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, readAgyMcpServerNames, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
@@ -411,7 +412,11 @@ export class LeadChatOrchestrator {
 
   private evidencePrompt(task: Task): string {
     const evidence = this.deps.repo.listArtifactsByTask(task.id).filter((a) => a.kind === "evidence_bundle").at(-1);
-    return buildAutoWakePrompt(this.deps.repo.getTask(task.id) ?? task, evidence ?? null);
+    const current = this.deps.repo.getTask(task.id) ?? task;
+    const workspace = this.deps.repo.getWorkspace(current.workspaceId);
+    const failureFiles = current.failureFiles && workspace
+      ? visiblePaths(workspace.rootPath, this.deps.dataDir, current.failureFiles) : undefined;
+    return buildAutoWakePrompt({ ...current, failureFiles }, evidence ?? null);
   }
 
   private beginTurn(session: ChatSession, active: ActiveTurn, request: { message: string } | { taskId: string }): void {

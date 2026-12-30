@@ -41,6 +41,8 @@ import {
   type SkillRef,
   type SkillRegistry,
   type Task,
+  TASK_FAILURE_REASONS,
+  type TaskFailure,
   type TaskContinuation,
   type TaskProfileId,
   type TaskRun,
@@ -84,10 +86,11 @@ import { scopeMcpToken } from "../server/auth-middleware.js";
 import type { DaemonRepository } from "../db/repository.js";
 import type { SkillPin } from "../db/skill-db.js";
 import { recordSkillUse, skillsReadByEvent } from "../mcp/skill-tools.js";
-import { resolveConfigDir, resolveDefaultsDir } from "../paths.js";
+import { daemonPrivatePaths, START_CONFIG_SUFFIX } from "../paths.js";
 import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
+import { visiblePaths } from "../mcp/inspect-tools.js";
 import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
@@ -156,7 +159,7 @@ export function writePrivateJson(file: string, data: unknown): void {
   fs.writeFileSync(file, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
 }
 
-const START_CONFIG_SUFFIX = ".acp.json";
+export { daemonPrivatePaths };
 /** The folders the sweep may delete: <workspace id>/<task id>, as the repository creates them. */
 const WORKSPACE_DIR_RE = /^ws_[0-9a-f]{8}$/;
 const TASK_DIR_RE = /^task_[0-9a-f]{8}$/;
@@ -167,21 +170,6 @@ const REMOVE_SUFFIX = ".remove";
 // Starts the mark of a removal the user asked for, which a restart must finish with the same policy.
 // The branch head the user confirmed follows it.
 const DISCARD_INTENT = "discard";
-
-/**
- * Files of the daemon that no CLI may touch: the database holds every approval, runs/ the MCP tokens of other sessions,
- * the start configs say how to clean up a worktree, and providers.yaml in the config dir names the binaries it executes.
- */
-export function daemonPrivatePaths(dataDir: string): string[] {
-  const worktrees = path.resolve(dataDir, "worktrees");
-  const dirs = fs.existsSync(worktrees) ? fs.readdirSync(worktrees, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
-  const startConfigs = dirs.flatMap(({ name }) => fs.readdirSync(path.join(worktrees, name))
-    .filter((file) => file.endsWith(START_CONFIG_SUFFIX)).map((file) => path.join(worktrees, name, file)));
-  const files = ["acp.sqlite", "acp.sqlite-wal", "acp.sqlite-shm", "runtime.json", "daemon.lock", "daemon.log", "desktop-connection.bin", "runs", "vault-snapshots"]
-    .map((name) => path.resolve(dataDir, name));
-  const configDir = path.resolve(resolveConfigDir(process.env, resolveDefaultsDir(process.env)));
-  return [...files, configDir, ...startConfigs];
-}
 
 /** Whether a file or link below dir is newer than the time. Links are not followed. */
 async function hasNewerFile(dir: string, mtimeMs: number): Promise<boolean> {
@@ -398,6 +386,7 @@ interface LaunchRequest {
 
 interface ActiveRun {
   runId: string;
+  writesOutside: boolean;
   pid: number;
   stopMode: "none" | "user" | "steer" | "pause_inbox";
   /** The process has ended and been collected, so its PID may belong to someone else now. */
@@ -1617,6 +1606,8 @@ export class RunOrchestrator {
     } catch (err: unknown) {
       const stopped = this.stopRequested.has(task.id);
       const error = stopped ? stoppedError(task.id) : toError(err);
+      // Also for a row that only waits: the user has to know what holds it back.
+      if (!stopped && !quotaClaim) this.recordStartFailure(task.id, err);
       if (stopped) {
         // As in startRun.
         if (!taskId) this.setTaskStatus(task.id, "failed");
@@ -1630,6 +1621,25 @@ export class RunOrchestrator {
     } finally {
       this.startAborts.delete(task.id);
     }
+  }
+
+  recordStartFailure(taskId: string, err: unknown): void {
+    const { code, files, fileCount } = err as { code?: string; files?: string[]; fileCount?: number };
+    const message = scrubSecretsAndPii(toError(err).message).text.slice(0, 500);
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) return;
+    // The lead reads this, so protected paths stay out, as in its own view of the repository.
+    const shown = files && visiblePaths(this.deps.repo.getWorkspace(task.workspaceId)!.rootPath, this.deps.dataDir, files).slice(0, 5);
+    const failure: TaskFailure = {
+      failureCode: code ?? "WORKTREE_ERROR",
+      failureReason: code === "REPO_DIRTY" ? TASK_FAILURE_REASONS.REPO_DIRTY
+        : code === "UNLANDED" ? message : TASK_FAILURE_REASONS.WORKTREE_ERROR,
+      ...(shown && { failureFiles: shown, failureFileCount: fileCount })
+    };
+    if (task.failureCode === failure.failureCode && task.failureFileCount === failure.failureFileCount &&
+        JSON.stringify(task.failureFiles) === JSON.stringify(failure.failureFiles)) return;
+    this.deps.repo.setTaskFailure(taskId, failure);
+    this.broadcast({ kind: "task.updated", task: this.deps.repo.getTask(taskId)! });
   }
 
   // The ports are not bound yet, so choosing and recording a block must not interleave with another start.
@@ -2060,6 +2070,12 @@ export class RunOrchestrator {
         // What really runs. The context keeps what was asked for, which a later adapter may be able to honour.
         effort: context.effort && (adapter.effectiveEffort?.(context.model, context.effort) ?? context.effort)
       });
+      this.deps.repo.setTaskFailure(taskId, null);
+      this.deps.repo.setTaskRanWith(taskId, {
+        provider: adapter.id,
+        ...(membership && { accountId: membership.id, accountLabel: membership.label }),
+        ...(context.model && { model: context.model })
+      });
       if (context.score !== null && r.effort) {
         this.deps.repo.insights.saveRunRouting(r.id, { score: context.score, tier: context.tier, effort: r.effort });
       }
@@ -2139,6 +2155,7 @@ export class RunOrchestrator {
 
     let cmd;
     let child;
+    let writesOutside = false;
     let spawnedAt = 0;
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
@@ -2176,6 +2193,7 @@ export class RunOrchestrator {
       const attachedReadOnly = active.filter((folder) => forceReadOnly || folder.access === "read-only").map((folder) => folder.path);
       const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly])];
       const writableDirs = forceReadOnly ? [] : active.filter((folder) => folder.access === "read-write").map((folder) => folder.path);
+      writesOutside = writableDirs.length > 0;
       const deniedAbs = [
         ...daemonPrivatePaths(this.deps.dataDir), ...context.deniedAbsPaths,
         ...collectAttachedDeniedPaths(active, context.acpConfig)
@@ -2351,6 +2369,7 @@ export class RunOrchestrator {
     const run: TaskRun = { ...tempRun, pid: child.pid, handoffFromRunId: request.quotaHandoff?.from.id ?? tempRun.handoffFromRunId };
     const active: ActiveRun = {
       runId: run.id,
+      writesOutside,
       pid: child.pid,
       stopMode: "none",
       closedPromise,
@@ -2810,6 +2829,14 @@ export class RunOrchestrator {
     const taskId = initial.taskId;
     // The user fixed the cause in their own checkout; no agent may be started for that.
     const backToMerge = initial.kind === "verification_failed" || (initial.kind === "merge_conflict" && initial.payload.retry === true);
+    let emptyDiff = false;
+    if (decision === "approved" && initial.kind === "verification_failed") {
+      // The worktree may have changed while waiting. A diff that cannot be read counts as a change.
+      const task = repo.getTask(taskId)!;
+      const workspace = repo.getWorkspace(task.workspaceId)!;
+      emptyDiff = !task.worktreePath ||
+        await this.deps.worktreeManager.getDiff(task.worktreePath, workspace.mainBranch).then((diff) => !diff, () => false);
+    }
     if (decision === "approved" && !backToMerge) {
       // Keep the item pending if the paused process cannot be stopped or no
       // membership is available yet. A later resolve request can safely retry.
@@ -2837,7 +2864,10 @@ export class RunOrchestrator {
       const task = repo.getTask(taskId)!;
       if (task.status !== "done" && task.status !== "ready_to_merge") this.setTaskStatus(taskId, "failed");
     } else if (backToMerge) {
-      this.setTaskStatus(taskId, "ready_to_merge");
+      // Accepting a run that changed nothing closes it: there is nothing to merge.
+      // Nothing will merge it, so its ports are freed here.
+      if (emptyDiff) repo.setTaskPortBase(taskId, null);
+      this.setTaskStatus(taskId, emptyDiff ? "done" : "ready_to_merge");
     } else {
       await this.withTransition(taskId, () => this.continueInboxRun(item)).catch((err: unknown) => {
         this.setTaskStatus(taskId, "failed");
@@ -3052,6 +3082,8 @@ export class RunOrchestrator {
   }
 
   private persistEvidence(taskId: string, runId: string | null, evidence: EvidenceBundlePayload): Artifact {
+    const { provider, accountId, accountLabel, model } = this.deps.repo.getTask(taskId)!;
+    if (provider) evidence.ranWith = { provider, accountId, accountLabel, model };
     const artifact = this.deps.repo.createArtifact({ taskId, runId, kind: "evidence_bundle", title: "Evidence bundle", payload: evidence });
     this.broadcast({ kind: "artifact.created", artifact });
     this.emitEvent(taskId, runId, "verification.completed", { artifactId: artifact.id, checks: evidence.checks.length,
@@ -3064,14 +3096,31 @@ export class RunOrchestrator {
     const { context, runId } = active;
     const { taskId, worktreePath } = context;
     this.setTaskStatus(taskId, "verifying");
+    let emptyDiff = false;
     try {
       const task = this.deps.repo.getTask(taskId)!;
       const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
       const diff = await this.deps.worktreeManager.getDiff(worktreePath, workspace.mainBranch);
+      emptyDiff = !diff;
+      // Read-only work changes nothing by design; its answer is the result.
+      // The folder stays: it may hold ignored files of the user's.
+      if (!diff && context.permissionMode === "ask") {
+        this.deps.repo.setTaskPortBase(taskId, null);
+        this.setTaskStatus(taskId, "done");
+        return;
+      }
       if (context.profile === "cross_review" && !diff) {
         // The answer is the result: there is nothing to verify or merge.
         this.setTaskStatus(taskId, "done");
         await this.removeTaskWorktree(taskId, context.acpConfig);
+        return;
+      }
+      // Edits in a writable attached folder leave no trace here, so such a run is asked about instead.
+      if (!diff && !active.writesOutside && !(await this.deps.worktreeManager.hasNewCommits(worktreePath, workspace.mainBranch))) {
+        const failure: TaskFailure = { failureCode: "NO_CHANGES_PRODUCED", failureReason: TASK_FAILURE_REASONS.NO_CHANGES_PRODUCED };
+        this.deps.repo.setTaskFailure(taskId, failure);
+        this.persistEvidence(taskId, runId, { checks: [], audit: null, riskyFiles: [], diffLineCount: 0, failure });
+        this.setTaskStatus(taskId, "failed");
         return;
       }
       const { artifact, evidence } = await this.collectEvidence(task, workspace, runId, context.membership?.id ?? null, context.skipVerification, diff);
@@ -3082,18 +3131,18 @@ export class RunOrchestrator {
       } else if (evidence.checks.every((check) => check.ok) && !evidence.audit?.findings.some((finding) => finding.severity === "high")) {
         // A clean exit is not proof of work: an agent that was denied a permission ends the same way.
         if (diff) this.setTaskStatus(taskId, "ready_to_merge");
-        else this.openInbox(taskId, runId, "verification_failed", "Nothing was changed",
-          "The agent finished without changing any file. It may have been blocked, for example by a denied permission. Check the activity before accepting.",
-          { artifactId: artifact.id, noChanges: true });
+        else this.openInbox(taskId, runId, "verification_failed", "No files changed",
+          "No file in the task differs. Check the activity and any attached folder it can write to before accepting.",
+          { artifactId: artifact.id, noChanges: true, emptyDiff: true });
       } else {
-        this.openInbox(taskId, runId, "verification_failed", "Verification requires approval", "One or more verification checks or high-severity audit findings require review.", { artifactId: artifact.id });
+        this.openInbox(taskId, runId, "verification_failed", "Verification requires approval", "One or more verification checks or high-severity audit findings require review.", { artifactId: artifact.id, ...(!diff && { emptyDiff: true }) });
       }
     } catch (err: unknown) {
       const summary = scrubSecretsAndPii(toError(err).message).text.slice(0, 4000);
       const artifact = this.persistEvidence(taskId, runId, { checks: [], riskyFiles: [], diffLineCount: 0,
         audit: { reviewerMembershipId: null, reviewerAdapter: null, sameMembershipFallback: false, summary,
           findings: [{ severity: "high", summary }] } });
-      this.openInbox(taskId, runId, "verification_failed", "Verification failed", summary, { artifactId: artifact.id });
+      this.openInbox(taskId, runId, "verification_failed", "Verification failed", summary, { artifactId: artifact.id, ...(emptyDiff && { emptyDiff }) });
     }
   }
 

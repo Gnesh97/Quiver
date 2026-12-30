@@ -65,8 +65,9 @@ function workerItem(
   const accountId = selection?.mode === "pinned"
     ? selection[task.selectionState?.activeSlot ?? "primary"]?.accountId
     : undefined;
-  const id = task.selectedMembershipId ?? accountId;
-  const name = task.selectedProvider?.trim();
+  // What really ran wins over what was asked for.
+  const id = task.accountId ?? task.selectedMembershipId ?? accountId;
+  const name = task.provider ?? task.selectedProvider?.trim();
   const provider = providers.find((p) => p.membershipId === id)
     ?? providers.find((p) => p.membershipId === task.selectedProvider)
     ?? providers.find((p) => p.adapter.toLowerCase() === name?.toLowerCase());
@@ -74,7 +75,7 @@ function workerItem(
   return {
     task,
     state,
-    providerLabel: provider?.label ?? null,
+    providerLabel: task.accountLabel ?? provider?.label ?? null,
     providerShort: providerShort(provider?.adapter.trim() || name || provider?.label.trim() || ""),
   };
 }

@@ -59,7 +59,7 @@ import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
-import { conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
+import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
@@ -470,6 +470,8 @@ export function App() {
 
 
   const mainBranchOf = (task: Task | undefined) => workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
+  const failure = activeTask && failureText(activeTask);
+  const checkNotices = failure ? [...notices, { id: -1, text: failure }] : notices;
   const warningFor = (task: Task) => conflictWarning(rebaseStatus[task.id], mainBranchOf(task));
   // Only while it still waits: the status of a task that moved on is dropped a little later.
   const activeRebase = activeTask?.status === "ready_to_merge" && !activeTask.mergeQueuedAt ? rebaseStatus[activeTask.id] : undefined;
@@ -965,7 +967,7 @@ export function App() {
         </main>
         <Inspector
           open={showInspector} overlay={ui.overlay} width={ui.panelWidth} onResize={ui.resizePanel}
-          tab={ui.tab} onTabChange={ui.setTab} hasNotices={notices.length > 0 || activeRebase?.status === "conflict"}
+          tab={ui.tab} onTabChange={ui.setTab} hasNotices={checkNotices.length > 0 || activeRebase?.status === "conflict"}
           panels={{
             diff: (
               <DiffViewer
@@ -988,7 +990,7 @@ export function App() {
               />
             ),
             checks: selectedTaskId ? (
-              <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={notices}
+              <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={checkNotices}
                 verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
                 onVerify={handleVerifyTask}
                 canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}

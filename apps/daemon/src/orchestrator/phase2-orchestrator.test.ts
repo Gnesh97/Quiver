@@ -47,8 +47,9 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
   const pool = new ProviderPool(repo, providers);
   const worktrees = new WorktreeManager();
   vi.spyOn(worktrees, "isDirty").mockResolvedValue(false);
-  vi.spyOn(worktrees, "createWorktree").mockResolvedValue({ worktreePath: worktree, branchName: "acp/test" });
+  const createWorktree = vi.spyOn(worktrees, "createWorktree").mockResolvedValue({ worktreePath: worktree, branchName: "acp/test" });
   const getDiff = vi.spyOn(worktrees, "getDiff").mockResolvedValue("diff --git a/README.md b/README.md\n+x");
+  const hasNewCommits = vi.spyOn(worktrees, "hasNewCommits").mockResolvedValue(false);
   vi.spyOn(worktrees, "assertRemovable").mockResolvedValue({ present: true, branch: "acp/test" });
   vi.spyOn(worktrees, "removeWorktree").mockResolvedValue(undefined);
   const builds: AdapterRunInput[] = [];
@@ -87,7 +88,7 @@ function setup(firstLines: string[], nextLines: string[] = ["done"], evidence?: 
     db.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  return { adapter, repo, workspace, orchestrator, builds, resumes, verify, messages, pool, getDiff };
+  return { adapter, repo, workspace, orchestrator, builds, resumes, verify, messages, pool, getDiff, hasNewCommits, createWorktree };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
@@ -219,10 +220,146 @@ describe("Phase 2 orchestrator", () => {
     expect(h.builds).toHaveLength(1);
   }, 20_000);
 
-  it("asks before calling a run that changed nothing ready to merge", async () => {
+  it("fails a run that changed nothing and says why", async () => {
     // A headless agent that is denied a permission can end cleanly without touching a file.
     const h = setup(["done"], ["done"], emptyEvidence);
     h.getDiff.mockResolvedValue("");
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "failed");
+    expect(h.repo.getTask(task.id)).toMatchObject({
+      failureCode: "NO_CHANGES_PRODUCED", failureReason: "The worker finished without changing any files."
+    });
+    expect(h.verify).not.toHaveBeenCalled();
+    expect(h.repo.listInboxItems({ taskId: task.id })).toEqual([]);
+    expect(h.repo.listArtifactsByTask(task.id).at(-1)?.payload).toMatchObject({
+      diffLineCount: 0, failure: { failureCode: "NO_CHANGES_PRODUCED" }, ranWith: { provider: "codex-cli", accountId: "primary" }
+    });
+    expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
+  }, 20_000);
+
+  it("keeps the worktree for an empty Ask cross-review", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    const { task } = await h.orchestrator.startTask(h.workspace, "review README.md", { profile: "cross_review", permissionMode: "ask" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    await h.orchestrator.stopAll();
+    expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
+  });
+
+  it("finishes a task in read-only permission mode that changed nothing", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    const { task } = await h.orchestrator.startTask(h.workspace, "explain README.md", { permissionMode: "ask" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
+    // The folder may hold ignored files of the user's, so only they delete it.
+    await h.orchestrator.stopAll();
+    expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
+    expect(h.repo.listPortBases()).toEqual([]);
+  }, 20_000);
+
+  it("asks instead of failing when the run could write to an attached folder, and never offers a merge", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    // The real path: a folder reached through a link (/var on macOS) is skipped.
+    const notes = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "acp-notes-")));
+    cleanup.unshift(async () => fs.rmSync(notes, { recursive: true, force: true }));
+    h.repo.updateWorkspaceAttachedFolders(h.workspace.id, [{ id: "notes", label: "Notes", path: notes, access: "read-write" }]);
+    (h.adapter as { id: string }).id = "claude-code";
+    const workspace = h.repo.getWorkspace(h.workspace.id)!;
+    const { task } = await h.orchestrator.startTask(workspace, "write the notes");
+    expect(h.builds[0]?.writableDirs).toEqual([notes]);
+    h.repo.updateWorkspaceAttachedFolders(workspace.id, []);
+    await waitFor(() => ["failed", "needs_approval"].includes(h.repo.getTask(task.id)!.status));
+    expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
+    expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
+    await h.orchestrator.resolveInboxItem(h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+  }, 20_000);
+
+  it.each([
+    ["the worktree was edited while the approval waited", () => Promise.resolve("diff --git a/README.md b/README.md\n+x")],
+    ["the diff is too large to read", () => Promise.reject(new Error("stdout maxBuffer length exceeded"))]
+  ])("offers a merge on approval when %s", async (_name, later) => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    h.hasNewCommits.mockResolvedValue(true);
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    h.getDiff.mockImplementation(later);
+    await h.orchestrator.resolveInboxItem(h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
+  });
+
+  it("checks for an empty diff again when approving failed verification", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.verify.mockRejectedValue(new Error("verification unavailable"));
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    const item = h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!;
+    h.getDiff.mockResolvedValue("");
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+    expect(h.repo.listPortBases()).toEqual([]);
+  });
+
+  it("closes an empty diff even when verification threw before approval", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    h.hasNewCommits.mockResolvedValue(true);
+    h.verify.mockRejectedValue(new Error("verification unavailable"));
+    const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
+    const item = h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!;
+    await h.orchestrator.resolveInboxItem(item.id, "approved");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
+  });
+
+  it("keeps protected file names out of the failure", async () => {
+    const h = setup(["done"]);
+    h.createWorktree.mockRejectedValue(Object.assign(new Error("dirty"), { code: "REPO_DIRTY", files: [".env", "a.ts"], fileCount: 2 }));
+    await expect(h.orchestrator.startTask(h.workspace, "fix README.md parser")).rejects.toThrow("dirty");
+    expect(h.repo.listTasks()[0]).toMatchObject({ failureFiles: ["a.ts"], failureFileCount: 2 });
+  }, 20_000);
+
+  it("records which account and model a quick fix really ran on", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    const { task } = await h.orchestrator.startTask(h.workspace, "fix README.md parser");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "ready_to_merge");
+    const stored = h.repo.getTask(task.id)!;
+    expect(stored).toMatchObject({ profile: "quick_fix", provider: "codex-cli", accountId: "primary", accountLabel: "Primary" });
+    expect(stored.model).toBe(h.repo.listTaskRuns(task.id)[0]!.model ?? undefined);
+    expect(h.repo.listArtifactsByTask(task.id).at(-1)?.payload).toMatchObject({
+      ranWith: { provider: "codex-cli", accountId: "primary", accountLabel: "Primary" }
+    });
+  }, 20_000);
+
+  it("records why the work folder could not be made", async () => {
+    const h = setup(["done"]);
+    h.createWorktree.mockRejectedValue(Object.assign(new Error("dirty"), { code: "REPO_DIRTY", files: ["a.ts"], fileCount: 3 }));
+    await expect(h.orchestrator.startTask(h.workspace, "fix README.md parser")).rejects.toThrow("dirty");
+    expect(h.repo.listTasks()[0]).toMatchObject({
+      status: "failed", runCount: 0, failureCode: "REPO_DIRTY",
+      failureReason: "Commit, stash, or ignore uncommitted changes before starting a task.",
+      failureFiles: ["a.ts"], failureFileCount: 3
+    });
+  }, 20_000);
+
+  it("shows why a waiting task is held back and forgets it once the task runs", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.createWorktree.mockRejectedValueOnce(Object.assign(new Error("dirty"), { code: "REPO_DIRTY", files: ["a.ts"], fileCount: 1 }));
+    const queued = h.repo.createTask({ workspaceId: h.workspace.id, prompt: "fix README.md parser" });
+    await expect(h.orchestrator.startTask(h.workspace, queued.prompt, { taskId: queued.id })).rejects.toThrow("dirty");
+    expect(h.repo.getTask(queued.id)).toMatchObject({ status: "queued", failureCode: "REPO_DIRTY" });
+    await h.orchestrator.startTask(h.workspace, queued.prompt, { taskId: queued.id });
+    expect(h.repo.getTask(queued.id)?.failureCode).toBeUndefined();
+  }, 20_000);
+
+  it("asks before calling a run whose commits add up to nothing ready to merge", async () => {
+    // A headless agent that is denied a permission can end cleanly without touching a file.
+    const h = setup(["done"], ["done"], emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    h.hasNewCommits.mockResolvedValue(true);
     const { task } = await h.orchestrator.startTask(h.workspace, "Fix parser");
     await waitFor(() => h.repo.getTask(task.id)?.status === "needs_approval");
     const item = h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!;
@@ -230,7 +367,7 @@ describe("Phase 2 orchestrator", () => {
     expect(item.payload.noChanges).toBe(true);
     expect(h.messages.filter((m) => m.kind === "task.updated" && m.task.status === "ready_to_merge")).toEqual([]);
     await h.orchestrator.resolveInboxItem(item.id, "approved");
-    expect(h.repo.getTask(task.id)?.status).toBe("ready_to_merge");
+    expect(h.repo.getTask(task.id)?.status).toBe("done");
   });
 
   it("opens a doom-loop inbox for a diff exceeding the configured limit", async () => {

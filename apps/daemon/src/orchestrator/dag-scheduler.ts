@@ -96,15 +96,21 @@ export class DagScheduler {
       ...repo.listQueuedDagTasks().filter((task) => task.workspaceId === workspaceId).map(({ id }) => ({ id, options: {} }))];
     for (const { id, options } of queued) {
       // Re-read each time: an earlier start takes long enough for tasks to be stopped or parents to change.
-      const ready = () => {
-        const task = repo.getTask(id);
+      const ready = (taskId: string) => {
+        const task = repo.getTask(taskId);
         return task?.status === "queued" && task.dependsOn.every((dep) => repo.getTask(dep)?.status === "done") ? task : null;
       };
-      if (!ready()) continue;
+      if (!ready(id)) continue;
       // createWorktree rejects a dirty repo, which would fail the task for good.
-      if (await worktreeManager.isDirty(workspace.rootPath)) return;
-      const task = ready();
+      const dirty = await worktreeManager.dirtyError(workspace.rootPath);
       if (this.stopped) return;
+      if (dirty) {
+        for (const waiting of queued) {
+          if (ready(waiting.id)) orchestrator.recordStartFailure(waiting.id, dirty);
+        }
+        return;
+      }
+      const task = ready(id);
       if (!task) continue;
       try {
         await orchestrator.startTask(workspace, task.prompt, {

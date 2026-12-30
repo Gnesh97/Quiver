@@ -5,7 +5,7 @@ import {
   childEnv, effectiveDenyPaths, loadAcpConfig, matchDenyPath, ProcessError, resolveExecutable, runProcess, scrubSecretsAndPii
 } from "@acp/core";
 import { RuntimeInfoSchema, SafeRelPathSchema, TaskSchema } from "@acp/shared";
-import { daemonPrivatePaths } from "../orchestrator/run-orchestrator.js";
+import { daemonPrivatePaths } from "../paths.js";
 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
 const MAX_OUTPUT_BYTES = 32_768;
@@ -227,6 +227,16 @@ function allowedGitPath(access: WorkspaceAccess, relative: string) {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** The paths a person's Lead may be told about. None when the path policy cannot be read. */
+export function visiblePaths(rootPath: string, dataDir: string, files: string[]): string[] {
+  try {
+    const access = workspaceAccess(rootPath, dataDir);
+    return files.filter((file) => allowedGitPath(access, file));
+  } catch {
+    return [];
   }
 }
 

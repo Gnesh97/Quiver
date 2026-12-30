@@ -9,6 +9,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { CheckProposalService } from "./check-proposals.js";
 import { handleMcpHttpRequest, type McpServerDeps } from "./mcp-server.js";
 
+import { buildAutoWakePrompt } from "../chat/lead-chat-handoff.js";
 const SECRET = "sk-1234567890abcdef123456";
 const MEMORY_TOOLS = ["memory_add", "memory_search", "memory_supersede"];
 const INSPECT_TOOLS = ["repo_git_diff", "repo_git_log", "repo_git_status", "repo_list_files", "repo_read_file", "repo_search"];
@@ -141,6 +142,29 @@ describe("MCP HTTP server", () => {
       "memory_search",
       ...INSPECT_TOOLS
     ]);
+  });
+
+  it("tells the lead why a task failed and what it ran on", async () => {
+    const task = repo.createTask({ workspaceId: wsA, prompt: "Fix parser" });
+    repo.setTaskFailure(task.id, { failureCode: "NO_CHANGES_PRODUCED", failureReason: "The worker finished without changing any files." });
+    repo.setTaskRanWith(task.id, { provider: "codex-cli", accountId: "primary", accountLabel: "Codex Primary", model: "gpt-6.2-sol" });
+    const result = JSON.stringify(await (await post("lead", queryFor("lead", wsA), "tools/call",
+      { name: "acp_get_evidence", arguments: { taskId: task.id } })).json());
+    for (const text of ["NO_CHANGES_PRODUCED", "without changing any files", "Codex Primary", "gpt-6.2-sol"]) expect(result).toContain(text);
+    const prompt = buildAutoWakePrompt(repo.getTask(task.id)!, null);
+    for (const text of ["NO_CHANGES_PRODUCED", "without changing any files", "Codex Primary"]) expect(prompt).toContain(text);
+  });
+
+  it("filters stored failure paths against the current Lead policy", async () => {
+    const root = repo.getWorkspace(wsA)!.rootPath;
+    fs.mkdirSync(root);
+    const task = repo.createTask({ workspaceId: wsA, prompt: "Fix parser" });
+    repo.setTaskFailure(task.id, {
+      failureCode: "REPO_DIRTY", failureReason: "dirty", failureFiles: [".env", "hidden/file", "a.ts"], failureFileCount: 3
+    });
+    fs.writeFileSync(path.join(root, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [hidden]\n");
+    const result = await call("lead", "acp_get_evidence", { taskId: task.id });
+    expect(result.data.task.failureFiles).toEqual(["a.ts"]);
   });
 
   it("lists only the 50 most recently updated workspace tasks with scrubbed titles", async () => {

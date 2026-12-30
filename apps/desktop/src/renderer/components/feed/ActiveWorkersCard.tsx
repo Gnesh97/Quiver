@@ -3,6 +3,7 @@ import { Check, ChevronDown, Loader2 } from "lucide-react";
 import type { TaskDiffSummary } from "@acp/shared";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BlurSwap } from "@/components/ui/BlurSwap";
+import { failureText } from "@/lib/copy";
 import type { ActiveWorkersSummary, WorkerDisplayState } from "@/lib/active-workers";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +64,7 @@ export function ActiveWorkersCardBody({
           {summary.items.map((item) => {
             const diff = diffSummaries?.[item.task.id];
             const taskName = item.task.prompt.split(/\r\n?|\n/, 1)[0]?.trim();
+            const failure = failureText(item.task);
             return (
               <button
                 key={item.task.id}
@@ -73,7 +75,10 @@ export function ActiveWorkersCardBody({
                 <span className="shrink-0 rounded border border-white/[0.10] bg-white/[0.04] px-1 font-mono text-[10px] leading-4 text-muted-foreground" title={item.providerLabel ?? undefined}>
                   {item.providerShort}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-xs" title={taskName}>{taskName}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs" title={taskName}>{taskName}</span>
+                  {failure && <span className="block truncate text-[11px] text-muted-foreground" title={failure}>{failure}</span>}
+                </span>
                 {diff?.available && (diff.totalAdded > 0 || diff.totalRemoved > 0) && (
                   <span className="shrink-0 font-mono text-[11px] tabular-nums"><span className="text-ready">+{diff.totalAdded}</span> <span className="text-failed">-{diff.totalRemoved}</span></span>
                 )}

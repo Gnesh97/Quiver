@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { HoldToDiscardButton } from "@/components/ui/HoldToDiscardButton";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { githubLeftovers, permissionModeLabel, taskStatusLabel } from "@/lib/copy";
+import { failureText, githubLeftovers, permissionModeLabel, ranWithText, taskStatusLabel } from "@/lib/copy";
 import { viewOnGithub } from "@/lib/github";
 import { cn } from "@/lib/utils";
 import { InlineChangesCard } from "./InlineChangesCard";
@@ -69,6 +69,10 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
   onDiscard: () => void;
 }) {
   const status = taskStatusLabel(task.status, awaitingModel);
+  const failure = failureText(task);
+  const ranWith = ranWithText(task);
+  // It stopped before any agent ran, so there is nothing to look at or sum up.
+  const neverRan = task.status === "failed" && task.runCount === 0;
   return (
     <div className="flex flex-col gap-2 text-[13px]">
       <button type="button" onClick={onOpen} title={task.prompt} aria-pressed={selected}
@@ -83,12 +87,14 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
           )}
         </span>
       </button>
+      {failure && <p className={cn("break-words text-xs", task.status === "failed" ? "text-failed" : "text-attention")}>{failure}</p>}
+      {ranWith && <p className="truncate text-xs text-muted-foreground">{ranWith}</p>}
       {warning && <p className="text-xs text-attention">{warning}</p>}
       {diffSummary && <InlineChangesCard summary={diffSummary} onViewChanges={onViewChanges} />}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>
+        {!neverRan && <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>}
         {task.prUrl && <Button type="button" size="xs" variant="ghost" onClick={() => viewOnGithub(task.prUrl!)}>View pull request</Button>}
-        {!awaitingModel && summarizable.has(task.status) && (
+        {!awaitingModel && !neverRan && summarizable.has(task.status) && (
           <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onSummarize}>Summarize in chat</Button>
         )}
         <DiscardTaskButton task={task} onDiscard={onDiscard} />
