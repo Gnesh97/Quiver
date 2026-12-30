@@ -142,7 +142,7 @@ it("moves Igor live and opens the team card with a running worker", async ({ dev
   });
   await checkIgor(false);
   await header.getByRole("button", { name: /1 working/ }).click();
-  await team.getByRole("button").filter({ hasText: task }).waitFor();
+  await team.getByRole("button").filter({ hasText: task }).getByText("CX", { exact: true }).waitFor();
   await shot(page, "team-card-open");
   await page.keyboard.press("Escape");
   await team.waitFor({ state: "hidden" });
