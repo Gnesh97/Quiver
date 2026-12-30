@@ -59,12 +59,9 @@ export function transitionIgorState(currentState: IgorState, signals: IgorSignal
 }
 
 export function nextIgorState(currentState: IgorState, signals: IgorSignals): IgorState {
-  if (currentState === "alert_start") {
+  if (currentState === "alert_start" || currentState === "failed" || currentState === "done_celebrate" || currentState === "greeting_wave") {
     const { waitingApproval, reviewing, activeWorkers, thinking } = signals;
     return resolveIgorState({ waitingApproval, reviewing, activeWorkers, thinking });
-  }
-  if (currentState === "failed" || currentState === "done_celebrate" || currentState === "greeting_wave") {
-    return "idle";
   }
   return currentState;
 }

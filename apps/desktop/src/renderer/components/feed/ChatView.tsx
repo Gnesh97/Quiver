@@ -32,6 +32,8 @@ interface ChatViewProps {
   vaultRoot?: string | null;
   attachedFolders?: readonly string[];
   activeWorkers?: ActiveWorkersSummary;
+  empty: boolean;
+  companion?: ReactNode;
   taskWaitingForModel?: (taskId: string) => boolean;
   onSelectTask: (id: string) => void;
   onViewChanges: (id: string) => void;
@@ -264,7 +266,7 @@ export function ChatView(props: ChatViewProps) {
     return <SkeletonLines label="Loading the conversation" className="min-h-0 flex-1 px-1 py-2" />;
   }
 
-  if (messages.length === 0 && !streamingText && !running && !hasRequests) {
+  if (props.empty) {
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-2">
         {props.activeWorkers && props.activeWorkers.items.length > 0 && (
@@ -276,7 +278,7 @@ export function ChatView(props: ChatViewProps) {
             />
           </div>
         )}
-        <EmptyState title="Start the conversation" onSuggest={props.onSuggest}>
+        <EmptyState companion={props.companion} title="Start the conversation" onSuggest={props.onSuggest}>
           The lead reads your repository, plans the work and starts tasks in separate copies of it.
         </EmptyState>
       </div>
@@ -290,6 +292,7 @@ export function ChatView(props: ChatViewProps) {
         <div className="flex shrink-0 justify-end px-1 pt-1">
           <ActiveWorkersCard
             summary={props.activeWorkers}
+            companion={props.companion}
             diffSummaries={currentDiffSummaries}
             onOpenTask={props.onViewChanges}
           />

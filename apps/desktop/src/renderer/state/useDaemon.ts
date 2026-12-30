@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { selectionSchema, WsServerMessageSchema } from "@acp/shared";
+import { checksSummary } from "../lib/checks";
+import { EvidenceBundlePayloadSchema, selectionSchema, WsServerMessageSchema } from "@acp/shared";
 import type { Artifact, AttachedFolderInput, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { CheckProposal, QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
 import type { UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
@@ -98,6 +99,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const quotaRequestsRef = useRef(new Set<string>());
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
+  const [verificationFailure, setVerificationFailure] = useState<{ workspace: string } | null>(null);
   const [verifyingTaskId, setVerifyingTaskId] = useState<string | null>(null);
   const [checksByChat, setChecksByChat] = useState<Record<string, CheckProposal[]>>({});
   const checkUpdatesRef = useRef<Record<string, Record<string, number>>>({});
@@ -1362,7 +1364,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     try {
       const { artifact } = await daemonApi.verifyTask(conn, selectedTaskId);
       updateArtifact(artifact);
+      const bundle = EvidenceBundlePayloadSchema.safeParse(artifact.payload);
+      if (bundle.success && !checksSummary(bundle.data).ok) setVerificationFailure({ workspace: selectedWs });
     } catch (e: unknown) {
+      setVerificationFailure({ workspace: selectedWs });
       setError(errorMessage(e));
     } finally {
       setVerifyingTaskId(null);
@@ -1430,7 +1435,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleRunCheck: (checkId: string) => handleCheck(checkId, daemonApi.runChatCheck),
     handleDismissCheck: (checkId: string) => handleCheck(checkId, daemonApi.dismissChatCheck),
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
-    conn, skills, workspaces, tasks, providers, modelCatalog, inboxItems, resolvingInboxId, verifyingTaskId, selectedWs, selectedTaskId,
+    conn, skills, workspaces, tasks, providers, modelCatalog, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId,
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,

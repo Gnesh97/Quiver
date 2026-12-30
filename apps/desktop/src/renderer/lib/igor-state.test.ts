@@ -113,3 +113,8 @@ describe("nextIgorState", () => {
     expect(nextIgorState("reviewing", {})).toBe("reviewing");
   });
 });
+
+it("resumes an already running worker without another startup alert after a result", () => {
+  expect(nextIgorState("done_celebrate", { activeWorkers: 1 })).toBe("working_typing");
+  expect(nextIgorState("failed", { activeWorkers: 2 })).toBe("working_overdrive");
+});

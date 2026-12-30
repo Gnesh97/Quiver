@@ -10,7 +10,6 @@ function PreferenceSwitch({ label, description, ...props }: {
   label: string;
   description: string;
   checked: boolean;
-  disabled?: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
@@ -37,13 +36,6 @@ export function AppearanceSection({ prefs, onChange }: {
           description="Show the animated companion in the empty chat and selected dock."
           checked={prefs.showIgor}
           onCheckedChange={(showIgor) => onChange({ ...prefs, showIgor })}
-        />
-        <PreferenceSwitch
-          label="Follow cursor"
-          description="Let Igor glance toward your pointer while waiting."
-          checked={prefs.igorFollowCursor}
-          disabled={!prefs.showIgor}
-          onCheckedChange={(igorFollowCursor) => onChange({ ...prefs, igorFollowCursor })}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">Placement</span>
