@@ -4,12 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AdapterContract, AdapterRunInput, TokenUsage, VaultConfig, WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
-import { processStartTime, ProvidersConfigLoader } from "@acp/core";
+import { processStartTime, ProvidersConfigLoader, selectedBlock } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
-import { MAX_PROMPT_CHARS, promptCost, VaultConfigSchema } from "@acp/shared";
+import { MAX_PROMPT_CHARS, promptCost, SKILL_BUDGET_LIMIT, VaultConfigSchema } from "@acp/shared";
 import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
 import { buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
@@ -28,6 +28,7 @@ let repo: DaemonRepository;
 let pool: ProviderPool;
 let providerConfig: ProvidersConfigLoader;
 let lead: LeadChatOrchestrator;
+let skillService: SkillService;
 let calls: Call[];
 let scripts: string[];
 let broadcasts: WsServerMessage[];
@@ -92,6 +93,7 @@ function createLead(
   fs.writeFileSync(file, `version: 1\nmemberships:\n${rows.join("")}errorRules: {}\n`, "utf8");
   providerConfig = new ProvidersConfigLoader(file);
   pool = new ProviderPool(repo, providerConfig);
+  skillService = new SkillService({ repo, providerPool: pool, dataDir: dir, builtinDir: path.join(dir, "builtin"), home: path.join(dir, "home") });
   lead = new LeadChatOrchestrator({
     repo,
     providerPool: pool,
@@ -100,7 +102,7 @@ function createLead(
     resolveAdapter,
     onBroadcast: (msg) => broadcasts.push(msg),
     getMcpEndpoint: () => ({ baseUrl: "http://127.0.0.1:1", token: "t".repeat(64) }),
-    skills: new SkillService({ repo, providerPool: pool, dataDir: dir, builtinDir: path.join(dir, "builtin"), home: path.join(dir, "home") })
+    skills: skillService
   });
 }
 
@@ -1265,6 +1267,22 @@ describe("LeadChatOrchestrator", () => {
       expect(input.prompt).not.toContain("old-0 ");
       expect(input.prompt).not.toContain("prompt truncated");
     }
+  });
+
+  it("accepts a selected skill at the original handoff budget boundary", async () => {
+    const mine = writeSkill("mine", "s".repeat(16_000));
+    const chosen = selectedBlock(await skillService.resolve([mine], workspace));
+    const empty = buildLeadHandoffPrompt({
+      messages: [], tasks: [], userMessage: "", reason: "", skills: { chosen },
+      prefix: `Project directory: ${workspace.rootPath}\n\n`
+    });
+    const originalPreambleCost = 703; // origin/main with MCP available
+    const preambleCost = promptCost(buildLeadInitialPrompt("")) - promptCost("\n\n# User\n");
+    expect(preambleCost).toBeLessThanOrEqual(originalPreambleCost);
+    const originalCost = promptCost(empty) - preambleCost + originalPreambleCost;
+    const request = "m".repeat(SKILL_BUDGET_LIMIT - originalCost);
+    await lead.sendMessage(newSession().id, request, [mine]);
+    expect(calls[0]!.input.prompt).toContain(request);
   });
 
   it("refuses skills that do not fit or are gone, before the message is stored", async () => {

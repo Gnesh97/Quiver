@@ -83,6 +83,26 @@ describe("Lead task readers", () => {
     ]);
   });
 
+  it("distinguishes failed Codex commands and edits even without output", () => {
+    const check = command("git diff --quiet", "");
+    run(
+      check,
+      { ...check, item: { ...check.item, exit_code: 1 } },
+      { type: "item.completed", item: { type: "file_change", status: "failed", changes: [{ path: "file" }] } }
+    );
+    expect(content(readTaskActivity(repo, task).rows)).toBe(
+      "Ran git diff --quiet\nFailed: Ran git diff --quiet\nFailed: Edited file"
+    );
+  });
+
+  it("marks a failed Claude tool call and keeps its result detail", () => {
+    run(
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "Read", input: { file_path: "file" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", is_error: true, content: "missing" }] } }
+    );
+    expect(content(readTaskActivity(repo, task).rows)).toBe("Failed: Read file\nmissing");
+  });
+
   it("joins tool results to their calls and includes the optional denial", () => {
     run(
       { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "Read", input: { file_path: "file" } }] } },

@@ -5,7 +5,7 @@ import type { DaemonRepository } from "../db/repository.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
 
 type ActivityTask = Task & { denied?: { target: string; reason: string; count: number } };
-type Step = { text: string; detail: string; callId?: string };
+type Step = { text: string; detail: string; ok: boolean | null; callId?: string };
 const OUTPUT_LIMIT = 12_000;
 
 function* readLines(run: TaskRun): Generator<ParsedLine> {
@@ -32,7 +32,7 @@ function activityRows(run: TaskRun, limit: number): string {
       const step = steps.findLast((row) => row.callId === item.result.callId);
       if (step) {
         const detail = clip(cleanOutsideText(item.result.detail), 500);
-        steps[steps.indexOf(step)] = { ...step, detail };
+        steps[steps.indexOf(step)] = { ...step, detail, ok: item.result.ok };
       }
       continue;
     }
@@ -42,13 +42,17 @@ function activityRows(run: TaskRun, limit: number): string {
       : { text: item.stderr ? "Messages from the tool" : "Output", detail: item.raw };
     if ("row" in item && item.row.kind === "message") lastMessage = item.row.text.trim();
     steps.push({
+      ok: "row" in item ? item.row.ok : null,
       text: clip(cleanOutsideText(row.text), 200),
       detail: clip(cleanOutsideText(row.detail), 500),
       ...("row" in item && item.callId ? { callId: item.callId } : {})
     });
     if (steps.length > limit) steps.shift();
   }
-  return steps.map(({ text, detail }) => detail ? `${text}\n${detail}` : text).join("\n");
+  return steps.map(({ text, detail, ok }) => {
+    const label = ok === false ? `Failed: ${text}` : text;
+    return detail ? `${label}\n${detail}` : label;
+  }).join("\n");
 }
 
 export function readTaskActivity(repo: DaemonRepository, task: ActivityTask, limit = 30) {
