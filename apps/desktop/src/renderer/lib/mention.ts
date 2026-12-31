@@ -33,3 +33,12 @@ export function splitMentions(text: string): { value: string; mention: boolean }
   if (start < text.length) parts.push({ value: text.slice(start), mention: false });
   return parts;
 }
+
+export type DraftPiece = { value: string; kind: "text" | "mention" | "quote-mark" | "quote" };
+
+/** The draft cut into what the box shows differently: quoted lines and @ file mentions. */
+export function draftPieces(text: string): DraftPiece[] {
+  return text.split(/(\n)/).flatMap((line): DraftPiece[] => line.startsWith(">")
+    ? [{ value: ">", kind: "quote-mark" }, { value: line.slice(1), kind: "quote" }]
+    : splitMentions(line).map(({ value, mention }) => ({ value, kind: mention ? "mention" : "text" })));
+}

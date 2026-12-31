@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionQuery, takeMention, splitMentions } from "./mention";
+import { mentionQuery, takeMention, splitMentions, draftPieces } from "./mention";
 
 describe("mentionQuery", () => {
   it("reads the query up to the caret", () => {
@@ -56,4 +56,8 @@ describe("takeMention", () => {
 it("marks @ file mentions and nothing else", () => {
   expect(splitMentions('Read @README.md, then @"my notes.md" and mail a@b.com @attachment:0123456789/x.png')
     .filter((part) => part.mention).map((part) => part.value)).toEqual(["@README.md", '@"my notes.md"']);
+});
+
+it("tells quoted lines from typed ones", () => {
+  expect(draftPieces("> said\nsee @a.ts").map(({ kind }) => kind)).toEqual(["quote-mark", "quote", "text", "text", "mention"]);
 });

@@ -4,8 +4,8 @@ import { quoteAnchorTop, quoteWithin, quoteInto } from "./quote";
 
 describe("quoteInto", () => {
   it("quotes each line and leaves room for a reply", () => {
-    expect(quoteInto("", "a\nb")).toBe("> a\n> b\n\n");
-    expect(quoteInto("why?", "a")).toBe("why?\n\n> a\n\n");
+    expect(quoteInto("", "a\nb")).toBe("> a\n> b\n");
+    expect(quoteInto("why?", "a")).toBe("why?\n\n> a\n");
   });
 
   it("preserves the draft for empty or whitespace-only selections", () => {
@@ -15,13 +15,13 @@ describe("quoteInto", () => {
 
   it("normalizes CRLF and keeps a single blank line between quotes", () => {
     const first = quoteInto("why?\n", "a\r\nb");
-    expect(quoteInto(first, "c")).toBe("why?\n\n> a\n> b\n\n> c\n\n");
-    expect(quoteInto("why?\n\n\n", "a")).toBe("why?\n\n> a\n\n");
+    expect(quoteInto(first, "c")).toBe("why?\n\n> a\n> b\n\n> c\n");
+    expect(quoteInto("why?\n\n\n", "a")).toBe("why?\n\n> a\n");
   });
 });
 
 it("refuses a quote the chat box could not send", () => {
-  expect(quoteWithin("", "a", 8000)).toBe("> a\n\n");
+  expect(quoteWithin("", "a", 8000)).toBe("> a\n");
   expect(quoteWithin("why?", "a".repeat(8000), 8000)).toBeNull();
 });
 
@@ -35,5 +35,5 @@ it("keeps the quote button inside the visible feed", () => {
 
 it("quotes into the typed text, not after the attached files", () => {
   const next = quoteWithin(joinDraft("hi", ["@a.png"]), "said", 100)!;
-  expect(splitDraft(next)).toEqual({ text: "hi\n\n> said\n\n", refs: ["@a.png"] });
+  expect(splitDraft(next)).toEqual({ text: "hi\n\n> said\n", refs: ["@a.png"] });
 });

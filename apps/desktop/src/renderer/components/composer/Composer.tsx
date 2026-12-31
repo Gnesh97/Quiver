@@ -11,7 +11,7 @@ import { joinDraft, splitDraft, transferKind } from "@/lib/attachments";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
 import { canRecall, historyStep, type HistoryState } from "@/lib/composer-keys";
 import { attachmentFailureText, skillScopeLabel } from "@/lib/copy";
-import { splitMentions } from "@/lib/mention";
+import { draftPieces, type DraftPiece } from "@/lib/mention";
 import { usableSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
 import { FileMenu, useFileMenu } from "./FileMenu";
@@ -22,6 +22,15 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
   chatBusy: { label: "Chat message", placeholder: "The reply is on its way...", submit: "Send", limit: 8000 },
   newTask: { label: "Task prompt", placeholder: "Describe the task...", submit: "Run" },
   guide: { label: "Note for the agent", placeholder: "Guide the agent...", submit: "Guide", limit: 4000 }
+};
+
+// Opaque backgrounds: these lie over the box's own text and replace how it looks. No padding, it would move the text.
+const PIECE_STYLE: Record<DraftPiece["kind"], string | undefined> = {
+  text: undefined,
+  mention: "rounded bg-mention-surface text-mention",
+  // A bar where the ">" stands.
+  "quote-mark": "bg-[linear-gradient(to_right,var(--color-mention)_3px,var(--color-mention-surface)_3px)] text-transparent",
+  quote: "bg-mention-surface text-muted-foreground"
 };
 
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
@@ -68,7 +77,7 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
   const [dropArea, setDropArea] = useState<DOMRect | null>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const { text: typed, refs: attached } = splitDraft(value);
-  const mentions = splitMentions(typed);
+  const pieces = draftPieces(typed);
   const readyToSubmit = canSubmit && pendingAttachments === 0;
   // Further keys, Enter above all, must not land in a box the user did not choose.
   useLayoutEffect(() => {
@@ -297,12 +306,12 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
             }}
             className="field-sizing-content max-h-44 w-full min-w-0 resize-none bg-transparent py-1 text-sm leading-6 placeholder-shown:truncate placeholder:text-subtle-foreground focus:outline-none"
           />
-          {mentions.some((piece) => piece.mention) && (
-            <div ref={mirror} aria-hidden="true" data-mentions
+          {pieces.some((piece) => piece.kind !== "text") && (
+            <div ref={mirror} aria-hidden="true" data-marks
               className="pointer-events-none absolute top-0 left-0 h-full overflow-hidden py-1 text-sm leading-6 break-words whitespace-pre-wrap text-transparent">
-              {mentions.map((piece, index) => piece.mention
-                ? <span key={index} className="rounded bg-mention-surface text-mention">{piece.value}</span>
-                : piece.value)}
+              {pieces.map((piece, index) => piece.kind === "text"
+                ? piece.value
+                : <span key={index} className={PIECE_STYLE[piece.kind]}>{piece.value}</span>)}
             </div>
           )}
           </div>
