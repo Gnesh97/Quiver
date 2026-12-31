@@ -60,7 +60,7 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { collectAttachmentRefs } from "./lib/attachments";
-import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
+import { composerMode, draftKey, moveChoice, moveDraft, restoreFailed } from "./lib/composer";
 import { openComposerPopoverNextFrame, setPopoverOpen } from "./lib/composer-popover";
 import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
 import { quoteWithin } from "./lib/quote";
@@ -278,14 +278,16 @@ export function App() {
     if (!selectedWs) return;
     setPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
   };
+  // Keyed by chat; the project's id holds the pick for a chat not yet made.
+  const permissionKey = activeChat?.id ?? selectedWs;
   const chatPermissionMode: PermissionMode = outdatedDaemon
     ? "auto_edit"
     : (activeChat
-      ? (chatWorkDrafts[activeChat.id]?.permissionMode ?? chatPermissionModes[selectedWs] ?? "auto_edit")
-      : (chatPermissionModes[selectedWs] ?? "auto_edit"));
+      ? (chatWorkDrafts[activeChat.id]?.permissionMode ?? chatPermissionModes[permissionKey] ?? "auto_edit")
+      : (chatPermissionModes[permissionKey] ?? "auto_edit"));
   const setChatPermissionMode = (next: PermissionMode) => {
     if (!selectedWs) return;
-    setChatPermissionModes((prev) => ({ ...prev, [selectedWs]: next }));
+    setChatPermissionModes((prev) => ({ ...prev, [permissionKey]: next }));
     if (activeChat) {
       setChatWorkDrafts((prev) => ({
         ...prev,
@@ -528,7 +530,9 @@ export function App() {
   function newChat() {
     setView("chat");
     dispatchInspector("newChat");
-    handleNewChat(activeChat ? undefined : { leadSelection: lead.value, workerSelection: worker.value });
+    const workspaceId = selectedWs;
+    handleNewChat(activeChat ? undefined : { leadSelection: lead.value, workerSelection: worker.value },
+      (chatId) => setChatPermissionModes((prev) => moveChoice(prev, workspaceId, chatId)));
   }
 
   function openTask(id: string, currentWorkspace = selectedWs) {
@@ -680,6 +684,7 @@ export function App() {
         key = draftKey({ mode: "chat", chatId, workspaceId: selectedWs });
         setDrafts((prev) => moveDraft(prev, from, key));
         setSkillChips((prev) => moveSkills(prev, from, key));
+        setChatPermissionModes((prev) => moveChoice(prev, selectedWs, chatId));
         lead.clear();
         worker.clear();
       }, { leadSelection: lead.value, workerSelection: worker.value }));

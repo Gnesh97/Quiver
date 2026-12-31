@@ -542,6 +542,68 @@ describe("first run to approved change", () => {
     await chat.waitFor();
   });
 
+  it("keeps permission mode separate for chats in the same project", async () => {
+    const chats = page.getByRole("navigation", { name: "Projects and conversations" });
+    const chat = (name: string) => chats.getByRole("button", { name, exact: true });
+    const models = page.getByRole("dialog", { name: "Models", exact: true, includeHidden: true });
+    const modes = models.getByRole("group", { name: "Permission mode" });
+    const mode = (name: string) => modes.getByRole("button", { name, exact: true });
+
+    async function newChat() {
+      await button("New").click();
+      await page.getByRole("menuitem", { name: "New chat" }).click();
+      await chats.getByRole("button", { name: "New Chat", exact: true, pressed: true }).waitFor();
+    }
+
+    async function openModes(conversation: Locator) {
+      await conversation.click();
+      await vi.waitFor(async () => expect(await conversation.getAttribute("aria-pressed")).toBe("true"));
+      await page.getByRole("button", { name: /^Models ·/ }).click();
+      await models.getByRole("tab", { name: "Worker", exact: true }).click();
+      await modes.waitFor();
+    }
+
+    async function closeModels() {
+      await page.keyboard.press("Escape");
+      await models.waitFor({ state: "detached" });
+    }
+
+    const a = chat("Permission chat A");
+    const b = chat("New Chat");
+    await newChat();
+    try {
+      // Give A a distinct title before creating another "New Chat".
+      await b.dblclick();
+      const title = page.getByRole("textbox", { name: "Chat title" });
+      await title.fill("Permission chat A");
+      await title.press("Enter");
+      await a.waitFor();
+      await newChat();
+
+      await openModes(a);
+      await mode("Ask").click();
+      await closeModels();
+
+      await openModes(b);
+      expect(await mode("Auto-edit").getAttribute("aria-pressed")).toBe("true");
+      await closeModels();
+
+      await openModes(a);
+      expect(await mode("Ask").getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      if (await models.isVisible()) await closeModels();
+      // Later tests go on in the chat that was open before.
+      for (const conversation of [b, a]) {
+        if (!await conversation.isVisible()) continue;
+        await conversation.click({ button: "right" });
+        await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+        await page.getByRole("dialog", { name: "Confirm deletion" }).getByRole("button", { name: "Delete" }).click();
+        await conversation.waitFor({ state: "detached" });
+      }
+      await chat("Add a license note").click();
+    }
+  });
+
   it("answers the keyboard shortcuts", async () => {
     await button("View changes").click();
     await button("Search or jump").click();
