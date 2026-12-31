@@ -18,7 +18,7 @@ async function runGit(args: string[], cwd: string, env?: Record<string, string>)
 }
 
 /** Git options under which a merge runs no program of the user's: a file that needs one counts as a conflict. */
-async function inertMergeOptions(repoPath: string): Promise<string[]> {
+export async function inertMergeOptions(repoPath: string): Promise<string[]> {
   let names = "";
   try {
     names = await runGit(["config", "-z", "--name-only", "--get-regexp", "^merge\\..*\\.driver$"], repoPath);
