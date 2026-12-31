@@ -13,6 +13,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { readRunLogs } from "../storage/jsonl-logger.js";
 import { saveAttachment } from "../storage/attachments.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
+import { fakeAdapter, runCleanups, setup, THREAD } from "./account-routing.test.setup.js";
 
 const tmpDirs: string[] = [];
 
@@ -64,6 +65,42 @@ describe("survivors", () => {
 });
 
 describe("RunOrchestrator", () => {
+  it.each([true, false])("records resumed session usage with initial baseline %s", async (hasBaseline) => {
+    const adapter = fakeAdapter("codex-cli", { thread: THREAD });
+    adapter.capabilities.supportsSessionResume = true;
+    adapter.usageIsSessionTotal = true;
+    if (hasBaseline) adapter.buildResumeCommand = fakeAdapter("codex-cli").buildResumeCommand;
+    const delta = { inputTokens: 10, cachedInputTokens: 4, outputTokens: 2 };
+    adapter.readUsage = vi.fn()
+      .mockReturnValueOnce(hasBaseline ? delta : null)
+      .mockReturnValueOnce({ inputTokens: 20, cachedInputTokens: 8, outputTokens: 4 })
+      .mockReturnValueOnce({ inputTokens: 30, cachedInputTokens: 12, outputTokens: 6 });
+    const resume = vi.spyOn(adapter, "buildResumeCommand");
+    const t = setup([adapter, fakeAdapter("claude-code")]);
+    try {
+      const addUsage = vi.spyOn(t.repo.insights, "addRunUsage");
+      const { task } = await t.orchestrator.startTask(t.ws, "start", { permissionMode: "auto_edit" });
+      await t.finished(task.id);
+      const followUp = async () => {
+        const { run } = await t.orchestrator.runFollowUp(task.id, { prompt: "continue", permissionMode: "auto_edit" });
+        await t.finished(task.id);
+        return run.id;
+      };
+      addUsage.mockClear();
+      const resumedId = await followUp();
+      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ sessionId: THREAD }));
+      if (hasBaseline) {
+        expect(addUsage).toHaveBeenCalledWith(resumedId, delta);
+      } else {
+        expect(addUsage).not.toHaveBeenCalled();
+        const nextId = await followUp();
+        expect(addUsage).toHaveBeenCalledWith(nextId, delta);
+      }
+    } finally {
+      await runCleanups();
+    }
+  }, 40_000);
+
   it.each([
     ["the npm init stub", 'echo "Error: no test specified" && exit 1', false],
     ["a real test script", "vitest run", true]

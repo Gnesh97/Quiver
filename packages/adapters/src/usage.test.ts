@@ -52,6 +52,12 @@ const limits = tokenCount({
   secondary: { used_percent: 100, window_minutes: 10080, resets_in_seconds: 3600 }
 });
 
+it("marks Codex and Antigravity usage as session totals", () => {
+  expect(codex.usageIsSessionTotal).toBe(true);
+  expect(agy.usageIsSessionTotal).toBe(true);
+  expect(claude.usageIsSessionTotal).toBeUndefined();
+});
+
 describe("claude usage and limits", () => {
   it("reads claude usage and limit state", () => {
     expect(claude.readUsage!(claudeResult)).toEqual({ inputTokens: 60421, cachedInputTokens: 0, outputTokens: 4 });
@@ -159,9 +165,9 @@ describe("retry delay", () => {
 describe("agy usage and limits", () => {
   const result = (usage: Record<string, number>) => ({ event: "result", result: { usage } });
 
-  it("reads agy usage with thinking tokens as output", () => {
+  it("reads agy output tokens with thinking tokens already included", () => {
     const usage = { input_tokens: 10, output_tokens: 4, thinking_tokens: 3, cache_read_tokens: 2 };
-    expect(agy.readUsage!(result(usage))).toEqual({ inputTokens: 10, cachedInputTokens: 2, outputTokens: 7 });
+    expect(agy.readUsage!(result(usage))).toEqual({ inputTokens: 10, cachedInputTokens: 2, outputTokens: 4 });
     expect(agy.readUsage!(json(fixture("agy-usage.jsonl")[0]!))).toBeNull();
   });
 

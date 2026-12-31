@@ -69,6 +69,7 @@ export class CodexCliAdapter implements AdapterContract {
   readonly id = "codex-cli";
   // Windows .exe/.cmd shim resolution is handled shell-free by resolveExecutable in @acp/core.
   readonly binary = "codex";
+  readonly usageIsSessionTotal = true;
   readonly capabilities: AdapterCapabilities = {
     supportsJsonStream: true,
     supportsMidFlightSteering: false,

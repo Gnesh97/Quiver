@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AdapterContract, AdapterRunInput, VaultConfig, WsServerMessage } from "@acp/shared";
+import type { AdapterContract, AdapterRunInput, TokenUsage, VaultConfig, WsServerMessage } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import { processStartTime, ProvidersConfigLoader } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
@@ -68,7 +68,7 @@ function fakeAdapter(id: string, agyMcp = false): AdapterContract {
     buildResumeCommand: (input) => build("resume", input),
     parseLine: (line, stream) => {
       if (stream === "stderr") return { type: "run.error", summary: line, data: {}, highSignal: true };
-      const data = JSON.parse(line) as { sid: string; text: string };
+      const data = JSON.parse(line) as { sid?: string; text: string };
       return { type: "run.output", summary: data.text, data, highSignal: true, externalSessionId: data.sid };
     },
     healthCheck: async () => ({ ok: true, version: "test", error: null }),
@@ -150,6 +150,16 @@ afterEach(async () => {
 
 describe("LeadChatOrchestrator", () => {
   const readUsage = () => ({ inputTokens: 5, cachedInputTokens: 0, outputTokens: 2 });
+  const usageReply = (inputTokens: number, sid?: string) =>
+    `console.log(JSON.stringify(${JSON.stringify({ sid, text: "ok", usage: { inputTokens, cachedInputTokens: 0, outputTokens: 0 } })}));`;
+
+  function createLeadWithSessionUsage() {
+    createLead([["codex-b", "codex-cli"]], (id) => ({
+      ...fakeAdapter(id),
+      usageIsSessionTotal: true,
+      readUsage: (data) => (data.usage as TokenUsage | undefined) ?? null
+    }));
+  }
 
   it("records what each lead attempt used", async () => {
     createLead([["codex-b", "codex-cli"]], (id) => ({ ...fakeAdapter(id), readUsage }));
@@ -172,6 +182,15 @@ describe("LeadChatOrchestrator", () => {
     expect(repo.insights.chatUsage(id).lead).toMatchObject({ turns: 1, reportedTurns: 0 });
   });
 
+  it("keeps the baseline unmoved when the usage row cannot be written", async () => {
+    createLead([["codex-b", "codex-cli"]], (id) => ({ ...fakeAdapter(id), readUsage, usageIsSessionTotal: true }));
+    const spy = vi.spyOn(repo.insights, "addChatUsage").mockImplementation(() => { throw new Error("disk full"); });
+    onTestFinished(() => spy.mockRestore());
+    const { id } = newSession();
+    await lead.sendMessage(id, "question");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM usage_baselines").get()).toEqual({ n: 0 });
+  });
+
   it("counts two lead usage lines as one turn", async () => {
     createLead([["codex-b", "codex-cli"]], (id) => ({ ...fakeAdapter(id), readUsage }));
     scripts.push(reply("first") + reply("second"));
@@ -179,6 +198,33 @@ describe("LeadChatOrchestrator", () => {
     await lead.sendMessage(id, "question");
     expect(repo.insights.chatUsage(id).lead).toEqual({
       turns: 1, reportedTurns: 1, usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 4 }
+    });
+  });
+
+  it("records the last session total per lead turn and counts resumed usage once", async () => {
+    createLeadWithSessionUsage();
+    scripts.push(usageReply(8, "ext-1") + usageReply(10), usageReply(25));
+    const { id } = newSession();
+    await lead.sendMessage(id, "first");
+    expect(repo.insights.chatUsage(id).lead?.usage.inputTokens).toBe(10);
+    await lead.sendMessage(id, "second");
+    expect(calls[1]).toMatchObject({ kind: "resume", input: { sessionId: "ext-1" } });
+    expect(repo.insights.chatUsage(id).lead).toEqual({
+      turns: 2, reportedTurns: 2, usage: { inputTokens: 25, cachedInputTokens: 0, outputTokens: 0 }
+    });
+  });
+
+  it("uses the first resumed total as a baseline when lead usage is unknown", async () => {
+    createLeadWithSessionUsage();
+    scripts.push(reply("no usage"), usageReply(10), usageReply(25, "ext-1"));
+    const { id } = newSession();
+    await lead.sendMessage(id, "start");
+    await lead.sendMessage(id, "resume without a baseline");
+    expect(calls[1]).toMatchObject({ kind: "resume", input: { sessionId: "ext-1" } });
+    expect(repo.insights.chatUsage(id).lead).toMatchObject({ turns: 2, reportedTurns: 0 });
+    await lead.sendMessage(id, "resume again");
+    expect(repo.insights.chatUsage(id).lead).toEqual({
+      turns: 3, reportedTurns: 1, usage: { inputTokens: 15, cachedInputTokens: 0, outputTokens: 0 }
     });
   });
 
