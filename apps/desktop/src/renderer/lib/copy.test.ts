@@ -64,7 +64,7 @@ describe("copy", () => {
     expect(failureText({ failureReason: "Commit them.", failureFiles: ["a.ts", "b.ts"], failureFileCount: 4 }))
       .toBe("Commit them. Affected: a.ts, b.ts and 2 more.");
     expect(ranWithText({})).toBeNull();
-    expect(ranWithText({ provider: "codex-cli", accountLabel: "Codex Primary", model: "gpt-6.2-sol" })).toBe("Codex Primary · gpt-6.2-sol");
+    expect(ranWithText({ provider: "codex-cli", accountLabel: "Codex Primary", model: "gpt-6.2-sol" })).toBe("Codex Primary · 6.2 Sol");
     expect(ranWithText({ provider: "codex-cli" })).toBe("codex-cli · default model");
   });
 
@@ -127,7 +127,7 @@ describe("copy", () => {
   it("shows the actual accounts and model in a chat switch", () => {
     const content = "Switched from old (gpt-6.2-sol, high) to next (claude-sonnet-5-6, medium). Account limit.";
     const labels = { old: "Codex Primary", next: "Claude Primary" };
-    expect(chatMessageText({ role: "system", content }, labels)).toBe("Codex Primary reached its limit. Claude Primary is continuing with claude-sonnet-5-6.");
+    expect(chatMessageText({ role: "system", content }, labels)).toBe("Codex Primary reached its limit. Claude Primary is continuing with Claude Sonnet 5.6.");
     expect(chatMessageText({ role: "user", content }, labels)).toBe(content);
   });
 

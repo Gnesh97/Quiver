@@ -63,9 +63,18 @@ export function chooseChatModel(
 export function describeModelChoice(catalog: ModelCatalog, selection: ModelSelection, labels: Readonly<Record<string, string>>) {
   if (selection.mode === "auto") return { text: "Auto", unavailable: false };
   const targetText = (target: typeof selection.primary) =>
-    `${labels[target.accountId] ?? target.accountId} · ${target.model} · ${effortLabels[target.reasoningEffort]}`;
+    `${labels[target.accountId] ?? target.accountId} · ${modelName(target.model)} · ${effortLabels[target.reasoningEffort]}`;
   const backup = selection.fallback ? ` · Backup ${targetText(selection.fallback)}` : "";
   return { text: `${targetText(selection.primary)}${backup}`, unavailable: completeModelDraft(catalog, selection) === null };
+}
+
+/** What people read. The id stays what is stored and sent to the CLI. */
+export function modelName(id: string): string {
+  const [, provider, rest] = /^(gpt|claude|gemini)-(.+)$/.exec(id) ?? [];
+  if (!rest) return id;
+  const name = rest.replace(/-\d{8}$/, "").replace(/(\d)-(\d)(?=-|$)/, "$1.$2")
+    .split("-").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+  return provider === "gpt" ? name : `${provider === "claude" ? "Claude" : "Gemini"} ${name}`;
 }
 
 export const MODEL_FAMILIES = ["GPT", "Claude", "Gemini", "Other"] as const;

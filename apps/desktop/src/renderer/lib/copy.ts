@@ -1,3 +1,4 @@
+import { modelName } from "./model-picker";
 import type { RanWith, TaskFailure, BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 import type { UpdateState } from "../../main/update-state";
 
@@ -50,7 +51,7 @@ export function failureText({ failureReason, failureFiles, failureFileCount = 0 
 }
 
 export function ranWithText({ provider, accountLabel, model }: Partial<RanWith>): string | null {
-  return provider ? `${accountLabel ?? provider} · ${model ?? "default model"}` : null;
+  return provider ? `${accountLabel ?? provider} · ${model ? modelName(model) : "default model"}` : null;
 }
 
 export function conflictWarning(status: BranchRebaseStatus | undefined, mainBranch: string): string | null {
@@ -128,7 +129,7 @@ export function quotaNoticeText(kind: "warning" | "pause"): string {
 }
 
 export function handoffText(from: string, to: string, model?: string): string {
-  return model ? `${from} reached its limit. ${to} is continuing with ${model}.`
+  return model ? `${from} reached its limit. ${to} is continuing with ${modelName(model)}.`
     : `${from} hit its usage limit. ${to} is continuing the task.`;
 }
 
@@ -145,7 +146,7 @@ export function chatMessageText({ role, content }: Pick<ChatMessage, "role" | "c
   const [, fromId, toId, model, reason] = match as RegExpMatchArray & [string, string, string, string, string];
   const from = accountLabels[fromId] ?? fromId;
   const to = accountLabels[toId] ?? toId;
-  return reason === "CLI unavailable" ? `${from} became unavailable. ${to} is continuing with ${model}.` : handoffText(from, to, model);
+  return reason === "CLI unavailable" ? `${from} became unavailable. ${to} is continuing with ${modelName(model)}.` : handoffText(from, to, model);
 }
 
 export function errorText(raw: string): { title: string; action: string; details: string } {

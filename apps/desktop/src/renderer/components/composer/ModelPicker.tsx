@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { field } from "@/lib/field";
 import {
-  chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget,
+  chooseModelTarget, choosePrimaryTarget, completeModelDraft, describeModelChoice, effortLabels, emptyModelTarget, modelName,
   type ModelDraft, type ModelTargetDraft
 } from "@/lib/model-picker";
 import "./ModelPicker.css";
@@ -137,8 +137,8 @@ function TargetFields({ catalog, labels, target, backupFor, onChange }: {
       {prefix}Model
       <select className={field} value={target.model} disabled={!account} onChange={(event) => onChange({ model: event.target.value })}>
         <option value="" disabled>Choose a model</option>
-        {target.model && !model && <option value={target.model} disabled>{target.model} (Unavailable)</option>}
-        {account?.models.map(({ model }) => <option key={model} value={model}>{model}</option>)}
+        {target.model && !model && <option value={target.model} disabled>{modelName(target.model)} (Unavailable)</option>}
+        {account?.models.map(({ model }) => <option key={model} value={model}>{modelName(model)}</option>)}
       </select>
     </label>
     <label>

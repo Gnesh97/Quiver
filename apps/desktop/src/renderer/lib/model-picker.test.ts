@@ -1,6 +1,6 @@
 import type { ModelCatalog, ModelSelection } from "@acp/shared";
 import { expect, it } from "vitest";
-import { chatEfforts, chooseChatModel, modelFamily } from "./model-picker";
+import { chatEfforts, chooseChatModel, modelFamily, modelName } from "./model-picker";
 
 const catalog: ModelCatalog = [
   { accountId: "a", adapter: "codex-cli", backupAccountIds: ["b"], models: [
@@ -41,6 +41,16 @@ it("shows Low, Medium and High, plus any higher level the model offers", () => {
   expect(chatEfforts(undefined)).toEqual(["low", "medium", "high"]);
   expect(chatEfforts(["low", "medium", "high"])).toEqual(["low", "medium", "high"]);
   expect(chatEfforts(["xhigh", "max"])).toEqual(["low", "medium", "high", "xhigh", "max"]);
+});
+
+it.each([
+  ["gpt-6.3-astra", "6.3 Astra"],
+  ["claude-haiku-5-5", "Claude Haiku 5.5"],
+  ["gemini-4-neon", "Gemini 4 Neon"],
+  ["gemini-helium", "Gemini Helium"],
+  ["custom-model-id", "custom-model-id"]
+])("displays %s as %s", (id, label) => {
+  expect(modelName(id)).toBe(label);
 });
 
 it("files a model under the family its name says", () => {

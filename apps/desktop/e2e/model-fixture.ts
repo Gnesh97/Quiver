@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { expect, test, vi } from "vitest";
 import { buildModelCatalog } from "../../../packages/core/src/model-selection";
+import { modelName } from "../src/renderer/lib/model-picker";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.dirname(here);
@@ -140,17 +141,12 @@ export async function openChatWork(page: Page) {
 export async function chooseComposerModel(page: Page, target: "Orchestrator" | "Worker" | "Task model" | "Note model", model: string, effort = "High") {
   const tab = target === "Orchestrator" || target === "Worker";
   const button = trigger(page, `${tab ? "Models" : target} ·`);
-  const open = async () => {
-    const menu = await popoverFor(button);
-    if (tab) await menu.getByRole("tab", { name: target, exact: true }).click();
-    else expect(await menu.getByRole("tab").count()).toBe(0);
-    return { menu, panel: tab ? menu.getByRole("tabpanel", { name: target, exact: true }) : menu };
-  };
-  const name = `${model} ${model.startsWith("claude") ? "Claude" : "Codex"} Primary`;
-  const first = await open();
-  await first.panel.getByRole("button", { name, exact: true }).click();
-  await first.menu.waitFor({ state: "detached" });
-  const { menu, panel } = await open();
+  const menu = await popoverFor(button);
+  if (tab) await menu.getByRole("tab", { name: target, exact: true }).click();
+  else expect(await menu.getByRole("tab").count()).toBe(0);
+  const panel = tab ? menu.getByRole("tabpanel", { name: target, exact: true }) : menu;
+  const name = `${modelName(model)} ${model.startsWith("claude") ? "Claude" : "Codex"} Primary`;
+  await panel.getByRole("button", { name, exact: true }).click();
   await panel.getByRole("button", { name, exact: true, pressed: true }).waitFor();
   const reasoning = panel.getByRole("group", { name: "Reasoning", exact: true });
   await reasoning.getByRole("button", { name: effort, exact: true }).click();
