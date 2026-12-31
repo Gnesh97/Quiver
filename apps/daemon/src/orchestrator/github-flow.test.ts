@@ -334,7 +334,6 @@ describe("starting from an open pull request", () => {
     expect(git(task.worktreePath!, "rev-parse", "HEAD")).toBe(headOid);
     if (trackingBranch) expect(git(root, "rev-parse", `refs/remotes/origin/${trackingBranch}`)).toBe(main);
 
-    fs.writeFileSync("C:/Users/polat/AppData/Local/Temp/dbg.txt", [mode, task.status, task.permissionMode, task.profile, JSON.stringify(repo.listArtifactsByTask(id).at(-1)?.payload), JSON.stringify(repo.models.queuedStart(id))].join(" | "));
     expect(task.status).toBe(mode === "immediate" ? "done" : "failed");
     if (mode === "queued") expect(repo.listArtifactsByTask(id).at(-1)?.payload).toMatchObject({
       failure: { failureCode: "NO_CHANGES_PRODUCED" }
