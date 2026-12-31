@@ -112,6 +112,8 @@ export function ChatView(props: ChatViewProps) {
   useImperativeHandle(props.ref, () => ({
     find() {
       setSearchFeed(feedRef.current);
+      // Already open: take the typing back from wherever it went. A new bar focuses itself.
+      document.querySelector<HTMLInputElement>('input[aria-label="Find in conversation"]')?.select();
     }
   }), []);
   const stickToBottomRef = useRef(true);

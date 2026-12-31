@@ -32,3 +32,18 @@ export function matchOffsets(chunks: readonly string[], query: string): TextMatc
   }
   return matches;
 }
+
+/** matchOffsets, but a match never leaves its block: neighbours with the same block are searched together. */
+export function matchBlocks(chunks: readonly string[], blocks: readonly unknown[], query: string): TextMatch[] {
+  const matches: TextMatch[] = [];
+  for (let first = 0, next = 1; first < chunks.length; first = next++) {
+    while (next < chunks.length && blocks[next] === blocks[first]) next++;
+    for (const { start, end } of matchOffsets(chunks.slice(first, next), query)) {
+      matches.push({
+        start: { chunk: start.chunk + first, offset: start.offset },
+        end: { chunk: end.chunk + first, offset: end.offset }
+      });
+    }
+  }
+  return matches;
+}

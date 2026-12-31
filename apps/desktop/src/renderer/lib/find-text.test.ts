@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchOffsets } from "./find-text";
+import { matchBlocks, matchOffsets } from "./find-text";
 
 describe("matchOffsets", () => {
   it("folds Turkish I variants without shifting offsets", () => {
@@ -24,5 +24,11 @@ describe("matchOffsets", () => {
 
   it("returns no matches for an empty query", () => {
     expect(matchOffsets(["abc"], "")).toEqual([]);
+  });
+
+  it("does not match across blocks", () => {
+    expect(matchBlocks(["Copy ", "reply", "Next"], [1, 1, 2], "replynext")).toEqual([]);
+    expect(matchBlocks(["Copy ", "reply", "Next"], [1, 1, 2], "copy reply")).toHaveLength(1);
+    expect(matchBlocks(["a", "next"], [1, 2], "next")[0]!.start).toEqual({ chunk: 1, offset: 0 });
   });
 });
