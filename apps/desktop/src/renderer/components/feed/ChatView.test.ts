@@ -81,6 +81,21 @@ describe("ChatView", () => {
     expect(html).toMatch(/>Hello<[\s\S]*>Answer<[\s\S]*Copy reply[\s\S]*>code<[\s\S]*Copy reply[\s\S]*Still writing/);
   });
 
+  it("offers branching only on the completed reply while another reply streams", () => {
+    const html = renderChat({
+      messages: [
+        message,
+        { ...message, id: "answer", role: "assistant", content: "Answer" },
+        { ...message, id: "system", role: "system", content: "System notice" }
+      ],
+      running: true,
+      streamingText: "Still writing",
+      onBranch: noop
+    });
+    expect(html.match(/Branch from here/g)).toHaveLength(1);
+    expect(html).toMatch(/>Answer<[\s\S]*Copy reply[\s\S]*Branch from here[\s\S]*Still writing/);
+  });
+
   it.each([
     { branch: "loading", props: { loading: true }, body: 'aria-label="Loading the conversation"' },
     { branch: "empty", props: { empty: true }, body: "Start the conversation" },

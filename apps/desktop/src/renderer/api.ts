@@ -320,6 +320,8 @@ export const daemonApi = {
     req<{ session: ChatSession }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/chats`, { method: "POST", body: JSON.stringify(body) }),
   getChatDetail: (c: DaemonConnection, chatId: string) =>
     req<{ session: ChatSession; messages: ChatMessage[]; tasks: Task[] }>(c, `/api/chats/${encodeURIComponent(chatId)}`),
+  branchChat: (c: DaemonConnection, chatId: string, messageId: string) =>
+    req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}/branch`, { method: "POST", body: JSON.stringify({ messageId }) }),
   getChatUsage: (c: DaemonConnection, chatId: string) =>
     req<ChatUsageReport>(c, `/api/chats/${encodeURIComponent(chatId)}/usage`),
   listChatChecks: (c: DaemonConnection, chatId: string) =>

@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProvidersFile } from "@acp/shared";
-import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -73,8 +73,8 @@ function fakeBinary(script = path.join(here, "fake-cli.mjs"), name = "fake-codex
   return wrapper;
 }
 
-async function picture(name: string) {
-  if (shoot) await page.screenshot({ path: path.join(root, "assets/screenshots", `${name}.png`), animations: "disabled" });
+async function picture(name: string, target: Page | Locator = page) {
+  if (shoot) await target.screenshot({ path: path.join(root, "assets/screenshots", `${name}.png`), animations: "disabled" });
 }
 
 beforeAll(async () => {
@@ -1350,6 +1350,58 @@ describe("first run to approved change", () => {
     }
     await page.keyboard.press("Escape");
     await settings.waitFor({ state: "detached" });
+  });
+
+  it("branches from the first reply and opens the original chat from the narrow header", async () => {
+    const header = page.locator("main header").filter({ has: button("Usage") });
+    const title = header.getByRole("heading", { level: 1 });
+    const originalTitle = (await title.textContent())!.trim();
+    const composer = page.getByRole("textbox", { name: "Chat message" });
+    const messages = page.getByRole("log", { name: "Chat messages" });
+    const branch = messages.getByRole("button", { name: "Branch from here", exact: true });
+    const firstQuestion = "What is in this project?";
+    const secondQuestion = "What should we do next?";
+    await composer.fill(firstQuestion);
+    await button("Send").click();
+    await branch.first().waitFor();
+    await composer.fill(secondQuestion);
+    await button("Send").click();
+    await branch.nth(1).waitFor();
+    await branch.first().click();
+
+    await header.getByRole("heading", { name: `${originalTitle} (branch)`, exact: true }).waitFor();
+    await expect.poll(() => composer.evaluate(element => element === document.activeElement)).toBe(true);
+    await messages.getByText(firstQuestion, { exact: true }).waitFor();
+    expect(await branch.count()).toBe(1);
+    expect(await messages.getByText(secondQuestion, { exact: true }).count()).toBe(0);
+
+    const changes = button("Changes");
+    const wasOpen = await changes.getAttribute("aria-pressed") === "true";
+    if (!wasOpen) await changes.click();
+    const size = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      const size = win.getSize();
+      win.setSize(1080, size[1]!);
+      return size;
+    });
+    try {
+      await page.getByRole("complementary", { name: "Changes" }).waitFor();
+      const original = header.getByRole("button", { name: "Open original", exact: true });
+      const originalLabel = original.getByText("Open original", { exact: true });
+      const usageLabel = header.getByRole("button", { name: "Usage", exact: true }).getByText("Usage", { exact: true });
+      await header.getByRole("button", { name: /^(Igor|\d+ (waiting|working|queued|failed|done))/ }).waitFor();
+      await expect.poll(() => originalLabel.evaluate(node => getComputedStyle(node).position)).toBe("absolute");
+      await expect.poll(() => usageLabel.evaluate(node => getComputedStyle(node).position)).toBe("absolute");
+      await expect.poll(() => header.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      await picture("chat-branch", header);
+
+      await original.click();
+      await header.getByRole("heading", { name: originalTitle, exact: true }).waitFor();
+      await messages.getByText(secondQuestion, { exact: true }).waitFor();
+    } finally {
+      await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]!.setSize(width!, height!), size);
+      if (!wasOpen) await changes.click();
+    }
   });
 
   it("fits a 900px window at 200% zoom", async () => {

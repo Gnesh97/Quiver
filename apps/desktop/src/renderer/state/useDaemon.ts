@@ -855,6 +855,16 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     });
   }
 
+  async function handleBranchChat(chatId: string, messageId: string): Promise<boolean> {
+    if (!conn || !selectedWs) return false;
+    const branched = await runAction(async () => {
+      const { session } = await daemonApi.branchChat(conn, chatId, messageId);
+      updateChatSession(session);
+      if (selectedWsRef.current === selectedWs) setSelectedChatId(session.id);
+    });
+    return branched && selectedWsRef.current === selectedWs;
+  }
+
   function handleChatTurn(turn: () => ReturnType<typeof daemonApi.sendChatMessage>): Promise<boolean> {
     return runAction(async () => {
       // A model chosen just before Send must be saved first.
@@ -1482,7 +1492,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
-    handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
+    handleNewChat, handleStartChat, handleBranchChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
