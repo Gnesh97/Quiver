@@ -5,9 +5,10 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { viewOnGithub } from "@/lib/github";
 
 /** Nothing is sent to GitHub before the confirmation here. */
-export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments,
+export function PullRequestActions({ prUrl, prHeadBranch, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments,
   canGetChecks, canFixChecks, onGetChecks, onFixChecks }: {
   prUrl: string | null;
+  prHeadBranch: string | null;
   canPublish: boolean;
   publishing: boolean;
   /** Some task is being published; only one can be at a time. */
@@ -97,7 +98,8 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
           <DialogDescription>
-            {prUrl ? "This sends the task's new changes to GitHub. Others can see them."
+            {prUrl ? (prHeadBranch ? <>This sends the task's changes to <code>{prHeadBranch}</code> on GitHub. Others can see them.</>
+              : "This sends the task's new changes to GitHub. Others can see them.")
               : "This sends the task's branch to GitHub and opens a draft pull request. Others can see it."}
           </DialogDescription>
         </DialogHeader>

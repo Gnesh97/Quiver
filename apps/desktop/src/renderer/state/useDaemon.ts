@@ -1144,7 +1144,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       adoptTaskStart(result, startedIn);
       if (!taskInput.chatSessionId) {
         const key = draftKey({ mode: "newTask", workspaceId: taskInput.workspaceId });
-        setDrafts((prev) => clearSent(prev, key, taskInput.prompt));
+        if (!taskInput.pullRequest) setDrafts((prev) => clearSent(prev, key, taskInput.prompt));
         setSkillChips((prev) => removeSkills(prev, key, taskInput.skills));
       }
       invalidatePreview();

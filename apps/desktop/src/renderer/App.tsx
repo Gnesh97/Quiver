@@ -22,6 +22,7 @@ import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { PlanDrawer } from "./components/composer/PlanDrawer";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { IssueDialog } from "./components/composer/IssueDialog";
+import { PullRequestDialog } from "./components/composer/PullRequestDialog";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
 import { CheckCard } from "./components/feed/CheckCard";
@@ -59,6 +60,7 @@ import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { collectAttachmentRefs } from "./lib/attachments";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
+import { setPopoverOpen } from "./lib/composer-popover";
 import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
 import { quoteWithin } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
@@ -208,6 +210,8 @@ export function App() {
   }
 
   const [issueOpen, setIssueOpen] = useState(false);
+  const [pullRequestWorkspace, setPullRequestWorkspace] = useState<string | null>(null);
+  const pullRequestOpen = pullRequestWorkspace === selectedWs;
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
   const [chatPermissionModes, setChatPermissionModes] = useState<Record<string, PermissionMode>>({});
   const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
@@ -434,9 +438,9 @@ export function App() {
     } else setTerminalOpen((prev) => !prev);
   }
 
-  // The setup, settings and issue dialogs show their own errors: a toast is out of their keyboard reach.
+  // These dialogs show their own errors so the message is within keyboard reach.
   useEffect(() => {
-    if (!error || wizardOpen || settingsOpen || issueOpen || (setupError && showSetupBanner)) return;
+    if (!error || wizardOpen || settingsOpen || issueOpen || pullRequestOpen || (setupError && showSetupBanner)) return;
     const { id, title, description, details } = toastFor(error);
     // Sonner measures a toast only when its content is replaced: a <details> that opens by itself spills out of it.
     const show = (open: boolean) => toast.error(title, {
@@ -453,7 +457,7 @@ export function App() {
     });
     show(false);
     setError(null);
-  }, [error, wizardOpen, settingsOpen, issueOpen, setupError, showSetupBanner, setError]);
+  }, [error, wizardOpen, settingsOpen, issueOpen, pullRequestOpen, setupError, showSetupBanner, setError]);
 
   function showChat(id: string) {
     setSelectedChatId(id);
@@ -990,6 +994,13 @@ export function App() {
                     {githubWs === selectedWs && (
                       <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setIssueOpen(true); }}>From issue</Button>
                     )}
+                    {githubWs === selectedWs && !outdatedDaemon && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => {
+                        setPopoverOpen("model", false);
+                        setError(null);
+                        setPullRequestWorkspace(selectedWs);
+                      }}>From pull request</Button>
+                    )}
                   </> }}
                 />
               ) : undefined}
@@ -1032,13 +1043,14 @@ export function App() {
               <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={checkNotices}
                 verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
                 onVerify={handleVerifyTask}
-                canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt)}
+                canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt && !activeTask.prHeadBranch)}
                 mergeBlocker={activeDetail?.mergeBlocker ?? null}
                 enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge}
                 rebase={activeRebase} mainBranch={mainBranchOf(activeTask)}
                 updating={updatingTaskId === selectedTaskId} onUpdateFromMain={handleUpdateFromMain}
                 pullRequest={{
                   prUrl: activeTask?.prUrl ?? null,
+                  prHeadBranch: activeTask?.prHeadBranch ?? null,
                   canPublish: Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt &&
                     activeTask.workspaceId === githubWs),
                   publishing: publishingTaskId === selectedTaskId,
@@ -1166,6 +1178,14 @@ export function App() {
             return Boolean(spec);
           }}
           onClose={() => { setIssueOpen(false); issueChoice.clear(); setError(null); }} />
+      )}
+      {pullRequestOpen && conn && project && (
+        <PullRequestDialog key={project.id} conn={conn} workspaceId={project.id} mainBranch={project.mainBranch}
+          canStart={quick.valid} busy={starting} error={error} onClearError={() => setError(null)}
+          onStartTask={async (pullRequest) => Boolean(await handleStartTask({
+            ...quickTaskInput, prompt: "Address this pull request.", pullRequest
+          }))}
+          onClose={() => { setPullRequestWorkspace(null); setError(null); }} />
       )}
       {wizardOpen && (
         <SetupWizard

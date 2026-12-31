@@ -2,7 +2,7 @@ import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact,
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
-import type { FailedCheck, ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
+import type { FailedCheck, OpenPullRequestSchema, PullRequestPreviewInput, ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -61,6 +61,14 @@ export interface IssuePreview {
   truncated: boolean;
   /** A spec gets less of the issue than a task does. */
   specTruncated: boolean;
+  hash: string;
+}
+
+export type OpenPullRequest = ReturnType<typeof OpenPullRequestSchema.parse>;
+
+export interface PullRequestPreview {
+  title: string;
+  prompt: string;
   hash: string;
 }
 
@@ -185,6 +193,10 @@ export const daemonApi = {
     req<TaskDiffSummary>(c, `/api/tasks/${encodeURIComponent(taskId)}/diff-summary`),
   previewIssue: (c: DaemonConnection, workspaceId: string, body: IssuePreviewInput) =>
     req<IssuePreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/issues/preview`, { method: "POST", body: JSON.stringify(body) }),
+  listPullRequests: (c: DaemonConnection, workspaceId: string) =>
+    req<OpenPullRequest[]>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/pull-requests`),
+  previewPullRequest: (c: DaemonConnection, workspaceId: string, body: PullRequestPreviewInput) =>
+    req<PullRequestPreview>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/pull-requests/preview`, { method: "POST", body: JSON.stringify(body) }),
   listTasks: (c: DaemonConnection) => req<{ tasks: Task[] }>(c, "/api/tasks"),
   listProviders: (c: DaemonConnection) => req<{ providers: ProviderState[] }>(c, "/api/providers"),
   startAccountLogin: (c: DaemonConnection, body: StartAccountLoginInput) =>

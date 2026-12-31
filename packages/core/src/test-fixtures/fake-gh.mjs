@@ -26,9 +26,10 @@ else if (args[0] === "auth") {
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
 } else if (args[0] === "api" && args[1] === "graphql") {
-  process.stdout.write(JSON.stringify(scenario.reviewThreads ?? [
-    { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }
-  ]));
+  const result = args.includes("--slurp")
+    ? scenario.reviewThreads ?? [{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]
+    : scenario.githubEntities ?? { data: { repository: {} } };
+  process.stdout.write(JSON.stringify(result));
 } else if (args[0] === "pr" && args[1] === "checks") {
   process.stdout.write(JSON.stringify(scenario.checks ?? []));
   process.exitCode = scenario.checksExit ?? 0;
