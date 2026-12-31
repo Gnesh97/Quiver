@@ -277,6 +277,21 @@ describe("WorktreeManager merge operations", () => {
     expect(diff).not.toContain("main-only.txt");
   });
 
+  it("keeps upstream commits merged into an imported branch out of its diff", async () => {
+    const { repo, wt } = await repoWithWorktree();
+    write(wt, "pr.txt", "pr\n"); git(wt, "add", "pr.txt"); git(wt, "commit", "-m", "pr");
+    const base = { commit: head(wt), upstream: "main" };
+    commitMain(repo, "main-only.txt", "m\n");
+    git(repo, "update-ref", "refs/remotes/origin/main", head(repo));
+    await manager.mergeBase(wt, { commit: head(repo) });
+    expect(await manager.getDiff(wt, base)).toBe("");
+    expect(await manager.hasNewCommits(wt, base)).toBe(false);
+    write(wt, "task.txt", "t\n");
+    const diff = await manager.getDiff(wt, base);
+    expect(diff).toContain("task.txt");
+    expect(diff).not.toContain("main-only.txt");
+  });
+
   it("never commits excluded paths", async () => {
     const { wt } = await repoWithWorktree();
     write(wt, ".env", "S=1\n"); write(wt, "a.txt", "x\n");

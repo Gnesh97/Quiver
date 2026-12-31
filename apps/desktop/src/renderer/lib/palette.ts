@@ -7,6 +7,8 @@ export interface PaletteAction {
   key: string;
   group: "Go to" | "New task" | "This task" | "Skills" | "Presets" | "App";
   label: string;
+  /** More text to search than the label shows. */
+  search?: string;
   run: () => void;
 }
 
@@ -50,7 +52,7 @@ export function paletteActions(input: PaletteInput): PaletteAction[] {
     ...input.tasks.map(({ id, prompt, archivedAt }) => {
       const title = prompt.replace(/\s+/g, " ").trim();
       const summary = title.length > 100 ? `${title.slice(0, 100)}...` : title;
-      return add("Go to", `task:${id}`, `Task: ${summary}${archivedAt ? " (archived)" : ""}`, () => input.onOpenTask(id));
+      return { ...add("Go to", `task:${id}`, `Task: ${summary}${archivedAt ? " (archived)" : ""}`, () => input.onOpenTask(id)), search: title };
     }),
     ...Object.values(TASK_PROFILES).map(({ id, label }) => add("New task", `profile:${id}`, `New task: ${label}`, () => input.onSelectProfile(id))),
     ...(canArchive ? [add("This task", "archive-task", "Archive this task", () => input.onArchive(currentTask.id))] : []),

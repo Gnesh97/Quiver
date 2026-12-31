@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { matchOffsets } from "../../lib/find-text";
+import { matchBlocks } from "../../lib/find-text";
 import { Button } from "../ui/button";
 
 function findRanges(container: HTMLElement, query: string): Range[] {
@@ -8,7 +8,9 @@ function findRanges(container: HTMLElement, query: string): Range[] {
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
 
-  return matchOffsets(nodes.map((node) => node.data), query).map(({ start, end }) => {
+  const blocks = nodes.map((node) => node.parentElement?.closest("p,li,pre,h1,h2,h3,h4,h5,h6,td,th,button,blockquote,div"));
+
+  return matchBlocks(nodes.map((node) => node.data), blocks, query).map(({ start, end }) => {
     const range = document.createRange();
     range.setStart(nodes[start.chunk]!, start.offset);
     range.setEnd(nodes[end.chunk]!, end.offset);
@@ -62,6 +64,13 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
     const viewport = container.getBoundingClientRect();
     if (match.top < viewport.top || match.bottom > viewport.bottom) {
       container.scrollTop += match.top - viewport.top - (container.clientHeight - match.height) / 2;
+    }
+    // A long line of a code block has its own sideways scroll.
+    for (let box = current.startContainer.parentElement; box && box !== container; box = box.parentElement) {
+      if (box.scrollWidth <= box.clientWidth) continue;
+      const hit = current.getBoundingClientRect();
+      const frame = box.getBoundingClientRect();
+      if (hit.left < frame.left || hit.right > frame.right) box.scrollLeft += hit.left - frame.left - (box.clientWidth - hit.width) / 2;
     }
     return () => { CSS.highlights.delete("chat-find-current"); };
   }, [container, current]);

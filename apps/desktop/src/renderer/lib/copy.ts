@@ -19,6 +19,8 @@ export const taskPresetCopy = {
   save: "Save as preset",
   name: "Preset name",
   apply: (name: string) => `Apply preset: ${name}`,
+  taken: "A preset with this name exists. Saving replaces it.",
+  skillsLeftOut: "Skills of another project were left out.",
   remove: (name: string) => `Delete preset: ${name}`
 };
 

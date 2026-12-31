@@ -30,6 +30,7 @@ export class RebaseWatcher {
   private readonly checked = new Map<string, { key: string; status: BranchRebaseStatus }>();
   private readonly reported = new Set<string>();
   private running: Promise<void> | null = null;
+  private readonly fetchedAt = new Map<string, number>();
   private stopped = false;
 
   constructor(private readonly deps: RebaseWatcherDeps) {}
@@ -109,6 +110,12 @@ export class RebaseWatcher {
     if (!isWaiting(task)) return;
     const workspace = repo.getWorkspace(task.workspaceId)!;
     const { rootPath, mainBranch } = workspace;
+    // An imported pull request is compared with GitHub's base, which only a fetch moves.
+    if (task.prHeadBranch && Date.now() - (this.fetchedAt.get(rootPath) ?? 0) > 5 * 60_000) {
+      this.fetchedAt.set(rootPath, Date.now());
+      await worktreeManager.fetchBranch(rootPath, mainBranch).catch((err: unknown) =>
+        console.error(`[acp-daemon] could not fetch ${mainBranch}:`, err));
+    }
     const base = await worktreeManager.branchHead(rootPath, mainBranch, task.prHeadBranch ? "origin" : undefined);
     if (!base) {
       this.forget(taskId);

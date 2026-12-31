@@ -283,6 +283,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           const chats = sessions.filter((chat) =>
             chatsBefore[chat.id] === chatUpdatesRef.current[chat.id] && !deletedChatIdsRef.current.has(chat.id));
           remember(seenStatusesRef.current, { chats });
+          // The palette searches the chats of every project, opened or not.
+          setChats((prev) => chats.reduce(upsertChatSession, prev));
         })
         .catch(() => {});
       void daemonApi.listSpecs(c, ws.id)
@@ -1237,10 +1239,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
-  async function handleArchiveTask(id: string) {
+  async function handleArchiveTask(id: string, archived = true) {
     if (!conn) return;
     await runAction(async () => {
-      const { task } = await daemonApi.archiveTask(conn, id, true);
+      const { task } = await daemonApi.archiveTask(conn, id, archived);
       if (deletedTaskIdsRef.current.has(id)) return;
       setTasks((prev) => prev.some((entry) => entry.id === id && entry.updatedAt >= task.updatedAt) ? prev : upsertById(prev, task));
     });

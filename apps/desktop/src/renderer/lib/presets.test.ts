@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loadPresets, savePresets, upsertPreset, type Preset } from "./presets";
+import { loadPresets, presetNameTaken, presetSkills, savePresets, upsertPreset, type Preset } from "./presets";
 
 const preset: Preset = {
   id: "one",
@@ -62,5 +62,13 @@ describe("task presets", () => {
       name: String(index)
     }));
     expect(upsertPreset(previous, preset)).toEqual([preset, ...previous.slice(0, 19)]);
+  });
+
+  it("leaves another project's skills behind and tells a taken name", () => {
+    const saved: Preset = { ...preset, workspaceId: "a", skills: [{ scope: "project", name: "fix" }, { scope: "global", name: "review" }] };
+    expect(presetSkills(saved, "a")).toEqual(saved.skills);
+    expect(presetSkills(saved, "b")).toEqual([{ scope: "global", name: "review" }]);
+    expect(presetNameTaken([preset], " REVIEW ")).toBe(true);
+    expect(presetNameTaken([preset], "Other")).toBe(false);
   });
 });

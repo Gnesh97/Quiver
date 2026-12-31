@@ -42,7 +42,7 @@ export function CommandPalette({ onClose, ...input }: PaletteInput & { onClose: 
               {actions.map((action) => {
                 const shortcut = shortcuts[action.key];
                 return (
-                  <Command.Item key={action.key} value={action.key} keywords={[action.label, group]}
+                  <Command.Item key={action.key} value={action.key} keywords={[action.label, group, action.search ?? ""]}
                     onSelect={() => { dialogRef.current?.close(); onClose(); action.run(); }}
                     className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 data-[selected=true]:bg-accent">
                     <span className="min-w-0 flex-1 break-words">{action.label}</span>
