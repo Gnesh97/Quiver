@@ -14,6 +14,10 @@ export function setPopoverOpen(name: PopoverName, open: boolean) {
   listeners.forEach(listener => listener());
 }
 
+export function openComposerPopoverNextFrame(name: PopoverName) {
+  requestAnimationFrame(() => setPopoverOpen(name, true));
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
