@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, ChatUsageReport, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, TokenUsage, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
@@ -212,7 +212,7 @@ export const daemonApi = {
   resetCooldown: (c: DaemonConnection, id: string) =>
     req<{ provider: ProviderState }>(c, `/api/providers/${encodeURIComponent(id)}/reset-cooldown`, { method: "POST" }),
   getRoutingReport: (c: DaemonConnection) =>
-    req<{ suggestions: RoutingSuggestion[]; totals: { membershipId: string; runs: number; units: number }[] }>(c, "/api/routing/suggestions"),
+    req<{ suggestions: RoutingSuggestion[]; totals: { membershipId: string; runs: number; units: number; usage: TokenUsage }[] }>(c, "/api/routing/suggestions"),
   applyRoutingSuggestion: (c: DaemonConnection, { maxScore, from, to }: RoutingSuggestion) =>
     req<{ ok: true }>(c, "/api/routing/suggestions/apply", { method: "POST", body: JSON.stringify({ maxScore, from, to }) }),
   previewDryRun: (c: DaemonConnection, body: CreateTaskInput) =>
@@ -320,6 +320,8 @@ export const daemonApi = {
     req<{ session: ChatSession }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/chats`, { method: "POST", body: JSON.stringify(body) }),
   getChatDetail: (c: DaemonConnection, chatId: string) =>
     req<{ session: ChatSession; messages: ChatMessage[]; tasks: Task[] }>(c, `/api/chats/${encodeURIComponent(chatId)}`),
+  getChatUsage: (c: DaemonConnection, chatId: string) =>
+    req<ChatUsageReport>(c, `/api/chats/${encodeURIComponent(chatId)}/usage`),
   listChatChecks: (c: DaemonConnection, chatId: string) =>
     req<{ checks: CheckProposal[] }>(c, `/api/chats/${encodeURIComponent(chatId)}/checks`),
   runChatCheck: (c: DaemonConnection, chatId: string, checkId: string) =>

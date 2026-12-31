@@ -438,6 +438,37 @@ describe("first run to approved change", () => {
     await card.waitFor({ state: "hidden" });
   });
 
+  it("shows chat usage with Changes open in a narrow window", async () => {
+    const changes = button("Changes");
+    const wasOpen = await changes.getAttribute("aria-pressed") === "true";
+    if (!wasOpen) await changes.click();
+    const size = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      const size = win.getSize();
+      win.setSize(1080, size[1]!);
+      return size;
+    });
+    try {
+      await page.getByRole("complementary", { name: "Changes" }).waitFor();
+      const header = page.locator("main header").filter({ has: button("Usage") });
+      const usage = header.getByRole("button", { name: "Usage", exact: true });
+      const label = usage.getByText("Usage", { exact: true });
+      await expect.poll(() => label.evaluate(node => getComputedStyle(node).position)).toBe("absolute");
+      await expect.poll(() => header.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+
+      await usage.click();
+      const popover = page.getByRole("dialog", { name: "Usage", exact: true });
+      await popover.getByText("Lead chat", { exact: true }).waitFor();
+      await popover.getByText("Total", { exact: true }).waitFor();
+      await picture("chat-usage");
+      await page.keyboard.press("Escape");
+      await popover.waitFor({ state: "detached" });
+    } finally {
+      await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]!.setSize(width!, height!), size);
+      if (!wasOpen) await changes.click();
+    }
+  });
+
   it("finds text in the conversation and advances the current highlight", async () => {
     const composer = page.getByRole("textbox", { name: "Chat message" });
     await composer.focus();

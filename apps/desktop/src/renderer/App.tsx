@@ -25,6 +25,7 @@ import { IssueDialog } from "./components/composer/IssueDialog";
 import { PullRequestDialog } from "./components/composer/PullRequestDialog";
 import { ActivityView } from "./components/feed/ActivityView";
 import { ChatView } from "./components/feed/ChatView";
+import { UsagePopover } from "./components/feed/UsagePopover";
 import { CheckCard } from "./components/feed/CheckCard";
 import { IgorAvatar } from "./components/igor/IgorAvatar";
 import { IgorStatusCard } from "./components/igor/IgorStatusCard";
@@ -867,6 +868,7 @@ export function App() {
                 header={<>
                   <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
                   {folderBadge(project?.attachedFolders ?? [])}
+                  <UsagePopover conn={conn} chatId={activeChat.id} />
                 </>}
                 companionStatus={igorStatus}
                 paused={chatPaused} accountLabels={accountLabels}
