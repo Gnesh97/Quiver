@@ -158,8 +158,16 @@ describe("skills of a run: selection and permissions", () => {
     expect(prompt).toContain("notes.md\nRead one with get_skill_file");
   });
 
-  it("rejects a task when expanded attachments leave too little room for its selected skill", async () => {
-    const f = setup("claude-code");
+  it.each([
+    { adapter: "claude-code", second: undefined },
+    { adapter: "codex-cli", second: "claude-code" }
+  ])("rejects oversized attachments without charging the Claude account (first choice: $adapter)", async ({ adapter, second }) => {
+    const f = setup(adapter, { second });
+    const claudeAccount = second ? "m2" : "m1";
+    f.providerPool.recordWindowUsage(claudeAccount);
+    if (second) {
+      f.agent.onLaunch = () => { throw Object.assign(new Error("Missing CLI"), { code: "ENOENT", syscall: "spawn" }); };
+    }
     write(path.join(f.global, "mine"), "Read the files before editing.");
     const listed = (await f.skills.list(f.ws.id)).skills;
     const attachments = Array.from({ length: 8 }, (_, i) =>
@@ -176,8 +184,8 @@ describe("skills of a run: selection and permissions", () => {
     await expect(f.orchestrator.startTask(f.ws, task, { skills: [ref("mine")] })).rejects.toMatchObject({
       code: "BAD_REQUEST", message: expect.stringMatching(/shorten the task/i)
     });
-    expect(f.launches).toEqual([]);
-    expect(f.providerPool.listStates()[0]!.activeRuns).toBe(0);
+    expect(f.launches).toHaveLength(second ? 1 : 0);
+    expect(f.providerPool.getState(claudeAccount)).toMatchObject({ activeRuns: 0, windowCount: 1 });
   });
 
   it.each(["claude-code", "antigravity-cli"])("gives no CLI write access to skill folders (%s)", async (id) => {
