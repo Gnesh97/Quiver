@@ -60,6 +60,33 @@ export class InsightStore {
     return (row as { score: number; tier: ModelTier; effort: EffortLevel } | undefined) ?? null;
   }
 
+  sessionUsage(adapterId: string, externalSessionId: string, total: TokenUsage, resumed: boolean): TokenUsage | null {
+    return this.db.transaction(() => {
+      const previous = this.db.prepare(
+        `SELECT input_tokens AS inputTokens, cached_input_tokens AS cachedInputTokens, output_tokens AS outputTokens
+         FROM usage_baselines WHERE adapter = ? AND external_session_id = ?`
+      ).get(adapterId, externalSessionId) as TokenUsage | undefined;
+
+      this.db.prepare(
+        `INSERT INTO usage_baselines (adapter, external_session_id, input_tokens, cached_input_tokens, output_tokens)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(adapter, external_session_id) DO UPDATE SET
+           input_tokens = excluded.input_tokens,
+           cached_input_tokens = excluded.cached_input_tokens,
+           output_tokens = excluded.output_tokens`
+      ).run(adapterId, externalSessionId, total.inputTokens, total.cachedInputTokens, total.outputTokens);
+
+      if (!previous) return resumed ? null : total;
+      const delta = {
+        inputTokens: total.inputTokens - previous.inputTokens,
+        cachedInputTokens: total.cachedInputTokens - previous.cachedInputTokens,
+        outputTokens: total.outputTokens - previous.outputTokens
+      };
+      if (delta.inputTokens < 0 || delta.cachedInputTokens < 0 || delta.outputTokens < 0) return total;
+      return delta;
+    })();
+  }
+
   addRunUsage(runId: string, usage: TokenUsage): void {
     this.db
       .prepare(

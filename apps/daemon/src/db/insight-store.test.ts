@@ -61,7 +61,7 @@ describe("InsightStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(23);
+    expect(db.pragma("user_version", { simple: true })).toBe(24);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...usage(before), issue_number: null, pr_number: null, pr_url: null, branch_pushed: 0,
         selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null, queued_start_json: null, permission_mode: "auto_edit", failure_json: null, ran_with_json: null, pr_head_branch: null, pr_head_oid: null, pr_published_oid: null, archived_at: null });
     expect(new InsightStore(db).listQuota("m1")).toEqual([]);
@@ -85,6 +85,43 @@ describe("InsightStore", () => {
     store.saveQuota("m1", window({ usedRatio: 0.9 }));
     store.saveQuota("m1", window({ usedRatio: 0.1, observedAt: "2026-12-25T09:00:00.000Z" }));
     expect(store.listQuota("m1")).toEqual([window({ usedRatio: 0.9 })]);
+  });
+
+  describe("sessionUsage", () => {
+    const first = { inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 };
+    const next = { inputTokens: 16, cachedInputTokens: 5, outputTokens: 7 };
+    const delta = { inputTokens: 6, cachedInputTokens: 3, outputTokens: 4 };
+
+    it("counts a fresh total, then growth, then zero for a duplicate", () => {
+      const { store } = openStore();
+      expect(store.sessionUsage("codex-cli", "s", first, false)).toEqual(first);
+      expect(store.sessionUsage("codex-cli", "s", next, true)).toEqual(delta);
+      expect(store.sessionUsage("codex-cli", "s", next, true)).toEqual({
+        inputTokens: 0, cachedInputTokens: 0, outputTokens: 0
+      });
+    });
+
+    it("starts a baseline without counting unknown history on resume", () => {
+      const { db, store } = openStore();
+      expect(store.sessionUsage("codex-cli", "s", first, true)).toBeNull();
+      expect(new InsightStore(db).sessionUsage("codex-cli", "s", next, true)).toEqual(delta);
+    });
+
+    it.each(["inputTokens", "cachedInputTokens", "outputTokens"] as const)(
+      "counts the full total when %s drops", (field) => {
+        const { store } = openStore();
+        store.sessionUsage("codex-cli", "s", { ...first, [field]: next[field] + 1 }, false);
+        expect(store.sessionUsage("codex-cli", "s", next, true)).toEqual(next);
+      }
+    );
+
+    it("isolates baselines by adapter and session", () => {
+      const { store } = openStore();
+      store.sessionUsage("codex-cli", "s", first, false);
+      expect(store.sessionUsage("antigravity-cli", "s", next, false)).toEqual(next);
+      expect(store.sessionUsage("codex-cli", "other", next, false)).toEqual(next);
+      expect(store.sessionUsage("codex-cli", "s", next, true)).toEqual(delta);
+    });
   });
 
   it("adds up usage of a run", () => {

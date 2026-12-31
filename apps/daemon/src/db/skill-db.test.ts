@@ -78,7 +78,7 @@ describe("SkillDb", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(23);
+    expect(db.pragma("user_version", { simple: true })).toBe(24);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...(before as object),
       selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null, queued_start_json: null, permission_mode: "auto_edit", failure_json: null, ran_with_json: null, pr_head_branch: null, pr_head_oid: null, pr_published_oid: null, archived_at: null });
     expect(new DaemonRepository(db).skills.listTaskSkills("task-old")).toEqual([]);

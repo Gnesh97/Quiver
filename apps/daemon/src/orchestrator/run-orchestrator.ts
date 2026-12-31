@@ -2026,6 +2026,7 @@ export class RunOrchestrator {
   private async launchRun(context: RunContext, request: LaunchRequest): Promise<TaskRun> {
     context = { ...context, circuitBreaker: this.newCircuitBreaker(), pauseReason: undefined };
     const { taskId, adapter, membership, worktreePath, branchName, workspace, modelChoice } = context;
+    const resumeSessionId = adapter.capabilities.supportsSessionResume ? request.resumeSessionId : null;
     const { repo } = this.deps;
     const choice = modelChoice && (modelChoice.state.nextSelection ?? modelChoice.state.selection);
     const releaseSlot = () => {
@@ -2329,12 +2330,9 @@ export class RunOrchestrator {
         permissionMode: context.permissionMode,
         readOnly
       };
-      cmd =
-        request.resumeSessionId && adapter.capabilities.supportsSessionResume
-          ? adapter.buildResumeCommand({
-              ...input, sessionId: request.resumeSessionId
-            })
-          : adapter.buildCommand(input);
+      cmd = resumeSessionId
+        ? adapter.buildResumeCommand({ ...input, sessionId: resumeSessionId })
+        : adapter.buildCommand(input);
       const env = accountEnv(membership, {
         ...this.taskEnv(taskId),
         ...mcpBridge?.env,
@@ -2478,8 +2476,16 @@ export class RunOrchestrator {
         }
         // Usage and limits are optional: reading them never changes how a run ends.
         try {
-          const usage = adapter.readUsage?.(parsed.data);
-          if (usage) this.deps.repo.insights.addRunUsage(run.id, usage);
+          const reported = adapter.readUsage?.(parsed.data);
+          // One transaction: a baseline that moves without its usage row loses those tokens for good.
+          if (reported) repo.runInTransaction(() => {
+            const sessionId = active.externalSessionId ?? resumeSessionId;
+            // No id at all means a fresh session, so its total is this run's own.
+            const usage = adapter.usageIsSessionTotal && sessionId
+              ? repo.insights.sessionUsage(adapter.id, sessionId, reported, Boolean(resumeSessionId))
+              : reported;
+            if (usage) repo.insights.addRunUsage(run.id, usage);
+          });
         } catch (err: unknown) {
           console.error("[acp-daemon] usage could not be read:", err);
         }

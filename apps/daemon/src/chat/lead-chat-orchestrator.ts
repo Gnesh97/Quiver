@@ -947,7 +947,7 @@ export class LeadChatOrchestrator {
       const child = spawnProcess(command, cmd.args, { cwd: cmd.cwd, env });
       const pid = child.pid;
       const { models } = this.deps.repo;
-      const result = this.collect(session.id, adapter, child, active, quota.line);
+      const result = this.collect(session.id, adapter, child, active, turn.resumeId, quota.line);
       try {
         // Node assigns a PID only after the OS accepts the spawn. Record usage before another launch checks the window.
         if (pid !== undefined) {
@@ -1011,6 +1011,7 @@ export class LeadChatOrchestrator {
     adapter: AdapterContract,
     child: ReturnType<typeof spawnProcess>,
     active: ActiveTurn,
+    resumeId: string | null,
     observeQuota: (data: Record<string, unknown>) => void
   ): Promise<Attempt> {
     const blocks: string[] = [];
@@ -1029,7 +1030,7 @@ export class LeadChatOrchestrator {
         try {
           const lineUsage = adapter.readUsage?.(parsed.data);
           if (lineUsage) {
-            usage = {
+            usage = adapter.usageIsSessionTotal ? lineUsage : {
               inputTokens: (usage?.inputTokens ?? 0) + lineUsage.inputTokens,
               cachedInputTokens: (usage?.cachedInputTokens ?? 0) + lineUsage.cachedInputTokens,
               outputTokens: (usage?.outputTokens ?? 0) + lineUsage.outputTokens
@@ -1073,7 +1074,16 @@ export class LeadChatOrchestrator {
         active.attemptId = undefined;
         if (launched) {
           try {
-            this.deps.repo.insights.addChatUsage(sessionId, usage);
+            const { repo } = this.deps;
+            // One transaction: a baseline that moves without its usage row loses those tokens for good.
+            repo.runInTransaction(() => {
+              const sessionIdOfThisRun = externalSessionId ?? resumeId;
+              // No id at all means a fresh session, so its total is this turn's own.
+              if (adapter.usageIsSessionTotal && usage && sessionIdOfThisRun) {
+                usage = repo.insights.sessionUsage(adapter.id, sessionIdOfThisRun, usage, Boolean(resumeId));
+              }
+              repo.insights.addChatUsage(sessionId, usage);
+            });
           } catch (err) {
             console.error("[acp-daemon] chat usage could not be recorded:", err);
           }

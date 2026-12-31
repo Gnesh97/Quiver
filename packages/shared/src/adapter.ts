@@ -75,6 +75,8 @@ export interface AdapterContract {
   effectiveEffort?(model: string | null, effort: EffortLevel): EffortLevel;
   /** The tokens a parsed line (`ParsedAdapterEvent.data`) reports, or null. */
   readUsage?(data: Record<string, unknown>): TokenUsage | null;
+  /** True when `readUsage` returns the whole session's running total, so a resumed run reports earlier turns again. */
+  usageIsSessionTotal?: boolean;
   /** The account limits a parsed line reports, or []. */
   readQuota?(data: Record<string, unknown>, now: Date): QuotaWindow[];
 }
