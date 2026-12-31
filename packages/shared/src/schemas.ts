@@ -352,6 +352,9 @@ export const CreateWorkspaceInputSchema = z.object({
 });
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 
+export const FileRefDestinationSchema = z.enum(["chat", "worker"]).default("worker");
+export type FileRefDestination = z.infer<typeof FileRefDestinationSchema>;
+
 export const TaskProfileIdSchema = z.enum([
   "quick_fix",
   "spec_feature",

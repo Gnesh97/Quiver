@@ -27,6 +27,20 @@ describe("takeMention", () => {
     });
   });
 
+  it("preserves the comma immediately after the caret", () => {
+    expect(takeMention("See @READM.md, then run tests", 4, 13, "README.md")).toEqual({
+      text: "See @README.md, then run tests",
+      caret: 14,
+    });
+  });
+
+  it("replaces internal commas and dots while preserving the sentence period", () => {
+    expect(takeMention("See @report,draf.v1.md.", 4, 11, "report,draft.v1.md")).toEqual({
+      text: "See @report,draft.v1.md.",
+      caret: 23,
+    });
+  });
+
   it("quotes paths containing spaces", () => {
     expect(takeMention("@", 0, 1, "my dir/a.ts")).toEqual({
       text: '@"my dir/a.ts"',
