@@ -21,19 +21,22 @@ const luna = "gpt-6-luna";
 // Antigravity CLI 1.6.4: "agy models". Its slugs end in the effort; the adapter passes the base name
 // with --effort. Orchestrator entries have no effort level, so they stay Auto-only.
 // Account access may be narrower.
+// Each list is shown as written: strongest first, by tier and then version (vendor model pages, 2026-12-31).
 export const MANUAL_MODELS: Readonly<Record<string, readonly CatalogModel[]>> = {
   "codex-cli": [
     { model: "gpt-6.3-astra", efforts: all, minCliVersion: "0.177.0" },
-    ...["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
-      "gpt-6-sol", "gpt-5.6-luna"].map((model) => ({ model, efforts: all })),
+    ...["gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6.1-terra"]
+      .map((model) => ({ model, efforts: all })),
     // Quiver's adapter also caps Luna at xhigh.
-    { model: luna, efforts: throughXhigh }
+    { model: luna, efforts: throughXhigh },
+    { model: "gpt-5.6-luna", efforts: all }
   ],
-  "claude-code": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2"]
+  "claude-code": ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
     .map((model) => ({ model, efforts: all })),
   "antigravity-cli": [
+    { model: "gemini-4-carbon", efforts: throughHigh },
     ...["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"].map((model) => ({ model, efforts: throughXhigh })),
-    ...["gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"].map((model) => ({ model, efforts: throughHigh }))
+    ...["claude-opus-5-5", "claude-sonnet-5-5"].map((model) => ({ model, efforts: throughHigh }))
   ]
 };
 

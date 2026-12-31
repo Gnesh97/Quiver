@@ -21,7 +21,7 @@ it("says why a task failed before it ran and offers nothing that needs a run", (
 
 it("shows who ran a task and keeps the actions of one that ran", () => {
   const html = render({ runCount: 1, provider: "codex-cli", accountLabel: "Codex Primary", model: "gpt-6.2-sol" });
-  expect(html).toContain("Codex Primary · gpt-6.2-sol");
+  expect(html).toContain("Codex Primary · 6.2 Sol");
   expect(html).toContain("View changes");
   expect(html).toContain("Summarize in chat");
 });

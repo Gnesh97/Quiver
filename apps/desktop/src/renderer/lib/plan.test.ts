@@ -55,7 +55,7 @@ describe("model picker", () => {
 
   it("a removed account stays visible as unavailable", () => {
     expect(describeModelChoice(pickerCatalog.slice(1), pinnedChoice, { codex: "Codex Primary" }))
-      .toEqual({ text: "Codex Primary · gpt-6.2-sol · Max", unavailable: true });
+      .toEqual({ text: "Codex Primary · 6.2 Sol · Max", unavailable: true });
   });
 
   it("a removed model stays visible as unavailable", () => {

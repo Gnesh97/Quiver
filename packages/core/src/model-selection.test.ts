@@ -17,6 +17,19 @@ const accounts = [
 const ready = () => "ready" as const;
 
 describe("manual catalog", () => {
+  it("lists models strongest first within each account", () => {
+    const catalog = buildModelCatalog(accounts);
+    const models = (id: string) => catalog.find(account => account.accountId === id)?.models.map(m => m.model);
+    expect(models("one")).toEqual([
+      "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol",
+      "gpt-6-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"
+    ]);
+    expect(models("two")).toEqual(["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]);
+    expect(models("agy")).toEqual([
+      "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"
+    ]);
+  });
+
   it("rejects Luna max and accepts Luna xhigh with Haiku as backup", () => {
     const schema = selectionSchema(buildModelCatalog(accounts));
     expect(schema.parse(pin)).toEqual(pin);

@@ -57,7 +57,7 @@ it("hands off once with chosen skills and a fresh catalog", async ({ device }) =
   await button("Run").click();
   const history = page.getByRole("region", { name: "Activity log" });
   await history.getByText("Added skill: bug-fix", { exact: true }).waitFor();
-  const handoff = history.getByText("Codex Primary reached its limit. Claude Primary is continuing with claude-haiku-5-5.", { exact: true });
+  const handoff = history.getByText("Codex Primary reached its limit. Claude Primary is continuing with Claude Haiku 5.5.", { exact: true });
   await handoff.waitFor();
   await history.getByText("Finished model check.", { exact: true }).waitFor();
   expect(await handoff.count()).toBe(1);

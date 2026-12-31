@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { expect, vi } from "vitest";
+import { modelName } from "../src/renderer/lib/model-picker";
 import { closePopover, fixtureModels, it, openChatWork, popoverFor, trigger } from "./model-fixture";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -43,17 +44,15 @@ it("opens one composer menu at a time and offers direct model and effort choices
   await vi.waitFor(async () => {
     expect(await rows.count()).toBe(catalog.length);
     for (const { model } of catalog) {
-      expect(await rows.filter({ has: page.getByText(model, { exact: true }) }).count()).toBe(1);
+      expect(await rows.filter({ has: page.getByText(modelName(model), { exact: true }) }).count()).toBe(1);
     }
   });
   const families = orchestrator.getByRole("group", { name: "Model family", exact: true });
   await families.getByRole("button", { name: "Claude", exact: true }).click();
   await vi.waitFor(async () => expect(await rows.count()).toBe(catalog.filter(({ model }) => model.startsWith("claude-")).length));
   await families.getByRole("button", { name: "All", exact: true }).click();
-  const pinned = orchestrator.getByRole("button", { name: "gpt-6.2-sol Codex Primary", exact: true });
+  const pinned = orchestrator.getByRole("button", { name: "6.2 Sol Codex Primary", exact: true });
   await pinned.click();
-  await picker.waitFor({ state: "detached" });
-  await models.click();
   await pinned.and(orchestrator.getByRole("button", { pressed: true })).waitFor();
   const reasoning = orchestrator.getByRole("group", { name: "Reasoning", exact: true });
   for (const name of ["Low", "Medium", "High"]) {

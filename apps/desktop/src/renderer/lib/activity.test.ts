@@ -112,7 +112,7 @@ describe("activityRows", () => {
     };
     const partial = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Interrupted reply" } });
     const out = activityRows(runs, { r1: lines(partial) }, [event], { old: "Codex Primary", next: "Claude Primary" });
-    expect(out.map(({ text }) => text)).toEqual(["Codex Primary reached its limit. Claude Primary is continuing with claude-sonnet-5-6."]);
+    expect(out.map(({ text }) => text)).toEqual(["Codex Primary reached its limit. Claude Primary is continuing with Claude Sonnet 5.6."]);
   });
 
   it("keeps the paused run's work in the feed and clears its partial reply", () => {
