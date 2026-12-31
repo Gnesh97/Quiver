@@ -990,6 +990,7 @@ export const ChatSessionStatusSchema = z.enum(["idle", "running", "awaiting_mode
 export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
 
 export const ChatSessionSchema = z.object({
+  branchedFromChatId: z.string().nullable().default(null),
   leadState: SelectionStateSchema.optional(),
   workerSelection: ModelSelectionSchema.optional(),
   pauseId: z.string().min(1).optional(),
@@ -1063,6 +1064,8 @@ export const UpdateChatSessionInputSchema = z.object({
   .refine(({ leadSelection, workerSelection, revision }) => !(leadSelection || workerSelection) || revision !== undefined,
     { message: "Provide the current revision to change model selections.", path: ["revision"] });
 export type UpdateChatSessionInput = z.infer<typeof UpdateChatSessionInputSchema>;
+
+export const BranchChatInputSchema = z.object({ messageId: z.string().min(1) }).strict();
 
 export const SendChatMessageInputSchema = z.object({
   content: z.string().trim().min(1).max(8000),

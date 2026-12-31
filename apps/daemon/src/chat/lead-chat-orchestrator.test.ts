@@ -10,7 +10,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, VaultConfigSchema } from "@acp/shared";
-import { saveAttachment } from "../storage/attachments.js";
+import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
 import { buildLeadHandoffPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
@@ -146,6 +146,199 @@ afterEach(async () => {
   await lead.stopAll();
   db.close();
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe("branching", () => {
+  const say = (chatId: string, text: string) => lead.sendMessage(chatId, text);
+
+  it("copies the talk up to the reply and leaves the source alone", async () => {
+    const source = newSession();
+    await say(source.id, "one");
+    await say(source.id, "two");
+    const before = repo.listChatMessages(source.id);
+    const sourceSession = repo.getChatSession(source.id);
+    broadcasts.length = 0;
+
+    const branch = lead.branchSession(source.id, before[1]!.id);
+
+    expect(branch).toMatchObject({ title: "Chat (branch)", branchedFromChatId: source.id, externalSessionId: null, status: "idle" });
+    expect(repo.listChatMessages(branch.id)).toEqual(before.slice(0, 2).map((message) => ({
+      ...message, id: expect.any(String), chatSessionId: branch.id
+    })));
+    for (const message of repo.listChatMessages(branch.id)) {
+      expect(before.map(({ id }) => id)).not.toContain(message.id);
+    }
+    expect(repo.listChatMessages(source.id)).toEqual(before);
+    expect(repo.getChatSession(source.id)).toEqual(sourceSession);
+    expect(broadcasts).toEqual([{ kind: "chat.session.updated", session: branch }]);
+  });
+
+  it("sends the history even when the model is unchanged", async () => {
+    const source = pinnedChat();
+    const { message } = await say(source.id, "original question");
+    const branch = lead.branchSession(source.id, message.id);
+
+    await say(branch.id, "new question");
+
+    expect(calls.at(-1)).toMatchObject({ kind: "new", adapter: "codex-cli", input: { model: codexTarget.model } });
+    const { prompt } = calls.at(-1)!.input;
+    expect(prompt).toContain("# Recent Conversation");
+    expect(prompt).toContain("original question");
+    expect(prompt).toContain("new question");
+  });
+
+  it("does not repeat the branch suffix", async () => {
+    const source = newSession();
+    const { message } = await say(source.id, "one");
+    const branch = lead.branchSession(source.id, message.id);
+    const nested = lead.branchSession(branch.id, repo.listChatMessages(branch.id)[1]!.id);
+
+    expect(nested).toMatchObject({ title: "Chat (branch)", branchedFromChatId: branch.id });
+  });
+
+  it("gives the first turn of a branch more than the last 12 messages", async () => {
+    const source = newSession();
+    const longQuestion = `${"word ".repeat(397)}with an ending.`;
+    for (let i = 0; i < 8; i++) {
+      await say(source.id, i === 1 ? longQuestion : `question ${i}`);
+    }
+    const branch = lead.branchSession(source.id, repo.listChatMessages(source.id).at(-1)!.id);
+
+    await say(branch.id, "follow-up");
+
+    expect(calls.at(-1)?.kind).toBe("new");
+    const { prompt } = calls.at(-1)!.input;
+    expect(prompt).toContain("question 0");
+    expect(prompt).toContain(longQuestion);
+    expect(prompt).toContain("Branched from an earlier point of another chat. Tasks mentioned above already ran there; do not start them again");
+  });
+
+  it.each(["claude-code", "antigravity-cli"])("preserves the request and only passes retained attachments on a %s branch", async (adapter) => {
+    createLead([["lead-a", adapter]], (id) => fakeAdapter(id, true));
+    const source = newSession();
+    const attach = (name: string) => saveAttachment(dir, workspace.id, name, Uint8Array.of(1)).ref;
+    const expand = (content: string) => expandAttachmentRefs(content, dir, workspace.id);
+    const addMessage = (role: "user" | "assistant", content: string) =>
+      repo.createChatMessage({ chatSessionId: source.id, role, content, linkedTaskIds: [], membershipId: null });
+    const recent = attach("recent.md");
+    const old = Array.from({ length: 6 }, (_, i) => attach(`old-${i}.md`));
+    addMessage("user", `Old history ${old.join(" ")} ${recent} ${"h".repeat(4_000)}`);
+    const kept = addMessage("user", recent);
+    const answer = addMessage("assistant", "Read the recent attachment.");
+    const branch = lead.branchSession(source.id, answer.id);
+    const request = `${attach("current.md")} End of branch request.`;
+    const current = expand(request);
+    const retained = expand(kept.content);
+    const dirs = [...current.dirs, ...retained.dirs];
+    const agy = adapter === "antigravity-cli";
+    const overhead = promptCost(buildLeadHandoffPrompt({
+      messages: [{ ...kept, content: retained.text }, answer], tasks: [], userMessage: current.text,
+      reason: "Branched from an earlier point of another chat. Tasks mentioned above already ran there; do not start them again",
+      prefix: agy ? `Project directory: ${workspace.rootPath}\n\n` : ""
+    }));
+
+    await say(branch.id, `${"q".repeat(MAX_PROMPT_CHARS - overhead - attachmentArgvCost(dirs) - 1)} ${request}`);
+
+    const { prompt, addDirs } = calls[0]!.input;
+    expect.soft(prompt.slice(-current.text.length)).toBe(current.text);
+    expect.soft(prompt.includes(retained.text)).toBe(true);
+    expect(addDirs).toEqual(agy ? [workspace.rootPath, ...dirs] : dirs);
+  });
+
+  it("resumes its own session after that", async () => {
+    const source = pinnedChat();
+    const { message } = await say(source.id, "one");
+    const branch = lead.branchSession(source.id, message.id);
+    scripts.push(reply("branch reply", "ext-branch"));
+    await say(branch.id, "first branch question");
+
+    await say(branch.id, "second branch question");
+
+    expect(calls.at(-1)).toMatchObject({ kind: "resume", input: { sessionId: "ext-branch" } });
+    expect(repo.getChatSession(source.id)?.externalSessionId).toBe("ext-1");
+  });
+
+  it("branches while the source is replying", async () => {
+    const worker = { mode: "pinned", primary: claudeTarget, fallback: null } as const;
+    const initial = { mode: "pinned", primary: codexTarget, fallback: null } as const;
+    const next = { mode: "auto" } as const;
+    const source = lead.createSession(workspace, { title: "Chat", autoWake: true, leadSelection: initial, workerSelection: worker });
+    const { message } = await say(source.id, "one");
+    const gate = path.join(dir, "finish-source");
+    scripts.push(afterGate(gate, reply("later")));
+    const pending = say(source.id, "two");
+    try {
+      await vi.waitFor(() => expect(calls).toHaveLength(2), WAIT);
+      const running = repo.getChatSession(source.id)!;
+      expect(running.status).toBe("running");
+      lead.updateSession(source.id, { leadSelection: next, revision: running.leadState!.revision });
+
+      const branch = lead.branchSession(source.id, message.id);
+
+      expect(branch).toMatchObject({ autoWake: true, workerSelection: worker, status: "idle",
+        leadState: { selection: next, nextSelection: null }, externalSessionId: null });
+      expect(repo.listChatMessages(branch.id).map(({ content }) => content)).toEqual(["one", "ok"]);
+    } finally {
+      fs.writeFileSync(gate, "");
+      await pending;
+    }
+  });
+
+  it("keeps the branch when the source is deleted", async () => {
+    const source = newSession();
+    const { message } = await say(source.id, "one");
+    const branch = lead.branchSession(source.id, message.id);
+    const copied = repo.listChatMessages(branch.id);
+
+    repo.deleteRows([], source.id);
+
+    expect(repo.getChatSession(source.id)).toBeNull();
+    expect(repo.getChatSession(branch.id)?.branchedFromChatId).toBe(source.id);
+    expect(repo.listChatMessages(branch.id)).toEqual(copied);
+  });
+
+  it("refuses a user message and another chat's message", async () => {
+    const source = newSession();
+    await say(source.id, "one");
+    const [user, assistant] = repo.listChatMessages(source.id);
+
+    expect(() => lead.branchSession(source.id, user!.id)).toThrow(
+      expect.objectContaining({ code: "BAD_REQUEST", message: "Branch from a reply." })
+    );
+    expect(() => lead.branchSession(newSession().id, assistant!.id)).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
+  });
+
+  it("refuses to branch a chat reserved for deletion", async () => {
+    const source = newSession();
+    const { message } = await say(source.id, "one");
+    await lead.prepareChatDeletion(source.id);
+
+    expect(() => lead.branchSession(source.id, message.id)).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+  });
+
+  it("keeps a pinned selection even when its account has been removed", async () => {
+    const source = pinnedChat();
+    const { message } = await say(source.id, "one");
+    createLead([["claude-a", "claude-code"]]);
+
+    const branch = lead.branchSession(source.id, message.id);
+
+    expect(branch.leadState?.selection).toEqual(source.leadState?.selection);
+  });
+
+  it("copies legacy settings and message attribution without attaching the original tasks", () => {
+    const legacy = { membershipId: "codex-b", adapter: "codex-cli", model: codexTarget.model, effort: "high" } as const;
+    const source = repo.createChatSession({ workspaceId: workspace.id, title: "x".repeat(120), ...legacy });
+    const task = settledTask(source.id);
+    const message = repo.createChatMessage({ chatSessionId: source.id, role: "assistant", content: "done",
+      membershipId: legacy.membershipId, linkedTaskIds: [task.id] });
+
+    const branch = lead.branchSession(source.id, message.id);
+
+    expect(branch).toMatchObject({ ...legacy, title: `${"x".repeat(111)} (branch)` });
+    expect(repo.listChatMessages(branch.id)[0]).toMatchObject({ membershipId: legacy.membershipId, linkedTaskIds: [] });
+    expect(repo.listTasksByChatSession(branch.id)).toEqual([]);
+  });
 });
 
 describe("LeadChatOrchestrator", () => {

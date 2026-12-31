@@ -1,8 +1,11 @@
 import type { Artifact, ChatMessage, Task } from "@acp/shared";
+import { MAX_PROMPT_CHARS } from "@acp/shared";
 import { scrubSecretsAndPii } from "@acp/core";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
+import { attachmentArgvCost } from "../storage/attachments.js";
 
 const scrub = (text: string): string => scrubSecretsAndPii(text).text;
+export const DEFAULT_HANDOFF_HISTORY = { messages: 12, chars: 800 } as const;
 
 function leadPreamble(mcpAvailable: boolean): string {
   return [
@@ -36,45 +39,60 @@ export function buildLeadInitialPrompt(
   return clampCliPrompt(prompt, maxChars) === prompt ? prompt : build();
 }
 
-export function buildLeadHandoffPrompt(input: {
-  messages: ChatMessage[];
-  tasks: Task[];
+interface LeadHandoffInput {
+  messages: Array<ChatMessage & { attachmentDirs?: string[] }>;
+  tasks: Array<Task & { attachmentDirs?: string[] }>;
   userMessage: string;
   reason: string;
   mcpAvailable?: boolean;
   skills?: LeadSkillText;
   prefix?: string;
+  /** The current request's attachment directories are already covered by maxChars. */
+  requestAttachmentDirs?: string[];
+  chargeAttachmentDirs?: boolean;
   maxChars?: number;
-}): string {
+  history?: { messages: number; chars: number };
+}
+
+export function buildLeadHandoffPrompt(input: LeadHandoffInput): string {
+  return buildLeadHandoff(input).prompt;
+}
+
+export function buildLeadHandoff(input: LeadHandoffInput) {
   const { chosen } = input.skills ?? {};
   let catalog = input.skills?.catalog;
-  const history = input.messages.slice(-12).map((m) => `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, 800)}`);
-  let taskLines = input.tasks
-    .slice(-10)
-    .map((t) => `- ${t.id} [${t.status}] ${scrub(t.prompt).slice(0, 120)}`)
-    .join("\n");
-  const build = () =>
-    (input.prefix ?? "") + [
+  const limits = input.history ?? DEFAULT_HANDOFF_HISTORY;
+  const history = input.messages.slice(Math.max(0, input.messages.length - limits.messages))
+    .map((m) => ({ line: `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, limits.chars)}`, dirs: m.attachmentDirs ?? [] }));
+  const tasks = input.tasks.slice(-10)
+    .map((t) => ({ line: `- ${t.id} [${t.status}] ${scrub(t.prompt).slice(0, 120)}`, dirs: t.attachmentDirs ?? [] }));
+  const requestDirs = new Set(input.requestAttachmentDirs);
+  const build = () => {
+    const contextDirs = [...new Set([...history, ...tasks].flatMap(({ dirs }) => dirs))].filter((dir) => !requestDirs.has(dir));
+    const maxChars = (input.maxChars ?? MAX_PROMPT_CHARS) - (input.chargeAttachmentDirs ? attachmentArgvCost(contextDirs) : 0);
+    const prompt = (input.prefix ?? "") + [
       leadPreamble(input.mcpAvailable ?? true),
       `\n# Lead Failover Handoff\nReason: ${scrub(input.reason)}`,
-      taskLines ? `\n# Linked Tasks\n${taskLines}` : "",
+      tasks.length ? `\n# Linked Tasks\n${tasks.map(({ line }) => line).join("\n")}` : "",
       chosen ? `\n${chosen}` : "",
       catalog ? `\n${catalog}` : "",
-      history.length ? `\n# Recent Conversation\n${history.join("\n")}` : "",
+      history.length ? `\n# Recent Conversation\n${history.map(({ line }) => line).join("\n")}` : "",
       `\n# Current User Request\n${scrub(input.userMessage)}`
     ]
       .filter(Boolean)
       .join("\n");
+    return { prompt, maxChars, attachmentDirs: [...requestDirs, ...contextDirs] };
+  };
 
   // The CLI prompt is clamped from the end, so old history is dropped before the current request can be cut.
-  let prompt = build();
-  while ((history.length || catalog || taskLines) && clampCliPrompt(prompt, input.maxChars) !== prompt) {
+  let result = build();
+  while ((history.length || catalog || tasks.length) && clampCliPrompt(result.prompt, result.maxChars) !== result.prompt) {
     if (history.length) history.shift();
     else if (catalog) catalog = undefined;
-    else taskLines = "";
-    prompt = build();
+    else tasks.length = 0;
+    result = build();
   }
-  return prompt;
+  return result;
 }
 
 export function buildAutoWakePrompt(task: Task, latestEvidence: Artifact | null): string {

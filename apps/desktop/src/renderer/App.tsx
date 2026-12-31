@@ -1,7 +1,7 @@
 import { sidebarView } from "@/lib/sidebar-actions";
 import { attachedFoldersBadgeText, attachedFoldersTooltip } from "@/lib/attached-folders";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Folder, PanelRight } from "lucide-react";
+import { ArrowLeft, Folder, PanelRight } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { toast } from "sonner";
 import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
@@ -55,6 +55,7 @@ import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
 import { StatusDot } from "./components/shell/StatusDot";
 import { Button } from "./components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
@@ -198,7 +199,7 @@ export function App() {
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
     conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
     handleGetFailedChecks, handleFixChecks, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
-    , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck
+    , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck, handleBranchChat
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
     setView(sidebarView(view, "removed"));
     dispatchInspector("newChat");
@@ -310,6 +311,7 @@ export function App() {
   const [setupRevision, setSetupRevision] = useState(0);
   const [dismissedSetupIds, setDismissedSetupIds] = useState<Set<string>>(() => loadDismissedSetupIds());
   const project = workspaces.find((entry) => entry.id === selectedWs);
+  const originalChat = workspaceChats.find((chat) => chat.id === activeChat?.branchedFromChatId);
   const activeTaskWorkspace = workspaces.find((entry) => entry.id === activeTask?.workspaceId);
 
   function openSettings() {
@@ -867,6 +869,19 @@ export function App() {
                 key={activeChat.id}
                 header={<>
                   <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
+                  {originalChat && (
+                    <TooltipProvider delayDuration={400}>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => showChat(originalChat.id)}>
+                            <ArrowLeft aria-hidden="true" />
+                            <span className="@max-[640px]:sr-only">Open original</span>
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom">Open original</TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  )}
                   {folderBadge(project?.attachedFolders ?? [])}
                   <UsagePopover conn={conn} chatId={activeChat.id} />
                 </>}
@@ -892,6 +907,12 @@ export function App() {
                 onViewChanges={(id) => {
                   openTask(id);
                   ui.setTab("diff");
+                }}
+                onBranch={async (messageId) => {
+                  if (await handleBranchChat(activeChat.id, messageId)) {
+                    setView("chat");
+                    requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-composer]")?.focus());
+                  }
                 }}
                 onQuote={blocked ? undefined : (selection) => {
                   const quoted = quoteWithin(composerText, selection, 8000);

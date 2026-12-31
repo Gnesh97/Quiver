@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { useReadAloud } from "@/state/useReadAloud";
 import { toast } from "sonner";
-import { Copy, Quote } from "lucide-react";
+import { Copy, GitBranch, Quote } from "lucide-react";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { AttachmentCards } from "@/components/AttachmentCards";
@@ -55,6 +55,7 @@ interface ChatViewProps {
   onDiscardTask: (taskId: string) => void;
   onSuggest?: (text: string) => void;
   onQuote?: (text: string) => void;
+  onBranch?: (messageId: string) => void;
   warningFor: (task: Task) => string | null;
   /** What the lead asked for in this conversation and still needs an answer. */
   requests: ReactNode[];
@@ -421,6 +422,11 @@ export function ChatView(props: ChatViewProps) {
                     }}>
                       <Copy /> Copy reply
                     </Button>
+                    {props.onBranch && (
+                      <Button type="button" size="xs" variant="ghost" onClick={() => props.onBranch?.(message.id)}>
+                        <GitBranch aria-hidden="true" /> Branch from here
+                      </Button>
+                    )}
                     <ReadAloudBar reader={reader} messageId={message.id} markdown={message.content} />
                   </div>
                 ) : messageTime(messages, index)}

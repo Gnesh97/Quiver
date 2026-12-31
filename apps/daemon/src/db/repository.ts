@@ -120,6 +120,7 @@ interface MemoryItemRow {
 }
 
 interface ChatSessionRow {
+  branched_from_chat_id: string | null;
   lead_state_json: string | null;
   worker_selection_json: string | null;
   pending_turn_json: string | null;
@@ -157,10 +158,12 @@ type ChatSessionPatch = Partial<
   Pick<
     ChatSession,
     "title" | "membershipId" | "adapter" | "model" | "effort" | "externalSessionId" | "autoWake" | "status"
+    | "branchedFromChatId"
   >
 >;
 
 const CHAT_SESSION_COLUMNS: Record<keyof ChatSessionPatch, string> = {
+  branchedFromChatId: "branched_from_chat_id",
   title: "title",
   membershipId: "membership_id",
   adapter: "adapter",
@@ -357,6 +360,7 @@ const mapMemoryItem = (r: MemoryItemRow): MemoryItem => ({
 });
 
 const mapChatSession = (r: ChatSessionRow): ChatSession => ({
+  branchedFromChatId: r.branched_from_chat_id,
   ...(r.lead_state_json != null && { leadState: readState(r.lead_state_json) }),
   ...(r.worker_selection_json != null && { workerSelection: readChoice(r.worker_selection_json) }),
   ...(r.status === "awaiting_model" && r.pending_turn_json != null && { pauseId: readPendingTurn(r.pending_turn_json).pauseId }),
@@ -1301,6 +1305,7 @@ export class DaemonRepository {
 
   createChatSession(input: {
     workspaceId: string;
+    branchedFromChatId?: string | null;
     title?: string;
     membershipId?: string | null;
     adapter?: string | null;
@@ -1317,13 +1322,14 @@ export class DaemonRepository {
     this.db
       .prepare(
         `INSERT INTO chat_sessions (id, workspace_id, title, membership_id, adapter, model, effort, auto_wake,
-          lead_state_json, worker_selection_json, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
+          lead_state_json, worker_selection_json, branched_from_chat_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`
       )
       .run(
         id, input.workspaceId, input.title ?? "New Chat", input.membershipId ?? null, input.adapter ?? null,
         input.model ?? null, input.effort ?? null, Number(input.autoWake ?? false),
-        lead ? JSON.stringify(initialSelectionState(lead)) : null, worker ? JSON.stringify(worker) : null, now, now
+        lead ? JSON.stringify(initialSelectionState(lead)) : null, worker ? JSON.stringify(worker) : null,
+        input.branchedFromChatId ?? null, now, now
       );
     return this.getChatSession(id)!;
   }
@@ -1375,6 +1381,24 @@ export class DaemonRepository {
       membershipId: input.membershipId ?? null,
       createdAt: new Date().toISOString()
     };
+    this.insertChatMessage(message);
+    return message;
+  }
+
+  copyChatMessages(toChatId: string, messages: ChatMessage[]): void {
+    this.runInTransaction(() => {
+      for (const message of messages) {
+        this.insertChatMessage({
+          ...message,
+          id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+          chatSessionId: toChatId,
+          linkedTaskIds: []
+        });
+      }
+    });
+  }
+
+  private insertChatMessage(message: ChatMessage): void {
     this.db
       .prepare(
         "INSERT INTO chat_messages (id, chat_session_id, role, content, linked_task_ids_json, membership_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -1388,7 +1412,6 @@ export class DaemonRepository {
         message.membershipId,
         message.createdAt
       );
-    return message;
   }
 
   listChatMessages(chatSessionId: string): ChatMessage[] {

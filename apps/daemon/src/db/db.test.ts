@@ -35,7 +35,7 @@ describe("SQLite WAL connection & repository", () => {
     const { id } = repo.createWorkspace({ name: "demo", rootPath: dir });
 
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(24);
+    expect(db.pragma("user_version", { simple: true })).toBe(25);
     expect(repo.getWorkspace(id)?.attachedFolders).toEqual([]);
     expect(repo.getWorkspace(id)?.vaultSubpath).toBeNull();
     const folders = [
@@ -85,7 +85,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db); // idempotent second call
-    expect(Number(db.pragma("user_version", { simple: true }))).toBe(24);
+    expect(Number(db.pragma("user_version", { simple: true }))).toBe(25);
 
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE ? ORDER BY name")
       .all("table", "sqlite_%");
@@ -270,7 +270,7 @@ describe("SQLite WAL connection & repository", () => {
 
     runMigrations(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(24);
+    expect(db.pragma("user_version", { simple: true })).toBe(25);
     const repo = new DaemonRepository(db);
     expect(repo.getTask("task-old")).toMatchObject({
       prompt: "Old task", profile: "quick_fix", permissionMode: "auto_edit", runCount: 1, handoffCount: 0
@@ -372,7 +372,7 @@ describe("SQLite WAL connection & repository", () => {
     const db = openDatabase(path.join(dir, "acp.sqlite"));
     databases.push(db);
     runMigrations(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(24);
+    expect(db.pragma("user_version", { simple: true })).toBe(25);
 
     const repo = new DaemonRepository(db);
     const ws = repo.createWorkspace({ name: "demo", rootPath: dir });
@@ -773,7 +773,8 @@ describe("Phase 3A chat repository", () => {
     vi.setSystemTime(new Date("2026-12-24T06:00:00.000Z"));
     const session = repo.createChatSession({ workspaceId: ws.id });
     expect(session).toMatchObject({
-      title: "New Chat", status: "idle", autoWake: false, membershipId: null, externalSessionId: null
+      title: "New Chat", status: "idle", autoWake: false, membershipId: null, externalSessionId: null,
+      branchedFromChatId: null
     });
     expect(repo.getChatSession(session.id)).toEqual(session);
     expect(repo.getChatSession("missing")).toBeNull();
@@ -797,6 +798,30 @@ describe("Phase 3A chat repository", () => {
       externalSessionId: null, membershipId: "claude-primary", title: "Renamed"
     });
     expect(repo.updateChatSession("missing", { title: "x" })).toBeNull();
+  });
+
+  it("copies branch history in order and retains its origin after source deletion", () => {
+    const { repo, ws } = openRepo("acp-db-branch-");
+    const source = repo.createChatSession({ workspaceId: ws.id });
+    repo.createChatMessage({ chatSessionId: source.id, role: "user", content: "question" });
+    repo.createChatMessage({
+      chatSessionId: source.id, role: "assistant", content: "reply",
+      membershipId: "claude-primary", linkedTaskIds: ["task_1"]
+    });
+    const history = repo.listChatMessages(source.id);
+    const branch = repo.createChatSession({ workspaceId: ws.id, branchedFromChatId: source.id });
+    repo.copyChatMessages(branch.id, history);
+    expect(repo.listChatMessages(source.id)).toEqual(history);
+    repo.deleteRows([], source.id);
+    expect(repo.getChatSession(branch.id)?.branchedFromChatId).toBe(source.id);
+    const copied = repo.listChatMessages(branch.id);
+    expect(copied).toEqual(history.map((message) => ({
+      ...message, id: expect.stringMatching(/^msg_/), chatSessionId: branch.id, linkedTaskIds: []
+    })));
+    for (const message of copied) {
+      expect(history.map((original) => original.id)).not.toContain(message.id);
+    }
+    expect(repo.updateChatSession(branch.id, { branchedFromChatId: null })?.branchedFromChatId).toBeNull();
   });
 
   it("orders messages by insertion and links tasks, detaching them when the session is deleted", () => {
@@ -927,7 +952,7 @@ describe("GitHub columns", () => {
 
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(24);
+    expect(db.pragma("user_version", { simple: true })).toBe(25);
     expect(new DaemonRepository(db).getTask("t")).toMatchObject({ issueNumber: null, prNumber: null, prUrl: null, prHeadBranch: null, prHeadOid: null, branchPushed: false });
     const comment = db.prepare(
       "INSERT INTO diff_comments (id, task_id, file_path, start_line, end_line, body, status, created_at, external_id) VALUES (?, 't', 'a', 1, 1, 'b', 'open', ?, ?)"

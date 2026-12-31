@@ -480,7 +480,7 @@ describe("@acp/shared Phase 3A schemas", () => {
   it("validates chat sessions, messages, and chat inputs", () => {
     expect(ChatSessionSchema.parse(session)).toEqual({
       ...session, membershipId: null, adapter: null, model: null, effort: null,
-      externalSessionId: null, autoWake: false
+      externalSessionId: null, autoWake: false, branchedFromChatId: null
     });
     expect(ChatSessionSchema.safeParse({ ...session, status: "done" }).success).toBe(false);
     const message = { id: "msg_1", chatSessionId: "chat_1", role: "assistant", content: "", createdAt: now };

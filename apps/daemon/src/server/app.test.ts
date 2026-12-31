@@ -1384,6 +1384,25 @@ describe("Task archive", () => {
 });
 
 describe("Daemon Phase 3A routes", () => {
+  it("branches from a reply and rejects invalid or missing messages", async () => {
+    const f = createLeadFixture(() => "");
+    try {
+      const source = f.repo.createChatSession({ workspaceId: f.workspace.id, title: "Chat" });
+      const question = f.repo.createChatMessage({ chatSessionId: source.id, role: "user", content: "one" });
+      const reply = f.repo.createChatMessage({ chatSessionId: source.id, role: "assistant", content: "two" });
+      const url = `/api/chats/${source.id}/branch`;
+      const response = await f.send("POST", url, { messageId: reply.id });
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ session: { title: "Chat (branch)", branchedFromChatId: source.id } });
+      expect((await f.send("POST", url, { messageId: "" })).status).toBe(400);
+      expect((await f.send("POST", url, { messageId: reply.id, extra: true })).status).toBe(400);
+      expect((await f.send("POST", url, { messageId: question.id })).status).toBe(400);
+      expect((await f.send("POST", url, { messageId: "missing" })).status).toBe(404);
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("reports chat usage and returns 404 for a missing chat", async () => {
     const f = createLeadFixture(() => "");
     try {
