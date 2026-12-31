@@ -1,6 +1,6 @@
 import { sidebarView } from "@/lib/sidebar-actions";
 import { attachedFoldersBadgeText, attachedFoldersTooltip } from "@/lib/attached-folders";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Folder, PanelRight } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { toast } from "sonner";
@@ -58,6 +58,8 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
+import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
+import { quoteWithin } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
 import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
@@ -342,11 +344,29 @@ export function App() {
   }, [conn, selectedWs, view]);
 
   // A ref keeps one listener while the handlers change every render.
-  const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  const keyHandlerRef = useRef<(event: KeyboardEvent | ClipboardEvent) => void>(() => {});
   keyHandlerRef.current = (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const context = {
+      inEditable: Boolean(target?.closest("input, textarea, select") || (target instanceof HTMLElement && target.isContentEditable)),
+      inTerminal: Boolean(target?.closest(".xterm")),
+      modalOpen: document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !== null
+    };
+    const redirect = event instanceof KeyboardEvent
+      ? redirectsToComposer({
+          ...context, key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey,
+          altGraph: event.getModifierState("AltGraph"), isComposing: event.isComposing
+        })
+      : canFocusComposer(context);
+    if (redirect) {
+      document.querySelector<HTMLElement>("[data-composer]")?.focus();
+      return;
+    }
+    if (!(event instanceof KeyboardEvent)) return;
     const shortcut = shortcutFor({
       key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
-      inTerminal: event.target instanceof Element && event.target.closest(".xterm") !== null,
+      inTerminal: context.inTerminal,
       modalOpen: document.querySelector("dialog[open], [role=dialog]") !== null,
       unsaved: document.querySelector("[data-unsaved]") !== null
     });
@@ -362,13 +382,16 @@ export function App() {
     const keyboard = () => root.setAttribute("data-keyboard", "");
     const pointer = () => root.removeAttribute("data-keyboard");
     const onKeyDown = (event: KeyboardEvent) => keyHandlerRef.current(event);
+    const onPaste = (event: ClipboardEvent) => keyHandlerRef.current(event);
     window.addEventListener("keydown", keyboard, true);
     window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("paste", onPaste);
     return () => {
       window.removeEventListener("keydown", keyboard, true);
       window.removeEventListener("pointerdown", pointer, true);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("paste", onPaste);
       pointer();
     };
   }, []);
@@ -652,6 +675,8 @@ export function App() {
     waitingForModel: taskWaitingForModel
   });
   const chatMessages = activeChatId ? messagesByChat[activeChatId] : undefined;
+  const history = useMemo(() => promptHistory({ view, mode, workspaceId: selectedWs, messages: chatMessages ?? noMessages, tasks }),
+    [view, mode, chatMessages, tasks, selectedWs]);
   const stream = activeChatId ? streamingByChat[activeChatId] ?? "" : "";
   const visibleChecks = activeChecks.filter(check => check.status !== "dismissed");
   const emptyChat = view === "chat" && (!activeChat || !conn ||
@@ -765,6 +790,12 @@ export function App() {
                 onViewChanges={(id) => {
                   openTask(id);
                   ui.setTab("diff");
+                }}
+                onQuote={blocked ? undefined : (selection) => {
+                  const quoted = quoteWithin(composerText, selection, 8000);
+                  if (quoted === null) return void toast.error("That is too long to quote. Select less text.");
+                  writeComposer(quoted);
+                  document.querySelector<HTMLElement>("[data-composer]")?.focus();
                 }}
                 // Only an empty composer takes an opener: a typed draft is never replaced.
                 onSuggest={composerText ? undefined : writeComposer}
@@ -885,6 +916,7 @@ export function App() {
               onView={setView}
               mode={mode}
               taskId={selectedTaskId}
+              history={history}
               value={composerText}
               onChange={writeComposer}
               onSubmit={() => void submitComposer()}

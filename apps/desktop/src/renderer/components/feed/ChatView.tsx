@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { Copy, Quote } from "lucide-react";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { chatMessageText } from "@/lib/copy";
@@ -10,6 +11,8 @@ import { viewOnGithub } from "@/lib/github";
 import { tickTextContent } from "@/lib/live-clock";
 import { deriveReplyDurationMs, formatDuration, formatFullTimestamp, formatLiveElapsed, formatMessageTimestamp, previousUserMessage } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { quoteAnchorTop } from "@/lib/quote";
+import { Button } from "@/components/ui/button";
 import { SkeletonLines } from "@/components/ui/skeleton";
 import { ActiveWorkersCard } from "./ActiveWorkersCard";
 import { EmptyState } from "./EmptyState";
@@ -42,6 +45,7 @@ interface ChatViewProps {
   onSummarizeTask: (taskId: string) => void;
   onDiscardTask: (taskId: string) => void;
   onSuggest?: (text: string) => void;
+  onQuote?: (text: string) => void;
   warningFor: (task: Task) => string | null;
   /** What the lead asked for in this conversation and still needs an answer. */
   requests: ReactNode[];
@@ -55,6 +59,21 @@ const messageClasses: Record<ChatMessage["role"], string> = {
 };
 
 const prose = "whitespace-pre-wrap break-words text-sm leading-6";
+
+function selectedReply(feed: HTMLElement | null) {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
+  const range = selection.getRangeAt(0);
+  const ancestor = range.commonAncestorContainer;
+  const element = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const reply = element?.closest("[data-assistant-reply]");
+  if (!reply || !feed?.contains(reply)) return null;
+  const text = selection.toString();
+  if (!text.trim()) return null;
+  const rect = range.getBoundingClientRect();
+  const top = quoteAnchorTop(rect, feed.getBoundingClientRect());
+  return top === null ? null : { text, top, left: rect.left + rect.width / 2 };
+}
 
 function messageTime(messages: ChatMessage[], index: number) {
   const message = messages[index];
@@ -265,6 +284,16 @@ export function ChatView(props: ChatViewProps) {
 
   const showLoading = props.loading && messages.length === 0 && !streamingText;
   const showMessages = !showLoading && !props.empty;
+  const [quote, setQuote] = useState<ReturnType<typeof selectedReply>>(null);
+  const canQuote = showMessages && Boolean(props.onQuote);
+  useEffect(() => {
+    setQuote(null);
+    if (!canQuote) return;
+    const update = () => setQuote(selectedReply(feedRef.current));
+    document.addEventListener("selectionchange", update);
+    return () => document.removeEventListener("selectionchange", update);
+  }, [canQuote, workspaceId]);
+
   useEffect(() => {
     const el = feedRef.current;
     // A message just sent always comes into view.
@@ -316,6 +345,7 @@ export function ChatView(props: ChatViewProps) {
           role="log"
           aria-label="Chat messages"
           onScroll={(e) => {
+            setQuote(null);
             const el = e.currentTarget;
             stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
           }}
@@ -326,18 +356,29 @@ export function ChatView(props: ChatViewProps) {
               <div key={message.id} className="flex flex-col gap-2">
                 {message.role === "assistant"
                   ? (
-                    <Markdown
-                      text={message.content}
-                      entityContext={entityContext}
-                      entitySummaries={entitySummaries}
-                      parentSuffixByPath={parentSuffixByPath}
-                      onOpenGithub={viewOnGithub}
-                      onOpenFile={handleOpenFile}
-                      onOpenVaultNote={handleOpenVaultNote}
-                    />
+                    <div data-assistant-reply>
+                      <Markdown
+                        text={message.content}
+                        entityContext={entityContext}
+                        entitySummaries={entitySummaries}
+                        parentSuffixByPath={parentSuffixByPath}
+                        onOpenGithub={viewOnGithub}
+                        onOpenFile={handleOpenFile}
+                        onOpenVaultNote={handleOpenVaultNote}
+                      />
+                    </div>
                   )
                   : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
-                {messageTime(messages, index)}
+                {message.role === "assistant" ? (
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    {messageTime(messages, index)}
+                    <Button type="button" size="xs" variant="ghost" onClick={() => {
+                      void navigator.clipboard.writeText(message.content).catch(() => toast.error("Could not copy reply"));
+                    }}>
+                      <Copy /> Copy reply
+                    </Button>
+                  </div>
+                ) : messageTime(messages, index)}
                 {message.linkedTaskIds.map((taskId) => {
                   const task = props.tasks.find((entry) => entry.id === taskId);
                   return task && (
@@ -361,6 +402,23 @@ export function ChatView(props: ChatViewProps) {
             {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
           </div>
         </div>
+      )}
+      {canQuote && quote && (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="fixed z-50 -translate-x-1/2 -translate-y-full shadow-md"
+          style={{ top: quote.top - 4, left: quote.left }}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            props.onQuote?.(quote.text);
+            document.getSelection()?.removeAllRanges();
+            setQuote(null);
+          }}
+        >
+          <Quote /> Quote in reply
+        </Button>
       )}
     </div>
   );
