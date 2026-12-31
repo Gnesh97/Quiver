@@ -1206,6 +1206,12 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     });
   }
 
+  app.get("/api/chats/:id/usage", (c) => {
+    const chatId = c.req.param("id");
+    if (!deps.repo.getChatSession(chatId)) return c.json({ error: "Chat session not found" }, 404);
+    return c.json(deps.repo.insights.chatUsage(chatId));
+  });
+
   const { checkProposals, specEngine } = deps;
   if (checkProposals) {
     app.get("/api/chats/:id/checks", (c) => {

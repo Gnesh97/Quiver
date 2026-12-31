@@ -1,6 +1,6 @@
 import { quotaUnits, type RunFact } from "@acp/core";
 import { NO_VERDICT_FINDING } from "@acp/shared";
-import type { EffortLevel, EvidenceBundlePayload, ModelTier, QuotaWindow, TokenUsage } from "@acp/shared";
+import type { ChatUsageReport, EffortLevel, EvidenceBundlePayload, ModelTier, QuotaWindow, TokenUsage } from "@acp/shared";
 import type Database from "better-sqlite3";
 
 export interface RepeatedFailure {
@@ -9,6 +9,11 @@ export interface RepeatedFailure {
   sample: string;
   taskCount: number;
 }
+
+const runTokenTotals = `
+  COALESCE(SUM(u.input_tokens), 0) AS inputTokens,
+  COALESCE(SUM(u.cached_input_tokens), 0) AS cachedInputTokens,
+  COALESCE(SUM(u.output_tokens), 0) AS outputTokens`;
 
 /** Account limits, per-run facts and repeated failures. */
 export class InsightStore {
@@ -121,18 +126,55 @@ export class InsightStore {
     });
   }
 
+  addChatUsage(chatSessionId: string, usage: TokenUsage | null): void {
+    this.db.prepare(
+      `INSERT INTO chat_usage (chat_session_id, turns, reported_turns, input_tokens, cached_input_tokens, output_tokens)
+       VALUES (?, 1, ?, ?, ?, ?)
+       ON CONFLICT(chat_session_id) DO UPDATE SET
+         turns = turns + 1,
+         reported_turns = reported_turns + excluded.reported_turns,
+         input_tokens = input_tokens + excluded.input_tokens,
+         cached_input_tokens = cached_input_tokens + excluded.cached_input_tokens,
+         output_tokens = output_tokens + excluded.output_tokens`
+    ).run(chatSessionId, usage ? 1 : 0, usage?.inputTokens ?? 0, usage?.cachedInputTokens ?? 0, usage?.outputTokens ?? 0);
+  }
+
+  chatUsage(chatSessionId: string): ChatUsageReport {
+    const row = this.db.prepare(
+      `SELECT turns, reported_turns AS reportedTurns, input_tokens AS inputTokens,
+         cached_input_tokens AS cachedInputTokens, output_tokens AS outputTokens
+       FROM chat_usage WHERE chat_session_id = ?`
+    ).get(chatSessionId) as (TokenUsage & { turns: number; reportedTurns: number }) | undefined;
+    const tasks = this.db.prepare(
+      `SELECT t.id AS taskId, t.prompt, COUNT(r.id) AS runs,
+         COUNT(CASE WHEN u.input_tokens IS NOT NULL AND u.cached_input_tokens IS NOT NULL
+                    AND u.output_tokens IS NOT NULL THEN 1 END) AS reportedRuns,
+         ${runTokenTotals}
+       FROM tasks t LEFT JOIN task_runs r ON r.task_id = t.id
+       LEFT JOIN run_usage u ON u.run_id = r.id
+       WHERE t.chat_session_id = ? GROUP BY t.id ORDER BY t.created_at, t.rowid`
+    ).all(chatSessionId) as Array<TokenUsage & { taskId: string; prompt: string; runs: number; reportedRuns: number }>;
+    return {
+      lead: row ? {
+        turns: row.turns, reportedTurns: row.reportedTurns,
+        usage: { inputTokens: row.inputTokens, cachedInputTokens: row.cachedInputTokens, outputTokens: row.outputTokens }
+      } : null,
+      tasks: tasks.map(({ taskId, prompt, runs, reportedRuns, ...usage }) => ({
+        taskId, title: Array.from(prompt.split(/[\r\n]/, 1)[0] ?? "").slice(0, 80).join(""), runs, reportedRuns, usage
+      }))
+    };
+  }
+
   /** What each account ran since then. */
-  listUsageTotals(sinceIso: string): { membershipId: string; runs: number; units: number }[] {
+  listUsageTotals(sinceIso: string): { membershipId: string; runs: number; units: number; usage: TokenUsage }[] {
     const rows = this.db
       .prepare(
-        `SELECT r.membership_id AS membershipId, COUNT(*) AS runs,
-           COALESCE(SUM(u.input_tokens), 0) AS inputTokens, COALESCE(SUM(u.cached_input_tokens), 0) AS cachedInputTokens,
-           COALESCE(SUM(u.output_tokens), 0) AS outputTokens
+        `SELECT r.membership_id AS membershipId, COUNT(*) AS runs, ${runTokenTotals}
          FROM task_runs r LEFT JOIN run_usage u ON u.run_id = r.id
          WHERE r.started_at >= ? AND r.membership_id IS NOT NULL GROUP BY r.membership_id ORDER BY r.membership_id`
       )
       .all(sinceIso) as Array<TokenUsage & { membershipId: string; runs: number }>;
-    return rows.map((row) => ({ membershipId: row.membershipId, runs: row.runs, units: quotaUnits(row) }));
+    return rows.map(({ membershipId, runs, ...usage }) => ({ membershipId, runs, units: quotaUnits(usage), usage }));
   }
 
   addFailure(input: { workspaceId: string; taskId: string; signature: string; title: string; sample: string }): void {

@@ -61,7 +61,7 @@ describe("InsightStore", () => {
     runMigrations(db);
     runMigrations(db);
 
-    expect(db.pragma("user_version", { simple: true })).toBe(22);
+    expect(db.pragma("user_version", { simple: true })).toBe(23);
     expect(db.prepare("SELECT * FROM tasks WHERE id = ?").get("task-old")).toEqual({ ...usage(before), issue_number: null, pr_number: null, pr_url: null, branch_pushed: 0,
         selection_state_json: null, continuation_json: null, dispatch_turn_id: null, dispatch_key: null, queued_start_json: null, permission_mode: "auto_edit", failure_json: null, ran_with_json: null, pr_head_branch: null, pr_head_oid: null, pr_published_oid: null, archived_at: null });
     expect(new InsightStore(db).listQuota("m1")).toEqual([]);
@@ -94,6 +94,28 @@ describe("InsightStore", () => {
     expect(usage(db.prepare("SELECT * FROM run_usage").get())).toMatchObject({
       run_id: run.id, input_tokens: 11, cached_input_tokens: 3, output_tokens: 4
     });
+  });
+
+  it("adds up a chat's own tokens and its tasks', and says when a run reported none", () => {
+    const { repo, ws, store } = openStore();
+    const chat = repo.createChatSession({ workspaceId: ws.id, membershipId: "m1" });
+    const task = repo.createTask({ workspaceId: ws.id, prompt: "Fix it\nlong detail", chatSessionId: chat.id });
+    const first = repo.createTaskRun({ taskId: task.id, provider: "codex-cli", membershipId: "m1", pid: 1, logPath: "a" });
+    repo.createTaskRun({ taskId: task.id, provider: "codex-cli", membershipId: "m1", pid: 2, logPath: "b" });
+    const worker = { inputTokens: 100, cachedInputTokens: 40, outputTokens: 7 };
+    store.addRunUsage(first.id, worker);
+    store.addChatUsage(chat.id, { inputTokens: 1, cachedInputTokens: 2, outputTokens: 3 });
+    store.addChatUsage(chat.id, { inputTokens: 1, cachedInputTokens: 2, outputTokens: 3 });
+    store.addChatUsage(chat.id, null);
+
+    expect(store.chatUsage(chat.id)).toEqual({
+      lead: { turns: 3, reportedTurns: 2, usage: { inputTokens: 2, cachedInputTokens: 4, outputTokens: 6 } },
+      tasks: [{ taskId: task.id, title: "Fix it", runs: 2, reportedRuns: 1, usage: worker }]
+    });
+    expect(store.chatUsage("chat_none")).toEqual({ lead: null, tasks: [] });
+    expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toMatchObject([
+      { membershipId: "m1", runs: 2, usage: worker }
+    ]);
   });
 
   it("records usage before the routing is saved", () => {
@@ -173,7 +195,9 @@ describe("InsightStore", () => {
     });
     expect(facts[0]).toMatchObject({ adapter: "codex-cli", score: 5, tier: "balanced", effort: "medium", units: 1 });
     expect(store.listRunFacts("2999-01-01T00:00:00.000Z")).toEqual([]);
-    expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toEqual([{ membershipId: "m1", runs: 8, units: 8 }]);
+    expect(store.listUsageTotals("2000-01-01T00:00:00.000Z")).toEqual([
+      { membershipId: "m1", runs: 8, units: 8, usage: { inputTokens: 8000, cachedInputTokens: 0, outputTokens: 0 } }
+    ]);
   });
 
   it("excludes pinned runs from routing facts while counting their usage", () => {
@@ -191,7 +215,9 @@ describe("InsightStore", () => {
     const auto = judgedRun({ mode: "auto" });
     const since = "2000-01-01T00:00:00.000Z";
     expect(store.listRunFacts(since).map((fact) => fact.taskId)).toEqual([auto]);
-    expect(store.listUsageTotals(since)).toEqual([{ membershipId: "one", runs: 2, units: 2 }]);
+    expect(store.listUsageTotals(since)).toEqual([
+      { membershipId: "one", runs: 2, units: 2, usage: { inputTokens: 2000, cachedInputTokens: 0, outputTokens: 0 } }
+    ]);
   });
 
   /** Tasks with one completed run each, for the cases below. */

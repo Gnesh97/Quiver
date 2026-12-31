@@ -131,6 +131,7 @@ export class AntigravityCliAdapter implements AdapterContract {
     const usage = data.event === "result" ? asRecord(asRecord(data.result)?.usage) : null;
     if (!usage) return null;
     const output = Number(usage.output_tokens ?? 0) + Number(usage.thinking_tokens ?? 0);
+    // Measured on agy 1.6.7: input_tokens does not include cache_read_tokens (which can exceed it), so nothing is subtracted.
     return tokenUsage(usage.input_tokens, usage.cache_read_tokens, output);
   }
 
