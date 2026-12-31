@@ -31,9 +31,10 @@ export function speakableText(markdown: string): string {
     })
     .replace(/^[ \t]*(?:>[ \t]*|#{1,6} |[-*+] |\d+[.)] )+/gm, "")
     .replace(/^[ \t]*(?:[-*_]{3,}|={3,})[ \t]*$/gm, "")
+    // Only markup goes: "<=" and "=>" are part of the sentence, and a tag in inline code is what it names.
+    .replace(/(`[^`\n]*`)|<((?:pull request|issue) \d+|link)>|<\/?(?:br|details|summary|sub|sup|kbd)[ \t]*\/?>/gi,
+      (_, code, target) => code ?? target ?? "")
     .replace(/`([^`\n]*)`|(\*\*|~~|\*|(?<!\w)__?)(?=\S)(.+?)\2/g, "$1$3")
-    // Only markup goes: "<=" and "=>" are part of the sentence.
-    .replace(/<((?:pull request|issue) \d+|link)>|<\/?(?:br|details|summary|sub|sup|kbd)[ \t]*\/?>/gi, "$1")
     .replace(/`/g, "")
     .replace(/(?:[A-Za-z]:)?(?:[\w.~-]*[/\\])*[\w.-]+\.\w+:\d+\b/g, location => {
       const colon = location.lastIndexOf(":");

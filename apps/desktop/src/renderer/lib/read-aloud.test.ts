@@ -25,6 +25,7 @@ describe("speakableText", () => {
 
   it("keeps operators, inline triple backticks and quoted paragraphs, skips quoted code", () => {
     expect(speakableText("Continue while `count <= limit`.")).toBe("Continue while count <= limit.");
+    expect(speakableText("Use `<kbd>` for keys.<br>")).toBe("Use <kbd> for keys.");
     expect(speakableText("```x``` is inline.\nMore text.")).toBe("x is inline.\nMore text.");
     expect(speakableText("> ```\n> secret()\n> ```\n> after")).toBe("Code skipped.\nafter");
     expect(speakableText("> one\n>\n> two")).toBe("one\n\ntwo");
