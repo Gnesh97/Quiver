@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { inertMergeOptions } from "./rebase-check.js";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
