@@ -28,7 +28,7 @@ describe("publishing a task: push safety and scrubbing", () => {
     }
     const res = await publish();
     expect(res.status).toBe(409);
-    expect(res.body.error).toContain({ advanced: "GitHub did not accept", closed: "not open", secret: "A secret" }[mode]);
+    expect(res.body.error).toContain({ advanced: "The pull request branch changed", closed: "not open", secret: "A secret" }[mode]);
     expect(remoteHead("fix")).toBe(remote);
     expect(creates()).toEqual([]);
   });

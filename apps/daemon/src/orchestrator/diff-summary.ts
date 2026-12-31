@@ -3,6 +3,10 @@ import type { WorktreeManager } from "@acp/core";
 import { EvidenceBundlePayloadSchema, type Task, type TaskDiffSummary, type TaskDiffSummaryFile } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
 
+export function taskDiffBase<T extends string | undefined>(task: Task | null, mainBranch: T) {
+  return task?.prHeadOid ? { commit: task.prHeadOid } : mainBranch;
+}
+
 const pathEscapes = {
   a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", '"': '"', "\\": "\\"
 };
@@ -122,10 +126,10 @@ export function createTaskDiffSummaryService(deps: TaskDiffSummaryServiceDeps): 
 
   async function loadSummary(task: Task): Promise<{ summary: TaskDiffSummary; cacheable: boolean }> {
     if (task.worktreePath && pathExists(task.worktreePath)) {
-      const baseBranch = deps.repo.getWorkspace(task.workspaceId)?.mainBranch;
+      const base = taskDiffBase(task, deps.repo.getWorkspace(task.workspaceId)?.mainBranch);
       try {
         return {
-          summary: summarizeUnifiedDiff(await deps.worktreeManager.getDiff(task.worktreePath, baseBranch)),
+          summary: summarizeUnifiedDiff(await deps.worktreeManager.getDiff(task.worktreePath, base)),
           cacheable: true
         };
       } catch {

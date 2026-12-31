@@ -231,14 +231,17 @@ export class GithubFlow {
     const rules = pathRules(config, worktreePath);
 
     const target = task.prHeadBranch ?? branch;
-    const remoteBase = task.prHeadOid ?? `refs/remotes/origin/${base}`;
+    let expectedHead: string | undefined;
+    let remoteBase: string;
     if (task.prHeadBranch) {
       if (!task.prHeadOid || !task.prNumber || target === base ||
           task.prUrl?.toLowerCase() !== `https://github.com/${remoteRepo}/pull/${task.prNumber}`.toLowerCase()) {
         throw codedError("CONFLICT", "The pull request changed. Look at it again.");
       }
+      expectedHead = repo.getTaskPublishedPrHead(task.id) ?? task.prHeadOid;
+      remoteBase = expectedHead;
     } else {
-      await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
+      remoteBase = await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
       if ((await worktreeManager.commitsAhead(rootPath, remoteBase, `refs/heads/${base}`)).length > 0) {
         throw codedError("CONFLICT", `Your ${base} branch has commits that are not on GitHub. Push them first.`);
       }
@@ -248,7 +251,8 @@ export class GithubFlow {
     const tested = await worktreeManager.headCommit(worktreePath);
     const scanBase = task.prHeadOid ?? base;
     await checkBranch(worktreeManager, worktreePath, scanBase, rules);
-    if ((await worktreeManager.commitsAhead(worktreePath, remoteBase, tested)).length === 0) {
+    const outgoing = await worktreeManager.commitsAhead(worktreePath, remoteBase, tested);
+    if (outgoing.length === 0) {
       throw codedError("CONFLICT", "This task has no changes to publish.");
     }
     const denied = (await worktreeManager.pathsInCommits(worktreePath, remoteBase, tested)).filter(rules.blocked);
@@ -285,10 +289,22 @@ export class GithubFlow {
       throw codedError("CONFLICT", `The push address of origin is not ${remoteRepo}, so nothing was sent. ` +
         "Look at `git remote get-url --push --all origin` and remove pushurl or pushInsteadOf from your git settings.");
     }
+    if (expectedHead) {
+      const remoteHead = await onGithub("The pull request branch could not be read from GitHub", worktreeManager.remoteBranchHead(worktreePath, target));
+      if (remoteHead !== expectedHead) {
+        throw codedError("CONFLICT", "The pull request branch changed on GitHub. Start a task from its current head.");
+      }
+      const mainOnGithub = await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
+      const outgoingSet = new Set(outgoing);
+      const localOnly = await worktreeManager.commitsAhead(rootPath, mainOnGithub, `refs/heads/${base}`);
+      if (localOnly.some((commit) => outgoingSet.has(commit))) {
+        throw codedError("CONFLICT", `This update includes commits from local ${base} that are not on GitHub. Remove those commits from the task before publishing.`);
+      }
+    }
     if (stopRequested()) throw codedError("CONFLICT", "Stopped before anything was sent.");
 
-    await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, target));
-    repo.setTaskBranchPushed(task.id);
+    await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, target, undefined, expectedHead));
+    repo.setTaskBranchPushed(task.id, expectedHead ? tested : null);
     // Same status: tells the user's windows, also when no pull request follows.
     orchestrator.setTaskStatus(task.id, "ready_to_merge");
     const created = !pr;

@@ -848,8 +848,14 @@ export class DaemonRepository {
     return this.getTask(id);
   }
 
-  setTaskBranchPushed(id: string): void {
-    this.db.prepare("UPDATE tasks SET branch_pushed = 1, updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+  getTaskPublishedPrHead(id: string): string | null {
+    const row = this.db.prepare("SELECT pr_published_oid FROM tasks WHERE id = ?").get(id) as { pr_published_oid: string | null } | undefined;
+    return row?.pr_published_oid ?? null;
+  }
+
+  setTaskBranchPushed(id: string, publishedPrHead: string | null = null): void {
+    this.db.prepare("UPDATE tasks SET branch_pushed = 1, pr_published_oid = ?, updated_at = ? WHERE id = ?")
+      .run(publishedPrHead, new Date().toISOString(), id);
   }
 
   setTaskWorktree(id: string, worktreePath: string, branchName: string): Task | null {
