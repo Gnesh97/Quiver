@@ -31,7 +31,7 @@ interface SidebarProps {
   onWrite: () => void;
   onSelectChat: (id: string) => void;
   onSelectTask: (task: Task) => void;
-  onArchiveTask?: (id: string) => void;
+  onArchiveTask?: (id: string, archived: boolean) => void;
   onRenameChat?: (id: string, title: string) => void;
   onDeleteChat?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
   onDeleteTask?: (id: string, confirmation?: { stopRunning?: boolean; discardChanges?: boolean }) => void;
@@ -54,7 +54,8 @@ export function Sidebar(props: SidebarProps) {
   const renameFinished = useRef(false);
   const [renameChosen, setRenameChosen] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ kind: "chat" | "task"; id: string; message: string; confirmation: { stopRunning?: boolean; discardChanges?: boolean } } | null>(null);
-  const { chats, quickTasks } = sidebarRows(props.chats, props.tasks, props.workspaceId);
+  const [showArchived, setShowArchived] = useState(false);
+  const { chats, quickTasks, archived } = sidebarRows(props.chats, props.tasks, props.workspaceId);
 
   function askDeleteTask(task: Task) {
     setPendingDelete({ kind: "task", id: task.id, ...deletionPrompt([task]) });
@@ -70,6 +71,8 @@ export function Sidebar(props: SidebarProps) {
     const active = task.id === props.selectedTaskId && props.view === "task";
     const warning = props.warningFor(task);
     const canArchive = props.onArchiveTask && (task.status === "done" || task.status === "failed");
+    const archive = () => props.onArchiveTask?.(task.id, !task.archivedAt);
+    const archiveLabel = task.archivedAt ? "Restore" : "Archive";
     return (
       <ContextMenu key={task.id}>
         <ContextMenuTrigger asChild>
@@ -89,15 +92,15 @@ export function Sidebar(props: SidebarProps) {
               {warning && <span className="w-full truncate pl-4 text-xs text-attention">{warning}</span>}
             </button>
             {canArchive && (
-              <button type="button" onClick={() => props.onArchiveTask?.(task.id)}
+              <button type="button" onClick={archive}
                 className="absolute right-1 top-1 rounded px-1.5 py-0.5 text-xs opacity-0 hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100">
-                Archive
+                {archiveLabel}
               </button>
             )}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent className={cn(pendingDelete?.id === task.id && handOffFocus)}>
-          {canArchive && <ContextMenuItem onSelect={() => props.onArchiveTask?.(task.id)}>Archive</ContextMenuItem>}
+          {canArchive && <ContextMenuItem onSelect={archive}>{archiveLabel}</ContextMenuItem>}
           <ContextMenuItem variant="destructive" onSelect={() => askDeleteTask(task)}>Delete</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -191,6 +194,13 @@ export function Sidebar(props: SidebarProps) {
             <h2 className="px-2 pt-2 text-xs font-medium text-subtle-foreground">Quick tasks</h2>
             {quickTasks.length === 0 && <p className="px-2 text-xs text-muted-foreground">No quick tasks yet.</p>}
             {quickTasks.map(taskRow)}
+            {archived.length > 0 && (
+              <button type="button" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}
+                className={cn(row, "text-xs text-muted-foreground")}>
+                Archived ({archived.length})
+              </button>
+            )}
+            {showArchived && archived.map(taskRow)}
           </div>
 
           <button type="button" aria-pressed={props.view === "specs"} onClick={props.onOpenSpecs} className={cn(row, props.view === "specs" && selected)}>

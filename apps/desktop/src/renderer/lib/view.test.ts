@@ -15,6 +15,7 @@ describe("sidebarRows", () => {
     ], "w");
     expect(rows.chats).toEqual([{ chat: chat("c", "1"), tasks: [] }]);
     expect(rows.quickTasks).toEqual([]);
+    expect(rows.archived.map((t) => t.id)).toEqual(["b", "a"]);
   });
   it("nests tasks under their chat and keeps the rest as quick tasks, newest first", () => {
     const rows = sidebarRows(

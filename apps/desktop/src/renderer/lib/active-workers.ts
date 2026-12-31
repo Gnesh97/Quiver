@@ -94,7 +94,7 @@ export function selectActiveWorkers(
   }
 
   const items = tasks.flatMap((task) => {
-    if (task.workspaceId !== workspaceId) return [];
+    if (task.workspaceId !== workspaceId || task.archivedAt) return [];
     const state = displayState(task, opts);
     return state ? [workerItem(task, state, opts.providers ?? [])] : [];
   }).sort((a, b) =>
