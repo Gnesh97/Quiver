@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { daemonApi } from "../api";
-import { collectAttachmentRefs, insertAttachmentRefs, splitAttachmentRefs, transferKind } from "./attachments";
+import { collectAttachmentRefs, joinDraft, refName, splitAttachmentRefs, splitDraft, transferKind } from "./attachments";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -30,21 +30,6 @@ it("preserves surrounding text and extracts the attachment name", () => {
     { type: "attachment", ref, name: "a.png" },
     { type: "text", value: " now" },
   ]);
-});
-
-it("replaces the selection and separates file references from surrounding words", () => {
-  const refs = ["@README.md", "@attachment:0123456789/a.png"];
-  const inserted = `see ${refs.join(" ")} `;
-  expect(insertAttachmentRefs("see-old-now", 3, 8, refs)).toEqual({
-    text: inserted + "now", caret: inserted.length,
-  });
-});
-
-it("places the caret after an existing separator so a project reference is complete", () => {
-  const text = "see @README.md now";
-  expect(insertAttachmentRefs("see now", 3, 3, ["@README.md"])).toEqual({
-    text, caret: text.indexOf("now"),
-  });
 });
 
 it("resolves disk paths and uploads only outside files and pathless clipboard files", async () => {
@@ -81,4 +66,21 @@ it("resolves disk paths and uploads only outside files and pathless clipboard fi
     refs: ['@"Project notes.md"', "@attachment:0123456789/outside.pdf", "@attachment:9876543210/screenshot.png"],
     rejected: 2, outsideFolder: true,
   });
+});
+
+it.each([
+  ["", ["@README.md"]],
+  ["Look at this", ["@attachment:0123456789/a.png", '@"docs/my notes.md"']],
+  ["a line\n", ["@src/x.ts"]]
+])("keeps %j and its attachments apart", (text, refs) => {
+  expect(splitDraft(joinDraft(text, refs))).toEqual({ text, refs });
+});
+
+it("leaves a draft without attachments as it was typed", () => {
+  expect(joinDraft("see @README.md", [])).toBe("see @README.md");
+  expect(splitDraft("see @README.md")).toEqual({ text: "see @README.md", refs: [] });
+});
+
+it("names a file by its last part", () => {
+  expect(refName('@"docs/my notes.md"')).toBe("my notes.md");
 });

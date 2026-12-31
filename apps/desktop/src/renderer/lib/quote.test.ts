@@ -1,3 +1,4 @@
+import { joinDraft, splitDraft } from "./attachments";
 import { describe, expect, it } from "vitest";
 import { quoteAnchorTop, quoteWithin, quoteInto } from "./quote";
 
@@ -30,4 +31,9 @@ it("keeps the quote button inside the visible feed", () => {
   expect(quoteAnchorTop({ top: -200, bottom: 320 }, feed)).toBe(132);
   expect(quoteAnchorTop({ top: -200, bottom: 50 }, feed)).toBeNull();
   expect(quoteAnchorTop({ top: 600, bottom: 620 }, feed)).toBeNull();
+});
+
+it("quotes into the typed text, not after the attached files", () => {
+  const next = quoteWithin(joinDraft("hi", ["@a.png"]), "said", 100)!;
+  expect(splitDraft(next)).toEqual({ text: "hi\n\n> said\n\n", refs: ["@a.png"] });
 });

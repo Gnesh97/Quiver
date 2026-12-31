@@ -1061,6 +1061,7 @@ export function App() {
                   onGetComments: (includeOutsiders) => void handleGetReviewComments(includeOutsiders)
                     .then((added) => { if (added) ui.setTab("diff"); }),
                   canGetChecks: Boolean(activeTask?.prUrl && activeTask.workspaceId === githubWs),
+                  needsPullRequest: Boolean(activeTask && !activeTask.prUrl && activeTask.workspaceId === githubWs),
                   canFixChecks: Boolean(canOpenWorktree && !taskPause && activeTask && !publishingTaskId &&
                     !["queued", "running", "verifying", "needs_approval"].includes(activeTask.status)),
                   onGetChecks: handleGetFailedChecks,
