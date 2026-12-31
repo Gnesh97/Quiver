@@ -224,6 +224,66 @@ describe("first run to approved change", () => {
     }
   });
 
+  it("keeps the model menu open after Change model from the palette", async () => {
+    await button("Feature specs").click();
+    await button("Search or jump").click();
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("combobox").fill("Change model");
+    await palette.getByRole("option", { name: "Change model", exact: true }).click();
+    await palette.waitFor({ state: "detached" });
+    const models = page.getByRole("dialog", { name: "Models", exact: true, includeHidden: true });
+    await models.getByRole("tab", { name: "Worker", exact: true }).click();
+    await models.getByRole("group", { name: "Permission mode" }).waitFor();
+    await page.keyboard.press("Escape");
+    await models.waitFor({ state: "detached" });
+  });
+
+  it("saves a task preset and applies it from the palette in Chat", async () => {
+    const draft = page.getByRole("textbox", { name: "Chat message" });
+    await draft.fill("Keep this chat draft");
+    await button("Quick task").click();
+    const model = page.getByRole("button", { name: /^Task model ·/ });
+    const menu = page.getByRole("dialog", { name: "Task model", exact: true, includeHidden: true });
+    await model.click();
+    const profile = menu.getByRole("combobox", { name: "Task type" });
+    await profile.selectOption("deep_debug");
+    await menu.getByRole("button", { name: "Full auto", exact: true }).click();
+    await menu.getByRole("button", { name: "Save as preset", exact: true }).click();
+    await menu.getByRole("textbox", { name: "Preset name" }).fill("Debug setup");
+    await menu.getByRole("button", { name: "Save", exact: true }).click();
+    await profile.selectOption("quick_fix");
+    await menu.getByRole("button", { name: "Auto-edit", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+
+    await model.click();
+    await menu.getByRole("button", { name: "Apply preset: Debug setup" }).click();
+    expect(await profile.inputValue()).toBe("deep_debug");
+    await profile.selectOption("quick_fix");
+    await menu.getByRole("button", { name: "Auto-edit", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+    await button("Chat").click();
+    await button("Search or jump").click();
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("combobox").fill("Debug setup");
+    await palette.getByRole("option", { name: "Apply preset: Debug setup", exact: true }).click();
+    await page.getByRole("button", { name: "Quick task", exact: true, pressed: true }).waitFor();
+    expect(await model.getAttribute("aria-label")).toContain("Full auto");
+
+    await model.click();
+    expect(await profile.inputValue()).toBe("deep_debug");
+    await menu.getByRole("button", { name: "Delete preset: Debug setup" }).click();
+    await menu.getByRole("button", { name: "Apply preset: Debug setup" }).waitFor({ state: "detached" });
+    await profile.selectOption("quick_fix");
+    await menu.getByRole("button", { name: "Auto-edit", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+    await button("Chat").click();
+    expect(await draft.inputValue()).toBe("Keep this chat draft");
+    await draft.clear();
+  });
+
   it("runs a quick task and shows its steps and changes", async () => {
     await button("Quick task").click();
     const model = page.getByRole("button", { name: /^Task model ·/ });

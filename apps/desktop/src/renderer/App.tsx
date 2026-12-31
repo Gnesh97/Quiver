@@ -5,7 +5,7 @@ import { Folder, PanelRight } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { toast } from "sonner";
 import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { Artifact, AttachedFolder, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, Task, TaskProfileId } from "@acp/shared";
+import type { Artifact, AttachedFolder, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, SkillRef, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -60,12 +60,13 @@ import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
 import { collectAttachmentRefs } from "./lib/attachments";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
-import { setPopoverOpen } from "./lib/composer-popover";
+import { openComposerPopoverNextFrame, setPopoverOpen } from "./lib/composer-popover";
 import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
 import { quoteWithin } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
-import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskStatusLabel } from "./lib/copy";
+import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskPresetCopy, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
+import { loadPresets, presetNameTaken, presetSkills, savePresets, upsertPreset, type Preset } from "./lib/presets";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
@@ -83,6 +84,55 @@ const noMessages: ChatMessage[] = [];
 /** The one reading column that messages, composer and context strip share. */
 const column = "mx-auto flex min-h-0 w-full max-w-[760px] flex-col gap-3 px-4";
 type SettingsTab = "accounts" | "project" | "notes" | "skills" | "usage" | "service" | "appearance";
+
+function PresetOptions({ presets, onSave, onApply, onDelete }: {
+  presets: Preset[];
+  onSave: (name: string) => void;
+  onApply: (preset: Preset) => void;
+  onDelete: (id: string) => void;
+}) {
+  const [name, setName] = useState<string | null>(null);
+  const taken = name !== null && presetNameTaken(presets, name);
+  return (
+    <div className="grid w-full min-w-0 gap-1">
+      {name === null ? (
+        <Button type="button" size="sm" variant="ghost" className="justify-self-start" onClick={() => setName("")}>
+          {taskPresetCopy.save}
+        </Button>
+      ) : (
+        <form className="flex items-center gap-1" onSubmit={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!name.trim()) return;
+          onSave(name.trim());
+          setName(null);
+        }}>
+          <input autoFocus aria-label={taskPresetCopy.name} placeholder={taskPresetCopy.name} value={name}
+            onChange={(event) => setName(event.target.value)}
+            className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" />
+          <Button type="submit" size="sm" disabled={!name.trim()}>{taken ? "Replace" : "Save"}</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setName(null)}>Cancel</Button>
+        </form>
+      )}
+      {taken && <p role="status" className="px-1 text-xs text-attention">{taskPresetCopy.taken}</p>}
+      {presets.length > 0 && (
+        <ul aria-label="Task presets" className="q-scroll max-h-36 overflow-y-auto">
+          {presets.map(preset => (
+            <li key={preset.id} className="flex items-center gap-1">
+              <Button type="button" size="sm" variant="ghost" aria-label={taskPresetCopy.apply(preset.name)} title={preset.name}
+                className="min-w-0 flex-1 justify-start" onClick={() => onApply(preset)}>
+                <span className="truncate">{preset.name}</span>
+              </Button>
+              <Button type="button" size="sm" variant="ghost" aria-label={taskPresetCopy.remove(preset.name)} onClick={() => onDelete(preset.id)}>
+                Delete
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 function Drawer({ children, className }: { children: ReactNode; className: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -129,7 +179,7 @@ export function App() {
   useEffect(() => applyReduceMotionAttribute(appearance.reduceMotionOverride), [appearance.reduceMotionOverride]);
 
   const chatStore = useChatStore();
-  const { selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
+  const { chats, selectedChatId, setSelectedChatId, messagesByChat, streamingByChat, drafts, setDrafts, skillChips, setSkillChips } = chatStore;
   const onTaskChange = useCallback(() => {
     setTerminalOpen(false);
   }, []);
@@ -212,6 +262,7 @@ export function App() {
   const [issueOpen, setIssueOpen] = useState(false);
   const [pullRequestWorkspace, setPullRequestWorkspace] = useState<string | null>(null);
   const pullRequestOpen = pullRequestWorkspace === selectedWs;
+  const [presets, setPresets] = useState(loadPresets);
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
   const [chatPermissionModes, setChatPermissionModes] = useState<Record<string, PermissionMode>>({});
   const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
@@ -510,6 +561,27 @@ export function App() {
   const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
   const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
   const chips = skillChips[boxKey] ?? [];
+  function addComposerSkill(skill: SkillRef) {
+    if (view === "specs") setView("chat");
+    setSkillChips((prev) => addSkill(prev, boxKey, skill));
+  }
+
+  function storePresets(next: Preset[]) {
+    setPresets(next);
+    savePresets(next);
+  }
+
+  function applyPreset(preset: Preset) {
+    pickProfile(preset.profile);
+    setTaskSelection(preset.selection ?? { mode: "auto" });
+    setPermissionMode(preset.permissionMode);
+    const key = draftKey({ mode: "newTask", workspaceId: selectedWs });
+    const skillsHere = presetSkills(preset, selectedWs);
+    if (skillsHere.length < preset.skills.length) toast.info(taskPresetCopy.skillsLeftOut);
+    setSkillChips((prev) => ({ ...prev, [key]: skillsHere }));
+  }
+
+  const canOpenComposerFromPalette = Boolean(project && (view === "specs" ? !chatPaused : !blocked));
   const chosen = chosenSkills(chips, skills);
   // A note adds to what the task already carries. The service counts again and has the last word.
   const noted = mode === "guide" ? activeTask : undefined;
@@ -937,7 +1009,7 @@ export function App() {
               skills={skills ?? []}
               searchFiles={async (query) => conn && project ? (await daemonApi.searchFiles(conn, project.id, query)).files : []}
               chosen={{ refs: chips, gone: chosen.gone, budget, problem: chipsProblem }}
-              onAddSkill={(skill) => setSkillChips((prev) => addSkill(prev, boxKey, skill))}
+              onAddSkill={addComposerSkill}
               onRemoveSkill={(skill) => setSkillChips((prev) => removeSkill(prev, boxKey, skill))}
               busyLabel={mode === "newTask" && starting ? "Starting..." : mode === "guide" && steering ? "Sending..." : null}
               onStop={view === "chat"
@@ -1006,6 +1078,13 @@ export function App() {
                         setError(null);
                         setPullRequestWorkspace(selectedWs);
                       }}>From pull request</Button>
+                    )}
+                    {project && (
+                      <PresetOptions presets={presets} onApply={applyPreset}
+                        onSave={(name) => storePresets(upsertPreset(presets, {
+                          id: crypto.randomUUID(), name, profile, selection: taskSelection, skills: chips, permissionMode, workspaceId: selectedWs
+                        }))}
+                        onDelete={(id) => storePresets(presets.filter(preset => preset.id !== id))} />
                     )}
                   </> }}
                 />
@@ -1214,6 +1293,11 @@ export function App() {
       {paletteOpen && (
         <CommandPalette
           workspaces={workspaces}
+          chats={chats}
+          tasks={tasks}
+          skills={canOpenComposerFromPalette ? skills ?? [] : []}
+          presets={project ? presets : []}
+          currentTask={view === "task" ? activeTask : undefined}
           onSelectWorkspace={selectWorkspace}
           onAddWorkspace={handleAddWorkspace}
           onSelectProfile={pickProfile}
@@ -1224,6 +1308,28 @@ export function App() {
           onToggleChanges={view !== "specs" ? () => dispatchInspector("toggle") : undefined}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onOpenSettings={openSettings}
+          onOpenChat={(id) => {
+            const chat = chats.find((entry) => entry.id === id);
+            if (!chat) return;
+            if (chat.workspaceId !== selectedWs) selectWorkspace(chat.workspaceId);
+            showChat(id);
+          }}
+          onOpenTask={(id) => {
+            setView("task");
+            openTask(id);
+          }}
+          onAddSkill={addComposerSkill}
+          onChangeModel={canOpenComposerFromPalette ? () => {
+            if (view === "specs") setView("chat");
+            // Let the palette finish closing and the composer mount before opening its menu.
+            openComposerPopoverNextFrame("model");
+          } : undefined}
+          onManageSkills={() => {
+            setSettingsTab("skills");
+            setSettingsOpen(true);
+          }}
+          onArchive={handleArchiveTask}
+          onApplyPreset={applyPreset}
           canOpenWorktree={canOpenWorktree}
           onClose={() => setPaletteOpen(false)}
         />
