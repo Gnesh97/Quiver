@@ -6,6 +6,7 @@ import { createNodeWebSocket } from "@hono/node-ws";
 import {
   ContinueModelInputSchema,
   ArchiveTaskInputSchema,
+  BranchChatInputSchema,
   DeleteInputSchema,
   CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
@@ -1164,6 +1165,16 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
       try {
         return c.json({ session: leadChat.updateSession(c.req.param("id"), parsed.data) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.post("/api/chats/:id/branch", async (c) => {
+      const parsed = BranchChatInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ session: leadChat.branchSession(c.req.param("id"), parsed.data.messageId) }, 201);
       } catch (err: unknown) {
         return codedError(c, err);
       }

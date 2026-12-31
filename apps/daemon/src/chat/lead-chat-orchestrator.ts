@@ -53,7 +53,7 @@ import { clampCliPrompt } from "../orchestrator/verification-gate.js";
 import { attachmentArgvCost, expandAttachmentRefs } from "../storage/attachments.js";
 import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
-import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
+import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt, DEFAULT_HANDOFF_HISTORY } from "./lead-chat-handoff.js";
 
 const MAX_ERROR_LINES = 10;
 const WAKE_STATUSES: ReadonlySet<Task["status"]> = new Set(["ready_to_merge", "done", "failed", "needs_approval"]);
@@ -114,6 +114,8 @@ async function isReusedPid(pid: number, startedAt: number | undefined): Promise<
 
 const projectLine = (rootPath: string): string => `Project directory: ${rootPath}\n\n`;
 const PAUSE_MESSAGE = "This chat reached an account limit. Choose a model to continue this turn.";
+const BRANCH_HISTORY = { messages: 40, chars: 4000 } as const;
+const BRANCH_HANDOFF_REASON = "Branched from an earlier point of another chat. Tasks mentioned above already ran there; do not start them again";
 
 type LeadExecution = Pick<ChatSession, "membershipId" | "model" | "effort">;
 type Handoff = { source: LeadExecution; reason: string };
@@ -191,6 +193,33 @@ export class LeadChatOrchestrator {
     });
     this.broadcast({ kind: "chat.session.updated", session });
     return session;
+  }
+
+  branchSession(sessionId: string, messageId: string): ChatSession {
+    if (this.deletingSessions.has(sessionId)) throw chatError("CONFLICT", "Chat session is being deleted");
+    const { repo } = this.deps;
+    const branch = repo.runInTransaction(() => {
+      const source = this.requireSession(sessionId);
+      const messages = repo.listChatMessages(sessionId);
+      const index = messages.findIndex((message) => message.id === messageId);
+      const reply = messages[index];
+      if (!reply) throw chatError("NOT_FOUND", "Chat message not found");
+      if (reply.role !== "assistant") throw chatError("BAD_REQUEST", "Branch from a reply.");
+
+      const { leadState, workerSelection, membershipId, adapter, model, effort } = source;
+      const session = repo.createChatSession({
+        workspaceId: source.workspaceId,
+        title: `${source.title.replace(/ \(branch\)$/, "").slice(0, 111)} (branch)`,
+        branchedFromChatId: source.id,
+        autoWake: source.autoWake,
+        workerSelection,
+        ...(leadState ? { leadSelection: leadState.nextSelection ?? leadState.selection } : { membershipId, adapter, model, effort })
+      });
+      repo.copyChatMessages(session.id, messages.slice(0, index + 1));
+      return session;
+    });
+    this.broadcast({ kind: "chat.session.updated", session: branch });
+    return branch;
   }
 
   updateSession(sessionId: string, patch: UpdateChatSessionInput): ChatSession {
@@ -547,7 +576,10 @@ export class LeadChatOrchestrator {
     const failed = (content: string, membershipId: string | null = null) => finish("system", `Lead turn failed: ${content}`, membershipId, "failed");
 
     const tried = new Set<string>();
-    let state = continuation?.requested ?? this.requireSession(sessionId).leadState ?? initialSelectionState();
+    const initial = this.requireSession(sessionId);
+    const history = initial.branchedFromChatId ? BRANCH_HISTORY : DEFAULT_HANDOFF_HISTORY;
+    const branchReason = initial.branchedFromChatId && initial.externalSessionId === null ? BRANCH_HANDOFF_REASON : null;
+    let state = continuation?.requested ?? initial.leadState ?? initialSelectionState();
     if (!continuation) active.selectionEdited = false;
     let handoff = continuation?.handoff;
     let exhaustedId: string | undefined;
@@ -620,10 +652,12 @@ export class LeadChatOrchestrator {
         };
         const userText = expand(turnText);
         const includeHistory = !resumeId && (prior.length > 0 || !!handoff);
-        const messages = includeHistory ? prior.slice(-12).map(m => ({ ...m, content: expand(m.content) })) : [];
+        const messages = includeHistory ? prior.slice(-history.messages).map(m => ({ ...m, content: expand(m.content) })) : [];
         const tasks = includeHistory ? repo.listTasksByChatSession(sessionId).slice(-10).map(t => ({ ...t, prompt: expand(t.prompt) })) : [];
         const skills = { chosen, catalog: catalog?.block };
-        const reason = handoff ? `${handoff.reason} on ${handoff.source.membershipId ?? "the chosen account"}` : handoffReason;
+        const reason = handoff
+          ? [`${handoff.reason} on ${handoff.source.membershipId ?? "the chosen account"}`, branchReason].filter(Boolean).join(". ")
+          : branchReason ?? handoffReason;
         const alreadyDispatched = handoff ? dispatched() : [];
         const contextReason = alreadyDispatched.length
           ? `${reason}. Already dispatched for this request, do not dispatch again: ${alreadyDispatched.join(", ")}` : reason;
@@ -660,7 +694,8 @@ export class LeadChatOrchestrator {
               mcpAvailable,
               skills,
               prefix,
-              maxChars
+              maxChars,
+              history
             });
           }
         });

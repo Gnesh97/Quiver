@@ -3,6 +3,7 @@ import { scrubSecretsAndPii } from "@acp/core";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
 
 const scrub = (text: string): string => scrubSecretsAndPii(text).text;
+export const DEFAULT_HANDOFF_HISTORY = { messages: 12, chars: 800 } as const;
 
 function leadPreamble(mcpAvailable: boolean): string {
   return [
@@ -45,10 +46,13 @@ export function buildLeadHandoffPrompt(input: {
   skills?: LeadSkillText;
   prefix?: string;
   maxChars?: number;
+  history?: { messages: number; chars: number };
 }): string {
   const { chosen } = input.skills ?? {};
   let catalog = input.skills?.catalog;
-  const history = input.messages.slice(-12).map((m) => `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, 800)}`);
+  const limits = input.history ?? DEFAULT_HANDOFF_HISTORY;
+  const history = input.messages.slice(Math.max(0, input.messages.length - limits.messages))
+    .map((m) => `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, limits.chars)}`);
   let taskLines = input.tasks
     .slice(-10)
     .map((t) => `- ${t.id} [${t.status}] ${scrub(t.prompt).slice(0, 120)}`)
