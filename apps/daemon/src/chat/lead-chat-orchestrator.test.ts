@@ -10,7 +10,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, VaultConfigSchema } from "@acp/shared";
-import { saveAttachment } from "../storage/attachments.js";
+import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
 import { buildLeadHandoffPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
@@ -211,6 +211,38 @@ describe("branching", () => {
     expect(prompt).toContain("question 0");
     expect(prompt).toContain(longQuestion);
     expect(prompt).toContain("Branched from an earlier point of another chat. Tasks mentioned above already ran there; do not start them again");
+  });
+
+  it.each(["claude-code", "antigravity-cli"])("preserves the request and only passes retained attachments on a %s branch", async (adapter) => {
+    createLead([["lead-a", adapter]], (id) => fakeAdapter(id, true));
+    const source = newSession();
+    const attach = (name: string) => saveAttachment(dir, workspace.id, name, Uint8Array.of(1)).ref;
+    const expand = (content: string) => expandAttachmentRefs(content, dir, workspace.id);
+    const addMessage = (role: "user" | "assistant", content: string) =>
+      repo.createChatMessage({ chatSessionId: source.id, role, content, linkedTaskIds: [], membershipId: null });
+    const recent = attach("recent.md");
+    const old = Array.from({ length: 6 }, (_, i) => attach(`old-${i}.md`));
+    addMessage("user", `Old history ${old.join(" ")} ${recent} ${"h".repeat(4_000)}`);
+    const kept = addMessage("user", recent);
+    const answer = addMessage("assistant", "Read the recent attachment.");
+    const branch = lead.branchSession(source.id, answer.id);
+    const request = `${attach("current.md")} End of branch request.`;
+    const current = expand(request);
+    const retained = expand(kept.content);
+    const dirs = [...current.dirs, ...retained.dirs];
+    const agy = adapter === "antigravity-cli";
+    const overhead = promptCost(buildLeadHandoffPrompt({
+      messages: [{ ...kept, content: retained.text }, answer], tasks: [], userMessage: current.text,
+      reason: "Branched from an earlier point of another chat. Tasks mentioned above already ran there; do not start them again",
+      prefix: agy ? `Project directory: ${workspace.rootPath}\n\n` : ""
+    }));
+
+    await say(branch.id, `${"q".repeat(MAX_PROMPT_CHARS - overhead - attachmentArgvCost(dirs) - 1)} ${request}`);
+
+    const { prompt, addDirs } = calls[0]!.input;
+    expect.soft(prompt.slice(-current.text.length)).toBe(current.text);
+    expect.soft(prompt.includes(retained.text)).toBe(true);
+    expect(addDirs).toEqual(agy ? [workspace.rootPath, ...dirs] : dirs);
   });
 
   it("resumes its own session after that", async () => {
