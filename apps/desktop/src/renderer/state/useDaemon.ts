@@ -831,11 +831,12 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     });
   }
 
-  function handleNewChat(choices: ChatChoices = {}) {
+  function handleNewChat(choices: ChatChoices = {}, onCreated?: (chatId: string) => void) {
     if (!conn || !selectedWs) return;
     void runAction(async () => {
       const { session } = await daemonApi.createChat(conn, selectedWs, { title: "New Chat", autoWake: false, ...choices });
       updateChatSession(session);
+      onCreated?.(session.id);
       if (selectedWsRef.current === selectedWs) setSelectedChatId(session.id);
       setDrafts((prev) => moveDraft(prev, draftKey({ mode: "chat", workspaceId: selectedWs }), draftKey({ mode: "chat", chatId: session.id, workspaceId: selectedWs })));
       setSkillChips((prev) => moveSkills(prev, draftKey({ mode: "chat", workspaceId: selectedWs }), draftKey({ mode: "chat", chatId: session.id, workspaceId: selectedWs })));
