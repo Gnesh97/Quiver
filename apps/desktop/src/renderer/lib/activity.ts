@@ -46,7 +46,7 @@ export function groupRows(rows: ActivityRow[], running: boolean): (ActivityRow |
       && !/\n[^\S\n]*\n/.test(row.text) && isStep(rows[i + 1]);
     if (i < end && (isStep(row) || brief)) continue;
     const steps = rows.slice(start, i);
-    if (steps.length >= 3) {
+    if (steps.filter(isStep).length >= 3) {
       items.push({ kind: "group", id: steps[0]!.id, label: groupLabel(steps), rows: steps });
     } else {
       items.push(...steps);
@@ -169,7 +169,7 @@ function eventRow(event: Event, accountLabels: Readonly<Record<string, string>>)
     return { id, kind: "handoff", text: handoffText(accountLabels[from] ?? from, accountLabels[to] ?? to, model), ok: null, detail: "" };
   }
   if (event.type === "skill.selected") return { id, kind: "guide", text: `Added skill: ${str(event.payload.name)}`, ok: null, detail: "" };
-  if (event.type === "skill.used") return { id, kind: "read", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
+  if (event.type === "skill.used") return { id, kind: "other", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "run.steered") return { id, kind: "guide", text: `You: ${str(event.payload.summary)}`, ok: null, detail: "" };
   return null;
 }
