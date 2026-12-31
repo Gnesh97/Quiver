@@ -1,8 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile } from "node:child_process";
+import { inertMergeOptions } from "./rebase-check.js";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { childEnv, killProcessTree, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
+import { inertMergeOptions } from "./rebase-check.js";
 import { WorktreeBootstrapManager } from "./worktree-bootstrap.js";
 
 const execFileAsync = promisify(execFile);
@@ -488,7 +490,7 @@ export class WorktreeManager {
     // No such ref, a conflict or an old git: the commit itself.
     try {
       const merged = (await runGit(["merge-base", "HEAD", `refs/remotes/origin/${baseline.upstream}`], worktreePath)).trim();
-      return (await runGit(["merge-tree", "--write-tree", ref, merged], worktreePath)).split("\n")[0]!.trim();
+      return (await runGit([...await inertMergeOptions(worktreePath), "merge-tree", "--write-tree", ref, merged], worktreePath)).split("\n")[0]!.trim();
     } catch {
       return ref;
     }

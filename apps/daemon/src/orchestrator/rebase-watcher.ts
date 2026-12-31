@@ -113,7 +113,8 @@ export class RebaseWatcher {
     // An imported pull request is compared with GitHub's base, which only a fetch moves.
     if (task.prHeadBranch && Date.now() - (this.fetchedAt.get(rootPath) ?? 0) > 5 * 60_000) {
       this.fetchedAt.set(rootPath, Date.now());
-      await worktreeManager.fetchBranch(rootPath, mainBranch).catch((err: unknown) =>
+      // Not awaited: a slow remote must not hold up shutdown. The next check sees what it brought.
+      void worktreeManager.fetchBranch(rootPath, mainBranch).catch((err: unknown) =>
         console.error(`[acp-daemon] could not fetch ${mainBranch}:`, err));
     }
     const base = await worktreeManager.branchHead(rootPath, mainBranch, task.prHeadBranch ? "origin" : undefined);
