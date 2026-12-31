@@ -40,3 +40,19 @@ it("keeps the place in the list when a found skill moves to Quiver", async ({ de
   expect(await page.locator("ul[data-kept]").count()).toBe(1);
   await vi.waitFor(async () => expect(await button("Undo move of notes-08").isVisible()).toBe(true));
 });
+
+it("does not fade Settings in again when the mouse follows the keyboard", async ({ device }) => {
+  const { page } = device;
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("tab", { name: /^Skills/ }).click();
+  await settings.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+  await page.evaluate(() => document.addEventListener("animationstart",
+    (event) => { if (/^q-(dialog|overlay)-in$/.test(event.animationName)) document.body.dataset.replayed = event.animationName; }));
+
+  await page.keyboard.press("Shift");
+  await settings.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+  expect(await page.locator("body[data-replayed]").count()).toBe(0);
+});
