@@ -1104,6 +1104,14 @@ describe("first run to approved change", () => {
         await page.getByRole("dialog", { name: "Projects" }).getByRole("button", { name: /^setup-demo/ }).click();
       }
       await project.waitFor();
+      // Without .acp.yaml the approval switch is absent; switching tabs re-renders the sections after that gap.
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await button("Settings").click();
+      for (const name of ["Project", "Notes", "Project", "AI accounts", "Project"]) await settings.getByRole("tab", { name }).click();
+      for (const name of ["Attached folders", "Project vault folder", "Project setup"]) {
+        expect(await settings.getByRole("region", { name }).count(), name).toBe(1);
+      }
+      await closeSettings();
       await button("Chat").click();
       const message = page.getByRole("textbox", { name: "Chat message" });
       await message.fill("What does this project do?");

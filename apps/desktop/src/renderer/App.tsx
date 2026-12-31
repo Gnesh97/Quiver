@@ -1259,13 +1259,13 @@ export function App() {
         error={setupErrorWorkspaceId ? null : error} syncing={syncingConfig} onSync={handleSyncConfig}
         showApprovalSwitch={setupProposal?.exists !== false}
         attachedFolders={project ? (
-          <AttachedFoldersSection key={project.id} workspace={project} saving={savingAttachedFolders} disabled={!conn || Boolean(conn.outdated)}
+          <AttachedFoldersSection key={`folders-${project.id}`} workspace={project} saving={savingAttachedFolders} disabled={!conn || Boolean(conn.outdated)}
             disabledHint={conn?.outdated ? "Restart the background service to change attached folders." : undefined}
             error={attachedFoldersError} onClearError={clearAttachedFoldersError}
             onSave={(folders) => handleUpdateAttachedFolders(project.id, folders)} />
         ) : null}
         workspaceVault={project ? (
-          <WorkspaceVaultSection key={project.id} workspace={project} vaultRoot={vaultConfig?.rootPath ?? null}
+          <WorkspaceVaultSection key={`vault-${project.id}`} workspace={project} vaultRoot={vaultConfig?.rootPath ?? null}
             saving={savingWorkspaceVault} disabled={!conn || outdatedDaemon}
             disabledHint={outdatedDaemon ? "Restart the background service to change vault settings." : undefined}
             error={workspaceVaultError} onClearError={clearWorkspaceVaultError}
@@ -1273,7 +1273,7 @@ export function App() {
             onOpenNotesSettings={() => setSettingsTab("notes")} />
         ) : null}
         projectSetup={project && setupProposal ? (
-          <ProjectSetupCard key={project.id} mode="settings" proposal={setupProposal} projectName={project.name}
+          <ProjectSetupCard key={`setup-${project.id}`} mode="settings" proposal={setupProposal} projectName={project.name}
             saving={savingSetup} error={setupError} onSave={saveSetup}
             draft={activeSetupDraft} onDraftChange={(next) => updateSetupDraft(project.id, next)}
             onClearError={() => { if (setupErrorWorkspaceId === selectedWs) setError(null); }} />
