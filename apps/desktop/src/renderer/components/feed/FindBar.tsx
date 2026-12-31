@@ -8,7 +8,7 @@ function findRanges(container: HTMLElement, query: string): Range[] {
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
 
-  const blocks = nodes.map((node) => node.parentElement?.closest("p,li,pre,h1,h2,h3,h4,h5,h6,td,th,button,blockquote,div"));
+  const blocks = nodes.map((node) => node.parentElement?.closest("p,li,pre,h1,h2,h3,h4,h5,h6,td,th,button:not([data-inline]),blockquote,div"));
 
   return matchBlocks(nodes.map((node) => node.data), blocks, query).map(({ start, end }) => {
     const range = document.createRange();
