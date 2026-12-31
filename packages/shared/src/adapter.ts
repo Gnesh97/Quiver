@@ -61,7 +61,7 @@ export interface ParsedAdapterEvent {
   highSignal: boolean;
   externalSessionId?: string;
   /** Calls the CLI refused. `target` is the command or path, or the tool name when the CLI gives no more. */
-  denied?: { target: string; reason: string }[];
+  denied?: { target: string; reason: string; toolUseId?: string }[];
 }
 
 export interface AdapterContract {

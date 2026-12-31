@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { getAdapter } from "@acp/adapters";
 import { loadAcpConfig, WorktreeManager } from "@acp/core";
 import type { AdapterContract, AdapterResumeInput, AdapterRunInput, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
@@ -43,7 +44,7 @@ function setup(lines: string[] = []) {
     capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true,
       supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
     buildCommand, buildResumeCommand,
-    parseLine: (line) => ({
+    parseLine: id === "claude-code" ? getAdapter(id).parseLine : (line) => ({
       type: line.startsWith("TOOL:") || line.startsWith("CALL:") ? "run.tool" : "run.output",
       summary: line,
       data: line.startsWith("CALL:") ? JSON.parse(line.slice(5))
@@ -105,6 +106,28 @@ it("resolves generic denials from tool calls and scrubs and clips both fields", 
     "git status: blocked", "notes.md: blocked", `${denied.target}: ${denied.reason}`
   ]);
   expect(JSON.stringify(events)).not.toContain("test@example.com");
+});
+
+it.each([
+  { blocked: ["first"], targets: ["npm test"] },
+  { blocked: ["second", "first"], targets: ["notes.md", "npm test"] },
+  { blocked: ["unknown"], targets: ["tool"] },
+  { blocked: [""], targets: ["tool"] }
+])("matches Claude hook denials by ID for $blocked", async ({ blocked, targets }) => {
+  const reason = "Blocked by Quiver: permission denied";
+  const h = setup([
+    JSON.stringify({ type: "assistant", message: { content: [
+      { type: "tool_use", id: "first", name: "Bash", input: { command: "npm test" } },
+      { type: "tool_use", id: "second", name: "Read", input: { file_path: "notes.md" } }
+    ] } }),
+    JSON.stringify({ type: "user", message: { content: ["first", "second", "unknown", ""].map((tool_use_id) => ({
+      type: "tool_result", tool_use_id: tool_use_id || undefined, is_error: blocked.includes(tool_use_id), content: reason
+    })).reverse() } })
+  ]);
+  const { task, run } = await h.orchestrator.startTask(h.workspace, "test", { provider: "claude-code" });
+  await vi.waitFor(() => expect(h.repo.getTaskRun(run.id)?.status).toBe("completed"), { timeout: 10_000 });
+  const events = h.repo.listEventsByTask(task.id).filter((event) => event.type === "run.denied");
+  expect(events.map((event) => event.payload.summary)).toEqual(targets.map((target) => `${target}: ${reason}`));
 });
 
 it("does not record an ordinary exit_code 1 as a denial", async () => {

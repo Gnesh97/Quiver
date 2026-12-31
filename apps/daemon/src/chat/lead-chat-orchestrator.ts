@@ -447,7 +447,8 @@ export class LeadChatOrchestrator {
     const workspace = this.deps.repo.getWorkspace(current.workspaceId);
     const failureFiles = current.failureFiles && workspace
       ? visiblePaths(workspace.rootPath, this.deps.dataDir, current.failureFiles) : undefined;
-    return buildAutoWakePrompt({ ...current, failureFiles }, evidence ?? null);
+    const run = current.profile === "report" ? this.deps.repo.listTaskRuns(current.id).at(-1) : undefined;
+    return buildAutoWakePrompt({ ...current, failureFiles }, evidence ?? null, run?.status === "completed" ? run.summary : null);
   }
 
   private beginTurn(session: ChatSession, active: ActiveTurn, request: { message: string } | { taskId: string }): void {

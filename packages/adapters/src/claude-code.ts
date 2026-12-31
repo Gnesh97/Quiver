@@ -43,9 +43,10 @@ function claudeDirArgs(input: AdapterRunInput): string[] {
   return (input.addDirs ?? []).flatMap((dir) => ["--add-dir", dir]);
 }
 
-function quiverDenialReason(message: unknown): string | undefined {
+function quiverDenials(message: unknown): NonNullable<ParsedAdapterEvent["denied"]> {
+  const denied: NonNullable<ParsedAdapterEvent["denied"]> = [];
   const blocks = asRecord(message)?.content;
-  if (!Array.isArray(blocks)) return;
+  if (!Array.isArray(blocks)) return denied;
   for (const value of blocks) {
     const block = asRecord(value);
     if (block?.type !== "tool_result" || block.is_error !== true) continue;
@@ -54,9 +55,14 @@ function quiverDenialReason(message: unknown): string | undefined {
       const text = asRecord(part)?.text;
       if (typeof text !== "string") continue;
       const reason = text.split(/\r?\n/).find((line) => line.includes("Blocked by Quiver:"));
-      if (reason) return reason;
+      if (reason) {
+        const toolUseId = block.tool_use_id;
+        denied.push({ target: "", reason, ...(typeof toolUseId === "string" && { toolUseId }) });
+        break;
+      }
     }
   }
+  return denied;
 }
 
 export class ClaudeCodeAdapter implements AdapterContract {
@@ -178,15 +184,14 @@ export class ClaudeCodeAdapter implements AdapterContract {
             };
           }
         }
-        const reason = rawType === "user" ? quiverDenialReason(parsed.message) : undefined;
+        const denied = rawType === "user" ? quiverDenials(parsed.message) : [];
         return {
           type: "run.output",
           summary: rawType,
           data: parsed,
-          highSignal: reason !== undefined,
+          highSignal: denied.length > 0,
           externalSessionId: sessionId,
-          // The daemon has the preceding tool call and fills in its target.
-          ...(reason ? { denied: [{ target: "", reason }] } : {})
+          ...(denied.length > 0 ? { denied } : {})
         };
       } catch {
         // Fall through to plain line handling

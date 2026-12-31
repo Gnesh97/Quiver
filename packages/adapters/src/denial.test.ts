@@ -40,6 +40,18 @@ describe("Claude permission denials", () => {
     });
   });
 
+  it("keeps each blocked tool ID in a batch of hook results", () => {
+    const result = claude.parseLine(JSON.stringify({
+      type: "user", message: { content: ["first", "second"].map((tool_use_id) => ({
+        type: "tool_result", tool_use_id, is_error: true, content: guardReason
+      })) }
+    }), "stdout");
+    expect(result.denied).toEqual([
+      { target: "", toolUseId: "first", reason: guardReason },
+      { target: "", toolUseId: "second", reason: guardReason }
+    ]);
+  });
+
   it.each([
     { format: "string content", content: `Hook output\n${guardReason}\nMore output`, reason: guardReason },
     { format: "text blocks", content: [{ type: "text", text: `Hook output: ${guardReason}\nMore output` }], reason: `Hook output: ${guardReason}` }
