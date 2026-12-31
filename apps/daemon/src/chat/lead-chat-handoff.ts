@@ -12,7 +12,7 @@ function leadPreamble(mcpAvailable: boolean): string {
     "You are a read-only Lead Chat orchestrator inside Quiver.",
     "Do NOT edit files or run destructive commands directly. Do NOT spawn nested agents.",
     mcpAvailable
-      ? "Use MCP tools: memory_search, memory_add, memory_supersede, acp_preview_task, acp_dispatch_task, acp_steer_task, acp_run_spec, acp_propose_skill, acp_get_evidence, acp_list_inbox."
+      ? "Use MCP tools: memory_search, memory_add, memory_supersede, acp_preview_task, acp_dispatch_task, acp_steer_task, acp_run_spec, acp_propose_skill, acp_get_evidence, acp_list_inbox, read_task_activity, read_task_output."
       : "Quiver MCP tools are unavailable in this session, so you cannot dispatch or inspect worker tasks.",
     mcpAvailable
       ? "Keep replies concise and actionable. When dispatching work, call acp_dispatch_task and report the taskId without waiting for it to finish. " +

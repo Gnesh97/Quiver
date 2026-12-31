@@ -11,7 +11,7 @@ import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, VaultConfigSchema } from "@acp/shared";
 import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
-import { buildLeadHandoffPrompt } from "./lead-chat-handoff.js";
+import { buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
 
@@ -923,6 +923,12 @@ describe("LeadChatOrchestrator", () => {
 
     expect(calls[1]).toMatchObject({ kind: "new", adapter: "codex-cli" });
     expect(calls[1]?.input.prompt).toContain("keep this history");
+  });
+
+  it("guides the Lead to read worker activity and output before steering when MCP is available", () => {
+    const advice = "read_task_activity, read_task_output.";
+    expect(buildLeadInitialPrompt("Check progress")).toContain(advice);
+    expect(buildLeadInitialPrompt("Check progress", false)).not.toContain("read_task_activity");
   });
 
   it("runs a read-only, non-nested turn without a worker slot and cleans up MCP config", async () => {

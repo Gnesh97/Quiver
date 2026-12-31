@@ -33,6 +33,7 @@ import type { SpecEngine } from "../spec/spec-engine.js";
 import type { CheckProposalService } from "./check-proposals.js";
 import { registerInspectTools, visiblePaths } from "./inspect-tools.js";
 import { registerSkillTools } from "./skill-tools.js";
+import { readTaskActivity, readTaskOutput } from "./task-read-tools.js";
 
 export interface McpServerDeps {
   repo: DaemonRepository;
@@ -220,6 +221,24 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
   const report = deps.isReportTurn?.(chatSessionId) ?? false;
   registerMemoryTools(server, deps, workspaceId, report ? ["memory_search"] : undefined, requireAttempt);
   registerInspectTools(server, () => requireWorkspace(deps, workspaceId).rootPath, deps.dataDir, requireAttempt);
+
+  server.registerTool("read_task_activity", {
+    description: "Read the latest steps of a worker task. Defaults to 30 steps. Read a worker before you steer it.",
+    inputSchema: { taskId: id, limit: RuntimeInfoSchema.shape.pid.max(100).optional() },
+    annotations: READ_ONLY
+  }, async ({ taskId, limit }) => {
+    requireAttempt();
+    return jsonResult(readTaskActivity(deps.repo, requireTask(deps, workspaceId, taskId), limit));
+  });
+
+  server.registerTool("read_task_output", {
+    description: "Read the worker's last answer or assistant messages and any failure reason.",
+    inputSchema: { taskId: id },
+    annotations: READ_ONLY
+  }, async ({ taskId }) => {
+    requireAttempt();
+    return jsonResult(readTaskOutput(deps.repo, requireTask(deps, workspaceId, taskId)));
+  });
 
   const { checkProposals } = deps;
   if (!report && checkProposals) server.registerTool(
