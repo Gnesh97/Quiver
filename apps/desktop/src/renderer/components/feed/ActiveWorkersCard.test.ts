@@ -29,7 +29,7 @@ it("hides an empty card unless a companion is present", () => {
   expect(renderCard({ companion })).toContain("Igor · Idle");
   const html = renderCard({ companion, companionStatus: "Reviewing", className: "in-chat-header" });
   expect(html).toContain("Igor · Reviewing");
-  expect(html).toContain("relative shrink-0 in-chat-header");
+  expect(html).toContain("relative min-w-0 in-chat-header");
   expect(html).toContain('aria-expanded="false"');
   expect(html).toContain("q-chevron");
   expect(html).toMatch(/<\/button>.*<span hidden=""><span data-companion="true"/);

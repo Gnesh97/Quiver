@@ -3,6 +3,7 @@ import type { ProviderState, RoutingSuggestion } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
 import { Button } from "@/components/ui/button";
 import { accountUsageText, errorText } from "@/lib/copy";
+import { formatTokens, tokenTotal } from "@/lib/usage";
 
 type Report = Awaited<ReturnType<typeof daemonApi.getRoutingReport>>;
 
@@ -46,13 +47,15 @@ export function UsagePanel({ conn, providers }: { conn: DaemonConnection; provid
           ))}
         </dl>
       </>}
-      <h3 className="font-medium">Last 30 days</h3>
+      <h3 className="font-medium">Last 30 days (tasks)</h3>
       {report && report.totals.length === 0 && <p className="text-xs text-muted-foreground">No runs yet.</p>}
       <ul className="flex flex-col gap-1">
         {report?.totals.map((total) => (
           <li key={total.membershipId} className="flex gap-2 text-xs tabular-nums">
             <span className="truncate">{providers.find((p) => p.membershipId === total.membershipId)?.label ?? total.membershipId}</span>
-            <span className="ml-auto shrink-0 text-muted-foreground">{total.runs} runs, {Math.round(total.units)} usage units</span>
+            <span className="ml-auto shrink-0 text-muted-foreground">
+              {total.runs} runs, {total.usage && tokenTotal(total.usage) ? `${formatTokens(tokenTotal(total.usage))} tokens` : "tokens not reported"}, {Math.round(total.units)} usage units
+            </span>
           </li>
         ))}
       </ul>

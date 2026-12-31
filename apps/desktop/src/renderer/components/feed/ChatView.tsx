@@ -362,7 +362,7 @@ export function ChatView(props: ChatViewProps) {
     <div className="@container relative flex min-h-0 w-full min-w-0 flex-1 flex-col">
       {props.header != null ? (
         <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] bg-canvas px-4">
-          <div className="flex min-w-0 flex-1 items-center gap-2">{props.header}</div>
+          <div className="flex flex-1 items-center gap-2">{props.header}</div>
           {workers}
         </header>
       ) : workers && (
