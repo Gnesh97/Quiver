@@ -51,7 +51,7 @@ export function failureText({ failureReason, failureFiles, failureFileCount = 0 
 }
 
 export function ranWithText({ provider, accountLabel, model }: Partial<RanWith>): string | null {
-  return provider ? `${accountLabel ?? provider} · ${model ?? "default model"}` : null;
+  return provider ? `${accountLabel ?? provider} · ${model ? modelName(model) : "default model"}` : null;
 }
 
 export function conflictWarning(status: BranchRebaseStatus | undefined, mainBranch: string): string | null {

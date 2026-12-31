@@ -865,9 +865,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     });
   }
 
-  function handleUpdateChat(chatId: string, patch: UpdateChatSessionInput) {
-    if (!conn) return;
-    void runAction(() => chatSaves.current.run(chatId, async (saved) => {
+  function handleUpdateChat(chatId: string, patch: UpdateChatSessionInput): Promise<boolean> {
+    if (!conn) return Promise.resolve(false);
+    return runAction(() => chatSaves.current.run(chatId, async (saved) => {
       const body = "revision" in patch && saved !== undefined ? { ...patch, revision: Math.max(saved, patch.revision ?? 0) } : patch;
       try {
         const { session } = await daemonApi.updateChat(conn, chatId, body);

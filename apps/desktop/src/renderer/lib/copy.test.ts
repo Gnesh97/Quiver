@@ -64,7 +64,7 @@ describe("copy", () => {
     expect(failureText({ failureReason: "Commit them.", failureFiles: ["a.ts", "b.ts"], failureFileCount: 4 }))
       .toBe("Commit them. Affected: a.ts, b.ts and 2 more.");
     expect(ranWithText({})).toBeNull();
-    expect(ranWithText({ provider: "codex-cli", accountLabel: "Codex Primary", model: "gpt-6.2-sol" })).toBe("Codex Primary · gpt-6.2-sol");
+    expect(ranWithText({ provider: "codex-cli", accountLabel: "Codex Primary", model: "gpt-6.2-sol" })).toBe("Codex Primary · 6.2 Sol");
     expect(ranWithText({ provider: "codex-cli" })).toBe("codex-cli · default model");
   });
 

@@ -54,7 +54,7 @@ export function PlanDrawer({ input, preview, providers, starting, onRun, onCance
         <summary className="cursor-pointer text-foreground">Why this model?</summary>
         {routing?.rationale.length ? (
           <ul className="mt-2 list-disc space-y-1 pl-4">
-            {routing.rationale.map((reason, index) => <li key={index}>{reason}</li>)}
+            {routing.rationale.map((reason, index) => <li key={index}>{routing.model ? reason.replaceAll(routing.model, modelName(routing.model)) : reason}</li>)}
           </ul>
         ) : <p className="mt-2">No reason is available for this task.</p>}
       </details>

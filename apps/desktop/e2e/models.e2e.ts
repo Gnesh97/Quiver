@@ -1,14 +1,87 @@
+import type { Page } from "playwright-core";
 import { expect, vi } from "vitest";
 import { chooseComposerModel, closePopover, it, openChatWork, popoverFor, trigger } from "./model-fixture";
+
+async function startChat(page: Page, message: string) {
+  const box = page.getByRole("textbox", { name: "Chat message" });
+  await box.fill(message);
+  await box.press("Enter");
+  await page.getByText("Finished model check.", { exact: true }).first().waitFor();
+}
+
+async function openWorker(page: Page) {
+  const menu = await popoverFor(trigger(page, "Models ·"));
+  await menu.getByRole("tab", { name: "Worker", exact: true }).click();
+  return menu.getByRole("tabpanel", { name: "Worker", exact: true });
+}
+
+it("saves the new worker and effort when both are picked during the first save", async ({ device }) => {
+  const { page } = device;
+  await chooseComposerModel(page, "Worker", "gpt-6.2-sol");
+  await startChat(page, "Change the worker");
+  const worker = await openWorker(page);
+  const luna = worker.getByRole("button", { name: "6 Luna Codex Primary", exact: true });
+  const reasoning = worker.getByRole("group", { name: "Reasoning", exact: true });
+  const effort = reasoning.getByRole("button", { name: "Extra high", exact: true });
+
+  // Hold the first PATCH until both clicks finish, even on a fast daemon.
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/chats/*", async route => {
+    if (route.request().method() === "PATCH") await pending;
+    await route.continue();
+  });
+  try {
+    await luna.click();
+    await effort.click();
+    expect(await luna.getAttribute("aria-pressed")).toBe("true");
+    expect(await effort.getAttribute("aria-pressed")).toBe("true");
+    const saved = page.waitForResponse(response => {
+      const request = response.request();
+      return request.method() === "PATCH" && request.postDataJSON()?.workerSelection?.primary?.reasoningEffort === "xhigh";
+    });
+    release();
+    expect((await saved).ok()).toBe(true);
+  } finally {
+    release();
+  }
+
+  await device.restart();
+  const reopened = device.page;
+  await reopened.getByRole("button", { name: /Change the worker/ }).click();
+  const restored = await openWorker(reopened);
+  await restored.getByRole("button", { name: "6 Luna Codex Primary", exact: true, pressed: true }).waitFor();
+  await restored.getByRole("group", { name: "Reasoning", exact: true })
+    .getByRole("button", { name: "Extra high", exact: true, pressed: true }).waitFor();
+});
+
+it("saves a chat preset with quick_fix after selecting deep_debug in Quick task", async ({ device }) => {
+  const { page } = device;
+  await startChat(page, "Save a chat preset");
+  await page.getByRole("button", { name: "Quick task", exact: true }).click();
+  const task = await popoverFor(trigger(page, "Task model ·"));
+  const profile = task.getByRole("combobox", { name: "Task type" });
+  await profile.selectOption("deep_debug");
+  expect(await profile.inputValue()).toBe("deep_debug");
+  await closePopover(page, task);
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+
+  const worker = await openWorker(page);
+  await worker.getByRole("button", { name: "Save as preset", exact: true }).click();
+  await worker.getByRole("textbox", { name: "Preset name" }).fill("Chat worker");
+  await worker.getByRole("button", { name: "Save", exact: true }).click();
+  await worker.getByRole("button", { name: "Apply preset: Chat worker", exact: true }).waitFor();
+  await vi.waitFor(async () => {
+    const presets = await page.evaluate(() => JSON.parse(localStorage.getItem("quiver.presets.v1") ?? "[]"));
+    expect(presets).toContainEqual(expect.objectContaining({ name: "Chat worker", profile: "quick_fix" }));
+  });
+});
 
 it("keeps chat and task models separate across restart", async ({ device }) => {
   const { page } = device;
   await chooseComposerModel(page, "Orchestrator", "gpt-6.2-sol");
   await chooseComposerModel(page, "Worker", "gpt-6-luna");
-  const box = page.getByRole("textbox", { name: "Chat message" });
-  await box.fill("Independent models");
-  await box.press("Enter");
-  await page.getByText("Finished model check.", { exact: true }).first().waitFor();
+  await startChat(page, "Independent models");
   expect(device.calls()[0]).toContain("gpt-6.2-sol");
   await device.restart();
   const reopened = device.page;

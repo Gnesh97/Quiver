@@ -267,6 +267,9 @@ export function App() {
   const [permissionModes, setPermissionModes] = useState<Record<string, PermissionMode>>({});
   const [chatPermissionModes, setChatPermissionModes] = useState<Record<string, PermissionMode>>({});
   const [chatWorkDrafts, setChatWorkDrafts] = useState<Record<string, ChatWorkDraft>>({});
+  const [savingModels, setSavingModels] = useState<Record<string, { leadSelection?: ModelSelection; workerSelection?: ModelSelection }>>({});
+  const saving = activeChat ? savingModels[activeChat.id] : undefined;
+  const workerValue = saving?.workerSelection ?? worker.value;
   const outdatedDaemon = Boolean(conn?.outdated);
   const permissionMode: PermissionMode = outdatedDaemon ? "auto_edit" : (permissionModes[selectedWs] ?? "auto_edit");
   const setPermissionMode = (next: PermissionMode) => {
@@ -586,22 +589,35 @@ export function App() {
   }
 
   // A preset's model is the task model: in a chat that is the worker, and the chat stays open.
-  function applyChatPreset(preset: Preset) {
-    changeWorker(preset.selection ?? { mode: "auto" });
+  // A refused model (paused chat, retired model) leaves the rest of the preset unapplied.
+  async function applyChatPreset(preset: Preset) {
+    const key = boxKey;
+    if (!await changeWorker(preset.selection ?? { mode: "auto" })) return;
     setChatPermissionMode(preset.permissionMode);
-    applyPresetSkills(preset, boxKey);
+    applyPresetSkills(preset, key);
   }
 
-  function changeWorker(workerSelection: ModelSelection) {
-    if (activeChat) handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 });
-    else worker.onChange(workerSelection);
+  // The menu stays open, so the next click must build on the choice still being saved.
+  async function saveChatModel(chatId: string, role: "leadSelection" | "workerSelection", selection: ModelSelection) {
+    setSavingModels((prev) => ({ ...prev, [chatId]: { ...prev[chatId], [role]: selection } }));
+    const saved = await handleUpdateChat(chatId, { [role]: selection, revision: leadState?.revision ?? 0 });
+    setSavingModels((prev) => prev[chatId]?.[role] === selection
+      ? { ...prev, [chatId]: { ...prev[chatId], [role]: undefined } }
+      : prev);
+    return saved;
   }
 
-  function presetOptions(selection: ModelSelection, mode: PermissionMode, onApply: (preset: Preset) => void) {
+  async function changeWorker(selection: ModelSelection) {
+    if (activeChat) return saveChatModel(activeChat.id, "workerSelection", selection);
+    worker.onChange(selection);
+    return true;
+  }
+
+  function presetOptions(taskProfile: TaskProfileId, selection: ModelSelection, mode: PermissionMode, onApply: (preset: Preset) => void) {
     return project && (
       <PresetOptions presets={presets} onApply={onApply}
         onSave={(name) => storePresets(upsertPreset(presets, {
-          id: crypto.randomUUID(), name, profile, selection, skills: chips, permissionMode: mode, workspaceId: selectedWs
+          id: crypto.randomUUID(), name, profile: taskProfile, selection, skills: chips, permissionMode: mode, workspaceId: selectedWs
         }))}
         onDelete={(id) => storePresets(presets.filter(preset => preset.id !== id))} />
     );
@@ -1048,14 +1064,14 @@ export function App() {
               controls={view === "chat" ? (
                 <ComposerModelMenu key={lead.key} {...picker} appliesNextTurn={Boolean(leadState?.nextSelection)}
                   model={{
-                    value: lead.value,
+                    value: saving?.leadSelection ?? lead.value,
                     disabled: activeChat?.status === "awaiting_model",
                     onChange: leadSelection => activeChat
-                      ? handleUpdateChat(activeChat.id, { leadSelection, revision: leadState?.revision ?? 0 })
+                      ? saveChatModel(activeChat.id, "leadSelection", leadSelection)
                       : lead.onChange(leadSelection)
                   }}
                   worker={{
-                    value: worker.value,
+                    value: workerValue,
                     onChange: changeWorker
                   }}
                   settings={{
@@ -1067,7 +1083,7 @@ export function App() {
                     onAutoWakeChange: activeChat ? (autoWake) => handleUpdateChat(activeChat.id, { autoWake }) : undefined,
                     actions: (activeChat || project) && <>
                       {activeChat && (
-                        <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
+                        <ChatWork key={activeChat.id} {...picker} inherited={workerValue} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
                           saved={chatWorkDrafts[activeChat.id]}
                           onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
                           onStart={async (kind, request, selection, permissionMode) => {
@@ -1080,7 +1096,7 @@ export function App() {
                             return Boolean(spec);
                           }} />
                       )}
-                      {presetOptions(worker.value, chatPermissionMode, applyChatPreset)}
+                      {presetOptions("quick_fix", workerValue, chatPermissionMode, applyChatPreset)}
                     </>
                   }}
                 />
@@ -1106,7 +1122,7 @@ export function App() {
                         setPullRequestWorkspace(selectedWs);
                       }}>From pull request</Button>
                     )}
-                    {presetOptions(taskSelection, permissionMode, applyPreset)}
+                    {presetOptions(profile, taskSelection, permissionMode, applyPreset)}
                   </> }}
                 />
               ) : undefined}
