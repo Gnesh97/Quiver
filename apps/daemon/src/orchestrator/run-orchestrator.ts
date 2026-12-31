@@ -1342,13 +1342,64 @@ export class RunOrchestrator {
     return active;
   }
 
+  /** The frozen skills a waiting task starts with. No await for a task without any. */
+  private async queuedSkills(taskId: string): Promise<FrozenSkill[]> {
+    const pins = this.deps.repo.skills.listTaskSkills(taskId);
+    const workspace = pins.length ? this.deps.repo.getTaskWorkspace(this.deps.repo.getTask(taskId)!) : null;
+    if (!this.deps.skills || !workspace) return [];
+    return (await this.deps.skills.pinned(pins, workspace)).skills;
+  }
+
+  /** A first prompt that is too long is cut at the end, where the notes are, so refuse a note that would not arrive. */
+  private requireQueuedNoteFits(taskId: string, note: string, skills: FrozenSkill[]): void {
+    const task = this.deps.repo.getTask(taskId);
+    const workspace = task && this.deps.repo.getTaskWorkspace(task);
+    if (!task || !workspace) return;
+    const profile = task.profile ?? "quick_fix";
+    const { text, dirs } = expandAttachmentRefs(`${task.prompt}\n\nAdditional instruction:\n${note}`, this.deps.dataDir, workspace.id);
+    const commands = profile === "cross_review" ? [] : approvedTestCommands(workspace);
+    const required = [TASK_PROFILES[profile].promptPrefix + text, selectedBlock(skills)].filter(Boolean).join("\n\n");
+    const hint = commands.length ? `\n\n${testHint(commands)}` : "";
+    const overBudget = skills.length > 0 && skillBudget({ profile, task: text, skills }).over;
+    if (overBudget || promptCost(required) + promptCost(hint) + attachmentArgvCost(dirs) > MAX_PROMPT_CHARS) {
+      throw conflict("The note does not fit in this waiting task's prompt. Shorten the note.");
+    }
+  }
+
+  /** A new session gets the note and the chosen skills together. Checked before the running one is stopped. */
+  private requireHandoffNoteFits(active: ActiveRun, note: string, skills: FrozenSkill[], selection?: ModelSelection): void {
+    const chosen = selectedBlock(skills);
+    if (!chosen) return;
+    const { taskId, workspace, rawPrompt, modelChoice } = active.context;
+    const stored = this.deps.repo.models.readTask(taskId);
+    const pick = this.workerPick(selection ? { ...stored, nextSelection: selection } : stored);
+    let next = active.context;
+    if (pick.kind !== "auto") {
+      next = { ...next, adapter: this.resolveAdapter(pick.membership.adapter), membership: pick.membership, model: pick.target.model };
+    }
+    // Leaving a pinned model routes again, so that session is not resumed either.
+    const repicked = pick.kind === "auto" && modelChoice?.pick.kind === "ready";
+    if (!repicked && this.resumeSession(next, this.deps.repo.getTaskRun(active.runId) ?? undefined)) return;
+    const expanded = expandAttachmentRefs(note, this.deps.dataDir, workspace.id);
+    const dirs = [...expandAttachmentRefs(rawPrompt, this.deps.dataDir, workspace.id).dirs, ...expanded.dirs];
+    const overhead = next.adapter.id === "codex-cli" ? 0
+      : promptCost(launchHints(next, workspace).coreHint) + attachmentArgvCost([...new Set(dirs)]);
+    if (promptCost(expanded.text) + overhead > roomBefore(chosen) - 2 * CUT_MARK) {
+      throw conflict("The note and the selected skills do not fit in a new session. Shorten the note.");
+    }
+  }
+
   /** `skills` are added to the task. A later handoff needs all of its skills, so all of them must fit. */
   async steerTask(taskId: string, instruction: string, skills: SkillRef[] = [], selection?: ModelSelection): Promise<{ runId: string | null }> {
     const { repo } = this.deps;
     if (this.deletingTasks.has(taskId)) throw conflict("The task is being deleted.");
     if (repo.getTask(taskId)?.status === "queued" && !this.transitioning.has(taskId) && !this.activeByTask.has(taskId)) {
       if (skills.length || selection) throw conflict("Skills and models can be changed once the task starts.");
+      const frozen = await this.queuedSkills(taskId);
+      // Read after the await: another note or the scheduler may have moved the task on.
       // The scheduler reads the prompt and registers its transition synchronously.
+      if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) throw conflict("The task already moved on. Send the note again.");
+      this.requireQueuedNoteFits(taskId, instruction, frozen);
       const { task, event } = repo.runInTransaction(() => {
         repo.appendTaskPrompt(taskId, instruction);
         const event = repo.appendEvent({ taskId, runId: null, type: "run.steered", payload: { summary: instruction }, logOffset: null });
@@ -1369,6 +1420,12 @@ export class RunOrchestrator {
       if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
       this.steerable(taskId);
       if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("Remove one or shorten the note");
+    }
+    if (active.context.skills.length || addedSkills.length) {
+      const known = await this.taskSkills(active.context) ?? active.context.skills;
+      if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
+      this.steerable(taskId);
+      this.requireHandoffNoteFits(active, instruction, withAdded(known) as FrozenSkill[], selection);
     }
 
     return this.withTransition(taskId, async () => {
