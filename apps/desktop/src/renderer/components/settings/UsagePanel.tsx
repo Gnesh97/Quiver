@@ -54,7 +54,7 @@ export function UsagePanel({ conn, providers }: { conn: DaemonConnection; provid
           <li key={total.membershipId} className="flex gap-2 text-xs tabular-nums">
             <span className="truncate">{providers.find((p) => p.membershipId === total.membershipId)?.label ?? total.membershipId}</span>
             <span className="ml-auto shrink-0 text-muted-foreground">
-              {total.runs} runs, {tokenTotal(total.usage) ? `${formatTokens(tokenTotal(total.usage))} tokens` : "tokens not reported"}, {Math.round(total.units)} usage units
+              {total.runs} runs, {total.usage && tokenTotal(total.usage) ? `${formatTokens(tokenTotal(total.usage))} tokens` : "tokens not reported"}, {Math.round(total.units)} usage units
             </span>
           </li>
         ))}
