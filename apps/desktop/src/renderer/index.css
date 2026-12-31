@@ -475,7 +475,9 @@
   [data-slot="switch-thumb"], .q-quota-fill, [data-igor-state] > *),
 [data-keyboard] .q-disclosure::details-content,
 [data-keyboard] [data-slot="tabs-trigger"]::after {
-  animation: none !important;
+  /* Not "animation: none": the next click would give the animation back and play it again, fading open dialogs out and in. */
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
   transition: none !important;
 }
 
