@@ -934,7 +934,7 @@ export function App() {
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
               onAttachFolder={project ? openProjectSettings : undefined}
               onAttachFiles={conn && !conn.outdated && project
-                ? (files) => collectAttachmentRefs(conn, project.id, files, window.acpBridge.pathForFile)
+                ? (files) => collectAttachmentRefs(conn, project.id, files, window.acpBridge.pathForFile, view === "chat" ? "chat" : "worker")
                 : undefined}
               controls={view === "chat" ? (
                 <ComposerModelMenu key={lead.key} {...picker} appliesNextTurn={Boolean(leadState?.nextSelection)}

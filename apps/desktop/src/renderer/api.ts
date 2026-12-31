@@ -2,7 +2,7 @@ import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact,
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
-import type { ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
+import type { FileRefDestination, ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -127,9 +127,9 @@ export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
   searchFiles: (c: DaemonConnection, workspaceId: string, query: string) =>
     req<{ files: string[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/files?q=${encodeURIComponent(query)}`),
-  fileRefs: (c: DaemonConnection, workspaceId: string, paths: string[]) =>
+  fileRefs: (c: DaemonConnection, workspaceId: string, paths: string[], destination: FileRefDestination) =>
     req<RepoFileRefs>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/file-refs`, {
-      method: "POST", body: JSON.stringify({ paths })
+      method: "POST", body: JSON.stringify({ paths, destination })
     }),
   uploadAttachment: (c: DaemonConnection, workspaceId: string, name: string, file: File) =>
     req<{ ref: string; name: string }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/attachments?name=${encodeURIComponent(name)}`, {

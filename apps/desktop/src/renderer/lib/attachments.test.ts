@@ -2,7 +2,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { daemonApi } from "../api";
 import { collectAttachmentRefs, insertAttachmentRefs, splitAttachmentRefs, transferKind } from "./attachments";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it("prefers plain text when the only files are PNG images", () => {
   expect(transferKind({ types: ["text/plain"], files: [{ type: "image/png" }] })).toBe("text");
@@ -56,16 +59,20 @@ it("resolves disk paths and uploads only outside files and pathless clipboard fi
     [readme, "C:\\project\\Project notes.md"], [outside, "C:\\outside.pdf"],
     [folder, "C:\\folder"], [privateFile, "C:\\project\\private.txt"],
   ]);
-  const resolve = vi.spyOn(daemonApi, "fileRefs").mockResolvedValue({
-    refs: ["@Project notes.md"], outside: [paths.get(outside)!],
+  const fetch = vi.fn().mockResolvedValue(Response.json({
+    refs: ['@"Project notes.md"'], outside: [paths.get(outside)!],
     refused: [{ path: paths.get(folder)!, reason: "folder_outside" }, { path: paths.get(privateFile)!, reason: "private" }],
-  });
+  }));
+  vi.stubGlobal("fetch", fetch);
   const upload = vi.spyOn(daemonApi, "uploadAttachment")
     .mockResolvedValueOnce({ ref: "@attachment:0123456789/outside.pdf", name: "outside.pdf" })
     .mockResolvedValueOnce({ ref: "@attachment:9876543210/screenshot.png", name: "screenshot.png" });
-  const result = await collectAttachmentRefs(conn, workspace, [...paths.keys(), screenshot], (file) => paths.get(file) ?? "");
+  const result = await collectAttachmentRefs(conn, workspace, [...paths.keys(), screenshot], (file) => paths.get(file) ?? "", "chat");
 
-  expect(resolve).toHaveBeenCalledExactlyOnceWith(conn, workspace, [...paths.values()]);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1/api/workspaces/project/file-refs", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ paths: [...paths.values()], destination: "chat" }),
+  }));
   expect(upload.mock.calls).toEqual([
     [conn, workspace, "outside.pdf", outside],
     [conn, workspace, expect.stringMatching(/^screenshot-\d{2}-\d{2}-\d{2}\.png$/), screenshot],

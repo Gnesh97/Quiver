@@ -330,6 +330,14 @@ class WorkerQuotaReached extends Error {
   }
 }
 
+class AttachmentPromptTooLarge extends Error {
+  readonly code = "BAD_REQUEST";
+
+  constructor() {
+    super("The task and its attachments exceed the worker's prompt limit. Shorten the task, remove an attachment, or choose fewer skills.");
+  }
+}
+
 interface WorkerReservation {
   accountIdentity: string | null;
   windowStartedAt: string | null;
@@ -1103,8 +1111,7 @@ export class RunOrchestrator {
           await this.rollbackWorktree(context.taskId, context);
           throw err;
         }
-        reservation = undefined;
-        context = next;
+        ({ context, reservation } = next);
       }
     }
   }
@@ -1945,15 +1952,16 @@ export class RunOrchestrator {
   }
 
   /** Reserves the next membership when a launch failed because its CLI is missing. */
-  private nextAfterMissingBinary(context: RunContext, err: unknown, adapterFilter?: string): RunContext | null {
+  private nextAfterMissingBinary(
+    context: RunContext, err: unknown, adapterFilter?: string
+  ): { context: RunContext; reservation: WorkerReservation | undefined } | null {
     const pool = this.deps.providerPool;
     if (context.modelChoice?.pick.kind === "ready" || !pool || !context.membership || !isMissingBinary(err, context.worktreePath)) return null;
     if (context.attemptHandoffs >= (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) return null;
     const next = pool.selectMembership({ adapterFilter, excludeIds: context.triedMemberships, ...this.accountOptions(context.tier) });
     if (!next) return null;
     const switched = this.switchMembership(context, next);
-    pool.acquireSlot(next.id);
-    return switched;
+    return { context: switched, reservation: this.reserveWorker(next) };
   }
 
   private claudeFallbackMode(
@@ -2008,10 +2016,9 @@ export class RunOrchestrator {
       const coreHintCost = promptCost(coreHint);
       const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
       if (requiredText && attachmentDirs.length && requiredCost + coreHintCost + attachmentCost > MAX_PROMPT_CHARS) {
-        const message = "The task and its attachments exceed the worker's prompt limit. Shorten the task, remove an attachment, or choose fewer skills.";
-        const code = "BAD_REQUEST";
-        this.emitEvent(taskId, null, "run.error", { message, code });
-        throw Object.assign(new Error(message), { code });
+        const error = new AttachmentPromptTooLarge();
+        this.emitEvent(taskId, null, "run.error", { message: error.message, code: error.code });
+        throw error;
       }
       return { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost };
     };
@@ -2073,9 +2080,8 @@ export class RunOrchestrator {
       }
       prepared = preparePrompt();
     } catch (err) {
-      // A refused continuation stays pending, so it must not use up the account's local run limit.
       try {
-        if (request.quotaClaim && membership && request.reservation) {
+        if ((request.quotaClaim || err instanceof AttachmentPromptTooLarge) && membership && request.reservation) {
           this.deps.providerPool!.refundRun(membership.id, request.reservation);
         }
       } catch (refundError: unknown) {
@@ -3228,8 +3234,8 @@ export class RunOrchestrator {
         } catch (err: unknown) {
           const fallback = this.nextAfterMissingBinary(context, err);
           if (!fallback) throw err;
-          context = fallback;
-          reservedId = fallback.membership!.id;
+          context = fallback.context;
+          reservedId = context.membership!.id;
           if (!previous) announce(reservedId);
         }
       }

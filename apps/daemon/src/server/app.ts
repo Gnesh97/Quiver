@@ -13,6 +13,7 @@ import {
   CreateSpecInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
+  FileRefDestinationSchema,
   IssuePreviewInputSchema,
   ResolveGithubEntitiesInputSchema,
   ReviewCommentsInputSchema,
@@ -241,9 +242,11 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     )) {
       return c.json({ error: "Expected an array of absolute paths" }, 400);
     }
+    const destination = FileRefDestinationSchema.safeParse(body?.destination);
+    if (!destination.success) return c.json({ error: "Expected chat or worker as the attachment destination" }, 400);
     try {
       const config = loadAcpConfig(workspace.rootPath);
-      return c.json(await repoFileRefs(workspace.rootPath, paths, effectiveDenyPaths(config), workspace.mainBranch));
+      return c.json(await repoFileRefs(workspace.rootPath, paths, effectiveDenyPaths(config), workspace.mainBranch, destination.data));
     } catch {
       return c.json({ error: "Failed to resolve workspace file references" }, 500);
     }
