@@ -18,12 +18,17 @@ function findRanges(container: HTMLElement, query: string): Range[] {
   });
 }
 
+const none: Range[] = [];
+
 export function FindBar({ container, onClose }: { container: HTMLElement; onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [ranges, setRanges] = useState<Range[]>([]);
+  const [found, setFound] = useState({ query: "", ranges: none });
   const [index, setIndex] = useState(0);
+  // Until the new query is searched, the matches of the last one are not shown or scrolled to.
+  const ranges = found.query === query ? found.ranges : none;
   const current = ranges[index];
+  const shown = useRef("");
 
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -35,12 +40,12 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
 
   useLayoutEffect(() => {
     if (!query) {
-      setRanges([]);
+      setFound({ query, ranges: none });
       return;
     }
     const refresh = () => {
       const matches = findRanges(container, query);
-      setRanges(matches);
+      setFound({ query, ranges: matches });
       setIndex((value) => value < matches.length ? value : 0);
     };
     refresh();
@@ -60,6 +65,11 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
     const highlight = new Highlight(current);
     highlight.priority = 1;
     CSS.highlights.set("chat-find-current", highlight);
+    const remove = () => { CSS.highlights.delete("chat-find-current"); };
+    // The feed changes while the lead works. Scroll only to a new match, or the reader is pulled back every second.
+    const target = index + " " + query;
+    if (shown.current === target) return remove;
+    shown.current = target;
     const match = current.getBoundingClientRect();
     const viewport = container.getBoundingClientRect();
     if (match.top < viewport.top || match.bottom > viewport.bottom) {
@@ -72,7 +82,7 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
       const frame = box.getBoundingClientRect();
       if (hit.left < frame.left || hit.right > frame.right) box.scrollLeft += hit.left - frame.left - (box.clientWidth - hit.width) / 2;
     }
-    return () => { CSS.highlights.delete("chat-find-current"); };
+    return remove;
   }, [container, current]);
 
   function move(step: number) {
@@ -100,6 +110,7 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
         onChange={(event) => {
           setQuery(event.target.value);
           setIndex(0);
+          shown.current = "";
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing) {

@@ -94,7 +94,7 @@ function PresetOptions({ presets, onSave, onApply, onDelete }: {
   const [name, setName] = useState<string | null>(null);
   const taken = name !== null && presetNameTaken(presets, name);
   return (
-    <div className="grid w-full min-w-0 gap-1">
+    <div className="grid w-full min-w-0 grid-cols-1 gap-1">
       {name === null ? (
         <Button type="button" size="sm" variant="ghost" className="justify-self-start" onClick={() => setName("")}>
           {taskPresetCopy.save}

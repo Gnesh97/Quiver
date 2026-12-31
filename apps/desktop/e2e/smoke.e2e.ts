@@ -460,6 +460,27 @@ describe("first run to approved change", () => {
     await search.press("Enter");
     await page.getByRole("search").getByText("2 of 2").waitFor();
     expect(await current()).toEqual({ total: 2, count: 1, text: "license note", inTask: true });
+
+    // A query refined from a later match scrolls to its own first match, far down the feed.
+    const added = await page.getByRole("log").evaluateHandle((feed) => {
+      const block = document.createElement("div");
+      for (const text of ["zzcat", ...Array<string>(80).fill("filler"), "zzcats"]) block.appendChild(document.createElement("p")).textContent = text;
+      return feed.firstElementChild!.appendChild(block);
+    });
+    await search.fill("zzcat");
+    await page.getByRole("search").getByText("1 of 2").waitFor();
+    await search.press("Enter");
+    await page.getByRole("search").getByText("2 of 2").waitFor();
+    await search.fill("zzcats");
+    await page.getByRole("search").getByText("1 of 1").waitFor();
+    await expect.poll(() => added.evaluate((block) => block.lastElementChild!.getBoundingClientRect().bottom <= block.closest("[role=log]")!.getBoundingClientRect().bottom)).toBe(true);
+    // Back from a query without matches, the match scrolls into view again.
+    await page.getByRole("log").evaluate((feed) => { feed.scrollTop = 0; });
+    await search.fill("zzcatsx");
+    await page.getByRole("search").getByText("0 of 0").waitFor();
+    await search.fill("zzcats");
+    await expect.poll(() => page.getByRole("log").evaluate((feed) => feed.scrollTop)).toBeGreaterThan(0);
+    await added.evaluate((block) => block.remove());
     await search.press("Escape");
     await search.waitFor({ state: "detached" });
     expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
