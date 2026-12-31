@@ -48,6 +48,7 @@ import {
   loadAcpConfig,
   matchDenyPath,
   rankPaths,
+  repoFileRefs,
   scrubSecretsAndPii,
   suggestRouting,
   writeAcpYamlExclusive,
@@ -227,6 +228,24 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ files: rankPaths(paths, c.req.query("q") ?? "", 20) });
     } catch {
       return c.json({ error: "Failed to search workspace files" }, 500);
+    }
+  });
+
+  app.post("/api/workspaces/:id/file-refs", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const body = await c.req.json().catch(() => undefined);
+    const paths = body?.paths;
+    if (!Array.isArray(paths) || !paths.every((file) =>
+      typeof file === "string" && path.isAbsolute(file) && !file.includes("\0")
+    )) {
+      return c.json({ error: "Expected an array of absolute paths" }, 400);
+    }
+    try {
+      const config = loadAcpConfig(workspace.rootPath);
+      return c.json(repoFileRefs(workspace.rootPath, paths, effectiveDenyPaths(config)));
+    } catch {
+      return c.json({ error: "Failed to resolve workspace file references" }, 500);
     }
   });
 

@@ -3,7 +3,40 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { listRepoFiles, rankPaths } from "./file-search.js";
+import { listRepoFiles, rankPaths, repoFileRefs } from "./file-search.js";
+
+it("classifies dropped paths using their real locations and workspace deny rules", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "file-refs-"));
+  try {
+    const root = path.join(temp, "repo");
+    const folder = path.join(temp, "repo-other");
+    const file = path.join(root, "src", "a.ts");
+    const secret = path.join(root, ".env");
+    const denied = path.join(root, "private.txt");
+    const outside = path.join(folder, "b.ts");
+    const link = path.join(root, "link");
+    const linkedFile = path.join(link, "b.ts");
+    const missing = path.join(root, "missing.ts");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.mkdirSync(folder);
+    for (const target of [file, secret, denied, outside]) fs.writeFileSync(target, "");
+    fs.symlinkSync(folder, link, process.platform === "win32" ? "junction" : "dir");
+
+    expect(repoFileRefs(root, [file, secret, denied, outside, folder, linkedFile, missing], ["private.txt"]))
+      .toEqual({
+        refs: ["@src/a.ts"],
+        outside: [outside, linkedFile],
+        refused: [
+          { path: secret, reason: "private" },
+          { path: denied, reason: "private" },
+          { path: folder, reason: "folder_outside" },
+          { path: missing, reason: "missing" }
+        ]
+      });
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
 
 it("ranks filename matches before path matches and demotes hidden paths", () => {
   const paths = ["src/app.ts", "src/app.test.ts", "docs/happy.md", ".github/app.yml", "a/p/p.ts"];

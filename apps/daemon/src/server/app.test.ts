@@ -314,6 +314,32 @@ it("searches up to 20 allowed workspace files and rejects unknown workspaces", a
   }
 });
 
+it("resolves workspace file references and validates the dropped paths", async () => {
+  const f = createFixture();
+  try {
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const post = (id: string, paths: unknown) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+        method: "POST", headers: f.headers, body: JSON.stringify({ paths })
+      });
+    const { id, rootPath } = f.workspace;
+    const file = path.join(rootPath, "a.txt");
+    const denied = path.join(rootPath, "private.txt");
+    fs.writeFileSync(path.join(rootPath, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [private.txt]\n");
+    fs.writeFileSync(denied, "");
+    const response = await post(id, [file, denied]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      refs: ["@a.txt"], outside: [], refused: [{ path: denied, reason: "private" }]
+    });
+    expect((await post("missing", [file])).status).toBe(404);
+    expect((await post(id, [file, 42])).status).toBe(400);
+    expect((await post(id, ["relative.txt"])).status).toBe(400);
+  } finally {
+    f.db.close();
+  }
+});
+
 describe("Vault routes", () => {
   it("gets and updates Vault config, validates input, and reports unavailable service", async () => {
     const f = createFixture();

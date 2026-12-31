@@ -18,6 +18,7 @@ declare global {
   interface Window {
     acpBridge: {
       platform: NodeJS.Platform;
+      pathForFile(file: File): string;
       stopServiceAndQuit(): Promise<void>;
       getDaemonConnection(): Promise<DaemonConnection>;
       selectFolder(defaultPath?: string, fallbackPath?: string): Promise<string | null>;
@@ -61,6 +62,12 @@ export interface IssuePreview {
   /** A spec gets less of the issue than a task does. */
   specTruncated: boolean;
   hash: string;
+}
+
+export interface RepoFileRefs {
+  refs: string[];
+  outside: string[];
+  refused: { path: string; reason: "private" | "folder_outside" | "missing" }[];
 }
 
 export interface SkillList {
@@ -120,6 +127,10 @@ export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
   searchFiles: (c: DaemonConnection, workspaceId: string, query: string) =>
     req<{ files: string[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/files?q=${encodeURIComponent(query)}`),
+  fileRefs: (c: DaemonConnection, workspaceId: string, paths: string[]) =>
+    req<RepoFileRefs>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/file-refs`, {
+      method: "POST", body: JSON.stringify({ paths })
+    }),
   createWorkspace: (c: DaemonConnection, body: { name: string; rootPath: string; mainBranch?: string }) =>
     req<Workspace>(c, "/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
   updateAttachedFolders: (c: DaemonConnection, workspaceId: string, folders: AttachedFolderInput[]) =>

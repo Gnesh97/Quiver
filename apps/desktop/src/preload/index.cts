@@ -1,9 +1,10 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { NotificationPrefs, NotificationRequest, NotificationTarget } from "@acp/shared" with { "resolution-mode": "import" };
 import type { UpdateState } from "../main/update-state.js" with { "resolution-mode": "import" };
 
 contextBridge.exposeInMainWorld("acpBridge", {
   platform: process.platform,
+  pathForFile: (file: File) => webUtils.getPathForFile(file),
   stopServiceAndQuit: () => ipcRenderer.invoke("acp:stop-and-quit") as Promise<void>,
   getDaemonConnection: () =>
     ipcRenderer.invoke("acp:get-daemon-connection") as Promise<{
