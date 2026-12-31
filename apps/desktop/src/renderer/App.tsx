@@ -57,6 +57,7 @@ import { Button } from "./components/ui/button";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers } from "./lib/active-workers";
+import { collectAttachmentRefs } from "./lib/attachments";
 import { composerMode, draftKey, moveDraft, restoreFailed } from "./lib/composer";
 import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
 import { quoteWithin } from "./lib/quote";
@@ -916,6 +917,7 @@ export function App() {
               onView={setView}
               mode={mode}
               taskId={selectedTaskId}
+              draftId={boxKey}
               history={history}
               value={composerText}
               onChange={writeComposer}
@@ -931,6 +933,9 @@ export function App() {
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}
               onAttachFolder={project ? openProjectSettings : undefined}
+              onAttachFiles={conn && !conn.outdated && project
+                ? (files) => collectAttachmentRefs(conn, project.id, files, window.acpBridge.pathForFile)
+                : undefined}
               controls={view === "chat" ? (
                 <ComposerModelMenu key={lead.key} {...picker} appliesNextTurn={Boolean(leadState?.nextSelection)}
                   model={{

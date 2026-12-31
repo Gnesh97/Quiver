@@ -1,4 +1,5 @@
 import { githubEntityKey, GithubEntityRefSchema, MAX_GITHUB_ENTITY_REFS, type GithubEntityRef } from "@acp/shared";
+import { splitAttachmentRefs } from "./attachments";
 import { isAbsoluteFilePath, isWindowsPath, parseFileLocation } from "./file-links";
 
 export interface EntityParseContext {
@@ -151,7 +152,17 @@ function fileChip(value: string, ctx: EntityParseContext, relative: boolean): En
   };
 }
 
+export function attachmentChip(name: string): EntityChipData {
+  return { kind: "file", path: name, isVault: false, label: name };
+}
+
 export function parseEntitySegments(text: string, ctx: EntityParseContext): EntitySegment[] {
+  return splitAttachmentRefs(text).flatMap((part): EntitySegment[] => part.type === "attachment"
+    ? [{ type: "entity", entity: attachmentChip(part.name) }]
+    : parseProseEntities(part.value, ctx));
+}
+
+function parseProseEntities(text: string, ctx: EntityParseContext): EntitySegment[] {
   const segments: EntitySegment[] = [];
   let cursor = 0;
   for (const match of text.matchAll(patterns(ctx))) {

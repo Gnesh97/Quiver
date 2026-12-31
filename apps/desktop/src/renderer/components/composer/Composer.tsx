@@ -1,12 +1,15 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ArrowUp, FolderPlus, Plus, SlidersHorizontal, Square } from "lucide-react";
+import { toast } from "sonner";
 import type { SkillRef, SkillSummary, skillBudget } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/Hint";
+import { insertAttachmentRefs, transferKind } from "@/lib/attachments";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
 import { canRecall, historyStep, type HistoryState } from "@/lib/composer-keys";
-import { skillScopeLabel } from "@/lib/copy";
+import { attachmentFailureText, skillScopeLabel } from "@/lib/copy";
 import { usableSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
 import { FileMenu, useFileMenu } from "./FileMenu";
@@ -22,12 +25,13 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, footer, hasProject }: {
+export function Composer({ view, onView, mode, taskId, draftId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, onAttachFiles, footer, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
   /** The selected task, whose state can change the mode by itself. */
   taskId: string | null;
+  draftId: string;
   history: string[];
   value: string;
   onChange: (value: string) => void;
@@ -47,6 +51,7 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
   controls?: ReactNode;
   options?: ReactNode;
   onAttachFolder?: () => void;
+  onAttachFiles?: (files: readonly File[]) => Promise<{ refs: string[]; rejected: number; outsideFolder: boolean }>;
   footer?: ReactNode;
   /** Text belongs to a project, so there is nowhere to keep it without one. */
   hasProject: boolean;
@@ -54,21 +59,54 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
   const text = MODE[mode];
   const form = useRef<HTMLFormElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const before = useRef({ taskId, mode, value });
+  const before = useRef({ taskId, draftId, mode, value });
   const [walking, setWalking] = useState<HistoryState>({ index: null, draft: "" });
+  const [pendingAttachments, setPendingAttachments] = useState(0);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const dragDepth = useRef(0);
+  const readyToSubmit = canSubmit && pendingAttachments === 0;
   // Further keys, Enter above all, must not land in a box the user did not choose.
   useLayoutEffect(() => {
     if (before.current.taskId !== taskId || before.current.mode !== mode) {
       setWalking({ index: null, draft: "" });
     }
     if (boxSwapped(before.current, { taskId, mode, value })) box.current?.blur();
-    before.current = { taskId, mode, value };
+    before.current = { taskId, draftId, mode, value };
   });
   const nextCaret = useRef<number | null>(null);
   function replaceText(result: { text: string; caret: number }) {
     setWalking({ index: null, draft: "" });
     nextCaret.current = result.caret;
     onChange(result.text);
+  }
+
+  async function attachTransfer(data: DataTransfer, event: { preventDefault: () => void }) {
+    const textarea = box.current;
+    if (!onAttachFiles || !textarea) return;
+    const files = Array.from(data.files);
+    if (transferKind({ types: data.types, files }) !== "files") return;
+    event.preventDefault();
+    textarea.focus();
+    setPendingAttachments((count) => count + 1);
+    try {
+      const { refs, rejected, outsideFolder } = await onAttachFiles(files);
+      if (box.current !== textarea || before.current.draftId !== draftId) return;
+      let failure = rejected ? attachmentFailureText(rejected, outsideFolder) : "";
+      if (refs.length) {
+        const result = insertAttachmentRefs(textarea.value, textarea.selectionStart, textarea.selectionEnd, refs);
+        if (text.limit !== undefined && result.text.length > text.limit) {
+          failure = ["These attachments would make the message too long.", failure].filter(Boolean).join(" ");
+        } else {
+          // A second upload can finish before React would otherwise commit the first insertion.
+          flushSync(() => replaceText(result));
+        }
+      }
+      if (failure) toast.error(failure);
+    } catch {
+      if (box.current === textarea && before.current.draftId === draftId) toast.error(attachmentFailureText(files.length));
+    } finally {
+      setPendingAttachments((count) => count - 1);
+    }
   }
   const skillMenu = useSkillMenu({
     box, value, skills,
@@ -102,8 +140,32 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
     <div className="@container flex min-w-0 shrink-0 flex-col gap-0.5">
       <form
         ref={form}
-        className="rounded-2xl border border-white/[0.10] bg-(--bg-glass) backdrop-blur-md surface-highlight shadow-[0_8px_24px_rgba(0,0,0,0.35)] [&]:[box-shadow:var(--highlight-top),var(--tw-shadow)] focus-within:border-white/[0.18]"
-        onSubmit={(event) => { event.preventDefault(); if (canSubmit) onSubmit(); }}>
+        className="relative rounded-2xl border border-white/[0.10] bg-(--bg-glass) backdrop-blur-md surface-highlight shadow-[0_8px_24px_rgba(0,0,0,0.35)] [&]:[box-shadow:var(--highlight-top),var(--tw-shadow)] focus-within:border-white/[0.18]"
+        onDragEnter={(event) => {
+          if (!onAttachFiles || !event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          dragDepth.current++;
+          setDraggingFiles(true);
+        }}
+        onDragOver={(event) => {
+          if (!onAttachFiles || !event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }}
+        onDragLeave={() => {
+          if (dragDepth.current > 0 && --dragDepth.current === 0) setDraggingFiles(false);
+        }}
+        onDrop={(event) => {
+          dragDepth.current = 0;
+          setDraggingFiles(false);
+          void attachTransfer(event.dataTransfer, event);
+        }}
+        onSubmit={(event) => { event.preventDefault(); if (readyToSubmit) onSubmit(); }}>
+        {draggingFiles && (
+          <div role="status" className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl border border-dashed border-ring bg-card/95 text-sm font-medium">
+            Drop to attach
+          </div>
+        )}
         <ChosenSkills skills={chosen.refs} gone={chosen.gone} budget={chosen.budget} problem={chosen.problem} problemId={problemId}
           onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
         <div className="flex min-h-11 items-center gap-1.5 px-2 py-1.5 @max-[28rem]:flex-wrap">
@@ -171,6 +233,7 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
             aria-describedby={chosen.problem ? problemId : undefined}
             aria-invalid={chosen.problem ? true : undefined}
             {...boxProps}
+            onPaste={(event) => void attachTransfer(event.clipboardData, event)}
             onChange={(event) => {
               setWalking({ index: null, draft: "" });
               onChange(event.target.value);
@@ -194,7 +257,7 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
               }
               if (event.key !== "Enter") return;
               event.preventDefault();
-              if (canSubmit) onSubmit();
+              if (readyToSubmit) onSubmit();
             }}
             className="field-sizing-content max-h-44 min-w-0 flex-1 basis-28 resize-none bg-transparent py-1 text-sm leading-6 placeholder-shown:truncate placeholder:text-subtle-foreground focus:outline-none"
           />
@@ -216,7 +279,7 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
             {onStop && <Button type="button" size="sm" variant="destructive" onClick={onStop}><Square aria-hidden="true" />Stop</Button>}
             {mode !== "chatBusy" && (
               <Hint label={text.submit} shortcut="Enter">
-                <Button type="submit" size={busyLabel ? "sm" : "icon"} disabled={!canSubmit}
+                <Button type="submit" size={busyLabel ? "sm" : "icon"} disabled={!readyToSubmit}
                   aria-label={busyLabel ?? text.submit} className="rounded-full">
                   {busyLabel}<ArrowUp aria-hidden="true" />
                 </Button>
