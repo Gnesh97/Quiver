@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "@acp/shared";
 import { joinDraft, splitDraft } from "./attachments";
-import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveDraft, restoreFailed } from "./composer";
+import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveChoice, moveDraft, restoreFailed } from "./composer";
 
 describe("composerMode", () => {
   it("waits while the chat is replying", () => expect(composerMode({ view: "chat", chatStatus: "running" })).toBe("chatBusy"));
@@ -80,4 +80,10 @@ it("isolates chat, task, note and spec drafts", () => {
 it("keeps the attached files of both drafts at the end when one moves into another", () => {
   const drafts = { "guide:t": joinDraft("note", ["@b.png"]), "task:w": joinDraft("plan", ["@a.png"]) };
   expect(splitDraft(moveDraft(drafts, "guide:t", "task:w")["task:w"]!)).toEqual({ text: "plan\n\nnote", refs: ["@a.png", "@b.png"] });
+});
+
+it("moves a new chat's choice to that chat only", () => {
+  const choices: Record<string, string> = { ws: "full_auto", other: "ask" };
+  expect(moveChoice(choices, "ws", "chat")).toEqual({ chat: "full_auto", other: "ask" });
+  expect(moveChoice(choices, "none", "chat")).toBe(choices);
 });

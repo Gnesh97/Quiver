@@ -33,6 +33,13 @@ export function restoreFailed(drafts: Drafts, key: string, sent: string): Drafts
   return { ...drafts, [key]: join(sent, drafts[key] ?? "") };
 }
 
+/** A choice made before the chat existed goes to it, so no other chat shows it. */
+export function moveChoice<T>(choices: Record<string, T>, from: string, to: string): Record<string, T> {
+  if (!(from in choices)) return choices;
+  const { [from]: choice, ...rest } = choices;
+  return { ...rest, [to]: choice as T };
+}
+
 export function moveDraft(drafts: Drafts, from: string, to: string): Drafts {
   const text = drafts[from] ?? "";
   if (!text.trim()) return drafts;
