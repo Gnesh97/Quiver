@@ -152,7 +152,7 @@ export interface FailedCheck {
   log: string;
 }
 
-export async function fetchFailedChecks(repoPath: string, repo: string, pr: number): Promise<FailedCheck[]> {
+export async function fetchFailedChecks(repoPath: string, repo: string, pr: number, selectedNames?: string[]): Promise<FailedCheck[]> {
   const repository = ["--repo", `github.com/${repo}`];
   let output: string;
   try {
@@ -164,31 +164,33 @@ export async function fetchFailedChecks(repoPath: string, repo: string, pr: numb
     output = err.stdout;
   }
 
-  const checks = GithubCheckSchema.array().parse(JSON.parse(output));
+  const checks = GithubCheckSchema.array().parse(JSON.parse(output)).filter(({ bucket }) => bucket === "fail").slice(0, 5);
+  const selected = selectedNames ? checks.filter(({ name }) => selectedNames.includes(name)) : checks;
   const failed: FailedCheck[] = [];
-  for (const { name, link } of checks.filter(({ bucket }) => bucket === "fail").slice(0, 5)) {
+  for (const { name, link } of selected) {
     const job = /\/actions\/runs\/\d+\/job\/(\d+)(?:[?#].*)?$/.exec(link)?.[1];
-    const log = job ? await runGh(["run", "view", ...repository, "--job", job, "--log-failed"], repoPath) : "";
+    // A failed job's log can be unavailable while its workflow runs or after the log expires.
+    const log = job ? await runGh(["run", "view", ...repository, "--job", job, "--log-failed"], repoPath).catch(() => "") : "";
     failed.push({ name, url: link, log: cleanOutsideText(log).slice(-6000).replace(/^[\uDC00-\uDFFF]/, "") });
   }
   return failed;
 }
 
-async function resolvedThreadIds(repoPath: string, repo: string, pr: number): Promise<Set<number>> {
+async function resolvedThreadIds(repoPath: string, repo: string, pr: number): Promise<Set<string>> {
   const [owner, name] = repo.split("/");
   const query = "query($owner:String!,$name:String!,$number:Int!,$endCursor:String){" +
     "repository(owner:$owner,name:$name){pullRequest(number:$number){" +
     "reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} " +
-    "nodes{isResolved comments(first:1){nodes{databaseId}}}}}}}";
+    "nodes{isResolved comments(first:1){nodes{fullDatabaseId}}}}}}}";
   const output = await runGh([
     "api", "graphql", "--hostname", "github.com", "--paginate", "--slurp",
     "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr}`
   ], repoPath);
   const pages = GithubReviewThreadsPageSchema.array().parse(JSON.parse(output));
-  const ids = new Set<number>();
+  const ids = new Set<string>();
   for (const page of pages) {
     for (const thread of page.data.repository.pullRequest.reviewThreads.nodes) {
-      const id = thread.comments.nodes[0]?.databaseId;
+      const id = thread.comments.nodes[0]?.fullDatabaseId;
       if (thread.isResolved && id) ids.add(id);
     }
   }
@@ -214,7 +216,10 @@ export async function fetchReviewComments(repoPath: string, repo: string, pr: nu
   const comments: ReviewComment[] = [];
   let resolved = 0;
   let outdated = 0;
-  for (const raw of GithubReviewCommentSchema.array().parse((JSON.parse(output) as unknown[]).flat())) {
+  // JSON numbers can round 64-bit IDs. Read the original decimal token for the join.
+  const pages = JSON.parse(output, (key, value, context?: { source: string }) =>
+    key === "id" && typeof value === "number" ? context?.source : value) as unknown[];
+  for (const raw of GithubReviewCommentSchema.array().parse(pages.flat())) {
     if (raw.in_reply_to_id) continue;
     if (resolvedIds.has(raw.id)) {
       resolved++;
@@ -233,7 +238,7 @@ export async function fetchReviewComments(repoPath: string, repo: string, pr: nu
     const body = commentText(raw.body);
     if (!body.trim()) continue;
     comments.push({
-      id: String(raw.id), path: raw.path, line: raw.line, startLine, body,
+      id: raw.id, path: raw.path, line: raw.line, startLine, body,
       author: cleanOutsideText(raw.user?.login ?? "unknown").replace(/\s+/g, " "),
       authorAssociation: raw.author_association,
       codeSnippet: commentText(hunk.slice(-Math.min(raw.line - startLine + 1, 100)).join("\n"))

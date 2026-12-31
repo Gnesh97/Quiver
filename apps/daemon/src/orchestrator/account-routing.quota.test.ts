@@ -204,6 +204,46 @@ describe("account routing quota and limits", () => {
     expect(run.model).toBe(t.routingConfigLoader.getConfig().tierModels["claude-code"]![tier]);
   });
 
+  it.each(["check", "diff comment"])("keeps the %s fix prompt when quota continuation starts on another account", async (kind) => {
+    const claude = fakeAdapter("claude-code");
+    const first = vi.spyOn(claude, "buildCommand");
+    claude.classifyError = () => ({ errorClass: "rate_limit", retryAfterSec: 600, matchedRule: "quota", summary: "account limit" });
+    const codex = fakeAdapter("codex-cli");
+    const replacement = vi.spyOn(codex, "buildCommand");
+    const t = setup([codex, claude]);
+    const selection = { ...PINNED, fallback: null };
+    const original = "Implement the original feature";
+    const { task } = await t.orchestrator.startTask(t.ws, original, { selection, permissionMode: "full_auto" });
+    await t.finished(task.id);
+    first.mockImplementationOnce(({ cwd }) => ({ command: process.execPath, cwd, args: ["-e", "process.exitCode = 1"] }));
+    const detail = "Build failed while compiling the new parser";
+    let run;
+    if (kind === "check") {
+      ({ run } = await t.orchestrator.runFollowUp(task.id, { prompt: `Fix the selected Build check.\n${detail}`, permissionMode: "auto_edit" }));
+    } else {
+      const comment = t.repo.createDiffComment({ taskId: task.id, filePath: "README.md", startLine: 1, endLine: 1, body: detail,
+        externalId: "123", author: "reviewer", authorAssociation: "MEMBER" });
+      ({ run } = await t.orchestrator.runDiffCommentFix(task.id, comment.id));
+    }
+    await t.finished(task.id);
+    const [item] = t.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    expect(item).toMatchObject({ kind: "quota_reached", runId: run.id });
+    if (kind === "diff comment") {
+      const saved = t.repo.findDiffCommentByRunId(run.id)!;
+      t.repo.updateExternalComment(saved.id, { ...saved, body: "Updated review text" });
+    }
+    const recovered = t.newOrchestrator();
+    cleanups.push(() => recovered.stopAll());
+
+    await recovered.resolveInboxItem(item!.id, "approved", undefined, { ...selection, primary: PINNED.fallback });
+
+    expect(replacement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      prompt: expect.stringContaining(detail), permissionMode: "auto_edit"
+    }));
+    expect(t.repo.listTaskRuns(task.id).at(-1)).toMatchObject({ handoffFromRunId: run.id, membershipId: "m1" });
+    expect(t.repo.getTask(task.id)).toMatchObject({ prompt: original, permissionMode: "full_auto" });
+  });
+
   it("saves score, tier and effort for every run", async () => {
     const t = setup([fakeAdapter("codex-cli", { utilization: 0.1 }), fakeAdapter("claude-code")]);
     const { task } = await t.orchestrator.startTask(t.ws, "p");

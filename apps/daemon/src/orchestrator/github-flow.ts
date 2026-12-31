@@ -162,9 +162,9 @@ export class GithubFlow {
     return { added, updated, skippedOutsiders, outdated };
   }
 
-  async failedChecks(taskId: string): Promise<FailedCheck[]> {
+  async failedChecks(taskId: string, selectedNames?: string[]): Promise<FailedCheck[]> {
     const { workspace, remoteRepo, number } = await this.pullRequestOf(taskId);
-    return this.read(() => fetchFailedChecks(workspace.rootPath, remoteRepo, number));
+    return this.read(() => fetchFailedChecks(workspace.rootPath, remoteRepo, number, selectedNames));
   }
 
   async fixChecks(taskId: string, names: string[]): Promise<{ run: TaskRun }> {
@@ -172,8 +172,7 @@ export class GithubFlow {
     if (this.deps.orchestrator.isBusy(taskId) || (task && ["queued", "running", "verifying", "needs_approval"].includes(task.status))) {
       throw codedError("CONFLICT", `Task ${taskId} is busy`);
     }
-    const checks = await this.failedChecks(taskId);
-    const selected = checks.filter(({ name }) => names.includes(name));
+    const selected = await this.failedChecks(taskId, names);
     if (!selected.length || names.some((name) => !selected.some((check) => check.name === name))) {
       throw codedError("CONFLICT", "These checks no longer fail.");
     }

@@ -228,6 +228,29 @@ describe("account routing", () => {
     expect(t.repo.listTaskRuns(task.id).at(-1)).toMatchObject({ handoffFromRunId: run.id, membershipId: "m1" });
   });
 
+  it("keeps the check fix prompt on fresh permission continuation after restart", async () => {
+    const codex = fakeAdapter("codex-cli");
+    const fresh = vi.spyOn(codex, "buildCommand");
+    const t = setup([codex, fakeAdapter("claude-code")]);
+    const { task } = await t.orchestrator.startTask(t.ws, "Original feature", { permissionMode: "full_auto" });
+    await t.finished(task.id);
+    const detail = "Fix the selected Lint check: missing import";
+    const token = "ghp_" + "x".repeat(36);
+    const { run } = await t.orchestrator.runFollowUp(task.id, { prompt: `${detail}\n${token}`, permissionMode: "auto_edit" });
+    await t.finished(task.id);
+    const item = t.orchestrator.openInbox(task.id, run.id, "permission", "Permission required", "Approve this action", { fingerprint: "f" });
+    const recovered = t.newOrchestrator();
+    cleanups.push(() => recovered.stopAll());
+
+    await recovered.resolveInboxItem(item.id, "approved");
+
+    expect(fresh).toHaveBeenLastCalledWith(expect.objectContaining({
+      prompt: expect.stringContaining(`${detail}\n[REDACTED_SECRET]`), permissionMode: "auto_edit"
+    }));
+    expect(fresh.mock.lastCall?.[0].prompt).not.toContain(token);
+    expect(t.repo.getTask(task.id)?.prompt).toBe("Original feature");
+  });
+
   it("starts a clean handoff when the pinned Claude account changes claudeConfigDir", async () => {
     const claude = fakeAdapter("claude-code", { thread: "claude-thread" });
     claude.capabilities.supportsSessionResume = true;

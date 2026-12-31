@@ -49,6 +49,18 @@ function renderChat(props: Partial<ComponentProps<typeof ChatView>> = {}) {
 }
 
 describe("ChatView", () => {
+  it("shows an attachment filename as a noninteractive chip in a user message", () => {
+    const html = renderChat({ messages: [{ ...message, content: "See @attachment:0123456789/a.png now" }] });
+    expect(html).toMatch(/<span[^>]*title="a\.png"[^>]*>[\s\S]*?>a\.png<\/span>.*? now/);
+    expect(html).not.toContain("@attachment:");
+  });
+
+  it("shows an attachment filename when a reply quotes its reference", () => {
+    const html = renderChat({ messages: [{ ...message, role: "assistant", content: "See `@attachment:0123456789/a.png`." }] });
+    expect(html).toContain(">a.png</span>");
+    expect(html).not.toContain("@attachment:");
+  });
+
   it("offers one Copy reply button per completed assistant message only", () => {
     const html = renderChat({
       messages: [

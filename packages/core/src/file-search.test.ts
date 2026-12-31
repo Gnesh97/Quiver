@@ -5,7 +5,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { listRepoFiles, rankPaths, repoFileRefs } from "./file-search.js";
 
-it("classifies dropped paths using their real locations and workspace deny rules", () => {
+it("classifies dropped paths using their real locations and workspace deny rules", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "file-refs-"));
   try {
     const root = path.join(temp, "repo");
@@ -21,8 +21,11 @@ it("classifies dropped paths using their real locations and workspace deny rules
     fs.mkdirSync(folder);
     for (const target of [file, secret, denied, outside]) fs.writeFileSync(target, "");
     fs.symlinkSync(folder, link, process.platform === "win32" ? "junction" : "dir");
+    execFileSync("git", ["init", "-b", "main"], { cwd: root });
+    execFileSync("git", ["add", "src/a.ts"], { cwd: root });
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", "add source"], { cwd: root });
 
-    expect(repoFileRefs(root, [file, secret, denied, outside, folder, linkedFile, missing], ["private.txt"]))
+    expect(await repoFileRefs(root, [file, secret, denied, outside, folder, linkedFile, missing], ["private.txt"], "main"))
       .toEqual({
         refs: ["@src/a.ts"],
         outside: [outside, linkedFile],
@@ -47,16 +50,17 @@ it("ranks filename matches before path matches and demotes hidden paths", () => 
     .toEqual(["src/app.ts", "happy.md", "app/index.ts", "a/p/p.ts"]);
 });
 
-it("lists tracked and new files subject to Git ignores and deny rules", async () => {
+it("lists existing tracked and new files subject to Git ignores and deny rules", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "file-search-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: root });
     fs.writeFileSync(path.join(root, ".gitignore"), "ignored.txt\n");
     fs.mkdirSync(path.join(root, "src"));
-    for (const file of ["src/app.ts", ".env", "ignored.txt", "private.txt", "new file.ts"]) {
+    for (const file of ["src/app.ts", "src/old file.ts", ".env", "ignored.txt", "private.txt", "new file.ts"]) {
       fs.writeFileSync(path.join(root, file), "");
     }
-    execFileSync("git", ["add", "-f", "src/app.ts", ".env"], { cwd: root });
+    execFileSync("git", ["add", "-f", "src/app.ts", "src/old file.ts", ".env"], { cwd: root });
+    fs.unlinkSync(path.join(root, "src/old file.ts"));
     const files = await listRepoFiles(root, ["private.txt"]);
     expect([...files].sort()).toEqual([".gitignore", "new file.ts", "src/app.ts"]);
   } finally {

@@ -245,7 +245,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     }
     try {
       const config = loadAcpConfig(workspace.rootPath);
-      return c.json(repoFileRefs(workspace.rootPath, paths, effectiveDenyPaths(config)));
+      return c.json(await repoFileRefs(workspace.rootPath, paths, effectiveDenyPaths(config), workspace.mainBranch));
     } catch {
       return c.json({ error: "Failed to resolve workspace file references" }, 500);
     }

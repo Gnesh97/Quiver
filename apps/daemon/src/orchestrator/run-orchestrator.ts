@@ -108,6 +108,7 @@ export { clampCliPrompt } from "./verification-gate.js";
 const MAX_RECENT_LINES = 25;
 const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
+const FOLLOW_UP_PROMPT_SUFFIX = ".follow-up";
 /** How long a merged task keeps its restore points. */
 const MERGED_CHECKPOINT_DAYS = 14;
 /** What the skill folders may take of the command line: the prompt is an argument too, and Windows allows about 32k in all. */
@@ -2015,13 +2016,41 @@ export class RunOrchestrator {
   private async launchRun(context: RunContext, request: LaunchRequest): Promise<TaskRun> {
     context = { ...context, circuitBreaker: this.newCircuitBreaker(), pauseReason: undefined };
     const { taskId, adapter, membership, worktreePath, branchName, workspace, modelChoice } = context;
+    const { repo } = this.deps;
     const choice = modelChoice && (modelChoice.state.nextSelection ?? modelChoice.state.selection);
     const releaseSlot = () => {
       if (membership) this.deps.providerPool!.releaseSlot(membership.id);
     };
+    const readOnly = context.profile === "cross_review";
+    const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
+    const preparePrompt = () => {
+      // Read again: the user may have changed folder access or command approval since the task started.
+      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
+      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
+        : approvedTestCommands(currentWorkspace);
+      const coreHint = [
+        adapter.id === "antigravity-cli" && AGY_HINT,
+        testCommands.length > 0 && testHint(testCommands)
+      ].filter(Boolean).map((block) => `\n\n${block}`).join("");
+      const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
+      const { text: promptText, dirs } = expand(request.promptText);
+      const requiredText = request.requiredPromptText && expand(request.requiredPromptText).text;
+      const attachmentDirs = [...new Set([...(request.attachmentDirs ?? []), ...dirs])];
+      const requiredCost = promptCost(requiredText ?? promptText);
+      const coreHintCost = promptCost(coreHint);
+      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
+      if (requiredText && attachmentDirs.length && requiredCost + coreHintCost + attachmentCost > MAX_PROMPT_CHARS) {
+        const message = "The task and its attachments exceed the worker's prompt limit. Shorten the task, remove an attachment, or choose fewer skills.";
+        const code = "BAD_REQUEST";
+        this.emitEvent(taskId, null, "run.error", { message, code });
+        throw Object.assign(new Error(message), { code });
+      }
+      return { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost };
+    };
     let catalog: SkillCatalog | null;
     let readOnlyPaths: string[] | undefined;
     let launchIdentity: string | null = null;
+    let prepared: ReturnType<typeof preparePrompt>;
     try {
       // An agent works in the folder again, so an earlier failed removal must not be repeated later.
       fs.rmSync(this.removeMarkFile(workspace.id, taskId), { force: true });
@@ -2074,6 +2103,7 @@ export class RunOrchestrator {
           throw conflict("The selected account can no longer start this task.");
         }
       }
+      prepared = preparePrompt();
     } catch (err) {
       // A refused continuation stays pending, so it must not use up the account's local run limit.
       try {
@@ -2157,7 +2187,6 @@ export class RunOrchestrator {
       resolveClosed = resolve;
     });
 
-    const { repo } = this.deps;
     const failRun = async (err: Error, remainingPid?: number) => {
       if (settled) return;
       settled = true;
@@ -2192,31 +2221,19 @@ export class RunOrchestrator {
     let spawnedAt = 0;
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
+      if (context.followUpPermissionMode || context.diffCommentId) {
+        // Save the request before spawning so a fresh session can use it after a restart.
+        const prompt = clampCliPrompt(scrubSecretsAndPii(context.rawPrompt).text);
+        fs.writeFileSync(tempRun.logPath + FOLLOW_UP_PROMPT_SUFFIX, prompt, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      }
       const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
       const registry = this.skillRegistry();
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
-      const readOnly = context.profile === "cross_review";
-      const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
-      // Read again: the user may have changed folder access or command approval since the task started.
-      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
-      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
-        : approvedTestCommands(currentWorkspace);
-      const coreHint = [
-        adapter.id === "antigravity-cli" && AGY_HINT,
-        testCommands.length > 0 && testHint(testCommands)
-      ]
-        .filter(Boolean).map((block) => `\n\n${block}`).join("");
-      const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
-      const { text: promptText, dirs } = expand(request.promptText);
-      const req = request.requiredPromptText && expand(request.requiredPromptText).text;
-      const attachmentDirs = [...new Set([...(request.attachmentDirs ?? []), ...dirs])];
-      const requiredCost = promptCost(req ?? promptText);
-      const coreHintCost = promptCost(coreHint);
+      const { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost } = prepared;
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
       const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost - attachmentCost));
       const { fitted: active, skipped, argvCost: folderCost } = adapter.id === "codex-cli"
         ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
@@ -2282,12 +2299,12 @@ export class RunOrchestrator {
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
       const promptLimit = Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost);
-      const body = req && promptCost(req) <= promptLimit && promptText.startsWith(req)
+      const body = requiredText && requiredCost <= promptLimit && promptText.startsWith(requiredText)
         ? (promptCost(promptText) <= promptLimit
             ? promptText
             : (() => {
-                const spare = promptLimit - promptCost(req);
-                return spare > 22 ? req + clampCliPrompt(promptText.slice(req.length), spare) : req;
+                const spare = promptLimit - requiredCost;
+                return spare > 22 ? requiredText + clampCliPrompt(promptText.slice(requiredText.length), spare) : requiredText;
               })())
         : clampCliPrompt(promptText, promptLimit);
       const addDirs = this.deps.skills || active.length > 0 || attachmentDirs.length > 0
@@ -2947,24 +2964,38 @@ export class RunOrchestrator {
     const pool = this.deps.providerPool;
     const routed = previous ? this.deps.repo.insights.runRouting(previous.id) : null;
     const state = quota?.state ?? this.deps.repo.models.readTask(taskId);
+    const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
+    const comment = quota?.continuation.commentId ? this.deps.repo.getDiffComment(quota.continuation.commentId) :
+      previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
+    const followUpPermissionMode = item.kind === "merge_conflict" ? undefined
+      : PermissionModeSchema.safeParse(started?.payload.followUpPermissionMode).data;
+    const followUpComment = item.kind === "merge_conflict" ? null : comment;
+    const profile = followUpPermissionMode || followUpComment ? "quick_fix" : task.profile;
+    let savedPrompt: string | undefined;
+    if (!paused && previous && (followUpPermissionMode || followUpComment)) {
+      try {
+        savedPrompt = fs.readFileSync(previous.logPath + FOLLOW_UP_PROMPT_SUFFIX, "utf8");
+      } catch (err: unknown) {
+        // Older runs may not have saved a prompt.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
+    if (followUpPermissionMode && !paused && savedPrompt === undefined) {
+      throw conflict("The check fix prompt is unavailable. Start the check fix again.");
+    }
+    const rawPrompt = (item.kind === "merge_conflict" ? undefined : paused?.context.rawPrompt) ?? savedPrompt ??
+      (followUpComment ? buildDiffCommentPrompt(followUpComment, task.prompt) : task.prompt);
     const autoRouting = previous?.selection?.mode === "pinned" && (state.nextSelection ?? state.selection).mode === "auto"
-      ? await this.scoreTask(workspace, task.prompt, task.profile) : null;
+      ? await this.scoreTask(workspace, rawPrompt, profile) : null;
     const pick = this.readyWorker(state);
     const membership = pick.kind === "ready" ? pick.membership
       : pool?.selectMembership({ quotaContinuation: Boolean(quota), preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(autoRouting?.tier ?? routed?.tier) }) ?? null;
     if (pool && !membership) throw new Error("No eligible provider membership is available");
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);
-    const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
-    const comment = quota?.continuation.commentId ? this.deps.repo.getDiffComment(quota.continuation.commentId) :
-      previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
-    const followUpPermissionMode = item.kind === "merge_conflict" ? undefined
-      : PermissionModeSchema.safeParse(started?.payload.followUpPermissionMode).data;
     const storedTier = started?.payload.tier;
     let context: RunContext = {
-      taskId, profile: followUpPermissionMode || (comment && quota) ? "quick_fix" : task.profile, workspace, worktreePath: task.worktreePath,
-      // After a restart as well, the fix of a comment needs the comment. Resolving a conflict is not that fix.
-      rawPrompt: comment && item.kind !== "merge_conflict" ? buildDiffCommentPrompt(comment, task.prompt) : task.prompt,
+      taskId, profile, workspace, worktreePath: task.worktreePath,
       branchName: task.branchName ?? "", attemptHandoffs: 0,
       triedMemberships: new Set(membership ? [membership.id] : []), steering: quota?.continuation.instructions ?? [],
       diffCommentId: comment?.id ?? null,
@@ -2972,6 +3003,7 @@ export class RunOrchestrator {
       skipVerification: started?.payload.skipVerification === true,
       model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
+      rawPrompt,
       followUpPermissionMode,
       ...(() => {
         const base = followUpPermissionMode ?? (comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit"));

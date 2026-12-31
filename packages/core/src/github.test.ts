@@ -41,14 +41,14 @@ afterEach(() => {
 describe("local gh", () => {
   it("skips resolved review threads across pages and counts outdated comments separately", async () => {
     const comment = { path: "src/app.ts", line: 3, body: "Fix this", user: null };
-    const page = (databaseId: number, isResolved: boolean) => ({
+    const page = (fullDatabaseId: string, isResolved: boolean) => ({
       data: { repository: { pullRequest: { reviewThreads: {
-        nodes: [{ isResolved, comments: { nodes: [{ databaseId }] } }]
+        nodes: [{ isResolved, comments: { nodes: [{ fullDatabaseId }] } }]
       } } } }
     });
     answer({
-      reviewComments: [[{ ...comment, id: 1 }, { ...comment, id: 2 }, { ...comment, id: 3, line: null }]],
-      reviewThreads: [page(1, false), page(2, true)]
+      reviewComments: [[{ ...comment, id: 1 }, { ...comment, id: 3_000_000_000 }, { ...comment, id: 3, line: null }]],
+      reviewThreads: [page("1", false), page("3000000000", true)]
     });
     expect(await fetchReviewComments(dir, "acme/app", 5)).toEqual({
       comments: [expect.objectContaining({ id: "1" })], resolved: 1, outdated: 1
@@ -56,6 +56,20 @@ describe("local gh", () => {
     const graphql = calls().find(({ args }) => args[1] === "graphql")!.args;
     expect(graphql).toContain("--paginate");
     expect(graphql.join(" ")).toContain("pageInfo");
+    expect(graphql.join(" ")).toContain("nodes{fullDatabaseId}");
+  });
+
+  it("joins review comment IDs above JavaScript's safe integer range without rounding", async () => {
+    const comment = (id: string) => `{"id":${id},"path":"src/app.ts","line":3,"body":"Fix this","user":null}`;
+    answer({
+      api: { "repos/acme/app/pulls/5/comments": `[[${comment("9007199254740992")},${comment("9007199254740993")}]]` },
+      reviewThreads: [{ data: { repository: { pullRequest: { reviewThreads: {
+        nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "9007199254740993" }] } }]
+      } } } } }]
+    });
+    expect(await fetchReviewComments(dir, "acme/app", 5)).toEqual({
+      comments: [expect.objectContaining({ id: "9007199254740992" })], resolved: 1, outdated: 0
+    });
   });
 
   it("reads failed checks on exit 1 and keeps the last 6000 cleaned log characters", async () => {

@@ -771,6 +771,21 @@ export class DaemonRepository {
       "t.created_at ASC, t.rowid ASC", workspaceId);
   }
 
+  attachmentReferenceTexts(): { workspaceId: string; text: string }[] {
+    // all(), not iterate(): an unread iterator leaves the connection busy.
+    return this.db.prepare(`
+      WITH unfinished AS (SELECT workspace_id, prompt, continuation_json FROM tasks WHERE status NOT IN ('done', 'failed'))
+      SELECT workspace_id AS workspaceId, prompt AS text FROM unfinished WHERE instr(prompt, '@attachment:') > 0
+      UNION ALL
+      SELECT t.workspace_id, note.value FROM unfinished t,
+        json_each(CASE WHEN json_valid(t.continuation_json) THEN t.continuation_json END, '$.instructions') note
+      WHERE note.type = 'text' AND instr(note.value, '@attachment:') > 0
+      UNION ALL
+      SELECT c.workspace_id, m.content FROM chat_messages m JOIN chat_sessions c ON c.id = m.chat_session_id
+      WHERE instr(m.content, '@attachment:') > 0
+    `).all() as { workspaceId: string; text: string }[];
+  }
+
   listMergeQueued(workspaceId: string): Task[] {
     return this.selectTasks(
       "WHERE t.workspace_id = ? AND t.merge_queued_at IS NOT NULL",

@@ -202,6 +202,27 @@ describe("first run to approved change", () => {
     }
   });
 
+  it("pastes a screenshot at the composer caret", async () => {
+    const box = page.getByRole("textbox", { name: "Chat message" });
+    await button("Chat").click();
+    await box.fill("See now");
+    try {
+      await box.evaluate((textarea: HTMLTextAreaElement) => {
+        textarea.setSelectionRange(4, 4);
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File(["screenshot fixture"], "image.png", { type: "image/png" }));
+        textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      });
+      await vi.waitFor(async () => {
+        const value = await box.inputValue();
+        expect(value).toMatch(/^See @attachment:[0-9a-f]{10}\/screenshot-\d{2}-\d{2}-\d{2}\.png now$/);
+        expect(await box.evaluate((textarea: HTMLTextAreaElement) => textarea.selectionStart)).toBe(value.indexOf("now"));
+      });
+    } finally {
+      await box.clear();
+    }
+  });
+
   it("runs a quick task and shows its steps and changes", async () => {
     await button("Quick task").click();
     const model = page.getByRole("button", { name: /^Task model ·/ });

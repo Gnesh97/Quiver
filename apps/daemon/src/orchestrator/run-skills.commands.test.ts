@@ -4,7 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildCliSettingsPayload } from "@acp/adapters";
 import { loadAcpConfig } from "@acp/core";
-import { SKILL_BUDGET_LIMIT, skillBudget } from "@acp/shared";
+import { MAX_PROMPT_CHARS, promptCost, SKILL_BUDGET_LIMIT, skillBudget } from "@acp/shared";
+import { saveAttachment } from "../storage/attachments.js";
 import { clampCliPrompt } from "./verification-gate.js";
 import { cleanup, PREFIX, ref, setup, write } from "./run-skills.test.setup.js";
 
@@ -155,6 +156,28 @@ describe("skills of a run: selection and permissions", () => {
     const { prompt } = f.launches[0]!.input;
     expect(prompt).toContain('a "quoted" body');
     expect(prompt).toContain("notes.md\nRead one with get_skill_file");
+  });
+
+  it("rejects a task when expanded attachments leave too little room for its selected skill", async () => {
+    const f = setup("claude-code");
+    write(path.join(f.global, "mine"), "Read the files before editing.");
+    const listed = (await f.skills.list(f.ws.id)).skills;
+    const attachments = Array.from({ length: 8 }, (_, i) =>
+      saveAttachment(f.dataDir, f.ws.id, `note-${i}.txt`, Uint8Array.of(1)).ref
+    );
+    const text = attachments.join(" ");
+    const growth = attachments.reduce((sum, ref) =>
+      sum + promptCost(path.join(f.dataDir, "attachments", f.ws.id, ref.slice("@attachment:".length))) - ref.length, 0);
+    const used = skillBudget({ profile: "quick_fix", task: text, skills: listed }).used;
+    // The expanded text fits with 100 characters free, but the eight --add-dir arguments do not.
+    const room = Math.min(SKILL_BUDGET_LIMIT, MAX_PROMPT_CHARS - 100 - growth) - used;
+    const task = `${text} ${"t".repeat(room - 1)}`;
+
+    await expect(f.orchestrator.startTask(f.ws, task, { skills: [ref("mine")] })).rejects.toMatchObject({
+      code: "BAD_REQUEST", message: expect.stringMatching(/shorten the task/i)
+    });
+    expect(f.launches).toEqual([]);
+    expect(f.providerPool.listStates()[0]!.activeRuns).toBe(0);
   });
 
   it.each(["claude-code", "antigravity-cli"])("gives no CLI write access to skill folders (%s)", async (id) => {

@@ -6,9 +6,10 @@ export function mentionQuery(text: string, caret: number): { query: string; star
 }
 
 export function takeMention(text: string, start: number, caret: number, path: string): { text: string; caret: number } {
+  const end = caret + /^[^\s@":]*/.exec(text.slice(caret))![0].length;
   const mention = /\s/.test(path) ? '@"' + path + '"' : "@" + path;
   return {
-    text: text.slice(0, start) + mention + text.slice(caret),
+    text: text.slice(0, start) + mention + text.slice(end),
     caret: start + mention.length,
   };
 }
