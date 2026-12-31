@@ -43,11 +43,15 @@ export function repoFileRefs(root: string, paths: string[], denyPaths: string[])
 }
 
 export async function listRepoFiles(root: string, denyPaths: string[]): Promise<string[]> {
-  const git = resolveExecutable("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root });
+  const git = resolveExecutable("git", ["ls-files", "-t", "-z", "--cached", "--others", "--deleted", "--exclude-standard"], { cwd: root });
   const { stdout } = await execFileAsync(git.command, git.args, {
     cwd: root, shell: false, windowsHide: true, maxBuffer: 10 * 1024 * 1024
   });
-  return [...new Set(stdout.split("\0"))].filter((file) => isAllowedPath(file, denyPaths));
+  const entries = stdout.split("\0");
+  // Git reports unstaged deletions as both cached entries and "R" entries.
+  const deleted = new Set(entries.filter((entry) => entry.startsWith("R ")).map((entry) => entry.slice(2)));
+  const files = new Set(entries.map((entry) => entry.slice(2)));
+  return [...files].filter((file) => !deleted.has(file) && isAllowedPath(file, denyPaths));
 }
 
 function matchRank(path: string, query: string): number {

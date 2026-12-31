@@ -47,16 +47,17 @@ it("ranks filename matches before path matches and demotes hidden paths", () => 
     .toEqual(["src/app.ts", "happy.md", "app/index.ts", "a/p/p.ts"]);
 });
 
-it("lists tracked and new files subject to Git ignores and deny rules", async () => {
+it("lists existing tracked and new files subject to Git ignores and deny rules", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "file-search-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: root });
     fs.writeFileSync(path.join(root, ".gitignore"), "ignored.txt\n");
     fs.mkdirSync(path.join(root, "src"));
-    for (const file of ["src/app.ts", ".env", "ignored.txt", "private.txt", "new file.ts"]) {
+    for (const file of ["src/app.ts", "src/old file.ts", ".env", "ignored.txt", "private.txt", "new file.ts"]) {
       fs.writeFileSync(path.join(root, file), "");
     }
-    execFileSync("git", ["add", "-f", "src/app.ts", ".env"], { cwd: root });
+    execFileSync("git", ["add", "-f", "src/app.ts", "src/old file.ts", ".env"], { cwd: root });
+    fs.unlinkSync(path.join(root, "src/old file.ts"));
     const files = await listRepoFiles(root, ["private.txt"]);
     expect([...files].sort()).toEqual([".gitignore", "new file.ts", "src/app.ts"]);
   } finally {
