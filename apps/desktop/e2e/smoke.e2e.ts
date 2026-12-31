@@ -474,6 +474,12 @@ describe("first run to approved change", () => {
     await search.fill("zzcats");
     await page.getByRole("search").getByText("1 of 1").waitFor();
     await expect.poll(() => added.evaluate((block) => block.lastElementChild!.getBoundingClientRect().bottom <= block.closest("[role=log]")!.getBoundingClientRect().bottom)).toBe(true);
+    // Back from a query without matches, the match scrolls into view again.
+    await page.getByRole("log").evaluate((feed) => { feed.scrollTop = 0; });
+    await search.fill("zzcatsx");
+    await page.getByRole("search").getByText("0 of 0").waitFor();
+    await search.fill("zzcats");
+    await expect.poll(() => page.getByRole("log").evaluate((feed) => feed.scrollTop)).toBeGreaterThan(0);
     await added.evaluate((block) => block.remove());
     await search.press("Escape");
     await search.waitFor({ state: "detached" });

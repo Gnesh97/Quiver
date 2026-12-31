@@ -110,6 +110,7 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
         onChange={(event) => {
           setQuery(event.target.value);
           setIndex(0);
+          shown.current = "";
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing) {
