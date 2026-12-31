@@ -36,7 +36,7 @@ The skills of a project, before they are allowed:
 
 ## Install and run your first task
 
-**v0.9.0 is verified on Windows.** macOS and Linux support comes in later releases.
+**v0.9.9 is verified on Windows.** macOS and Linux support comes in later releases.
 
 ### 1. Install the tools it drives
 
