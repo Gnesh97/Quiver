@@ -10,7 +10,7 @@ export function buildDynamicCsp(port: number, devOrigin?: string): string {
     `script-src ${scriptSources.join(" ")}`,
     "style-src 'self' 'unsafe-inline'",
     `connect-src ${connectSources.join(" ")}`,
-    "img-src 'self' data:",
+    "img-src 'self' data: blob:",
     "media-src 'self' data: blob:",
     "font-src 'self' data:",
     "object-src 'none'",

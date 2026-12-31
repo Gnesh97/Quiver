@@ -1,15 +1,17 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, FolderPlus, Plus, SlidersHorizontal, Square } from "lucide-react";
 import { toast } from "sonner";
 import type { SkillRef, SkillSummary, skillBudget } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { AttachmentCards } from "@/components/AttachmentCards";
 import { Hint } from "@/components/Hint";
-import { insertAttachmentRefs, transferKind } from "@/lib/attachments";
+import { joinDraft, splitDraft, transferKind } from "@/lib/attachments";
 import { boxSwapped, type ComposerMode } from "@/lib/composer";
 import { canRecall, historyStep, type HistoryState } from "@/lib/composer-keys";
 import { attachmentFailureText, skillScopeLabel } from "@/lib/copy";
+import { draftPieces, type DraftPiece } from "@/lib/mention";
 import { usableSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
 import { FileMenu, useFileMenu } from "./FileMenu";
@@ -22,16 +24,26 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
   guide: { label: "Note for the agent", placeholder: "Guide the agent...", submit: "Guide", limit: 4000 }
 };
 
+// Opaque backgrounds: these lie over the box's own text and replace how it looks. No padding, it would move the text.
+const PIECE_STYLE: Record<DraftPiece["kind"], string | undefined> = {
+  text: undefined,
+  mention: "rounded bg-mention-surface text-mention",
+  // A bar where the ">" stands.
+  "quote-mark": "bg-[linear-gradient(to_right,var(--color-mention)_3px,var(--color-mention-surface)_3px)] text-transparent",
+  quote: "bg-mention-surface text-muted-foreground"
+};
+
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, draftId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, onAttachFiles, footer, hasProject }: {
+export function Composer({ view, onView, mode, taskId, draftId, workspaceId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, onAttachFiles, footer, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
   /** The selected task, whose state can change the mode by itself. */
   taskId: string | null;
   draftId: string;
+  workspaceId: string;
   history: string[];
   value: string;
   onChange: (value: string) => void;
@@ -62,8 +74,11 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
   const before = useRef({ taskId, draftId, mode, value });
   const [walking, setWalking] = useState<HistoryState>({ index: null, draft: "" });
   const [pendingAttachments, setPendingAttachments] = useState(0);
-  const [draggingFiles, setDraggingFiles] = useState(false);
-  const dragDepth = useRef(0);
+  // Where the "Drop to attach" sheet goes while files are over the chat.
+  const [dropArea, setDropArea] = useState<DOMRect | null>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  const { text: typed, refs: attached } = splitDraft(value);
+  const pieces = draftPieces(typed);
   const readyToSubmit = canSubmit && pendingAttachments === 0;
   // Further keys, Enter above all, must not land in a box the user did not choose.
   useLayoutEffect(() => {
@@ -91,9 +106,11 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
     try {
       const { refs, rejected, outsideFolder } = await onAttachFiles(files);
       if (box.current !== textarea || before.current.draftId !== draftId) return;
+      // The draft as it is now: another upload may have finished meanwhile.
+      const now = splitDraft(before.current.value);
       let failure = rejected ? attachmentFailureText(rejected, outsideFolder) : "";
       if (refs.length) {
-        const result = insertAttachmentRefs(textarea.value, textarea.selectionStart, textarea.selectionEnd, refs);
+        const result = { text: joinDraft(now.text, [...now.refs, ...refs]), caret: textarea.selectionStart };
         if (text.limit !== undefined && result.text.length > text.limit) {
           failure = ["These attachments would make the message too long.", failure].filter(Boolean).join(" ");
         } else {
@@ -108,14 +125,57 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
       setPendingAttachments((count) => count - 1);
     }
   }
+  // A drop anywhere on the chat attaches, not only one on the box.
+  const drop = useRef(attachTransfer);
+  drop.current = attachTransfer;
+  const canAttach = Boolean(onAttachFiles);
+  useEffect(() => {
+    const region = form.current?.closest("main") ?? form.current;
+    if (!region || !canAttach) return;
+    const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") === true;
+    const enter = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      setDropArea(region.getBoundingClientRect());
+    };
+    const over = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer!.dropEffect = "copy";
+    };
+    // Where the pointer went says whether it left; counting enters goes wrong when the feed redraws under it.
+    const leave = (event: DragEvent) => {
+      if (!(event.relatedTarget instanceof Node && region.contains(event.relatedTarget))) setDropArea(null);
+    };
+    const dropped = (event: DragEvent) => {
+      setDropArea(null);
+      if (event.dataTransfer) void drop.current(event.dataTransfer, event);
+    };
+    const listeners = [["dragenter", enter], ["dragover", over], ["dragleave", leave], ["drop", dropped]] as const;
+    for (const [type, listener] of listeners) region.addEventListener(type, listener as EventListener);
+    return () => {
+      for (const [type, listener] of listeners) region.removeEventListener(type, listener as EventListener);
+      setDropArea(null);
+    };
+  }, [canAttach]);
+
+  /** The coloured mentions lie over the box, so they must wrap and scroll as it does. */
+  function alignMirror() {
+    if (!mirror.current || !box.current) return;
+    mirror.current.style.width = `${box.current.clientWidth}px`;
+    mirror.current.scrollTop = box.current.scrollTop;
+  }
+  useLayoutEffect(alignMirror);
+
   const skillMenu = useSkillMenu({
-    box, value, skills,
+    box, value: typed, skills,
     onPick: (skill, rest) => {
-      replaceText(rest);
+      replaceText({ ...rest, text: joinDraft(rest.text, attached) });
       onAddSkill(skill);
     }
   });
-  const fileMenu = useFileMenu({ box, value, search: searchFiles, onPick: (_path, result) => replaceText(result) });
+  const fileMenu = useFileMenu({ box, value: typed, search: searchFiles,
+    onPick: (_path, result) => replaceText({ ...result, text: joinDraft(result.text, attached) }) });
   const boxProps = {
     ...fileMenu.boxProps,
     ...skillMenu.boxProps,
@@ -141,33 +201,17 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
       <form
         ref={form}
         className="relative rounded-2xl border border-white/[0.10] bg-(--bg-glass) backdrop-blur-md surface-highlight shadow-[0_8px_24px_rgba(0,0,0,0.35)] [&]:[box-shadow:var(--highlight-top),var(--tw-shadow)] focus-within:border-white/[0.18]"
-        onDragEnter={(event) => {
-          if (!onAttachFiles || !event.dataTransfer.types.includes("Files")) return;
-          event.preventDefault();
-          dragDepth.current++;
-          setDraggingFiles(true);
-        }}
-        onDragOver={(event) => {
-          if (!onAttachFiles || !event.dataTransfer.types.includes("Files")) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-        }}
-        onDragLeave={() => {
-          if (dragDepth.current > 0 && --dragDepth.current === 0) setDraggingFiles(false);
-        }}
-        onDrop={(event) => {
-          dragDepth.current = 0;
-          setDraggingFiles(false);
-          void attachTransfer(event.dataTransfer, event);
-        }}
         onSubmit={(event) => { event.preventDefault(); if (readyToSubmit) onSubmit(); }}>
-        {draggingFiles && (
-          <div role="status" className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl border border-dashed border-ring bg-card/95 text-sm font-medium">
-            Drop to attach
-          </div>
-        )}
         <ChosenSkills skills={chosen.refs} gone={chosen.gone} budget={chosen.budget} problem={chosen.problem} problemId={problemId}
           onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
+        {attached.length > 0 && (
+          <div className="px-2.5 pt-2.5">
+            <AttachmentCards workspaceId={workspaceId} refs={attached} onRemove={(ref) => {
+              onChange(joinDraft(typed, attached.filter((other) => other !== ref)));
+              box.current?.focus();
+            }} />
+          </div>
+        )}
         <div className="flex min-h-11 items-center gap-1.5 px-2 py-1.5 @max-[28rem]:flex-wrap">
           <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
             <PopoverTrigger asChild>
@@ -221,6 +265,7 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
               </button>
             ))}
           </div>
+          <div className="relative flex min-w-0 flex-1 basis-28">
           <textarea
             ref={box}
             data-composer
@@ -228,15 +273,16 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
             placeholder={hasProject ? text.placeholder : "Add a project first"}
             disabled={!hasProject}
             rows={1}
-            maxLength={text.limit}
-            value={value}
+            maxLength={text.limit && text.limit - (value.length - typed.length)}
+            value={typed}
+            onScroll={alignMirror}
             aria-describedby={chosen.problem ? problemId : undefined}
             aria-invalid={chosen.problem ? true : undefined}
             {...boxProps}
             onPaste={(event) => void attachTransfer(event.clipboardData, event)}
             onChange={(event) => {
               setWalking({ index: null, draft: "" });
-              onChange(event.target.value);
+              onChange(joinDraft(event.target.value, attached));
             }}
             onKeyDown={(event) => {
               if (skillMenu.onKeyDown(event) || fileMenu.onKeyDown(event)) return;
@@ -246,11 +292,11 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
                 const up = event.key === "ArrowUp";
                 const { selectionStart, selectionEnd, scrollHeight } = event.currentTarget;
                 const oneRow = scrollHeight < 2 * parseFloat(getComputedStyle(event.currentTarget).lineHeight);
-                if (!canRecall(up ? "up" : "down", { selectionStart, selectionEnd, length: value.length, oneRow })) return;
+                if (!canRecall(up ? "up" : "down", { selectionStart, selectionEnd, length: typed.length, oneRow })) return;
                 const step = historyStep(history, walking, up ? "up" : "down", value);
                 if (!step) return;
                 event.preventDefault();
-                nextCaret.current = step.text.length;
+                nextCaret.current = splitDraft(step.text).text.length;
                 setWalking(step.state);
                 onChange(step.text);
                 return;
@@ -259,8 +305,17 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
               event.preventDefault();
               if (readyToSubmit) onSubmit();
             }}
-            className="field-sizing-content max-h-44 min-w-0 flex-1 basis-28 resize-none bg-transparent py-1 text-sm leading-6 placeholder-shown:truncate placeholder:text-subtle-foreground focus:outline-none"
+            className="field-sizing-content max-h-44 w-full min-w-0 resize-none bg-transparent py-1 text-sm leading-6 placeholder-shown:truncate placeholder:text-subtle-foreground focus:outline-none"
           />
+          {pieces.some((piece) => piece.kind !== "text") && (
+            <div ref={mirror} aria-hidden="true" data-marks
+              className="pointer-events-none absolute top-0 left-0 h-full overflow-hidden py-1 text-sm leading-6 break-words whitespace-pre-wrap text-transparent">
+              {pieces.map((piece, index) => piece.kind === "text"
+                ? piece.value
+                : <span key={index} className={PIECE_STYLE[piece.kind]}>{piece.value}</span>)}
+            </div>
+          )}
+          </div>
           {controls && <div className="flex min-w-0 max-w-[45%] items-center gap-1.5 @max-[28rem]:max-w-full">{controls}</div>}
           {options != null && (
             <Popover>
@@ -289,6 +344,13 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
         </div>
       </form>
       {footer}
+      {dropArea && createPortal(
+        <div role="status" style={{ left: dropArea.left, top: dropArea.top, width: dropArea.width, height: dropArea.height }}
+          className="pointer-events-none fixed z-50 p-3 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150">
+          <div className="grid size-full place-items-center rounded-2xl border-2 border-dashed border-ring bg-background/85 text-sm font-medium">
+            Drop to attach
+          </div>
+        </div>, document.body)}
       <SkillMenu menu={skillMenu} anchor={form} />
       <FileMenu menu={fileMenu} anchor={form} />
     </div>

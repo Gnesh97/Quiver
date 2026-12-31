@@ -152,6 +152,8 @@
   --color-working: var(--working);
   --color-attention: var(--attention);
   --color-ready: var(--ready);
+  --color-mention: #8ec5ff;
+  --color-mention-surface: #16283d;
   --color-failed: var(--failed);
   --color-destructive: var(--destructive);
   --color-merged: var(--merged);

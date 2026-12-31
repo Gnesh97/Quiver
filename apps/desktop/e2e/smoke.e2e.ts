@@ -214,10 +214,11 @@ describe("first run to approved change", () => {
         textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
       });
       await vi.waitFor(async () => {
-        const value = await box.inputValue();
-        expect(value).toMatch(/^See @attachment:[0-9a-f]{10}\/screenshot-\d{2}-\d{2}-\d{2}\.png now$/);
-        expect(await box.evaluate((textarea: HTMLTextAreaElement) => textarea.selectionStart)).toBe(value.indexOf("now"));
+        await page.getByRole("button", { name: /^Remove screenshot-.*\.png$/ }).waitFor({ timeout: 1_000 });
+        expect(await box.inputValue()).toBe("See now");
       });
+      await page.getByRole("button", { name: /^Remove screenshot-/ }).click();
+      await page.getByRole("list", { name: "Attachments" }).waitFor({ state: "detached" });
     } finally {
       await box.clear();
     }
