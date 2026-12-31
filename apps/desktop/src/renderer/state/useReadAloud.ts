@@ -19,7 +19,7 @@ function loadSettings() {
 }
 
 export function useReadAloud(workspaceId: string | null | undefined, chatId: string | null) {
-  const synth = window.speechSynthesis;
+  const synth = typeof window === "undefined" ? undefined : window.speechSynthesis;
   const reader = useRef<Reader | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [state, setState] = useState<ReaderState>("idle");
@@ -53,7 +53,7 @@ export function useReadAloud(workspaceId: string | null | undefined, chatId: str
   }, [voice, settings.rate]);
 
   function readAloud(id: string, markdown: string) {
-    if (!voice) return;
+    if (!synth || !voice) return;
     reader.current?.stop();
     const chunks = speechChunks(speakableText(markdown));
     if (!chunks.length) return;

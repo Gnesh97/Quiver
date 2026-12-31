@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useReadAloud } from "@/state/useReadAloud";
 import { toast } from "sonner";
 import { Copy, Quote } from "lucide-react";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
@@ -20,6 +21,7 @@ import { EmptyState } from "./EmptyState";
 import { EntityChip } from "./EntityChip";
 import { FindBar } from "./FindBar";
 import { Minimap } from "./Minimap";
+import { ReadAloudBar } from "./ReadAloudBar";
 import { Markdown } from "./Markdown";
 import { TaskCard } from "./TaskCard";
 
@@ -109,6 +111,7 @@ export function ChatView(props: ChatViewProps) {
   const feedRef = useRef<HTMLDivElement | null>(null);
   const [searchFeed, setSearchFeed] = useState<HTMLDivElement | null>(null);
   const [workersOpen, setWorkersOpen] = useState(false);
+  const reader = useReadAloud(workspaceId, messages[0]?.chatSessionId ?? null);
   useImperativeHandle(props.ref, () => ({
     find() {
       setSearchFeed(feedRef.current);
@@ -394,13 +397,14 @@ export function ChatView(props: ChatViewProps) {
                       : chatMessageText(message, accountLabels)}
                   </div>}
                 {message.role === "assistant" ? (
-                  <div className="flex items-center gap-2 text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
                     {messageTime(messages, index)}
                     <Button type="button" size="xs" variant="ghost" onClick={() => {
                       void navigator.clipboard.writeText(message.content).catch(() => toast.error("Could not copy reply"));
                     }}>
                       <Copy /> Copy reply
                     </Button>
+                    <ReadAloudBar reader={reader} messageId={message.id} markdown={message.content} />
                   </div>
                 ) : messageTime(messages, index)}
                 {message.linkedTaskIds.map((taskId) => {
