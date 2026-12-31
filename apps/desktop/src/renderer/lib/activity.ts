@@ -12,6 +12,51 @@ export interface ActivityRow {
   detail: string;
 }
 
+export interface ActivityGroup {
+  kind: "group";
+  id: string;
+  label: string;
+  rows: ActivityRow[];
+}
+
+function isStep(row: ActivityRow | undefined): boolean {
+  return !!row && row.ok !== false && (row.kind === "read" || row.kind === "command" || row.kind === "tool");
+}
+
+function groupLabel(rows: ActivityRow[]): string {
+  const reads = rows.filter((row) => row.kind === "read").length;
+  const commands = rows.filter((row) => row.kind === "command").length;
+  const tools = rows.filter((row) => row.kind === "tool").length;
+  const parts = [
+    reads && `read ${reads} file${reads === 1 ? "" : "s"}`,
+    commands && `ran ${commands} command${commands === 1 ? "" : "s"}`,
+    tools && `used ${tools} tool${tools === 1 ? "" : "s"}`
+  ];
+  const label = parts.filter(Boolean).join(", ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+export function groupRows(rows: ActivityRow[], running: boolean): (ActivityRow | ActivityGroup)[] {
+  const items: (ActivityRow | ActivityGroup)[] = [];
+  const end = running ? rows.length - 1 : rows.length;
+  let start = 0;
+  for (let i = 0; i <= end; i++) {
+    const row = rows[i];
+    const brief = row?.kind === "message" && row.ok !== false && row.text.length <= 200
+      && !/\n[^\S\n]*\n/.test(row.text) && isStep(rows[i + 1]);
+    if (i < end && (isStep(row) || brief)) continue;
+    const steps = rows.slice(start, i);
+    if (steps.length >= 3) {
+      items.push({ kind: "group", id: steps[0]!.id, label: groupLabel(steps), rows: steps });
+    } else {
+      items.push(...steps);
+    }
+    if (row) items.push(row);
+    start = i + 1;
+  }
+  return items;
+}
+
 type Json = Record<string, unknown>;
 type Parsed =
   | { row: Omit<ActivityRow, "id">; callId?: string }

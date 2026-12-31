@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Event, TaskRun } from "@acp/shared";
-import { activityRows } from "./activity";
+import { activityRows, groupRows, type ActivityKind, type ActivityRow } from "./activity";
 import type { LogLine } from "./log-merge";
 
 const runs = [{ id: "r1", membershipId: "codex-primary", provider: "codex-cli", handoffFromRunId: null }] as unknown as TaskRun[];
@@ -9,6 +9,31 @@ const lines = (...texts: string[]): LogLine[] => texts.map((line, offset) => ({ 
 const rows = (...texts: string[]) => activityRows(runs, { r1: lines(...texts) }, []);
 const fixture = (name: string) => readFileSync(new URL(`../../../../../packages/adapters/fixtures/${name}-success.jsonl`, import.meta.url), "utf8").trim().split("\n");
 const brief = (texts: string[]) => rows(...texts).map((row) => row.text);
+
+describe("groupRows", () => {
+  const r = (id: string, kind: ActivityKind, text = id, ok: boolean | null = null): ActivityRow => ({ id, kind, text, ok, detail: "" });
+  it("folds steps and the small talk between them, keeps the answer", () => {
+    const out = groupRows([r("1", "read"), r("2", "message", "Now let me look."), r("3", "read"), r("4", "command"), r("5", "message", "Done.")], false);
+    expect(out.map((item) => item.id)).toEqual(["1", "5"]);
+    expect(out[0]).toMatchObject({ kind: "group", label: "Read 2 files, ran 1 command" });
+  });
+  it.each([["edit", null], ["command", false], ["error", false]] as const)("never hides %s (%s)", (kind, ok) => {
+    const out = groupRows([r("1", "read"), r("2", "read"), r("x", kind, "x", ok), r("3", "read")], false);
+    expect(out.some((item) => item.id === "x")).toBe(true);
+  });
+  it("keeps the live tail visible and the group id stable", () => {
+    const steps = [r("1", "tool"), r("2", "read"), r("3", "command"), r("4", "tool")];
+    expect(groupRows(steps.slice(0, 3), true)).toEqual(steps.slice(0, 3));
+    expect(groupRows(steps, true)).toMatchObject([{ id: "1", kind: "group", rows: steps.slice(0, 3) }, steps[3]]);
+    expect(groupRows(steps, false)).toMatchObject([{ id: "1", kind: "group", rows: steps }]);
+  });
+  it("keeps long and multi-paragraph messages visible", () => {
+    for (const text of ["x".repeat(201), "One\r\n\r\nTwo"]) {
+      const input = [r("1", "read"), r("2", "message", text), r("3", "tool")];
+      expect(groupRows(input, false)).toEqual(input);
+    }
+  });
+});
 
 describe("activityRows", () => {
   it("reads the three CLIs' own output", () => {
