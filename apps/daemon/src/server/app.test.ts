@@ -340,6 +340,53 @@ it("resolves workspace file references and validates the dropped paths", async (
   }
 });
 
+it("offers to upload dropped files missing from the worker base branch", async () => {
+  const f = createFixture();
+  try {
+    const { rootPath, id } = f.workspace;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: rootPath });
+    fs.writeFileSync(path.join(rootPath, ".gitignore"), "build.log\n");
+    const ignored = path.join(rootPath, "build.log");
+    const branchOnly = path.join(rootPath, "branch.md");
+    const untracked = path.join(rootPath, "draft.md");
+    git("switch", "-c", "other");
+    fs.writeFileSync(ignored, "log");
+    fs.writeFileSync(branchOnly, "branch notes");
+    fs.writeFileSync(untracked, "draft");
+    git("add", "branch.md");
+    git("commit", "-m", "add branch notes");
+
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const response = await app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+      method: "POST", headers: f.headers, body: JSON.stringify({ paths: [ignored, branchOnly, untracked] })
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ refs: [], outside: [ignored, branchOnly, untracked], refused: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
+it("quotes dropped workspace references with spaces", async () => {
+  const f = createFixture();
+  try {
+    const { rootPath, id } = f.workspace;
+    const file = path.join(rootPath, "release notes.md");
+    fs.writeFileSync(file, "notes");
+    execFileSync("git", ["add", "release notes.md"], { cwd: rootPath });
+    execFileSync("git", ["commit", "-m", "add release notes"], { cwd: rootPath });
+
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const response = await app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+      method: "POST", headers: f.headers, body: JSON.stringify({ paths: [file] })
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ refs: ['@"release notes.md"'], outside: [], refused: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
 describe("Vault routes", () => {
   it("gets and updates Vault config, validates input, and reports unavailable service", async () => {
     const f = createFixture();

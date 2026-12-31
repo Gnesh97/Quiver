@@ -7,6 +7,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const DOCUMENT = /\.(pdf|txt|md|log|json|ya?ml|csv)$/i;
 const WORKSPACE = /^[a-zA-Z0-9_-]+$/;
 const ID = /^[0-9a-f]{10}$/;
+const ATTACHMENT_REF = /@attachment:([0-9a-f]{10})\/([A-Za-z0-9._-]+)(?![A-Za-z0-9._/\\-])/g;
 const RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 
 export function asciiFileName(name: string): string {
@@ -68,7 +69,7 @@ export function expandAttachmentRefs(text: string, dataDir: string, workspaceId:
   if (!text.includes("@attachment:")) return { text, dirs: [], images: [] };
   const root = workspaceDir(dataDir, workspaceId);
   if (!isDirectory(path.dirname(root)) || !isDirectory(root)) return { text, dirs: [], images: [] };
-  const expanded = text.replace(/@attachment:([0-9a-f]{10})\/([A-Za-z0-9._-]+)(?![A-Za-z0-9._/\\-])/g, (ref, id, token) => {
+  const expanded = text.replace(ATTACHMENT_REF, (ref, id, token) => {
     const name = token.replace(/\.+$/, "");
     if (name.includes("..") || !allowed(name) || name !== asciiFileName(name)) return ref;
     const dir = path.join(root, id);
@@ -86,14 +87,24 @@ export function attachmentArgvCost(dirs: string[]): number {
   return dirs.reduce((total, dir) => total + dir.length + 13, 0);
 }
 
-export function pruneAttachments(dataDir: string, now: number, maxAgeMs = 30 * 86400000): void {
+export function pruneAttachments(
+  dataDir: string,
+  now: number,
+  references: Iterable<{ workspaceId: string; text: string }> = [],
+  maxAgeMs = 30 * 86400000
+): void {
   const root = path.resolve(dataDir, "attachments");
   if (!isDirectory(root)) return;
+  const retained = new Set<string>();
+  for (const { workspaceId, text } of references) {
+    for (const match of text.matchAll(ATTACHMENT_REF)) retained.add(`${workspaceId}/${match[1]}`);
+  }
   for (const workspace of fs.readdirSync(root, { withFileTypes: true })) {
     if (!workspace.isDirectory() || !WORKSPACE.test(workspace.name)) continue;
     const folder = path.join(root, workspace.name);
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       if (!entry.isDirectory() || !ID.test(entry.name)) continue;
+      if (retained.has(`${workspace.name}/${entry.name}`)) continue;
       const dir = path.join(folder, entry.name);
       const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
       if (stat?.isDirectory() && now - stat.mtimeMs > maxAgeMs) {

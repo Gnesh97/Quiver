@@ -1984,13 +1984,41 @@ export class RunOrchestrator {
   private async launchRun(context: RunContext, request: LaunchRequest): Promise<TaskRun> {
     context = { ...context, circuitBreaker: this.newCircuitBreaker(), pauseReason: undefined };
     const { taskId, adapter, membership, worktreePath, branchName, workspace, modelChoice } = context;
+    const { repo } = this.deps;
     const choice = modelChoice && (modelChoice.state.nextSelection ?? modelChoice.state.selection);
     const releaseSlot = () => {
       if (membership) this.deps.providerPool!.releaseSlot(membership.id);
     };
+    const readOnly = context.profile === "cross_review";
+    const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
+    const preparePrompt = () => {
+      // Read again: the user may have changed folder access or command approval since the task started.
+      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
+      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
+        : approvedTestCommands(currentWorkspace);
+      const coreHint = [
+        adapter.id === "antigravity-cli" && AGY_HINT,
+        testCommands.length > 0 && testHint(testCommands)
+      ].filter(Boolean).map((block) => `\n\n${block}`).join("");
+      const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
+      const { text: promptText, dirs } = expand(request.promptText);
+      const requiredText = request.requiredPromptText && expand(request.requiredPromptText).text;
+      const attachmentDirs = [...new Set([...(request.attachmentDirs ?? []), ...dirs])];
+      const requiredCost = promptCost(requiredText ?? promptText);
+      const coreHintCost = promptCost(coreHint);
+      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
+      if (requiredText && attachmentDirs.length && requiredCost + coreHintCost + attachmentCost > MAX_PROMPT_CHARS) {
+        const message = "The task and its attachments exceed the worker's prompt limit. Shorten the task, remove an attachment, or choose fewer skills.";
+        const code = "BAD_REQUEST";
+        this.emitEvent(taskId, null, "run.error", { message, code });
+        throw Object.assign(new Error(message), { code });
+      }
+      return { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost };
+    };
     let catalog: SkillCatalog | null;
     let readOnlyPaths: string[] | undefined;
     let launchIdentity: string | null = null;
+    let prepared: ReturnType<typeof preparePrompt>;
     try {
       // An agent works in the folder again, so an earlier failed removal must not be repeated later.
       fs.rmSync(this.removeMarkFile(workspace.id, taskId), { force: true });
@@ -2043,6 +2071,7 @@ export class RunOrchestrator {
           throw conflict("The selected account can no longer start this task.");
         }
       }
+      prepared = preparePrompt();
     } catch (err) {
       // A refused continuation stays pending, so it must not use up the account's local run limit.
       try {
@@ -2126,7 +2155,6 @@ export class RunOrchestrator {
       resolveClosed = resolve;
     });
 
-    const { repo } = this.deps;
     const failRun = async (err: Error, remainingPid?: number) => {
       if (settled) return;
       settled = true;
@@ -2165,27 +2193,10 @@ export class RunOrchestrator {
       const registry = this.skillRegistry();
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
-      const readOnly = context.profile === "cross_review";
-      const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
-      // Read again: the user may have changed folder access or command approval since the task started.
-      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
-      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
-        : approvedTestCommands(currentWorkspace);
-      const coreHint = [
-        adapter.id === "antigravity-cli" && AGY_HINT,
-        testCommands.length > 0 && testHint(testCommands)
-      ]
-        .filter(Boolean).map((block) => `\n\n${block}`).join("");
-      const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
-      const { text: promptText, dirs } = expand(request.promptText);
-      const req = request.requiredPromptText && expand(request.requiredPromptText).text;
-      const attachmentDirs = [...new Set([...(request.attachmentDirs ?? []), ...dirs])];
-      const requiredCost = promptCost(req ?? promptText);
-      const coreHintCost = promptCost(coreHint);
+      const { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost } = prepared;
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
       const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost - attachmentCost));
       const { fitted: active, skipped, argvCost: folderCost } = adapter.id === "codex-cli"
         ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
@@ -2251,12 +2262,12 @@ export class RunOrchestrator {
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
       const promptLimit = Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost);
-      const body = req && promptCost(req) <= promptLimit && promptText.startsWith(req)
+      const body = requiredText && requiredCost <= promptLimit && promptText.startsWith(requiredText)
         ? (promptCost(promptText) <= promptLimit
             ? promptText
             : (() => {
-                const spare = promptLimit - promptCost(req);
-                return spare > 22 ? req + clampCliPrompt(promptText.slice(req.length), spare) : req;
+                const spare = promptLimit - requiredCost;
+                return spare > 22 ? requiredText + clampCliPrompt(promptText.slice(requiredText.length), spare) : requiredText;
               })())
         : clampCliPrompt(promptText, promptLimit);
       const addDirs = this.deps.skills || active.length > 0 || attachmentDirs.length > 0

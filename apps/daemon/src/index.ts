@@ -76,7 +76,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<{
     const repo = new DaemonRepository(db);
     const worktreeManager = new WorktreeManager();
     await reconcileOnStartup(repo, worktreeManager, dataDir);
-    pruneAttachments(dataDir, Date.now());
+    pruneAttachments(dataDir, Date.now(), repo.attachmentReferenceTexts());
 
     const token = options.token ?? crypto.randomBytes(32).toString("hex");
     const mcpTokens = {

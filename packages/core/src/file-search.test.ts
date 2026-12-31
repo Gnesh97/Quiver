@@ -5,7 +5,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { listRepoFiles, rankPaths, repoFileRefs } from "./file-search.js";
 
-it("classifies dropped paths using their real locations and workspace deny rules", () => {
+it("classifies dropped paths using their real locations and workspace deny rules", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "file-refs-"));
   try {
     const root = path.join(temp, "repo");
@@ -21,8 +21,11 @@ it("classifies dropped paths using their real locations and workspace deny rules
     fs.mkdirSync(folder);
     for (const target of [file, secret, denied, outside]) fs.writeFileSync(target, "");
     fs.symlinkSync(folder, link, process.platform === "win32" ? "junction" : "dir");
+    execFileSync("git", ["init", "-b", "main"], { cwd: root });
+    execFileSync("git", ["add", "src/a.ts"], { cwd: root });
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", "add source"], { cwd: root });
 
-    expect(repoFileRefs(root, [file, secret, denied, outside, folder, linkedFile, missing], ["private.txt"]))
+    expect(await repoFileRefs(root, [file, secret, denied, outside, folder, linkedFile, missing], ["private.txt"], "main"))
       .toEqual({
         refs: ["@src/a.ts"],
         outside: [outside, linkedFile],
