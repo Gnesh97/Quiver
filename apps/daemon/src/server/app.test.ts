@@ -290,7 +290,7 @@ function createFixture() {
   return { dataDir, db, repo, worktreeManager, workspace, token, headers };
 }
 
-it("lists local workspace branches and guards main branch changes", async () => {
+it("lists local branches and changes the workspace base independently of existing worktrees", async () => {
   const db = openDatabase(":memory:");
   try {
     runMigrations(db);
@@ -317,11 +317,10 @@ it("lists local workspace branches and guards main branch changes", async () => 
     const updated = await change("main");
     expect(updated.status).toBe(200);
     expect(await updated.json()).toEqual(repo.getWorkspace(workspace.id));
-    repo.setTaskWorktree(task.id, path.join(workspace.rootPath, "task"), "acp/task");
-    const blocked = await change("dev");
-    expect(blocked.status).toBe(409);
-    expect(await blocked.json()).toEqual({ error: expect.any(String) });
-    expect(repo.getWorkspace(workspace.id)?.mainBranch).toBe("main");
+    repo.setTaskWorktree(task.id, path.join(workspace.rootPath, "task"), "acp/task", "main");
+    expect((await change("dev")).status).toBe(200);
+    expect(repo.getWorkspace(workspace.id)?.mainBranch).toBe("dev");
+    expect(repo.getTask(task.id)?.baseBranch).toBe("main");
   } finally {
     db.close();
   }

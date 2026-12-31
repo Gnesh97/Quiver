@@ -8,6 +8,20 @@ import { cleanup, git, setup } from "./merge-queue.test.setup.js";
 afterEach(cleanup);
 
 describe("MergeQueue", { timeout: 60_000 }, () => {
+  it("lands on the task's original base after the workspace switches branches", async () => {
+    const { repo, root, workspace, task, land, mainFiles } = await setup();
+    const started = await task({ "feature.txt": "feature\n" });
+    git(root, "branch", "dev");
+    const devHead = git(root, "rev-parse", "dev");
+    repo.setWorkspaceMainBranch(workspace.id, "dev");
+
+    await land(started);
+
+    expect(repo.getTask(started.id)).toMatchObject({ status: "done", baseBranch: "main" });
+    expect(mainFiles()).toContain("feature.txt");
+    expect(git(root, "rev-parse", "dev")).toBe(devHead);
+  });
+
   it("lands disjoint branches one after the other", async () => {
     const { repo, queue, workspace, task, mainFiles } = await setup();
     const a = await task({ "a.txt": "a\n" });

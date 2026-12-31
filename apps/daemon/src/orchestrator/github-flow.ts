@@ -220,7 +220,7 @@ export class GithubFlow {
   private async publishNow(task: Task & { worktreePath: string; branchName: string }, stopRequested: () => boolean) {
     const { repo, orchestrator, worktreeManager, dataDir, playbooks } = this.deps;
     const { worktreePath, branchName: branch } = task;
-    const workspace = repo.getWorkspace(task.workspaceId)!;
+    const workspace = repo.getTaskWorkspace(task)!;
     const { rootPath, mainBranch: base } = workspace;
     const remoteRepo = await this.repoOf(workspace);
     if (!branch.startsWith("acp/") || branch === base || (await worktreeManager.currentBranch(worktreePath)) !== branch) {
@@ -385,7 +385,7 @@ export class GithubFlow {
   private async pullRequestOf(taskId: string) {
     const task = this.deps.repo.getTask(taskId);
     if (!task) throw codedError("NOT_FOUND", "Task not found");
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+    const workspace = this.deps.repo.getTaskWorkspace(task)!;
     const remoteRepo = await this.repoOf(workspace);
     // The number means nothing in another repository, should origin have changed.
     if (!task.prNumber || !task.prUrl?.toLowerCase().startsWith(`https://github.com/${remoteRepo}/pull/`.toLowerCase())) {

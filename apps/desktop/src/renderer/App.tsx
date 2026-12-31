@@ -559,7 +559,8 @@ export function App() {
   }).join("\n\n");
 
 
-  const mainBranchOf = (task: Task | undefined) => workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
+  const mainBranchOf = (task: Task | undefined) =>
+    task?.baseBranch ?? workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
   const failure = activeTask && failureText(activeTask);
   const checkNotices = failure ? [...notices, { id: -1, text: failure }] : notices;
   const warningFor = (task: Task) => conflictWarning(rebaseStatus[task.id], mainBranchOf(task));

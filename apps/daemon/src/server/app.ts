@@ -326,11 +326,6 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const { mainBranch } = parsed.data;
     const branches = await deps.worktreeManager.listLocalBranches(workspace.rootPath);
     if (!branches.includes(mainBranch)) return c.json({ error: "Local branch not found" }, 400);
-    if (deps.repo.listTasks().some((task) =>
-      task.workspaceId === workspace.id && task.status !== "done" && task.worktreePath
-    )) {
-      return c.json({ error: "Finish tasks with worktrees before changing the main branch" }, 409);
-    }
     deps.repo.setWorkspaceMainBranch(workspace.id, mainBranch);
     const updated = deps.repo.getWorkspace(workspace.id)!;
     broadcast({ kind: "workspace.updated", workspace: updated });
@@ -780,7 +775,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     let diff = "";
     if (task.worktreePath) {
       try {
-        diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getWorkspace(task.workspaceId)?.mainBranch));
+        diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getTaskWorkspace(task)?.mainBranch));
       } catch {
         diff = "";
       }
@@ -814,7 +809,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!task) return c.json({ error: "Task not found" }, 404);
     const worktree = task.worktreePath;
     if (!worktree) return c.json({ error: "Worktree not found" }, 404);
-    const workspace = deps.repo.getWorkspace(task.workspaceId);
+    const workspace = deps.repo.getTaskWorkspace(task);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
 
     const current = validateDiffRelPath(c.req.query("path"));

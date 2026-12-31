@@ -644,6 +644,7 @@ export const TaskSchema = z.object({
   chatSessionId: z.string().nullable().default(null),
   worktreePath: z.string().nullable(),
   branchName: z.string().nullable(),
+  baseBranch: z.string().nullable().optional(),
   runCount: z.number().int().nonnegative().default(0),
   handoffCount: z.number().int().nonnegative().default(0),
   dependsOn: z.array(z.string()).default([]),

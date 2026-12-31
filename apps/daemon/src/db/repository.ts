@@ -87,6 +87,7 @@ interface TaskRow {
   status: TaskStatus;
   worktree_path: string | null;
   branch_name: string | null;
+  base_branch: string | null;
   run_count: number;
   handoff_count: number;
   chat_session_id: string | null;
@@ -328,6 +329,7 @@ const mapTask = (r: TaskRow): Task => ({
   chatSessionId: r.chat_session_id ?? null,
   worktreePath: r.worktree_path,
   branchName: r.branch_name,
+  baseBranch: r.base_branch,
   runCount: r.run_count,
   handoffCount: r.handoff_count,
   dependsOn: JSON.parse(r.depends_on_json) as string[],
@@ -711,8 +713,14 @@ export class DaemonRepository {
     return row ? mapWorkspace(row) : null;
   }
 
+  getTaskWorkspace(task: Task): Workspace | null {
+    const workspace = this.getWorkspace(task.workspaceId);
+    return workspace && { ...workspace, mainBranch: task.baseBranch ?? workspace.mainBranch };
+  }
+
   createTask(input: {
     workspaceId: string;
+    baseBranch?: string;
     prompt: string;
     profile?: TaskProfileId;
     permissionMode?: PermissionMode;
@@ -737,8 +745,8 @@ export class DaemonRepository {
       .prepare(
         `INSERT INTO tasks (id, workspace_id, prompt, profile, status, chat_session_id, depends_on_json,
           spec_artifact_id, parent_checkpoint_id, issue_number, selection_state_json, dispatch_turn_id, dispatch_key,
-          queued_start_json, permission_mode, created_at, updated_at, pr_number, pr_url, pr_head_branch, pr_head_oid)
-         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          queued_start_json, permission_mode, created_at, updated_at, pr_number, pr_url, pr_head_branch, pr_head_oid, base_branch)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(id, input.workspaceId, input.prompt, input.profile ?? "quick_fix", input.chatSessionId ?? null,
         JSON.stringify(input.dependsOn ?? []), input.specArtifactId ?? null, input.parentCheckpointId ?? null,
@@ -746,7 +754,7 @@ export class DaemonRepository {
         input.dispatchTurnId ?? null, input.dispatchKey ?? null,
         input.queuedStart ? serializeQueuedStart(input.queuedStart) : null, input.permissionMode ?? "auto_edit", now, now,
         input.pullRequest?.number ?? null, input.pullRequest?.url ?? null,
-        input.pullRequest?.headBranch ?? null, input.pullRequest?.headOid ?? null);
+        input.pullRequest?.headBranch ?? null, input.pullRequest?.headOid ?? null, input.baseBranch ?? null);
     return this.getTask(id)!;
   }
 
@@ -875,11 +883,13 @@ export class DaemonRepository {
       .run(publishedPrHead, new Date().toISOString(), id);
   }
 
-  setTaskWorktree(id: string, worktreePath: string, branchName: string): Task | null {
+  setTaskWorktree(id: string, worktreePath: string, branchName: string, baseBranch?: string): Task | null {
     const now = new Date().toISOString();
     this.db
-      .prepare("UPDATE tasks SET worktree_path = ?, branch_name = ?, updated_at = ? WHERE id = ?")
-      .run(worktreePath, branchName, now, id);
+      .prepare(`UPDATE tasks SET worktree_path = ?, branch_name = ?,
+        base_branch = COALESCE(base_branch, ?, (SELECT main_branch FROM workspaces WHERE id = tasks.workspace_id)),
+        updated_at = ? WHERE id = ?`)
+      .run(worktreePath, branchName, baseBranch ?? null, now, id);
     return this.getTask(id);
   }
 

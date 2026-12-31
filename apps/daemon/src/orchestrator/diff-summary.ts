@@ -104,7 +104,7 @@ export function summarizeUnifiedDiff(diff: string): TaskDiffSummary {
 }
 
 export interface TaskDiffSummaryServiceDeps {
-  repo: Pick<DaemonRepository, "getTask" | "getWorkspace" | "listArtifactsByTask">;
+  repo: Pick<DaemonRepository, "getTask" | "getTaskWorkspace" | "listArtifactsByTask">;
   worktreeManager: Pick<WorktreeManager, "getDiff">;
   maxEntries?: number;
   pathExists?: (targetPath: string) => boolean;
@@ -126,7 +126,7 @@ export function createTaskDiffSummaryService(deps: TaskDiffSummaryServiceDeps): 
 
   async function loadSummary(task: Task): Promise<{ summary: TaskDiffSummary; cacheable: boolean }> {
     if (task.worktreePath && pathExists(task.worktreePath)) {
-      const base = taskDiffBase(task, deps.repo.getWorkspace(task.workspaceId)?.mainBranch);
+      const base = taskDiffBase(task, deps.repo.getTaskWorkspace(task)?.mainBranch);
       try {
         return {
           summary: summarizeUnifiedDiff(await deps.worktreeManager.getDiff(task.worktreePath, base)),
