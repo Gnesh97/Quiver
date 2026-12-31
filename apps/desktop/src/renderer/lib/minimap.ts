@@ -1,15 +1,15 @@
 import type { ChatMessage } from "@acp/shared";
+import { splitDraft } from "./attachments";
 
 export function minimapItems(messages: ChatMessage[]): { id: string; label: string; task: boolean }[] {
   return messages.flatMap(({ id, role, content, linkedTaskIds }): { id: string; label: string; task: boolean }[] => {
-    if (role === "assistant" && linkedTaskIds.length > 0) {
-      return [{ id, label: "Started a task", task: true }];
-    }
-    if (role !== "user") return [];
+    const task = role === "assistant" && linkedTaskIds.length > 0;
+    if (role !== "user" && !task) return [];
 
-    const line = content.split(/\r\n?|\n/, 1)[0]!.trim();
+    // What the card beside the map previews: the message without its attachment list.
+    const line = splitDraft(content).text.replace(/\s+/g, " ").trim();
     const characters = Array.from(line);
-    const label = characters.length > 60 ? characters.slice(0, 59).join("") + "…" : line;
-    return [{ id, label, task: false }];
+    const label = characters.length > 140 ? characters.slice(0, 139).join("") + "…" : line;
+    return [{ id, label: label || (task ? "Started a task" : "Attachment"), task }];
   });
 }

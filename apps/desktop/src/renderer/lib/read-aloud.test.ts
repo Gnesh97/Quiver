@@ -93,6 +93,23 @@ describe("createReader", () => {
   });
 });
 
+it("falls silent at once on pause and goes on from the last word", () => {
+  const { spoken, synth } = fakeSynth();
+  let cancelled = 0;
+  synth.cancel = () => { cancelled++; };
+  const reader = createReader(synth, speechChunks("One two three."), () => {}, fakeUtterance);
+  reader.play();
+  spoken[0]!.onboundary?.({ charIndex: 4 } as SpeechSynthesisEvent);
+  reader.pause();
+  expect(cancelled).toBe(1);
+  reader.play();
+  expect(spoken[1]!.text).toBe("two three.");
+  spoken[1]!.onboundary?.({ charIndex: 4 } as SpeechSynthesisEvent);
+  reader.pause();
+  reader.play();
+  expect(spoken[2]!.text).toBe("three.");
+});
+
 it("only offers local voices", () => {
   expect(localVoices([{ localService: false }, { localService: true }] as SpeechSynthesisVoice[])).toHaveLength(1);
 });

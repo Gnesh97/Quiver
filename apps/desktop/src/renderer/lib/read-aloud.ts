@@ -88,10 +88,11 @@ export function createReader(
   makeUtterance = (text: string) => new SpeechSynthesisUtterance(text),
 ): Reader {
   let index = 0;
+  // Where in the current chunk the voice last started a word.
+  let offset = 0;
   let generation = 0;
   let state: ReaderState = "idle";
   let settings: VoiceSettings = { rate: 1, voiceURI: null };
-  let pending = false;
 
   function transition(next: ReaderState) {
     if (state === next) return;
@@ -101,32 +102,34 @@ export function createReader(
 
   function cancel() {
     generation++;
-    pending = false;
     synth.cancel();
-    if (state === "paused") synth.resume();
   }
 
   function stop() {
     if (state !== "idle") cancel();
     index = 0;
+    offset = 0;
     transition("idle");
   }
 
   function speak() {
     const chunk = chunks[index];
     if (!chunk) return stop();
-    const utterance = makeUtterance(chunk.text);
+    const from = offset;
+    const utterance = makeUtterance(chunk.text.slice(from));
     utterance.rate = settings.rate;
     const voice = localVoices(synth.getVoices()).find(v => v.voiceURI === settings.voiceURI);
     if (voice) utterance.voice = voice;
 
     const current = ++generation;
-    pending = true;
+    utterance.onboundary = (event) => {
+      if (current === generation) offset = from + event.charIndex;
+    };
     utterance.onend = () => {
       if (current !== generation) return;
-      pending = false;
+      offset = 0;
       index++;
-      if (state === "playing" || index === chunks.length) speak();
+      speak();
     };
     utterance.onerror = () => {
       if (current === generation) stop();
@@ -138,19 +141,20 @@ export function createReader(
     play() {
       if (state === "playing" || !chunks.length) return;
       transition("playing");
-      if (pending) synth.resume();
-      else speak();
+      speak();
     },
     pause() {
       if (state !== "playing") return;
       transition("paused");
-      synth.pause();
+      // Not synth.pause(): Windows voices play on to the end of their buffer. Cancel, and go on from the last word.
+      cancel();
     },
     nextParagraph() {
       if (state === "idle") return;
       const paragraph = chunks[index]!.paragraph;
       index = chunks.findIndex(chunk => chunk.paragraph > paragraph);
       if (index < 0) return stop();
+      offset = 0;
       cancel();
       if (state === "playing") speak();
     },

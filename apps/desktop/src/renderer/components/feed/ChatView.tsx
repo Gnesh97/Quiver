@@ -369,7 +369,6 @@ export function ChatView(props: ChatViewProps) {
         <div className="relative z-10 flex shrink-0 justify-end px-4">{workers}</div>
       )}
       {showMessages && searchFeed && <FindBar container={searchFeed} onClose={() => setSearchFeed(null)} />}
-      {showMessages && <Minimap messages={messages} feedRef={feedRef} hidden={workersOpen && Boolean(workers)} />}
       {showLoading ? (
         <SkeletonLines label="Loading the conversation" className="mx-auto w-full max-w-[760px] min-h-0 flex-1 justify-center px-4 py-6" />
       ) : props.empty ? (
@@ -377,6 +376,9 @@ export function ChatView(props: ChatViewProps) {
           The lead reads your repository, plans the work and starts tasks in separate copies of it.
         </EmptyState>
       ) : (
+        /* The wrapper lets the minimap centre on the feed, not on the header and search bar above it. */
+        <div className="relative flex min-h-0 w-full flex-1 flex-col">
+        <Minimap messages={messages} feedRef={feedRef} hidden={workersOpen && Boolean(workers)} />
         <div
           ref={feedRef}
           tabIndex={-1}
@@ -387,7 +389,8 @@ export function ChatView(props: ChatViewProps) {
             const el = e.currentTarget;
             stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
           }}
-          className="min-h-0 w-full flex-1 overflow-y-auto outline-none"
+          // relative: hidden labels far down the feed must not stretch the page below the chat.
+          className="relative min-h-0 w-full flex-1 overflow-y-auto outline-none"
         >
           <div className="mx-auto w-full max-w-[760px] flex min-w-0 flex-col gap-6 px-4 py-6">
             {messages.map((message, index) => (
@@ -444,6 +447,7 @@ export function ChatView(props: ChatViewProps) {
             {/* Too long to be read out whole when it arrives. */}
             {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
           </div>
+        </div>
         </div>
       )}
       {canQuote && quote && (

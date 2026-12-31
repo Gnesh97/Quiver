@@ -24,6 +24,7 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
   const [ranges, setRanges] = useState<Range[]>([]);
   const [index, setIndex] = useState(0);
   const current = ranges[index];
+  const shown = useRef("");
 
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -60,6 +61,11 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
     const highlight = new Highlight(current);
     highlight.priority = 1;
     CSS.highlights.set("chat-find-current", highlight);
+    const remove = () => { CSS.highlights.delete("chat-find-current"); };
+    // The feed changes while the lead works. Scroll only to a new match, or the reader is pulled back every second.
+    const target = index + " " + query;
+    if (shown.current === target) return remove;
+    shown.current = target;
     const match = current.getBoundingClientRect();
     const viewport = container.getBoundingClientRect();
     if (match.top < viewport.top || match.bottom > viewport.bottom) {
@@ -72,7 +78,7 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
       const frame = box.getBoundingClientRect();
       if (hit.left < frame.left || hit.right > frame.right) box.scrollLeft += hit.left - frame.left - (box.clientWidth - hit.width) / 2;
     }
-    return () => { CSS.highlights.delete("chat-find-current"); };
+    return remove;
   }, [container, current]);
 
   function move(step: number) {
