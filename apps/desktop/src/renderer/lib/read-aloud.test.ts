@@ -22,6 +22,13 @@ describe("speakableText", () => {
     expect(speakableText("~~~diff\n-old\n+new\n~~~\n\n```\nsecret\n```")).toBe("Code skipped.");
     expect(speakableText("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new")).toBe("Code skipped.");
   });
+
+  it("keeps operators, inline triple backticks and quoted paragraphs, skips quoted code", () => {
+    expect(speakableText("Continue while `count <= limit`.")).toBe("Continue while count <= limit.");
+    expect(speakableText("```x``` is inline.\nMore text.")).toBe("x is inline.\nMore text.");
+    expect(speakableText("> ```\n> secret()\n> ```\n> after")).toBe("Code skipped.\nafter");
+    expect(speakableText("> one\n>\n> two")).toBe("one\n\ntwo");
+  });
 });
 
 describe("speechChunks", () => {

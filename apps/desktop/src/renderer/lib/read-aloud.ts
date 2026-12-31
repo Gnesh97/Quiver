@@ -17,7 +17,8 @@ export function speakableText(markdown: string): string {
   }
 
   return markdown.replace(/\r\n?/g, "\n")
-    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*$|(?![\s\S]))/gm, skipCode)
+    // A backtick fence has no backtick after it, or the line is inline code. Fences may sit in a quote.
+    .replace(/^[ \t]*(?:>[ \t]*)*(`{3,}(?![^\n]*`)|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*(?:>[ \t]*)*\1[`~]*[ \t]*$|(?![\s\S]))/gm, skipCode)
     .replace(/^(?:diff --git |--- [^\n]+\n\+\+\+ |@@ -\d)[^\n]*(?:\n(?:[ +\\-]|@@ |index |--- |\+\+\+ |diff --git )[^\n]*)*/gm, skipCode)
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_, label, url) => {
@@ -28,10 +29,12 @@ export function speakableText(markdown: string): string {
       const target = url.replace(/[.,;:!?]+$/, "");
       return spokenUrl(target) + url.slice(target.length);
     })
-    .replace(/^[ \t]*(?:>\s*|#{1,6} |[-*+] |\d+[.)] )+/gm, "")
+    .replace(/^[ \t]*(?:>[ \t]*|#{1,6} |[-*+] |\d+[.)] )+/gm, "")
     .replace(/^[ \t]*(?:[-*_]{3,}|={3,})[ \t]*$/gm, "")
     .replace(/`([^`\n]*)`|(\*\*|~~|\*|(?<!\w)__?)(?=\S)(.+?)\2/g, "$1$3")
-    .replace(/[`<>]/g, "")
+    // Only markup goes: "<=" and "=>" are part of the sentence.
+    .replace(/<((?:pull request|issue) \d+|link)>|<\/?(?:br|details|summary|sub|sup|kbd)[ \t]*\/?>/gi, "$1")
+    .replace(/`/g, "")
     .replace(/(?:[A-Za-z]:)?(?:[\w.~-]*[/\\])*[\w.-]+\.\w+:\d+\b/g, location => {
       const colon = location.lastIndexOf(":");
       return baseFileName(location.slice(0, colon)) + " line " + location.slice(colon + 1);
