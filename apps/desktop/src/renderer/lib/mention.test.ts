@@ -47,4 +47,8 @@ describe("takeMention", () => {
       caret: 14,
     });
   });
+
+  it("does not repeat a closing bracket the path already has", () => {
+    expect(takeMention("@fixtures/[slug]", 0, 15, "fixtures/[slug]").text).toBe("@fixtures/[slug]");
+  });
 });
