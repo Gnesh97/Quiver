@@ -367,6 +367,34 @@ it("offers to upload dropped files missing from the worker base branch", async (
   }
 });
 
+it("resolves local source files for chat and checks the worker base branch for tasks", async () => {
+  const f = createFixture();
+  try {
+    const { rootPath, id } = f.workspace;
+    const draft = path.join(rootPath, "draft file.ts");
+    const denied = path.join(rootPath, "private.ts");
+    fs.writeFileSync(draft, "export {}");
+    fs.writeFileSync(denied, "");
+    fs.writeFileSync(path.join(rootPath, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [private.ts]\n");
+
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const post = (destination: string) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+        method: "POST", headers: f.headers, body: JSON.stringify({ paths: [draft, denied], destination })
+      });
+    const refused = [{ path: denied, reason: "private" }];
+    const chat = await post("chat");
+    expect(chat.status).toBe(200);
+    expect(await chat.json()).toEqual({ refs: ['@"draft file.ts"'], outside: [], refused });
+    const worker = await post("worker");
+    expect(worker.status).toBe(200);
+    expect(await worker.json()).toEqual({ refs: [], outside: [draft], refused });
+    expect((await post("unknown")).status).toBe(400);
+  } finally {
+    f.db.close();
+  }
+});
+
 it("quotes dropped workspace references with spaces", async () => {
   const f = createFixture();
   try {
