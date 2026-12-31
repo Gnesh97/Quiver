@@ -36,13 +36,14 @@ const PIECE_STYLE: Record<DraftPiece["kind"], string | undefined> = {
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, draftId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, onAttachFiles, footer, hasProject }: {
+export function Composer({ view, onView, mode, taskId, draftId, workspaceId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, onAttachFiles, footer, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
   /** The selected task, whose state can change the mode by itself. */
   taskId: string | null;
   draftId: string;
+  workspaceId: string;
   history: string[];
   value: string;
   onChange: (value: string) => void;
@@ -205,7 +206,7 @@ export function Composer({ view, onView, mode, taskId, draftId, history, value, 
           onRemove={(skill) => { onRemoveSkill(skill); box.current?.focus(); }} />
         {attached.length > 0 && (
           <div className="px-2.5 pt-2.5">
-            <AttachmentCards refs={attached} onRemove={(ref) => {
+            <AttachmentCards workspaceId={workspaceId} refs={attached} onRemove={(ref) => {
               onChange(joinDraft(typed, attached.filter((other) => other !== ref)));
               box.current?.focus();
             }} />

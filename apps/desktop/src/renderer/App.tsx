@@ -923,6 +923,7 @@ export function App() {
               mode={mode}
               taskId={selectedTaskId}
               draftId={boxKey}
+              workspaceId={selectedWs}
               history={history}
               value={composerText}
               onChange={writeComposer}

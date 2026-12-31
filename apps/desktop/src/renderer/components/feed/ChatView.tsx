@@ -65,7 +65,7 @@ const messageClasses: Record<ChatMessage["role"], string> = {
 const prose = "whitespace-pre-wrap break-words text-sm leading-6";
 const attachmentContext: EntityParseContext = {};
 
-function UserText({ content }: { content: string }) {
+function UserText({ workspaceId, content }: { workspaceId: string; content: string }) {
   const { text, refs } = splitDraft(content);
   return (<>
     {splitAttachmentRefs(text).map((part, index) => part.type === "attachment"
@@ -73,7 +73,7 @@ function UserText({ content }: { content: string }) {
       : splitMentions(part.value).map((piece, at) => piece.mention
         ? <span key={`${index}-${at}`} className="rounded bg-mention-surface font-medium text-mention">{piece.value}</span>
         : piece.value))}
-    {refs.length > 0 && <div className={cn(text && "mt-2")}><AttachmentCards refs={refs} /></div>}
+    {refs.length > 0 && <div className={cn(text && "mt-2")}><AttachmentCards workspaceId={workspaceId} refs={refs} /></div>}
   </>);
 }
 
@@ -389,7 +389,7 @@ export function ChatView(props: ChatViewProps) {
                     </div>
                   )
                   : <div className={cn(prose, messageClasses[message.role])}>
-                    {message.role === "user" ? <UserText content={message.content} />
+                    {message.role === "user" ? <UserText workspaceId={workspaceId ?? ""} content={message.content} />
                       : chatMessageText(message, accountLabels)}
                   </div>}
                 {message.role === "assistant" ? (

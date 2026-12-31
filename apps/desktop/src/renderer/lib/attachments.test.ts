@@ -71,7 +71,8 @@ it("resolves disk paths and uploads only outside files and pathless clipboard fi
 it.each([
   ["", ["@README.md"]],
   ["Look at this", ["@attachment:0123456789/a.png", '@"docs/my notes.md"']],
-  ["a line\n", ["@src/x.ts"]]
+  ["a line\n", ["@src/x.ts"]],
+  ["hi", ['@logo"draft.png', '@"my "new" logo.png"', "@a.png"]]
 ])("keeps %j and its attachments apart", (text, refs) => {
   expect(splitDraft(joinDraft(text, refs))).toEqual({ text, refs });
 });

@@ -2,13 +2,13 @@ import { FileText, X } from "lucide-react";
 import { isImageRef, previewFor, refName } from "@/lib/attachments";
 
 /** The files that go with a message. With onRemove they can still be taken off. */
-export function AttachmentCards({ refs, onRemove }: { refs: readonly string[]; onRemove?: (ref: string) => void }) {
+export function AttachmentCards({ workspaceId, refs, onRemove }: { workspaceId: string; refs: readonly string[]; onRemove?: (ref: string) => void }) {
   if (!refs.length) return null;
   return (
     <ul aria-label="Attachments" className="flex flex-wrap gap-2">
       {refs.map((ref) => {
         const name = refName(ref);
-        const preview = previewFor(ref);
+        const preview = previewFor(workspaceId, ref);
         return (
           <li key={ref} title={name}
             className="relative flex h-14 max-w-56 items-center gap-2 rounded-lg border border-white/[0.10] bg-card p-1.5 motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200">
