@@ -149,6 +149,39 @@ afterEach(async () => {
 });
 
 describe("LeadChatOrchestrator", () => {
+  const readUsage = () => ({ inputTokens: 5, cachedInputTokens: 0, outputTokens: 2 });
+
+  it("records what each lead attempt used", async () => {
+    createLead([["codex-b", "codex-cli"]], (id) => ({ ...fakeAdapter(id), readUsage }));
+    const { id } = newSession();
+    await lead.sendMessage(id, "first");
+    await lead.sendMessage(id, "second");
+    expect(repo.insights.chatUsage(id).lead).toEqual({
+      turns: 2, reportedTurns: 2, usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 4 }
+    });
+  });
+
+  it("finishes the assistant reply when reading lead usage throws", async () => {
+    createLead([["codex-b", "codex-cli"]], (id) => ({
+      ...fakeAdapter(id),
+      readUsage: () => { throw new Error("bad usage"); }
+    }));
+    const { id } = newSession();
+    const result = await lead.sendMessage(id, "question");
+    expect(result.message).toMatchObject({ role: "assistant", content: "ok" });
+    expect(repo.insights.chatUsage(id).lead).toMatchObject({ turns: 1, reportedTurns: 0 });
+  });
+
+  it("counts two lead usage lines as one turn", async () => {
+    createLead([["codex-b", "codex-cli"]], (id) => ({ ...fakeAdapter(id), readUsage }));
+    scripts.push(reply("first") + reply("second"));
+    const { id } = newSession();
+    await lead.sendMessage(id, "question");
+    expect(repo.insights.chatUsage(id).lead).toEqual({
+      turns: 1, reportedTurns: 1, usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 4 }
+    });
+  });
+
   it("collects a live Lead warning and the Codex rollout without stopping either turn", async () => {
     createLead([["claude-a", "claude-code"], ["codex-b", "codex-cli"]], (id) => {
       const real = getAdapter(id);

@@ -1134,7 +1134,9 @@ errorRules: {}
     const { app } = createDaemonApp({ ...f, orchestrator, routingConfigLoader });
     const listed = await app.request("http://127.0.0.1:4000/api/routing/suggestions", { headers: f.headers });
     const body = (await listed.json()) as { suggestions: { maxScore: number; from: object; to: object }[]; totals: unknown[] };
-    expect(body.totals).toEqual([{ membershipId: "m1", runs: 8, units: 0 }]);
+    expect(body.totals).toEqual([
+      { membershipId: "m1", runs: 8, units: 0, usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } }
+    ]);
     expect(body.suggestions).toHaveLength(1);
     const { maxScore, from, to } = body.suggestions[0]!;
     const apply = (payload: unknown) => app.request("http://127.0.0.1:4000/api/routing/suggestions/apply",
@@ -1382,6 +1384,22 @@ describe("Task archive", () => {
 });
 
 describe("Daemon Phase 3A routes", () => {
+  it("reports chat usage and returns 404 for a missing chat", async () => {
+    const f = createLeadFixture(() => "");
+    try {
+      const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+      const response = await f.send("GET", `/api/chats/${chat.id}/usage`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ lead: null, tasks: [] });
+
+      const missing = await f.send("GET", "/api/chats/missing/usage");
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "Chat session not found" });
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("lists, runs, dismisses and clears chat checks with scoped 404 and 409 responses", async () => {
     const f = createLeadFixture(() => "");
     const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });

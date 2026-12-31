@@ -17,6 +17,7 @@ import type {
   SelectionState,
   SkillRef,
   Task,
+  TokenUsage,
   UpdateChatSessionInput,
   VaultConfig,
   Workspace,
@@ -1019,11 +1020,24 @@ export class LeadChatOrchestrator {
     let externalSessionId: string | null = null;
     let spawnError: NodeJS.ErrnoException | null = null;
     let launched = false;
+    let usage: TokenUsage | null = null;
 
     const wire = (source: "stdout" | "stderr", readable: NodeJS.ReadableStream | null) => {
       if (!readable) return;
       readline.createInterface({ input: readable }).on("line", (line) => {
         const parsed = adapter.parseLine(line, source);
+        try {
+          const lineUsage = adapter.readUsage?.(parsed.data);
+          if (lineUsage) {
+            usage = {
+              inputTokens: (usage?.inputTokens ?? 0) + lineUsage.inputTokens,
+              cachedInputTokens: (usage?.cachedInputTokens ?? 0) + lineUsage.cachedInputTokens,
+              outputTokens: (usage?.outputTokens ?? 0) + lineUsage.outputTokens
+            };
+          }
+        } catch (err) {
+          console.error("[acp-daemon] usage could not be read:", err);
+        }
         externalSessionId ??= parsed.externalSessionId ?? null;
         observeQuota(parsed.data);
         if (parsed.type === "run.error" || source === "stderr") {
@@ -1057,6 +1071,13 @@ export class LeadChatOrchestrator {
       child.once("close", (code) => {
         active.pid = null;
         active.attemptId = undefined;
+        if (launched) {
+          try {
+            this.deps.repo.insights.addChatUsage(sessionId, usage);
+          } catch (err) {
+            console.error("[acp-daemon] chat usage could not be recorded:", err);
+          }
+        }
         resolve({
           launched,
           code,

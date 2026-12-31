@@ -875,13 +875,29 @@ export const QuotaNoticeViewSchema = QuotaNoticeSchema.omit({ firstObservedAt: t
 });
 export type QuotaNoticeView = z.infer<typeof QuotaNoticeViewSchema>;
 
+/**
+ * inputTokens = input tokens NOT read from cache; it never overlaps cachedInputTokens.
+ * Total = input + cached + output. Claude cache_creation counts as input.
+ */
 export const TokenUsageSchema = z.object({
-  /** Without the cached tokens. */
   inputTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative()
 });
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
+export type TaskUsage = {
+  taskId: string;
+  title: string;
+  runs: number;
+  reportedRuns: number;
+  usage: TokenUsage;
+};
+export type LeadUsage = {
+  turns: number;
+  reportedTurns: number;
+  usage: TokenUsage;
+};
+export type ChatUsageReport = { lead: LeadUsage | null; tasks: TaskUsage[] };
 
 export const ProviderStateSchema = z.object({
   membershipId: z.string().min(1),
