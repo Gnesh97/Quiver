@@ -66,7 +66,7 @@ import { quoteWithin } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
 import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskPresetCopy, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
-import { loadPresets, savePresets, upsertPreset, type Preset } from "./lib/presets";
+import { loadPresets, presetNameTaken, presetSkills, savePresets, upsertPreset, type Preset } from "./lib/presets";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
 import { addSkill, chosenSkills, matchSkills, moveSkills, removeSkill, removeSkills } from "./lib/skill-input";
@@ -92,6 +92,7 @@ function PresetOptions({ presets, onSave, onApply, onDelete }: {
   onDelete: (id: string) => void;
 }) {
   const [name, setName] = useState<string | null>(null);
+  const taken = name !== null && presetNameTaken(presets, name);
   return (
     <div className="grid w-full min-w-0 gap-1">
       {name === null ? (
@@ -109,10 +110,11 @@ function PresetOptions({ presets, onSave, onApply, onDelete }: {
           <input autoFocus aria-label={taskPresetCopy.name} placeholder={taskPresetCopy.name} value={name}
             onChange={(event) => setName(event.target.value)}
             className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring" />
-          <Button type="submit" size="sm" disabled={!name.trim()}>Save</Button>
+          <Button type="submit" size="sm" disabled={!name.trim()}>{taken ? "Replace" : "Save"}</Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => setName(null)}>Cancel</Button>
         </form>
       )}
+      {taken && <p role="status" className="px-1 text-xs text-attention">{taskPresetCopy.taken}</p>}
       {presets.length > 0 && (
         <ul aria-label="Task presets" className="q-scroll max-h-36 overflow-y-auto">
           {presets.map(preset => (
@@ -574,7 +576,9 @@ export function App() {
     setTaskSelection(preset.selection ?? { mode: "auto" });
     setPermissionMode(preset.permissionMode);
     const key = draftKey({ mode: "newTask", workspaceId: selectedWs });
-    setSkillChips((prev) => ({ ...prev, [key]: preset.skills }));
+    const skillsHere = presetSkills(preset, selectedWs);
+    if (skillsHere.length < preset.skills.length) toast.info(taskPresetCopy.skillsLeftOut);
+    setSkillChips((prev) => ({ ...prev, [key]: skillsHere }));
   }
 
   const canOpenComposerFromPalette = Boolean(project && (view === "specs" ? !chatPaused : !blocked));
@@ -1077,7 +1081,7 @@ export function App() {
                     {project && (
                       <PresetOptions presets={presets} onApply={applyPreset}
                         onSave={(name) => storePresets(upsertPreset(presets, {
-                          id: crypto.randomUUID(), name, profile, selection: taskSelection, skills: chips, permissionMode
+                          id: crypto.randomUUID(), name, profile, selection: taskSelection, skills: chips, permissionMode, workspaceId: selectedWs
                         }))}
                         onDelete={(id) => storePresets(presets.filter(preset => preset.id !== id))} />
                     )}

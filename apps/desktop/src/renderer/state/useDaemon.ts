@@ -283,6 +283,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
           const chats = sessions.filter((chat) =>
             chatsBefore[chat.id] === chatUpdatesRef.current[chat.id] && !deletedChatIdsRef.current.has(chat.id));
           remember(seenStatusesRef.current, { chats });
+          // The palette searches the chats of every project, opened or not.
+          setChats((prev) => chats.reduce(upsertChatSession, prev));
         })
         .catch(() => {});
       void daemonApi.listSpecs(c, ws.id)
