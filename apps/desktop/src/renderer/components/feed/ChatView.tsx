@@ -77,8 +77,9 @@ function requestPlaces(messages: ChatMessage[], requests: ChatViewProps["request
   const tail: ChatViewProps["requests"] = [];
   for (const request of requests) {
     let next = messages.findIndex((message) => message.createdAt >= request.at);
-    // Notices, such as a change of account, can come before the reply.
-    while (messages[next]?.role === "system") next++;
+    // A notice, such as a change of account, can come before the reply. A stopped or failed turn has none:
+    // the next reply can belong to a task summary, so the card stays at the notice.
+    while (messages[next]?.role === "system" && !/^Lead turn (stopped|failed)/.test(messages[next]!.content)) next++;
     // A turn that left no reply ends where the next message of the user begins.
     const anchor = messages[next]?.role === "user" ? messages[next - 1] : messages[next];
     if (!anchor) tail.push(request);

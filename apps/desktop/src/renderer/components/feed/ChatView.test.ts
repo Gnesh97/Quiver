@@ -150,6 +150,12 @@ describe("ChatView", () => {
     const order = [">reply<", ">replied<", ">again<", ">unanswered<", ">more<", ">later<", ">after switch<", ">handed over<", ">waiting<"].map((text) => html.indexOf(text));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order).not.toContain(-1);
+
+    const stopped = renderChat({
+      messages: [at("1", "system", 2, "Lead turn stopped."), at("2", "assistant", 3, "summary")],
+      requests: [card("stopped card", 1)]
+    });
+    expect(stopped.indexOf(">stopped card<")).toBeLessThan(stopped.indexOf(">summary<"));
   });
 });
 
