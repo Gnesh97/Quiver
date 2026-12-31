@@ -50,7 +50,6 @@ import { VaultSettingsSection } from "./components/settings/VaultSettingsSection
 import { WorkspaceVaultSection } from "./components/settings/WorkspaceVaultSection";
 import { VaultSyncCard } from "./components/vault/VaultSyncCard";
 import { AccountsStrip } from "./components/shell/AccountsStrip";
-import { LeadStatusMark, type LeadVisualState } from "./components/shell/LeadStatusMark";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TitleBar } from "./components/shell/TitleBar";
 import { StatusDot } from "./components/shell/StatusDot";
@@ -732,24 +731,9 @@ export function App() {
     openTask(task.id);
   }
   const sessionStartedAtRef = useRef(Date.now());
-  const prevChatStateRef = useRef<{ id: string | null; status: string | null }>({ id: null, status: null });
-  const [chatJustFinishedId, setChatJustFinishedId] = useState<string | null>(null);
   const activeChatId = activeChat?.id ?? null;
   const activeChatStatus = activeChat?.status ?? null;
   const isChatRunning = activeChatStatus === "running";
-  useEffect(() => {
-    const prev = prevChatStateRef.current;
-    let timer: number | undefined;
-    if (prev.id && prev.id === activeChatId && prev.status === "running" && activeChatStatus === "idle") {
-      setChatJustFinishedId(activeChatId);
-      timer = window.setTimeout(() => setChatJustFinishedId((current) => (current === activeChatId ? null : current)), 220);
-    } else if (prev.id !== activeChatId || isChatRunning || activeChatStatus === "failed") {
-      setChatJustFinishedId(null);
-    }
-    prevChatStateRef.current = { id: activeChatId, status: activeChatStatus };
-    return () => { if (timer !== undefined) window.clearTimeout(timer); };
-  }, [activeChatId, activeChatStatus, isChatRunning]);
-
   const activeWorkers = selectActiveWorkers(tasks, selectedWs, {
     providers,
     sessionStartedAtMs: sessionStartedAtRef.current,
@@ -778,15 +762,6 @@ export function App() {
   const teamCompanion = view === "chat" && !emptyChat && appearance.igorPlacement === "team-card" && companion(64);
   const sidebarIgor = !emptyChat && appearance.igorPlacement === "sidebar" && appearance.showIgor &&
     <IgorStatusCard companion={companion(84)} status={igorStatus} />;
-  const leadVisualState: LeadVisualState =
-    activeChatStatus === "awaiting_model"
-      ? "waiting_approval"
-      : isChatRunning
-        ? "working"
-        : activeChatId && chatJustFinishedId === activeChatId
-          ? "done"
-          : "idle";
-
   return (
     <MotionConfig reducedMotion={appearance.reduceMotionOverride ? "always" : "user"}>
     <div className="relative flex h-screen flex-col overflow-hidden bg-frame font-sans text-sm text-foreground">
@@ -847,7 +822,6 @@ export function App() {
                 ref={chatRef}
                 key={activeChat.id}
                 header={<>
-                  <LeadStatusMark state={leadVisualState} />
                   <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={activeChat.title}>{activeChat.title}</h1>
                   {folderBadge(project?.attachedFolders ?? [])}
                 </>}
