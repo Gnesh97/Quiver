@@ -40,8 +40,13 @@ it("saves the new worker and effort when both are picked during the first save",
       const request = response.request();
       return request.method() === "PATCH" && request.postDataJSON()?.workerSelection?.primary?.reasoningEffort === "xhigh";
     });
+    // Send waits for the worker to be saved.
+    await page.getByRole("textbox", { name: "Chat message" }).fill("Waits for the worker");
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    expect(await send.isDisabled()).toBe(true);
     release();
     expect((await saved).ok()).toBe(true);
+    await vi.waitFor(async () => expect(await send.isEnabled()).toBe(true));
   } finally {
     release();
   }

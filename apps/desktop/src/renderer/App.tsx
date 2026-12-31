@@ -637,7 +637,8 @@ export function App() {
     skills: [...chosen.usable, ...carried]
   });
   const chipsProblem = skillsProblem({ count: chips.length, gone: chosen.gone, budget });
-  const canSubmit = !blocked && Boolean(composerText.trim()) && !chipsProblem && (
+  // A preset being applied changes the draft's skills once its model is saved: Send waits for it.
+  const canSubmit = !blocked && !(view === "chat" && saving?.workerSelection) && Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
     mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steering : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
 

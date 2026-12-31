@@ -1142,6 +1142,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setStarting(true);
     const startedIn = selectedWsRef.current;
     try {
+      // A task started from a chat uses the chat's saved worker.
+      if (taskInput.chatSessionId) await chatSaves.current.idle();
       const result = await daemonApi.createTask(conn, taskInput);
       adoptTaskStart(result, startedIn);
       if (!taskInput.chatSessionId) {
@@ -1417,6 +1419,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     if (!conn || !selectedWs) return null;
     let created: Artifact | null = null;
     await runAction(async () => {
+      if (choices.chatSessionId) await chatSaves.current.idle();
       const { spec } = await daemonApi.createSpec(conn, selectedWs, { request, issue, ...choices });
       updateSpec(spec);
       created = spec;
