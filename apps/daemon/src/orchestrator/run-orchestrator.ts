@@ -95,12 +95,14 @@ import { attachmentArgvCost, expandAttachmentRefs } from "../storage/attachments
 import { visiblePaths } from "../mcp/inspect-tools.js";
 import { buildCleanHandoffPrompt, CUT_MARK, fit, roomBefore } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
+import { taskDiffBase } from "./diff-summary.js";
 import type { Playbooks } from "./playbooks.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
 import { activated, pickModel, validateStoredSelection, workerChoice } from "./model-choice.js";
 import { accountEnv, profileHomeOf, type ProviderPool } from "./provider-pool.js";
 import { CircuitBreaker, detectCriticalActions } from "./circuit-breaker.js";
 import { checkStamp } from "./prepare-branch.js";
+import { taskUpdateBase } from "./rebase-watcher.js";
 import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
 
 export { clampCliPrompt } from "./verification-gate.js";
@@ -2901,7 +2903,7 @@ export class RunOrchestrator {
       const task = repo.getTask(taskId)!;
       const workspace = repo.getWorkspace(task.workspaceId)!;
       emptyDiff = !task.worktreePath ||
-        await this.deps.worktreeManager.getDiff(task.worktreePath, workspace.mainBranch).then((diff) => !diff, () => false);
+        await this.deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, workspace.mainBranch)).then((diff) => !diff, () => false);
     }
     if (decision === "approved" && !backToMerge) {
       // Keep the item pending if the paused process cannot be stopped or no
@@ -3038,7 +3040,8 @@ export class RunOrchestrator {
     try {
       if (item.kind === "merge_conflict") {
         try {
-          await this.deps.worktreeManager.startConflictMerge(task.worktreePath, workspace.mainBranch);
+          const base = await taskUpdateBase(task, workspace, this.deps.worktreeManager);
+          await this.deps.worktreeManager.startConflictMerge(task.worktreePath, base);
         } catch (err) {
           // Uncommitted work blocks the merge, e.g. after a failed commit hook. The agent fixes that first.
           console.error("[acp-daemon] conflict merge did not start:", err);
@@ -3184,7 +3187,8 @@ export class RunOrchestrator {
     try {
       const task = this.deps.repo.getTask(taskId)!;
       const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
-      const diff = await this.deps.worktreeManager.getDiff(worktreePath, workspace.mainBranch);
+      const baseline = taskDiffBase(task, workspace.mainBranch);
+      const diff = await this.deps.worktreeManager.getDiff(worktreePath, baseline);
       emptyDiff = !diff;
       // Read-only work changes nothing by design; its answer is the result.
       // The folder stays: it may hold ignored files of the user's.
@@ -3200,7 +3204,7 @@ export class RunOrchestrator {
         return;
       }
       // Edits in a writable attached folder leave no trace here, so such a run is asked about instead.
-      if (!diff && !active.writesOutside && !(await this.deps.worktreeManager.hasNewCommits(worktreePath, workspace.mainBranch))) {
+      if (!diff && !active.writesOutside && !(await this.deps.worktreeManager.hasNewCommits(worktreePath, baseline))) {
         const failure: TaskFailure = { failureCode: "NO_CHANGES_PRODUCED", failureReason: TASK_FAILURE_REASONS.NO_CHANGES_PRODUCED };
         this.deps.repo.setTaskFailure(taskId, failure);
         this.persistEvidence(taskId, runId, { checks: [], audit: null, riskyFiles: [], diffLineCount: 0, failure });
@@ -3239,7 +3243,7 @@ export class RunOrchestrator {
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     return this.withTransition(taskId, async () => {
       const last = this.deps.repo.listTaskRuns(taskId).at(-1);
-      const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!, workspace.mainBranch);
+      const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!, taskDiffBase(task, workspace.mainBranch));
       const { artifact } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff);
       return artifact;
     });
@@ -3320,7 +3324,8 @@ export class RunOrchestrator {
   private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog" | "attachmentDirs">>> {
     let diff: string;
     try {
-      diff = await this.deps.worktreeManager.getDiff(context.worktreePath, context.workspace.mainBranch);
+      const task = this.deps.repo.getTask(context.taskId);
+      diff = await this.deps.worktreeManager.getDiff(context.worktreePath, taskDiffBase(task, context.workspace.mainBranch));
     } catch {
       diff = "(diff unavailable; inspect the worktree directly)";
     }

@@ -72,7 +72,7 @@ import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
 import type { Checkpoints } from "../orchestrator/checkpoints.js";
 import { SPEC_ISSUE_CHARS, type GithubFlow } from "../orchestrator/github-flow.js";
-import { createTaskDiffSummaryService } from "../orchestrator/diff-summary.js";
+import { createTaskDiffSummaryService, taskDiffBase } from "../orchestrator/diff-summary.js";
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
@@ -751,7 +751,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     let diff = "";
     if (task.worktreePath) {
       try {
-        diff = await deps.worktreeManager.getDiff(task.worktreePath, deps.repo.getWorkspace(task.workspaceId)?.mainBranch);
+        diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getWorkspace(task.workspaceId)?.mainBranch));
       } catch {
         diff = "";
       }
@@ -822,7 +822,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (resolvedCurrent && (!resolvedCurrent.startsWith(realRoot + path.sep) || isProtected(path.relative(realRoot, resolvedCurrent)))) {
         return protectedFile();
       }
-      const pairs = await deps.worktreeManager.listDiffFilePairs(worktree, workspace.mainBranch);
+      const base = taskDiffBase(task, workspace.mainBranch);
+      const pairs = await deps.worktreeManager.listDiffFilePairs(worktree, base);
       const normalizePairPath = (value: string) => process.platform === "win32" ? value.replace(/\\/g, "/") : value;
       const entry = pairs.find((pair) => normalizePairPath(pair.path) === normalizePairPath(current));
       if (!entry) return c.json({ error: "File not found in this diff." }, 404);
@@ -831,7 +832,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
       if (isProtected(entry.oldPath)) return protectedFile();
       return c.json(await deps.worktreeManager.readDiffFileContents(
-        worktree, workspace.mainBranch, entry.path, entry.oldPath, { isProtected }
+        worktree, base, entry.path, entry.oldPath, { isProtected }
       ));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
