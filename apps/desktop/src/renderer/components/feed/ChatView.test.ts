@@ -61,6 +61,12 @@ describe("ChatView", () => {
     expect(html).not.toContain("@attachment:");
   });
 
+  it("shows conversation navigation from six user messages", () => {
+    const messages = Array.from({ length: 6 }, (_, index) => ({ ...message, id: String(index) }));
+    expect(renderChat({ messages: messages.slice(1) })).not.toContain("Conversation minimap");
+    expect(renderChat({ messages })).toContain('aria-label="Conversation minimap"');
+  });
+
   it("offers one Copy reply button per completed assistant message only", () => {
     const html = renderChat({
       messages: [

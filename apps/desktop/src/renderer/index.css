@@ -209,6 +209,17 @@
   }
 }
 
+::highlight(chat-find) {
+  background-color: #fde68a;
+  color: #18181b;
+}
+
+::highlight(chat-find-current) {
+  background-color: #fb923c;
+  color: #18181b;
+  text-decoration: underline;
+}
+
 @utility surface-highlight {
   box-shadow: var(--highlight-top);
 }

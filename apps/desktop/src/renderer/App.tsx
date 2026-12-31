@@ -351,6 +351,7 @@ export function App() {
 
   // A ref keeps one listener while the handlers change every render.
   const keyHandlerRef = useRef<(event: KeyboardEvent | ClipboardEvent) => void>(() => {});
+  const chatRef = useRef<{ find: () => void }>(null);
   keyHandlerRef.current = (event) => {
     if (event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -381,7 +382,9 @@ export function App() {
     if (shortcut === "palette") {
       if (!wizardOpen) setPaletteOpen((prev) => !prev);
     } else if (shortcut === "sidebar") setSidebarOpen((prev) => !prev);
-    else toggleTerminal();
+    else if (shortcut === "find") {
+      if (view === "chat" && !context.modalOpen) chatRef.current?.find();
+    } else toggleTerminal();
   };
   useEffect(() => {
     const root = document.documentElement;
@@ -768,6 +771,7 @@ export function App() {
           </div>
           {view === "chat" && (activeChat && conn ? (
               <ChatView
+                ref={chatRef}
                 key={activeChat.id}
                 header={<>
                   <LeadStatusMark state={leadVisualState} />

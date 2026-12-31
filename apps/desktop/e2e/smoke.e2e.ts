@@ -378,6 +378,34 @@ describe("first run to approved change", () => {
     await card.waitFor({ state: "hidden" });
   });
 
+  it("finds text in the conversation and advances the current highlight", async () => {
+    const composer = page.getByRole("textbox", { name: "Chat message" });
+    await composer.focus();
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("textbox", { name: "Find in conversation" });
+    await search.waitFor({ timeout: 3000 });
+    await search.fill("LICENSE NOTE");
+    const current = () => page.evaluate(() => {
+      const highlight = CSS.highlights.get("chat-find-current");
+      const range = highlight?.values().next().value;
+      return {
+        total: CSS.highlights.get("chat-find")?.size,
+        count: highlight?.size,
+        text: range?.toString(),
+        inTask: range?.startContainer.parentElement?.closest("button") !== null
+      };
+    });
+    await page.getByRole("search").getByText("1 of 2").waitFor();
+    expect(await current()).toEqual({ total: 2, count: 1, text: "license note", inTask: false });
+    await search.press("Enter");
+    await page.getByRole("search").getByText("2 of 2").waitFor();
+    expect(await current()).toEqual({ total: 2, count: 1, text: "license note", inTask: true });
+    await search.press("Escape");
+    await search.waitFor({ state: "detached" });
+    expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
+    expect(await page.evaluate(() => CSS.highlights.has("chat-find") || CSS.highlights.has("chat-find-current"))).toBe(false);
+  });
+
   it("renames a chat from its menu, by mouse and by keyboard", async () => {
     const chats = page.getByRole("navigation", { name: "Projects and conversations" });
     const field = page.getByRole("textbox", { name: "Chat title" });
