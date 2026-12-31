@@ -82,13 +82,16 @@ describe("starting again from a restore point", () => {
     expect(state()).toEqual(before);
   });
 
-  it("works after the source task was merged", async () => {
+  it("inherits the merged source task's base after the workspace switches branches", async () => {
     const h = await setup({ agent: appends });
     const sourceTask = await run(h);
     await h.land(sourceTask);
     expect(h.repo.getTask(sourceTask.id)!.worktreePath).toBeNull();
 
-    await rewound(h, h.store.listByTask(sourceTask.id)[0]!.id);
+    git(h.root, "branch", "dev");
+    h.repo.setWorkspaceMainBranch(h.workspace.id, "dev");
+    const task = await rewound(h, h.store.listByTask(sourceTask.id)[0]!.id);
+    expect(task.baseBranch).toBe("main");
   });
 
   it("does not bring .env into the new folder", async () => {

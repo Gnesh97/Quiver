@@ -183,7 +183,7 @@ const latestBundle: Artifact = {
 function setup(maxEntries?: number) {
   const repo = {
     getTask: vi.fn<TaskDiffSummaryServiceDeps["repo"]["getTask"]>().mockReturnValue(task),
-    getWorkspace: vi.fn().mockReturnValue(workspace),
+    getTaskWorkspace: vi.fn().mockReturnValue(workspace),
     listArtifactsByTask: vi.fn<TaskDiffSummaryServiceDeps["repo"]["listArtifactsByTask"]>().mockReturnValue([])
   };
   const getDiff = vi.fn<TaskDiffSummaryServiceDeps["worktreeManager"]["getDiff"]>().mockResolvedValue(singleFileDiff);
@@ -284,7 +284,7 @@ describe("createTaskDiffSummaryService", () => {
     let clock = 0;
     const repo = {
       getTask: vi.fn<TaskDiffSummaryServiceDeps["repo"]["getTask"]>().mockReturnValue(task),
-      getWorkspace: vi.fn().mockReturnValue(workspace),
+      getTaskWorkspace: vi.fn().mockReturnValue(workspace),
       listArtifactsByTask: vi.fn<TaskDiffSummaryServiceDeps["repo"]["listArtifactsByTask"]>().mockReturnValue([])
     };
     const getDiff = vi.fn<TaskDiffSummaryServiceDeps["worktreeManager"]["getDiff"]>().mockResolvedValue(singleFileDiff);
@@ -327,7 +327,7 @@ describe("createTaskDiffSummaryService", () => {
     repo.getTask.mockReturnValue(null);
 
     expect(await service.getSummary("missing")).toBeNull();
-    expect(repo.getWorkspace).not.toHaveBeenCalled();
+    expect(repo.getTaskWorkspace).not.toHaveBeenCalled();
     expect(repo.listArtifactsByTask).not.toHaveBeenCalled();
     expect(getDiff).not.toHaveBeenCalled();
   });

@@ -290,6 +290,44 @@ function createFixture() {
   return { dataDir, db, repo, worktreeManager, workspace, token, headers };
 }
 
+it("lists local branches and changes the workspace base independently of existing worktrees", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    runMigrations(db);
+    const repo = new DaemonRepository(db);
+    const workspace = repo.createWorkspace({ name: "demo", rootPath: process.cwd(), mainBranch: "dev" });
+    const worktreeManager = new WorktreeManager();
+    vi.spyOn(worktreeManager, "listLocalBranches").mockResolvedValue(["dev", "main"]);
+    const deps = { repo, worktreeManager, dataDir: process.cwd(), token: "c".repeat(64) };
+    const { app } = createDaemonApp({ ...deps, orchestrator: new RunOrchestrator(deps) });
+    const headers = { Host: "127.0.0.1:4000", Authorization: `Bearer ${deps.token}` };
+    const url = `http://127.0.0.1:4000/api/workspaces/${workspace.id}`;
+    const change = (mainBranch: unknown, base = url) => app.request(`${base}/main-branch`, {
+      method: "PUT", headers, body: JSON.stringify({ mainBranch })
+    });
+    const missing = "http://127.0.0.1:4000/api/workspaces/missing";
+    expect((await app.request(`${missing}/branches`, { headers })).status).toBe(404);
+    expect((await change("main", missing)).status).toBe(404);
+    const list = await app.request(`${url}/branches`, { headers });
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ branches: ["dev", "main"] });
+    expect((await change(42)).status).toBe(400);
+    expect((await change("missing")).status).toBe(400);
+    const task = repo.createTask({ workspaceId: workspace.id, prompt: "p" });
+    const updated = await change("main");
+    // A task that has not started yet keeps the base it was created on.
+    expect(repo.getTask(task.id)?.baseBranch).toBe("dev");
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toEqual(repo.getWorkspace(workspace.id));
+    repo.setTaskWorktree(task.id, path.join(workspace.rootPath, "task"), "acp/task");
+    expect((await change("dev")).status).toBe(200);
+    expect(repo.getWorkspace(workspace.id)?.mainBranch).toBe("dev");
+    expect(repo.getTask(task.id)?.baseBranch).toBe("dev");
+  } finally {
+    db.close();
+  }
+});
+
 it("searches up to 20 allowed workspace files and rejects unknown workspaces", async () => {
   const f = createFixture();
   try {

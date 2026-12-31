@@ -35,6 +35,7 @@ import {
   UpdateAttachedFoldersInputSchema,
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
+  UpdateMainBranchInputSchema,
   UpdateSelectionInputSchema,
   UpdateVaultConfigInputSchema,
   UpdateWorkspaceVaultInputSchema,
@@ -308,6 +309,27 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to create workspace" }, 409);
     }
+  });
+
+  app.get("/api/workspaces/:id/branches", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const branches = await deps.worktreeManager.listLocalBranches(workspace.rootPath);
+    return c.json({ branches });
+  });
+
+  app.put("/api/workspaces/:id/main-branch", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const parsed = UpdateMainBranchInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const { mainBranch } = parsed.data;
+    const branches = await deps.worktreeManager.listLocalBranches(workspace.rootPath);
+    if (!branches.includes(mainBranch)) return c.json({ error: "Local branch not found" }, 400);
+    deps.repo.setWorkspaceMainBranch(workspace.id, mainBranch);
+    const updated = deps.repo.getWorkspace(workspace.id)!;
+    broadcast({ kind: "workspace.updated", workspace: updated });
+    return c.json(updated);
   });
 
   app.put("/api/workspaces/:id/attached-folders", async (c) => {
@@ -753,7 +775,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     let diff = "";
     if (task.worktreePath) {
       try {
-        diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getWorkspace(task.workspaceId)?.mainBranch));
+        diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getTaskWorkspace(task)?.mainBranch));
       } catch {
         diff = "";
       }
@@ -787,7 +809,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!task) return c.json({ error: "Task not found" }, 404);
     const worktree = task.worktreePath;
     if (!worktree) return c.json({ error: "Worktree not found" }, 404);
-    const workspace = deps.repo.getWorkspace(task.workspaceId);
+    const workspace = deps.repo.getTaskWorkspace(task);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
 
     const current = validateDiffRelPath(c.req.query("path"));

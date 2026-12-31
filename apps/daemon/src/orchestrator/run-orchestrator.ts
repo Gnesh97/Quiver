@@ -849,6 +849,8 @@ export class RunOrchestrator {
     return this.deps.repo.runInTransaction(() => {
       options.assertCanDispatch?.();
       const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile,
+        // The base this request was checked against; a queued task must not follow a later change.
+        baseBranch: workspace.mainBranch,
         permissionMode: options.permissionMode,
         chatSessionId: options.chatSessionId, parentCheckpointId: options.fromCheckpoint?.id, issueNumber: options.issueNumber,
         pullRequest: options.pullRequest, selection: options.selection, dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey,
@@ -929,7 +931,7 @@ export class RunOrchestrator {
     }
     const queuedOptions = this.deps.repo.models.queuedStart(taskId);
     // Registered as a transition so stopTask and stopAll also reach a task that is still bootstrapping.
-    return this.withTransition(taskId, () => this.startRun(workspace, task.prompt, {
+    return this.withTransition(taskId, () => this.startRun(this.deps.repo.getTaskWorkspace(task)!, task.prompt, {
       ...options, ...queuedOptions, profile: task.profile, permissionMode: task.permissionMode ?? "auto_edit",
       chatSessionId: task.chatSessionId ?? undefined, issueNumber: task.issueNumber ?? undefined
     }, pauseAtQuota).catch((err: unknown) => {
@@ -1158,7 +1160,7 @@ export class RunOrchestrator {
       const merged = repo.listEventsByTask(task.id).findLast((event) => event.type === "merge.completed");
       if (!merged || Date.parse(merged.createdAt) > before) continue;
       try {
-        await checkpoints.deleteAll(repo.getWorkspace(task.workspaceId)!, task.id);
+        await checkpoints.deleteAll(repo.getTaskWorkspace(task)!, task.id);
       } catch (err: unknown) {
         console.error(`[acp-daemon] old restore points of ${task.id} could not be deleted:`, err);
       }
@@ -1171,7 +1173,7 @@ export class RunOrchestrator {
     if (!checkpoint) throw Object.assign(new Error("Restore point not found"), { code: "NOT_FOUND" });
     const source = this.deps.repo.getTask(checkpoint.taskId)!;
     if (["queued", "running", "verifying"].includes(source.status)) throw conflict("The task is still working. Stop it first.");
-    const workspace = this.deps.repo.getWorkspace(source.workspaceId)!;
+    const workspace = this.deps.repo.getTaskWorkspace(source)!;
     if (!(await verifyCommitExists(workspace.rootPath, checkpoint.commitSha))) {
       throw conflict("This restore point is no longer available.");
     }
@@ -1192,7 +1194,7 @@ export class RunOrchestrator {
 
   /** Throws BAD_REQUEST when the comment has no room beside the task's skills. */
   async checkCommentFits(task: Task, comment: CommentText): Promise<void> {
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    const workspace = this.deps.repo.getTaskWorkspace(task);
     if (workspace) requireCommentFits(comment, selectedBlock(await this.taskSkills({ taskId: task.id, workspace }) ?? []));
   }
 
@@ -1226,7 +1228,7 @@ export class RunOrchestrator {
     const { worktreePath, branchName } = task;
     // Checked before provider selection: spawning in a missing cwd raises ENOENT and would blame the provider.
     if (!worktreePath || !fs.existsSync(worktreePath)) throw conflict("Task worktree directory does not exist");
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    const workspace = this.deps.repo.getTaskWorkspace(task);
     if (!workspace) throw new Error(`Workspace ${task.workspaceId} not found`);
 
     return this.withTransition(taskId, async () => {
@@ -1441,7 +1443,7 @@ export class RunOrchestrator {
   /** Throws, before anything is removed, for a folder whose removal is known to fail. */
   async assertTaskFilesRemovable(taskId: string): Promise<void> {
     const task = this.deps.repo.getTask(taskId);
-    const workspace = task && this.deps.repo.getWorkspace(task.workspaceId);
+    const workspace = task && this.deps.repo.getTaskWorkspace(task);
     if (!task?.worktreePath || !workspace) return;
     await this.deps.worktreeManager.assertRemovable(workspace.rootPath, task.worktreePath, task.branchName ?? "", true);
     if (await this.deps.worktreeManager.isLocked(task.worktreePath)) {
@@ -1672,7 +1674,7 @@ export class RunOrchestrator {
     const task = this.deps.repo.getTask(taskId);
     if (!task) return;
     // The lead reads this, so protected paths stay out, as in its own view of the repository.
-    const shown = files && visiblePaths(this.deps.repo.getWorkspace(task.workspaceId)!.rootPath, this.deps.dataDir, files).slice(0, 5);
+    const shown = files && visiblePaths(this.deps.repo.getTaskWorkspace(task)!.rootPath, this.deps.dataDir, files).slice(0, 5);
     const failure: TaskFailure = {
       failureCode: code ?? "WORKTREE_ERROR",
       failureReason: code === "REPO_DIRTY" ? TASK_FAILURE_REASONS.REPO_DIRTY
@@ -1738,7 +1740,7 @@ export class RunOrchestrator {
   async removeTaskWorktree(taskId: string, acpConfig: AcpProjectConfig | null): Promise<void> {
     const task = this.deps.repo.getTask(taskId)!;
     if (!task.worktreePath) return;
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+    const workspace = this.deps.repo.getTaskWorkspace(task)!;
     await this.rollbackWorktree(taskId, { workspace, worktreePath: task.worktreePath,
       branchName: task.branchName ?? "", acpConfig });
     this.broadcast({ kind: "task.updated", task: this.deps.repo.getTask(taskId)! });
@@ -1774,7 +1776,7 @@ export class RunOrchestrator {
   private async finishDiscard(taskId: string, confirmedHead?: string): Promise<Task> {
     const task = this.discardableTask(taskId);
     if (this.activeByTask.has(taskId)) throw conflict("The task is still working. Stop it first.");
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+    const workspace = this.deps.repo.getTaskWorkspace(task)!;
     let acpConfig: AcpProjectConfig | null = null;
     try {
       acpConfig = loadAcpConfig(workspace.rootPath);
@@ -1836,7 +1838,7 @@ export class RunOrchestrator {
         await this.runExclusive(task.id, async () => {
           // A removal runs cleanup commands, which must not outlive the daemon.
           if (this.stopped) return;
-          const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+          const workspace = this.deps.repo.getTaskWorkspace(task);
           if (!workspace || !fs.existsSync(mark)) return;
           // Somebody worked in the folder after the removal failed; replaying it would delete that.
           if (await hasNewerFile(task.worktreePath!, fs.statSync(mark).mtimeMs)) {
@@ -2036,7 +2038,7 @@ export class RunOrchestrator {
     const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
     const preparePrompt = () => {
       // Read again: the user may have changed folder access or command approval since the task started.
-      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
+      const currentWorkspace = repo.getTaskWorkspace(repo.getTask(taskId)!) ?? workspace;
       const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
         : approvedTestCommands(currentWorkspace);
       const coreHint = [
@@ -2852,7 +2854,7 @@ export class RunOrchestrator {
     if (selection.mode === "pinned") this.deps.providerPool?.validateSelection(selection);
     const state = { ...stored, nextSelection: selection };
     const task = repo.getTask(taskId)!;
-    const workspace = repo.getWorkspace(task.workspaceId);
+    const workspace = repo.getTaskWorkspace(task);
     if (!workspace) throw conflict("The task's project is unavailable.");
 
     // The transition claims the pause before the first await. The durable card remains pending until spawn.
@@ -2907,7 +2909,7 @@ export class RunOrchestrator {
     if (decision === "approved" && initial.kind === "verification_failed") {
       // The worktree may have changed while waiting. A diff that cannot be read counts as a change.
       const task = repo.getTask(taskId)!;
-      const workspace = repo.getWorkspace(task.workspaceId)!;
+      const workspace = repo.getTaskWorkspace(task)!;
       emptyDiff = !task.worktreePath ||
         await this.deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, workspace.mainBranch)).then((diff) => !diff, () => false);
     }
@@ -2972,7 +2974,7 @@ export class RunOrchestrator {
     if (quota && (!previous || previous.id !== quota.continuation.runId || previous.taskId !== taskId)) {
       throw conflict("The interrupted run is unavailable.");
     }
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    const workspace = this.deps.repo.getTaskWorkspace(task);
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     if (this.activeByTask.has(taskId)) throw new Error(`Task ${taskId} is busy`);
     const pool = this.deps.providerPool;
@@ -3192,7 +3194,7 @@ export class RunOrchestrator {
     let emptyDiff = false;
     try {
       const task = this.deps.repo.getTask(taskId)!;
-      const workspace = this.deps.repo.getWorkspace(task.workspaceId)!;
+      const workspace = this.deps.repo.getTaskWorkspace(task)!;
       const baseline = taskDiffBase(task, workspace.mainBranch);
       const diff = await this.deps.worktreeManager.getDiff(worktreePath, baseline);
       emptyDiff = !diff;
@@ -3245,7 +3247,7 @@ export class RunOrchestrator {
     if (!task) throw new Error(`Task ${taskId} not found`);
     if (this.activeByTask.has(taskId) || this.transitioning.has(taskId) || task.status === "queued" || task.status === "running" || task.status === "verifying") throw new Error(`Task ${taskId} is busy`);
     if (this.deps.repo.models.continuation(taskId)) throw conflict("Choose a model from the task's quota approval.");
-    const workspace = this.deps.repo.getWorkspace(task.workspaceId);
+    const workspace = this.deps.repo.getTaskWorkspace(task);
     if (!workspace || !task.worktreePath || !fs.existsSync(task.worktreePath)) throw new Error("Task worktree directory does not exist");
     return this.withTransition(taskId, async () => {
       const last = this.deps.repo.listTaskRuns(taskId).at(-1);

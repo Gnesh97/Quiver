@@ -138,7 +138,7 @@ export class MergeQueue {
       orchestrator.setTaskStatus(taskId, "verifying");
       let landed: Landed | null;
       try {
-        landed = await this.mergeAndLand(task, repo.getWorkspace(task.workspaceId)!, stopRequested);
+        landed = await this.mergeAndLand(task, repo.getTaskWorkspace(task)!, stopRequested);
       } catch (err: unknown) {
         repo.setMergeQueuedAt(taskId, null);
         const runId = repo.listTaskRuns(taskId).at(-1)?.id ?? null;

@@ -290,6 +290,11 @@ export class WorktreeManager {
     return path.resolve(topLevel);
   }
 
+  async listLocalBranches(repoPath: string): Promise<string[]> {
+    const refs = await runGit(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"], repoPath);
+    return refs.split(/\r?\n/).filter((name) => name && !name.startsWith(TASK_BRANCH_PREFIX));
+  }
+
   async detectDefaultBranch(repoPath: string): Promise<string> {
     try {
       // Not --short: it prints "heads/main" when a tag has the same name.

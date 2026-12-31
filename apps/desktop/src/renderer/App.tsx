@@ -192,6 +192,7 @@ export function App() {
   const {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId,
+    savingMainBranch, handleUpdateMainBranch,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
@@ -558,7 +559,8 @@ export function App() {
   }).join("\n\n");
 
 
-  const mainBranchOf = (task: Task | undefined) => workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
+  const mainBranchOf = (task: Task | undefined) =>
+    task?.baseBranch ?? workspaces.find((entry) => entry.id === task?.workspaceId)?.mainBranch ?? "main";
   const failure = activeTask && failureText(activeTask);
   const checkNotices = failure ? [...notices, { id: -1, text: failure }] : notices;
   const warningFor = (task: Task) => conflictWarning(rebaseStatus[task.id], mainBranchOf(task));
@@ -1127,8 +1129,9 @@ export function App() {
             />
           </>)}
           <div className="mt-auto shrink-0">
-            <ComposerContextStrip workspaces={workspaces} project={project} tasks={tasks}
+            <ComposerContextStrip conn={conn} workspaces={workspaces} project={project} tasks={tasks}
               onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace} onSelectTask={selectSidebarTask}
+              onSelectBaseBranch={handleUpdateMainBranch} savingMainBranch={savingMainBranch} onError={setError}
               onReloadSettings={project ? () => handleSyncConfig() : undefined}
               onOpenVsCode={canOpenWorktree ? handleOpenVsCode : undefined}
               showSendHint={view !== "specs" && !blocked} />

@@ -133,6 +133,12 @@ type TaskStart = { task: Task; run: TaskRun | null };
 
 export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
+  listWorkspaceBranches: (c: DaemonConnection, workspaceId: string) =>
+    req<{ branches: string[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/branches`),
+  updateMainBranch: (c: DaemonConnection, workspaceId: string, mainBranch: string) =>
+    req<Workspace>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/main-branch`, {
+      method: "PUT", body: JSON.stringify({ mainBranch })
+    }),
   searchFiles: (c: DaemonConnection, workspaceId: string, query: string) =>
     req<{ files: string[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/files?q=${encodeURIComponent(query)}`),
   fileRefs: (c: DaemonConnection, workspaceId: string, paths: string[], destination: FileRefDestination) =>

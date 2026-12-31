@@ -352,6 +352,8 @@ export const CreateWorkspaceInputSchema = z.object({
 });
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 
+export const UpdateMainBranchInputSchema = z.strictObject({ mainBranch: z.string().min(1) });
+
 export const FileRefDestinationSchema = z.enum(["chat", "worker"]).default("worker");
 export type FileRefDestination = z.infer<typeof FileRefDestinationSchema>;
 
@@ -642,6 +644,7 @@ export const TaskSchema = z.object({
   chatSessionId: z.string().nullable().default(null),
   worktreePath: z.string().nullable(),
   branchName: z.string().nullable(),
+  baseBranch: z.string().nullable().optional(),
   runCount: z.number().int().nonnegative().default(0),
   handoffCount: z.number().int().nonnegative().default(0),
   dependsOn: z.array(z.string()).default([]),

@@ -58,7 +58,7 @@ export class RebaseWatcher {
     return orchestrator.runExclusive(taskId, async () => {
       const task = repo.getTask(taskId)!;
       if (!isWaiting(task)) throw conflict("Only a task that waits to be merged can be updated.");
-      const workspace = repo.getWorkspace(task.workspaceId)!;
+      const workspace = repo.getTaskWorkspace(task)!;
       const { rootPath, mainBranch } = workspace;
       const { worktreePath } = task;
       let merge;
@@ -108,7 +108,7 @@ export class RebaseWatcher {
     const { repo, orchestrator, worktreeManager, checkpoints } = this.deps;
     const task = repo.getTask(taskId);
     if (!isWaiting(task)) return;
-    const workspace = repo.getWorkspace(task.workspaceId)!;
+    const workspace = repo.getTaskWorkspace(task)!;
     const { rootPath, mainBranch } = workspace;
     // An imported pull request is compared with GitHub's base, which only a fetch moves.
     if (task.prHeadBranch && Date.now() - (this.fetchedAt.get(rootPath) ?? 0) > 5 * 60_000) {
