@@ -1,4 +1,5 @@
-﻿import { daemonApi, type DaemonConnection } from "../api";
+﻿import type { FileRefDestination } from "@acp/shared";
+import { daemonApi, type DaemonConnection } from "../api";
 
 export function transferKind(input: {
   types: readonly string[];
@@ -31,7 +32,8 @@ export function splitAttachmentRefs(text: string): AttachmentPart[] {
 }
 
 export async function collectAttachmentRefs(
-  conn: DaemonConnection, workspaceId: string, files: readonly File[], pathForFile: (file: File) => string
+  conn: DaemonConnection, workspaceId: string, files: readonly File[], pathForFile: (file: File) => string,
+  destination: FileRefDestination
 ) {
   const entries = files.map((file) => ({ file, path: pathForFile(file) }));
   const paths = entries.flatMap(({ path }) => path ? [path] : []);
@@ -41,8 +43,8 @@ export async function collectAttachmentRefs(
   let outside = new Set<string>();
   if (paths.length) {
     try {
-      const resolved = await daemonApi.fileRefs(conn, workspaceId, paths);
-      refs.push(...resolved.refs.map((ref) => /\s/.test(ref) ? '@"' + ref.slice(1) + '"' : ref));
+      const resolved = await daemonApi.fileRefs(conn, workspaceId, paths, destination);
+      refs.push(...resolved.refs);
       outside = new Set(resolved.outside);
       rejected = resolved.refused.length;
       outsideFolder = resolved.refused.some(({ reason }) => reason === "folder_outside");

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { FileRefDestination } from "@acp/shared";
 import { isAllowedPath } from "./context-compiler.js";
 import { resolveExecutable } from "./process-tree.js";
 
@@ -13,7 +14,9 @@ export interface RepoFileRefs {
   refused: { path: string; reason: "private" | "folder_outside" | "missing" }[];
 }
 
-export async function repoFileRefs(root: string, paths: string[], denyPaths: string[], baseBranch: string): Promise<RepoFileRefs> {
+export async function repoFileRefs(
+  root: string, paths: string[], denyPaths: string[], baseBranch: string, destination: FileRefDestination = "worker"
+): Promise<RepoFileRefs> {
   const realRoot = fs.realpathSync.native(root);
   const result: RepoFileRefs = { refs: [], outside: [], refused: [] };
   let checkoutPaths: Set<string> | undefined;
@@ -41,9 +44,10 @@ export async function repoFileRefs(root: string, paths: string[], denyPaths: str
       result.refused.push({ path: input, reason: "private" });
       continue;
     }
-    checkoutPaths ??= await checkoutFilePaths(realRoot, baseBranch);
-    if (checkoutPaths.has(ref)) result.refs.push(/\s/.test(ref) ? `@"${ref}"` : `@${ref}`);
-    else if (stat.isDirectory()) result.refused.push({ path: input, reason: "folder_outside" });
+    if ((destination === "chat" && stat.isFile()) ||
+        (checkoutPaths ??= await checkoutFilePaths(realRoot, baseBranch)).has(ref)) {
+      result.refs.push(/\s/.test(ref) ? `@"${ref}"` : `@${ref}`);
+    } else if (stat.isDirectory()) result.refused.push({ path: input, reason: "folder_outside" });
     else if (stat.isFile()) result.outside.push(input);
     else result.refused.push({ path: input, reason: "missing" });
   }
