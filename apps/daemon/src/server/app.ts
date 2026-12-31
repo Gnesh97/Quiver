@@ -16,6 +16,7 @@ import {
   IssuePreviewInputSchema,
   ResolveGithubEntitiesInputSchema,
   ReviewCommentsInputSchema,
+  FixChecksInputSchema,
   MemoryKindSchema,
   ResolveInboxInputSchema,
   SendChatMessageInputSchema,
@@ -654,6 +655,24 @@ export function createDaemonApp(deps: DaemonAppDeps) {
         const { added, updated, ...counts } = await githubFlow.reviewComments(c.req.param("id"), parsed.data.includeOutsiders);
         for (const comment of [...added, ...updated]) broadcast({ kind: "diff.comment.updated", comment });
         return c.json({ added: added.length, updated: updated.length, ...counts });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.get("/api/tasks/:id/pull-request/checks", async (c) => {
+      try {
+        return c.json({ checks: await githubFlow.failedChecks(c.req.param("id")) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.post("/api/tasks/:id/pull-request/checks/fix", async (c) => {
+      const parsed = FixChecksInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json(await githubFlow.fixChecks(c.req.param("id"), parsed.data.names), 201);
       } catch (err: unknown) {
         return codedError(c, err);
       }

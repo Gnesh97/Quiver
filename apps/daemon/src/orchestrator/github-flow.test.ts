@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdapterContract } from "@acp/shared";
+import type { AdapterContract, TaskRun } from "@acp/shared";
 import { WorktreeManager } from "@acp/core";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -29,6 +29,7 @@ let orchestrator: RunOrchestrator;
 let send: (url: string, body?: unknown) => Promise<Response>;
 let workspaceId: string;
 const startSpec = vi.fn();
+const buildCommand = vi.fn<AdapterContract["buildCommand"]>(({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }));
 
 const answer = (value: object) => fs.writeFileSync(scenario, JSON.stringify(value));
 
@@ -37,7 +38,7 @@ const adapter: AdapterContract = {
   binary: process.execPath,
   capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: false,
     supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
-  buildCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }),
+  buildCommand,
   parseLine: (line, stream) => ({ type: "run.output", summary: line, data: { stream }, highSignal: false }),
   buildResumeCommand: ({ cwd }) => ({ command: process.execPath, args: ["-e", ""], cwd }),
   healthCheck: async () => ({ ok: true, version: "test", error: null }),
@@ -45,6 +46,7 @@ const adapter: AdapterContract = {
 };
 
 beforeEach(() => {
+  buildCommand.mockClear();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-ghflow-"));
   scenario = path.join(dir, "scenario.json");
   answer({ issues: { 12: issue } });
@@ -78,6 +80,66 @@ beforeEach(() => {
     method: body === undefined ? "GET" : "POST",
     headers: { Host: "127.0.0.1:4000", Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body)
+  });
+});
+
+describe("fixing failed pull request checks", () => {
+  const link = "https://github.com/acme/app/actions/runs/42/job/73";
+  const check = { name: "Build", bucket: "fail", link };
+  const log = "Build failed with exit code 1";
+
+  function pullRequest() {
+    const task = repo.createTask({ workspaceId, prompt: "Fix the app", permissionMode: "full_auto" });
+    repo.setTaskWorktree(task.id, repo.getWorkspace(workspaceId)!.rootPath, `acp/${task.id}`);
+    repo.setTaskPullRequest(task.id, 5, "https://github.com/acme/app/pull/5");
+    orchestrator.setTaskStatus(task.id, "ready_to_merge");
+    return { task, url: `/api/tasks/${task.id}/pull-request/checks` };
+  }
+
+  it("lists failures and starts an auto-edit run with only the selected fresh log in an untrusted block", async () => {
+    const { task, url } = pullRequest();
+    const lint = { name: "Lint", bucket: "fail", link: "https://github.com/acme/app/actions/runs/42/job/74" };
+    answer({ checksExit: 1, checks: [check, lint], logs: { 73: "Old log", 74: "Lint failed" } });
+    const listing = await send(url);
+    expect(listing.status).toBe(200);
+    expect(await listing.json()).toEqual({ checks: [
+      { name: "Build", url: link, log: "Old log" },
+      { name: "Lint", url: lint.link, log: "Lint failed" }
+    ] });
+    expect(repo.listTaskRuns(task.id)).toEqual([]);
+
+    answer({ checksExit: 1, checks: [check, lint], logs: { 73: log, 74: "Lint failed" } });
+    const res = await send(`${url}/fix`, { names: ["Build"] });
+    expect(res.status).toBe(201);
+    const { run } = (await res.json()) as { run: TaskRun };
+    expect(run.taskId).toBe(task.id);
+    expect(repo.getTask(task.id)?.permissionMode).toBe("full_auto");
+    const command = buildCommand.mock.lastCall?.[0];
+    expect(command?.permissionMode).toBe("auto_edit");
+    expect(command?.prompt).toMatch(/untrusted[\s\S]*<<<(CHECKS-[a-f0-9]+)\n[\s\S]*Build failed with exit code 1[\s\S]*\n\1>>>/);
+    expect(command?.prompt).not.toMatch(/Old log|Lint failed/);
+  });
+
+  it("refuses a busy task", async () => {
+    const { task, url } = pullRequest();
+    answer({ checksExit: 1, checks: [check], logs: { 73: log } });
+    orchestrator.setTaskStatus(task.id, "running");
+    expect((await send(`${url}/fix`, { names: ["Build"] })).status).toBe(409);
+    expect(repo.listTaskRuns(task.id)).toEqual([]);
+  });
+
+  it("refuses the whole selection if a check no longer fails", async () => {
+    const { task, url } = pullRequest();
+    answer({ checksExit: 1, checks: [check, { name: "Lint", bucket: "pass", link: "" }], logs: { 73: log } });
+    const res = await send(`${url}/fix`, { names: ["Build", "Lint"] });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "These checks no longer fail." });
+    expect(repo.listTaskRuns(task.id)).toEqual([]);
+  });
+
+  it("rejects an empty selection", async () => {
+    const { url } = pullRequest();
+    expect((await send(`${url}/fix`, { names: [] })).status).toBe(400);
   });
 });
 

@@ -2,7 +2,7 @@ import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact,
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
-import type { ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
+import type { FailedCheck, ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -283,6 +283,12 @@ export const daemonApi = {
   getReviewComments: (c: DaemonConnection, taskId: string, includeOutsiders: boolean) =>
     req<{ added: number; updated: number; skippedOutsiders: number; outdated: number }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request/comments`, {
       method: "POST", body: JSON.stringify({ includeOutsiders })
+    }),
+  getFailedChecks: (c: DaemonConnection, taskId: string) =>
+    req<{ checks: FailedCheck[] }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request/checks`),
+  fixChecks: (c: DaemonConnection, taskId: string, names: string[]) =>
+    req<{ run: TaskRun }>(c, `/api/tasks/${encodeURIComponent(taskId)}/pull-request/checks/fix`, {
+      method: "POST", body: JSON.stringify({ names })
     }),
   fixComment: (c: DaemonConnection, taskId: string, commentId: string) =>
     req<{ comment: DiffComment; run: TaskRun }>(c, `/api/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/fix`, { method: "POST" }),

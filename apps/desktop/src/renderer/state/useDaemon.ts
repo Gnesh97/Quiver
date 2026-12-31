@@ -1328,6 +1328,27 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     return toRead > 0;
   }
 
+  async function handleGetFailedChecks() {
+    if (!conn || !selectedTaskId) return null;
+    setError(null);
+    try {
+      const { checks } = await daemonApi.getFailedChecks(conn, selectedTaskId);
+      return checks;
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+      return null;
+    }
+  }
+
+  async function handleFixChecks(names: string[]) {
+    if (!conn || !selectedTaskId) return false;
+    return runAction(async () => {
+      const { run } = await daemonApi.fixChecks(conn, selectedTaskId, names);
+      rememberRun(selectedTaskId, run.id);
+      saved("Sent to the agent");
+    });
+  }
+
   async function handleResolveComment(commentId: string) {
     if (!conn || !selectedTaskId || submittingComment) return;
     setError(null);
@@ -1455,7 +1476,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
     handleSyncConfig, savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
     handleStopTask, handleDiscardTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
-    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments, handleFixComment, handleOpenVsCode, notices, latestRun,
+    handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
+    handleGetFailedChecks, handleFixChecks, handleFixComment, handleOpenVsCode, notices, latestRun,
     skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
   };
 }

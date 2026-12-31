@@ -8,6 +8,11 @@ export const GithubCheckSchema = z.object({
   link: z.string()
 });
 
+export const FailedCheckSchema = z.object({ name: z.string(), url: z.string(), log: z.string() });
+export type FailedCheck = z.infer<typeof FailedCheckSchema>;
+
+export const FixChecksInputSchema = z.object({ names: z.array(z.string().min(1)).min(1).max(5) });
+
 export const GithubReviewThreadsPageSchema = z.object({
   data: z.object({
     repository: z.object({
