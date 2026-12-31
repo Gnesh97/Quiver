@@ -18,11 +18,15 @@ function findRanges(container: HTMLElement, query: string): Range[] {
   });
 }
 
+const none: Range[] = [];
+
 export function FindBar({ container, onClose }: { container: HTMLElement; onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [ranges, setRanges] = useState<Range[]>([]);
+  const [found, setFound] = useState({ query: "", ranges: none });
   const [index, setIndex] = useState(0);
+  // Until the new query is searched, the matches of the last one are not shown or scrolled to.
+  const ranges = found.query === query ? found.ranges : none;
   const current = ranges[index];
   const shown = useRef("");
 
@@ -36,12 +40,12 @@ export function FindBar({ container, onClose }: { container: HTMLElement; onClos
 
   useLayoutEffect(() => {
     if (!query) {
-      setRanges([]);
+      setFound({ query, ranges: none });
       return;
     }
     const refresh = () => {
       const matches = findRanges(container, query);
-      setRanges(matches);
+      setFound({ query, ranges: matches });
       setIndex((value) => value < matches.length ? value : 0);
     };
     refresh();
