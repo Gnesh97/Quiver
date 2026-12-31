@@ -131,6 +131,10 @@ export const daemonApi = {
     req<RepoFileRefs>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/file-refs`, {
       method: "POST", body: JSON.stringify({ paths })
     }),
+  uploadAttachment: (c: DaemonConnection, workspaceId: string, name: string, file: File) =>
+    req<{ ref: string; name: string }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/attachments?name=${encodeURIComponent(name)}`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file
+    }),
   createWorkspace: (c: DaemonConnection, body: { name: string; rootPath: string; mainBranch?: string }) =>
     req<Workspace>(c, "/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
   updateAttachedFolders: (c: DaemonConnection, workspaceId: string, folders: AttachedFolderInput[]) =>

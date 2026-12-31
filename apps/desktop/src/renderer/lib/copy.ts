@@ -123,6 +123,11 @@ export function handoffText(from: string, to: string, model?: string): string {
     : `${from} hit its usage limit. ${to} is continuing the task.`;
 }
 
+export function attachmentFailureText(count: number, outsideFolder = false): string {
+  const message = count === 1 ? "Could not attach one item." : `Could not attach ${count} items.`;
+  return outsideFolder ? message + ' Use "Attach folder" for folders outside the project.' : message;
+}
+
 export function chatMessageText({ role, content }: Pick<ChatMessage, "role" | "content">, accountLabels: Readonly<Record<string, string>>): string {
   if (role !== "system") return content;
   // Existing chats store the transition in a system message with account IDs and execution details.

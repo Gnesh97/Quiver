@@ -1,4 +1,6 @@
-﻿export function transferKind(input: {
+﻿import { daemonApi, type DaemonConnection } from "../api";
+
+export function transferKind(input: {
   types: readonly string[];
   files: readonly { type: string }[];
 }): "text" | "files" {
@@ -26,4 +28,48 @@ export function splitAttachmentRefs(text: string): AttachmentPart[] {
   }
   if (start < text.length) parts.push({ type: "text", value: text.slice(start) });
   return parts;
+}
+
+export async function collectAttachmentRefs(
+  conn: DaemonConnection, workspaceId: string, files: readonly File[], pathForFile: (file: File) => string
+) {
+  const entries = files.map((file) => ({ file, path: pathForFile(file) }));
+  const paths = entries.flatMap(({ path }) => path ? [path] : []);
+  const refs: string[] = [];
+  let rejected = 0;
+  let outsideFolder = false;
+  let outside = new Set<string>();
+  if (paths.length) {
+    try {
+      const resolved = await daemonApi.fileRefs(conn, workspaceId, paths);
+      refs.push(...resolved.refs.map((ref) => /\s/.test(ref) ? '@"' + ref.slice(1) + '"' : ref));
+      outside = new Set(resolved.outside);
+      rejected = resolved.refused.length;
+      outsideFolder = resolved.refused.some(({ reason }) => reason === "folder_outside");
+    } catch {
+      rejected = paths.length;
+    }
+  }
+  for (const { file, path } of entries) {
+    if (path && !outside.has(path)) continue;
+    const name = !path && file.type === "image/png"
+      ? "screenshot-" + new Date().toISOString().slice(11, 19).replaceAll(":", "-") + ".png"
+      : file.name;
+    try {
+      const uploaded = await daemonApi.uploadAttachment(conn, workspaceId, name, file);
+      refs.push(uploaded.ref);
+    } catch {
+      rejected++;
+    }
+  }
+  return { refs, rejected, outsideFolder };
+}
+
+export function insertAttachmentRefs(text: string, start: number, end: number, refs: readonly string[]) {
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const leading = before && !/\s$/.test(before) ? " " : "";
+  const inserted = before + leading + refs.join(" ");
+  const trailing = /^[ \t]/.test(after) ? "" : " ";
+  return { text: inserted + trailing + after, caret: inserted.length + 1 };
 }

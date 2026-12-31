@@ -20,6 +20,13 @@ describe("takeMention", () => {
     });
   });
 
+  it("replaces the whole mention when the caret is inside it", () => {
+    expect(takeMention("See @READM.md please", 4, 9, "README.md")).toEqual({
+      text: "See @README.md please",
+      caret: 14,
+    });
+  });
+
   it("quotes paths containing spaces", () => {
     expect(takeMention("@", 0, 1, "my dir/a.ts")).toEqual({
       text: '@"my dir/a.ts"',

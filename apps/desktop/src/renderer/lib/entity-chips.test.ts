@@ -199,6 +199,20 @@ describe("file references", () => {
   });
 });
 
+it("transforms attachment references in prose and inline code into file chips", () => {
+  const ref = "@attachment:0123456789/a.png";
+  const paragraph = { type: "paragraph", children: [
+    { type: "text", value: `See (${ref}), then ` },
+    { type: "inlineCode", value: ref },
+  ] };
+  remarkEntityChips({})(paragraph);
+  const file = { kind: "file", path: "a.png", isVault: false, label: "a.png" };
+  const chip = { type: "quiverEntity", data: { hName: "quiver-entity", hProperties: { "data-entity": JSON.stringify(file) } } };
+  expect(paragraph.children).toEqual([
+    { type: "text", value: "See (" }, chip, { type: "text", value: "), then " }, chip,
+  ]);
+});
+
 it("transforms nested text and inline code while preserving excluded nodes", () => {
   const skipped = ["code", "link", "linkReference", "definition", "quiverEntity"].map((type) => ({
     type, value: "PR #1", children: [{ type: "text", value: "Issue #2" }],
