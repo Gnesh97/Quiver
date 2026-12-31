@@ -10,7 +10,8 @@ const MAX_INLINE_BYTES = 1_048_576;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const GIT_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-export type WorktreeBase = string | { commit: string };
+/** A branch, or a fixed commit plus what was merged in later from origin/<upstream>. */
+export type WorktreeBase = string | { commit: string; upstream?: string };
 
 function baseRef(base: WorktreeBase): string {
   if (typeof base === "string") return `refs/heads/${base}`;
@@ -319,6 +320,11 @@ export class WorktreeManager {
 
   /** Whether the worktree's branch holds commits that the base branch does not. */
   async hasNewCommits(worktreePath: string, baseBranch: WorktreeBase): Promise<boolean> {
+    if (typeof baseBranch !== "string" && baseBranch.upstream) {
+      const upstream = await this.branchHead(worktreePath, baseBranch.upstream, "origin");
+      const exclude = [`^${baseRef(baseBranch)}`, ...(upstream ? [`^${upstream}`] : [])];
+      return (await runGit(["rev-list", "--count", "--no-merges", "HEAD", ...exclude], worktreePath)).trim() !== "0";
+    }
     const base = await this.resolveDiffBase(worktreePath, baseBranch);
     return (await runGit(["rev-list", "--count", `${base}..HEAD`], worktreePath)).trim() !== "0";
   }
@@ -476,7 +482,16 @@ export class WorktreeManager {
     if (await this.mergeInProgress(worktreePath)) return "MERGE_HEAD";
     if (!baseline) return "HEAD";
     const ref = baseRef(baseline);
-    return typeof baseline === "string" ? (await runGit(["merge-base", "HEAD", ref], worktreePath)).trim() : ref;
+    if (typeof baseline === "string") return (await runGit(["merge-base", "HEAD", ref], worktreePath)).trim();
+    if (!baseline.upstream) return ref;
+    // The tree of "commit plus the upstream commits the branch has merged", so those are not the task's changes.
+    // No such ref, a conflict or an old git: the commit itself.
+    try {
+      const merged = (await runGit(["merge-base", "HEAD", `refs/remotes/origin/${baseline.upstream}`], worktreePath)).trim();
+      return (await runGit(["merge-tree", "--write-tree", ref, merged], worktreePath)).split("\n")[0]!.trim();
+    } catch {
+      return ref;
+    }
   }
 
   /** Changes of the task itself: commits the worker made count, commits that came from the base branch do not. */
