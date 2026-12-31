@@ -3,6 +3,12 @@ import { joinDraft, splitDraft } from "./attachments";
 
 export type ComposerMode = "chat" | "chatBusy" | "newTask" | "guide";
 
+export function queuedNoteProblem(status: TaskStatus | undefined, skillCount: number, hasOverride: boolean): string | null {
+  return status === "queued" && (skillCount > 0 || hasOverride)
+    ? "Queued notes accept text only. Wait until the task starts to send this draft with its model or skills."
+    : null;
+}
+
 export function composerMode(state: { view: "chat" | "task"; chatStatus?: ChatSession["status"]; taskStatus?: TaskStatus }): ComposerMode {
   if (state.view === "chat") return state.chatStatus === "running" || state.chatStatus === "awaiting_model" ? "chatBusy" : "chat";
   return state.taskStatus === "running" || state.taskStatus === "queued" ? "guide" : "newTask";

@@ -3,6 +3,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { TASK_FAILURE_REASONS, type ProviderState } from "@acp/shared";
 import { permissionModeHint, permissionModeLabel } from "./copy";
+import { queuedNoteProblem } from "./composer";
 import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
 import { failureText, ranWithText, accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
@@ -59,6 +60,12 @@ function visibleText(): { file: string; text: string }[] {
 
 
 describe("copy", () => {
+  it("explains the text-only limit for queued drafts with saved options", () => {
+    const message = queuedNoteProblem("queued", 1, true);
+    expect(message).toMatch(/text only/i);
+    expect(message).toMatch(/model.*skills/i);
+    expect(message).not.toMatch(JARGON);
+  });
   it("says what to do about a task that failed", () => {
     for (const reason of Object.values(TASK_FAILURE_REASONS)) expect(reason).not.toMatch(JARGON);
     expect(failureText({})).toBeNull();

@@ -50,7 +50,7 @@ export function Composer({ view, onView, mode, taskId, draftId, workspaceId, his
   onSubmit: () => void;
   canSubmit: boolean;
   /** Everything the slash menu can offer. */
-  skills: SkillSummary[];
+  skills?: SkillSummary[];
   searchFiles: (query: string) => Promise<string[]>;
   /** The skills that go with this text. */
   chosen: { refs: SkillRef[]; gone: string[]; budget: ReturnType<typeof skillBudget>; problem: string | null };
@@ -168,7 +168,7 @@ export function Composer({ view, onView, mode, taskId, draftId, workspaceId, his
   useLayoutEffect(alignMirror);
 
   const skillMenu = useSkillMenu({
-    box, value: typed, skills,
+    box, value: typed, skills: skills ?? [],
     onPick: (skill, rest) => {
       replaceText({ ...rest, text: joinDraft(rest.text, attached) });
       onAddSkill(skill);
@@ -194,7 +194,8 @@ export function Composer({ view, onView, mode, taskId, draftId, workspaceId, his
 
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const restoreBoxFocus = useRef(false);
-  const availableSkills = usableSkills(skills);
+  const availableSkills = usableSkills(skills ?? []);
+  const addLabel = skills ? "Add skill or folder" : "Attach folder";
   const problemId = useId();
   return (
     <div className="@container flex min-w-0 shrink-0 flex-col gap-0.5">
@@ -215,12 +216,12 @@ export function Composer({ view, onView, mode, taskId, draftId, workspaceId, his
         <div className="flex min-h-11 items-center gap-1.5 px-2 py-1.5 @max-[28rem]:flex-wrap">
           <Popover open={skillPickerOpen} onOpenChange={setSkillPickerOpen}>
             <PopoverTrigger asChild>
-              <Button type="button" size="icon-xs" variant="ghost" aria-label="Add skill or folder"
+              <Button type="button" size="icon-xs" variant="ghost" aria-label={addLabel}
                 disabled={!hasProject}>
                 <Plus className="size-4" aria-hidden="true" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent side="top" align="start" sideOffset={8} aria-label="Add skill or folder"
+            <PopoverContent side="top" align="start" sideOffset={8} aria-label={addLabel}
               className="composer-pop max-h-[min(16rem,var(--radix-popover-content-available-height))] w-72 max-w-(--radix-popover-content-available-width) p-1"
               onCloseAutoFocus={(event) => {
                 if (!restoreBoxFocus.current) return;
@@ -239,8 +240,8 @@ export function Composer({ view, onView, mode, taskId, draftId, workspaceId, his
                   </Button>
                 </div>
               )}
-              <h2 className="px-2.5 py-1 text-xs font-medium text-muted-foreground">Add skill <span aria-hidden="true">/</span></h2>
-              {availableSkills.length === 0 && <p className="px-2.5 py-1.5 text-xs text-subtle-foreground">No skills available</p>}
+              {skills && <h2 className="px-2.5 py-1 text-xs font-medium text-muted-foreground">Add skill <span aria-hidden="true">/</span></h2>}
+              {skills && availableSkills.length === 0 && <p className="px-2.5 py-1.5 text-xs text-subtle-foreground">No skills available</p>}
               {availableSkills.map((skill) => (
                 <button key={`${skill.scope}:${skill.name}`} type="button"
                   onClick={() => {

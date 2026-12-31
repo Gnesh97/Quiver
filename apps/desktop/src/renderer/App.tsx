@@ -60,7 +60,7 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers, STEERING_STATUS } from "./lib/active-workers";
 import { collectAttachmentRefs } from "./lib/attachments";
-import { composerMode, draftKey, moveChoice, moveDraft, restoreFailed } from "./lib/composer";
+import { composerMode, draftKey, moveChoice, moveDraft, queuedNoteProblem, restoreFailed } from "./lib/composer";
 import { openComposerPopoverNextFrame, setPopoverOpen } from "./lib/composer-popover";
 import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
 import { quoteWithin } from "./lib/quote";
@@ -576,7 +576,9 @@ export function App() {
   const boxKey = draftKey({ mode, chatId: activeChat?.id, taskId: selectedTaskId, workspaceId: selectedWs });
   const composerText = view === "chat" ? drafts[boxKey] ?? "" : mode === "guide" ? instruction : prompt;
   const chips = skillChips[boxKey] ?? [];
+  const queuedNote = mode === "guide" && activeTask?.status === "queued";
   function addComposerSkill(skill: SkillRef) {
+    if (queuedNote) return;
     if (view === "specs") setView("chat");
     setSkillChips((prev) => addSkill(prev, boxKey, skill));
   }
@@ -647,11 +649,13 @@ export function App() {
     task: noted ? `${noted.prompt}\n${composerText.trim()}` : composerText.trim(),
     skills: [...chosen.usable, ...carried]
   });
-  const chipsProblem = skillsProblem({ count: chips.length, gone: chosen.gone, budget });
+  const chipsProblem = queuedNote
+    ? queuedNoteProblem(activeTask?.status, chips.length, Boolean(note.override))
+    : skillsProblem({ count: chips.length, gone: chosen.gone, budget });
   // A preset being applied changes the draft's skills once its model is saved: Send waits for it.
   const canSubmit = !blocked && !(view === "chat" && saving?.workerSelection) && Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
-    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steeringTaskId : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
+    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? (queuedNote || note.valid) && !steeringTaskId : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
     if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));
@@ -1059,7 +1063,7 @@ export function App() {
               onChange={writeComposer}
               onSubmit={() => void submitComposer()}
               canSubmit={canSubmit}
-              skills={skills ?? []}
+              skills={queuedNote ? undefined : skills ?? []}
               searchFiles={async (query) => conn && project ? (await daemonApi.searchFiles(conn, project.id, query)).files : []}
               chosen={{ refs: chips, gone: chosen.gone, budget, problem: chipsProblem }}
               onAddSkill={addComposerSkill}
@@ -1111,7 +1115,7 @@ export function App() {
                     </>
                   }}
                 />
-              ) : mode === "guide" ? (
+              ) : mode === "guide" && !queuedNote ? (
                 <ComposerModelMenu key={note.key} {...picker} model={note} />
               ) : mode === "newTask" ? (
                 <ComposerModelMenu key={quick.key} {...picker} model={{ value: taskSelection, onChange: setTaskSelection }}
@@ -1344,7 +1348,7 @@ export function App() {
           workspaces={workspaces}
           chats={chats}
           tasks={tasks}
-          skills={canOpenComposerFromPalette ? skills ?? [] : []}
+          skills={canOpenComposerFromPalette && !queuedNote ? skills ?? [] : []}
           presets={project ? presets : []}
           currentTask={view === "task" ? activeTask : undefined}
           onSelectWorkspace={selectWorkspace}
@@ -1368,7 +1372,7 @@ export function App() {
             openTask(id);
           }}
           onAddSkill={addComposerSkill}
-          onChangeModel={canOpenComposerFromPalette ? () => {
+          onChangeModel={canOpenComposerFromPalette && !queuedNote ? () => {
             if (view === "specs") setView("chat");
             // Let the palette finish closing and the composer mount before opening its menu.
             openComposerPopoverNextFrame("model");

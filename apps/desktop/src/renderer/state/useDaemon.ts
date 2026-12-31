@@ -9,7 +9,7 @@ import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
 import { pendingQuota } from "../lib/approvals";
-import { clearSent, draftKey, moveDraft } from "../lib/composer";
+import { clearSent, draftKey, moveDraft, queuedNoteProblem } from "../lib/composer";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
 import { forget, notificationFor, remember, type SeenStatuses } from "../lib/notification-events";
@@ -1298,10 +1298,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   async function handleSteerTask(selection?: ModelSelection): Promise<boolean> {
     const requests = steeringRequestsRef.current;
     if (!conn || !selectedTaskId || !noteKey || !instruction.trim() || requests.has(selectedTaskId)) return false;
+    const noteSkills = skillChips[noteKey];
+    if (queuedNoteProblem(activeTask?.status, noteSkills?.length ?? 0, Boolean(selection))) return false;
     requests.add(selectedTaskId);
     setSteeringTaskIds(new Set(requests));
     try {
-      const { runId } = await daemonApi.steerTask(conn, selectedTaskId, instruction.trim(), skillChips[noteKey], selection);
+      const { runId } = activeTask?.status === "queued"
+        ? await daemonApi.steerTask(conn, selectedTaskId, instruction.trim())
+        : await daemonApi.steerTask(conn, selectedTaskId, instruction.trim(), noteSkills, selection);
       if (runId !== null) rememberRun(selectedTaskId, runId);
       setDrafts((prev) => clearSent(prev, noteKey, instruction));
       setSkillChips((prev) => removeSkills(prev, noteKey, skillChips[noteKey]));

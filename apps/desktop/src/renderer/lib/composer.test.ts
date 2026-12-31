@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "@acp/shared";
 import { joinDraft, splitDraft } from "./attachments";
-import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveChoice, moveDraft, restoreFailed } from "./composer";
+import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveChoice, moveDraft, restoreFailed, queuedNoteProblem } from "./composer";
+
+describe("queued notes", () => {
+  it("allows plain text before the task starts", () => {
+    expect(queuedNoteProblem("queued", 0, false)).toBeNull();
+  });
+
+  it("explains why a draft with either option must wait", () => {
+    expect(queuedNoteProblem("queued", 1, false)).toMatch(/wait.*starts/i);
+    expect(queuedNoteProblem("queued", 0, true)).toMatch(/wait.*starts/i);
+  });
+
+  it("allows both options once the task starts", () => {
+    expect(queuedNoteProblem("running", 1, true)).toBeNull();
+  });
+});
 
 describe("composerMode", () => {
   it("waits while the chat is replying", () => expect(composerMode({ view: "chat", chatStatus: "running" })).toBe("chatBusy"));
