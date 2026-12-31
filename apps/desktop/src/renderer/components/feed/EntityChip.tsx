@@ -142,6 +142,6 @@ export function EntityChip({
   );
 
   return onClick
-    ? <button type="button" className={className} title={title} onClick={onClick}>{content}</button>
+    ? <button type="button" data-inline className={className} title={title} onClick={onClick}>{content}</button>
     : <span className={className} title={title}>{content}</span>;
 }
