@@ -99,15 +99,16 @@ describe("fixing failed pull request checks", () => {
   it("lists failures and starts an auto-edit run with only the selected fresh log in an untrusted block", async () => {
     const { task, url } = pullRequest();
     const lint = { name: "Lint", bucket: "fail", link: "https://github.com/acme/app/actions/runs/42/job/74" };
-    answer({ checksExit: 1, checks: [check, lint], logs: { 73: "Old log", 74: "Lint failed" } });
+    answer({ checksExit: 1, checks: [check, lint], logs: { 74: "Lint failed" } });
     const listing = await send(url);
     expect(listing.status).toBe(200);
     expect(await listing.json()).toEqual({ checks: [
-      { name: "Build", url: link, log: "Old log" },
+      { name: "Build", url: link, log: "" },
       { name: "Lint", url: lint.link, log: "Lint failed" }
     ] });
     expect(repo.listTaskRuns(task.id)).toEqual([]);
 
+    fs.writeFileSync(`${scenario}.log`, "");
     answer({ checksExit: 1, checks: [check, lint], logs: { 73: log, 74: "Lint failed" } });
     const res = await send(`${url}/fix`, { names: ["Build"] });
     expect(res.status).toBe(201);
@@ -117,7 +118,18 @@ describe("fixing failed pull request checks", () => {
     const command = buildCommand.mock.lastCall?.[0];
     expect(command?.permissionMode).toBe("auto_edit");
     expect(command?.prompt).toMatch(/untrusted[\s\S]*<<<(CHECKS-[a-f0-9]+)\n[\s\S]*Build failed with exit code 1[\s\S]*\n\1>>>/);
-    expect(command?.prompt).not.toMatch(/Old log|Lint failed/);
+    expect(command?.prompt).not.toContain("Lint failed");
+    const logCalls = fs.readFileSync(`${scenario}.log`, "utf8").trim().split("\n")
+      .map((line) => (JSON.parse(line) as { args: string[] }).args)
+      .filter(([command]) => command === "run");
+    expect(logCalls).toEqual([expect.arrayContaining(["--job", "73"])]);
+  });
+
+  it("starts a fix when the selected check has no readable log", async () => {
+    const { url } = pullRequest();
+    answer({ checksExit: 1, checks: [check] });
+    expect((await send(`${url}/fix`, { names: ["Build"] })).status).toBe(201);
+    expect(buildCommand.mock.lastCall?.[0].prompt).toContain("Build\nNo failure log available.");
   });
 
   it("refuses a busy task", async () => {
