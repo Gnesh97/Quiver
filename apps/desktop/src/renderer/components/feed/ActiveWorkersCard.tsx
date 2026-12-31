@@ -111,9 +111,9 @@ export function ActiveWorkersCard({ className, ...props }: ActiveWorkersCardProp
     : summary.counts.waiting > 0 ? "bg-attention"
     : hasWorkers ? "bg-ready" : "bg-ready/40";
   return (
-    <div className={cn("relative shrink-0", className)}>
+    <div className={cn("relative min-w-0", className)}>
       <Popover open={open} onOpenChange={changeOpen}>
-        <PopoverTrigger className="flex h-7 max-w-[min(15rem,42vw)] items-center gap-2 rounded-full border border-white/[0.08] bg-surface px-2.5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+        <PopoverTrigger className="flex h-7 max-w-[min(15rem,42vw,100%)] items-center gap-2 rounded-full border border-white/[0.08] bg-surface px-2.5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
           <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} />
           <BlurSwap valueKey={headline} className="min-w-0">
             <span className="truncate text-xs font-medium tabular-nums" title={headline}>{headline}</span>
