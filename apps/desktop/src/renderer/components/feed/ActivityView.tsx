@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, ChevronRight, CircleAlert, CornerDownRight, FilePen, FileText, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SkeletonLines } from "@/components/ui/skeleton";
-import type { ActivityKind, ActivityRow } from "@/lib/activity";
+import { groupRows, type ActivityKind, type ActivityRow } from "@/lib/activity";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./Markdown";
 
@@ -32,17 +32,18 @@ function Row({ row }: { row: ActivityRow }) {
   );
 }
 
-/** What the agent did, one line per step. The raw text stays one click away. */
+/** What the agent did, with consecutive steps folded together. */
 export function ActivityView({ rows, raw, running, loading }: { rows: ActivityRow[]; raw: string; running: boolean; loading: boolean }) {
   const [showRaw, setShowRaw] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const items = showRaw ? [] : groupRows(rows, running);
 
   useEffect(() => {
     const el = feedRef.current;
     if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [rows, raw, showRaw]);
+  }, [rows, raw, showRaw, running]);
 
   return (
     <section aria-label="Activity log" className="flex min-h-0 flex-1 flex-col gap-1 border-t pt-2">
@@ -63,8 +64,15 @@ export function ActivityView({ rows, raw, running, loading }: { rows: ActivityRo
         {showRaw ? (
           <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5 text-muted-foreground">{raw}</pre>
         ) : (<>
-          {rows.length > shown && <Button type="button" size="xs" variant="outline" onClick={() => setShown(shown + PAGE)}>Show earlier</Button>}
-          {rows.slice(-shown).map((row) => <Row key={row.id} row={row} />)}
+          {items.length > shown && <Button type="button" size="xs" variant="outline" onClick={() => setShown(shown + PAGE)}>Show earlier</Button>}
+          {items.slice(-shown).map((item) => item.kind === "group" ? (
+            <details key={item.id} className="q-disclosure py-1">
+              <summary className="cursor-pointer rounded text-[13px] text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">{item.label}</summary>
+              <div className="ml-5">
+                {item.rows.map((row) => <Row key={row.id} row={row} />)}
+              </div>
+            </details>
+          ) : <Row key={item.id} row={item} />)}
           {rows.length === 0 && (loading
             ? <SkeletonLines label="Loading the activity" className="py-2" />
             : <p className="text-[13px] text-muted-foreground">{running ? "Starting up..." : "Nothing to show for this task."}</p>)}

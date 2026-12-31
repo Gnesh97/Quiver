@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Event, TaskRun } from "@acp/shared";
-import { activityRows } from "./activity";
+import { activityRows, groupRows, type ActivityKind, type ActivityRow } from "./activity";
 import type { LogLine } from "./log-merge";
 
 const runs = [{ id: "r1", membershipId: "codex-primary", provider: "codex-cli", handoffFromRunId: null }] as unknown as TaskRun[];
@@ -9,6 +9,35 @@ const lines = (...texts: string[]): LogLine[] => texts.map((line, offset) => ({ 
 const rows = (...texts: string[]) => activityRows(runs, { r1: lines(...texts) }, []);
 const fixture = (name: string) => readFileSync(new URL(`../../../../../packages/adapters/fixtures/${name}-success.jsonl`, import.meta.url), "utf8").trim().split("\n");
 const brief = (texts: string[]) => rows(...texts).map((row) => row.text);
+
+describe("groupRows", () => {
+  const r = (id: string, kind: ActivityKind, text = id, ok: boolean | null = null): ActivityRow => ({ id, kind, text, ok, detail: "" });
+  it("folds steps and the small talk between them, keeps the answer", () => {
+    const out = groupRows([r("1", "read"), r("2", "message", "Now let me look."), r("3", "read"), r("4", "command"), r("5", "message", "Done.")], false);
+    expect(out.map((item) => item.id)).toEqual(["1", "5"]);
+    expect(out[0]).toMatchObject({ kind: "group", label: "Read 2 files, ran 1 command" });
+  });
+  it("keeps two successful commands separated by a brief message visible", () => {
+    const input = [r("1", "command", "Ran pnpm typecheck", true), r("2", "message", "Now for the tests."), r("3", "command", "Ran pnpm test", true)];
+    expect(groupRows(input, false)).toEqual(input);
+  });
+  it.each([["edit", null], ["command", false], ["error", false]] as const)("never hides %s (%s)", (kind, ok) => {
+    const out = groupRows([r("1", "read"), r("2", "read"), r("x", kind, "x", ok), r("3", "read")], false);
+    expect(out.some((item) => item.id === "x")).toBe(true);
+  });
+  it("keeps the live tail visible and the group id stable", () => {
+    const steps = [r("1", "tool"), r("2", "read"), r("3", "command"), r("4", "tool")];
+    expect(groupRows(steps.slice(0, 3), true)).toEqual(steps.slice(0, 3));
+    expect(groupRows(steps, true)).toMatchObject([{ id: "1", kind: "group", rows: steps.slice(0, 3) }, steps[3]]);
+    expect(groupRows(steps, false)).toMatchObject([{ id: "1", kind: "group", rows: steps }]);
+  });
+  it("keeps long and multi-paragraph messages visible", () => {
+    for (const text of ["x".repeat(201), "One\r\n\r\nTwo"]) {
+      const input = [r("1", "read"), r("2", "message", text), r("3", "tool")];
+      expect(groupRows(input, false)).toEqual(input);
+    }
+  });
+});
 
 describe("activityRows", () => {
   it("reads the three CLIs' own output", () => {
@@ -58,6 +87,22 @@ describe("activityRows", () => {
     const said = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Done." } });
     const out = activityRows(runs, { r1: lines(said) }, [event(1, "skill.selected", "bug-fix"), event(2, "skill.used", "bug-fix")]);
     expect(out.map((row) => row.text)).toEqual(["Added skill: bug-fix", "Done.", "Used skill: bug-fix"]);
+  });
+
+  it("keeps the short final answer visible when a skill-use notice follows it", () => {
+    const checks = ["pnpm typecheck", "pnpm test", "pnpm build"].map((command) =>
+      JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, exit_code: 0 } }));
+    const answer = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "All checks passed." } });
+    const used: Event = {
+      id: 2, runId: "r1", taskId: "task-1", type: "skill.used", logOffset: null, createdAt: "2026-01-01T00:00:00Z",
+      payload: { name: "bug-fix" }
+    };
+    const activity = activityRows(runs, { r1: lines(...checks, answer) }, [used]);
+    expect(groupRows(activity, false)).toMatchObject([
+      { kind: "group", label: "Ran 3 commands" },
+      { kind: "message", text: "All checks passed." },
+      { text: "Used skill: bug-fix" }
+    ]);
   });
 
   it("shows one quota switch with the actual account names and model", () => {
