@@ -45,9 +45,14 @@ else if (args[0] === "auth") {
   // As gh does with --slurp: one array for each page.
   process.stdout.write(JSON.stringify(scenario.reviewComments ?? [[]]));
 } else if (args[0] === "pr" && args[1] === "list") {
-  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head") &&
-    (!args.includes("--base") || (pr.base ?? option("--base")) === option("--base")));
-  process.stdout.write(JSON.stringify(open.map(({ number, url }) => ({ number, url }))));
+  const prs = scenario.prs ?? [];
+  if (!args.includes("--head")) {
+    process.stdout.write(JSON.stringify(prs));
+  } else {
+    const open = prs.filter((pr) => (pr.head ?? pr.headRefName) === option("--head") &&
+      (!args.includes("--base") || (pr.base ?? pr.baseRefName ?? option("--base")) === option("--base")));
+    process.stdout.write(JSON.stringify(open.map(({ number, url, isCrossRepository }) => ({ number, url, isCrossRepository }))));
+  }
 } else if (args[0] === "pr" && args[1] === "create") {
   if (scenario.createFails) fail("GraphQL: something went wrong");
   const number = 5 + (scenario.prs ?? []).length;

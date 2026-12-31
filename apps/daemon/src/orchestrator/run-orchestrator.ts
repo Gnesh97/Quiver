@@ -304,6 +304,7 @@ export interface StartTaskOptions {
   fromCheckpoint?: { id: string; commitSha: string };
   /** The GitHub issue the task comes from. */
   issueNumber?: number;
+  pullRequest?: { number: number; url: string; headBranch: string; headOid: string };
   /** Start this existing queued task instead of creating one. */
   taskId?: string;
   /** Skills whose full text goes into the prompt. */
@@ -839,7 +840,7 @@ export class RunOrchestrator {
       const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile,
         permissionMode: options.permissionMode,
         chatSessionId: options.chatSessionId, parentCheckpointId: options.fromCheckpoint?.id, issueNumber: options.issueNumber,
-        selection: options.selection, dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey,
+        pullRequest: options.pullRequest, selection: options.selection, dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey,
         queuedStart: queued ? options : undefined });
       if (skills.length) this.deps.repo.skills.saveTaskSkills(task.id, skills);
       return task;
@@ -1584,9 +1585,12 @@ export class RunOrchestrator {
     if (this.stopRequested.has(task.id)) abort.abort();
     let created: { worktreePath: string; branchName: string; acpConfig: AcpProjectConfig | null } | null = null;
     try {
+      if (task.prHeadOid) {
+        await this.deps.worktreeManager.fetchPullRequestHead(workspace.rootPath, task.prNumber!, task.prHeadOid);
+      }
       const { worktreePath, branchName } = await this.deps.worktreeManager.createWorktree({
         repoPath: workspace.rootPath,
-        baseBranch: fromCheckpoint?.commitSha ?? workspace.mainBranch,
+        baseBranch: task.prHeadOid ?? fromCheckpoint?.commitSha ?? workspace.mainBranch,
         taskId: task.id,
         worktreeRoot: path.join(this.deps.dataDir, "worktrees", workspace.id)
       });

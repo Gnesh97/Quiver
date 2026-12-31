@@ -4,13 +4,35 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answer, bare, cleanupGithubPublishEnv, creates, db, dir, ghCalls, git, initGithubPublishEnv,
-  remoteHead, repo, root, setup
+  PR_URL, remoteHead, repo, root, setup
 } from "./github-publish.test.setup.js";
 
 beforeEach(initGithubPublishEnv);
 afterEach(cleanupGithubPublishEnv);
 
 describe("publishing a task: push safety and scrubbing", () => {
+  it.each(["advanced", "closed", "secret"])("refuses to update a pull request when %s", async (mode) => {
+    const { id, worktreePath, publish } = await setup();
+    const head = remoteHead("main");
+    db.prepare("UPDATE tasks SET pr_number = 5, pr_url = ?, pr_head_branch = 'fix', pr_head_oid = ? WHERE id = ?")
+      .run(PR_URL, head, id);
+    const remote = mode === "advanced"
+      ? git(bare, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", "main^{tree}", "-p", head, "-m", "advanced")
+      : head;
+    git(bare, "update-ref", "refs/heads/fix", remote);
+    answer({ prs: mode === "closed" ? [] : [{ number: 5, url: PR_URL, head: "fix" }] });
+    if (mode === "secret") {
+      fs.writeFileSync(path.join(worktreePath, "feature.txt"), "ghp_" + "a".repeat(30));
+      git(worktreePath, "add", "feature.txt");
+      git(worktreePath, "commit", "-qm", "new secret");
+    }
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain({ advanced: "GitHub did not accept", closed: "not open", secret: "A secret" }[mode]);
+    expect(remoteHead("fix")).toBe(remote);
+    expect(creates()).toEqual([]);
+  });
+
   it("never passes --force or --no-verify", async () => {
     const trace = path.join(dir, "git-trace.log");
     vi.stubEnv("GIT_TRACE", trace);

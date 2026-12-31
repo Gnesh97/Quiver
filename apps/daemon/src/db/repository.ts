@@ -96,6 +96,8 @@ interface TaskRow {
   parent_checkpoint_id: string | null;
   issue_number: number | null;
   pr_number: number | null;
+  pr_head_branch: string | null;
+  pr_head_oid: string | null;
   pr_url: string | null;
   branch_pushed: number;
   created_at: string;
@@ -331,6 +333,8 @@ const mapTask = (r: TaskRow): Task => ({
   issueNumber: r.issue_number,
   prNumber: r.pr_number,
   prUrl: r.pr_url,
+  prHeadBranch: r.pr_head_branch,
+  prHeadOid: r.pr_head_oid,
   branchPushed: Boolean(r.branch_pushed),
   createdAt: r.created_at,
   updatedAt: r.updated_at
@@ -711,6 +715,7 @@ export class DaemonRepository {
     specArtifactId?: string | null;
     parentCheckpointId?: string | null;
     issueNumber?: number | null;
+    pullRequest?: { number: number; url: string; headBranch: string; headOid: string };
     selection?: ModelSelection;
     dispatchTurnId?: string;
     dispatchKey?: string;
@@ -726,14 +731,16 @@ export class DaemonRepository {
       .prepare(
         `INSERT INTO tasks (id, workspace_id, prompt, profile, status, chat_session_id, depends_on_json,
           spec_artifact_id, parent_checkpoint_id, issue_number, selection_state_json, dispatch_turn_id, dispatch_key,
-          queued_start_json, permission_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          queued_start_json, permission_mode, created_at, updated_at, pr_number, pr_url, pr_head_branch, pr_head_oid)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(id, input.workspaceId, input.prompt, input.profile ?? "quick_fix", input.chatSessionId ?? null,
         JSON.stringify(input.dependsOn ?? []), input.specArtifactId ?? null, input.parentCheckpointId ?? null,
         input.issueNumber ?? null, selection ? JSON.stringify(initialSelectionState(selection)) : null,
         input.dispatchTurnId ?? null, input.dispatchKey ?? null,
-        input.queuedStart ? serializeQueuedStart(input.queuedStart) : null, input.permissionMode ?? "auto_edit", now, now);
+        input.queuedStart ? serializeQueuedStart(input.queuedStart) : null, input.permissionMode ?? "auto_edit", now, now,
+        input.pullRequest?.number ?? null, input.pullRequest?.url ?? null,
+        input.pullRequest?.headBranch ?? null, input.pullRequest?.headOid ?? null);
     return this.getTask(id)!;
   }
 

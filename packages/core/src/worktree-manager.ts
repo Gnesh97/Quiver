@@ -618,9 +618,16 @@ export class WorktreeManager {
     return found;
   }
 
+  /** A pinned PR commit can serve as the baseline for the same checks as a local branch. */
+  private async branchOrCommit(repoPath: string, branch: string): Promise<string> {
+    const ref = `refs/heads/${branch}`;
+    if (!/^[0-9a-f]{40}$/.test(branch) || await this.refExists(repoPath, ref)) return ref;
+    return branch;
+  }
+
   /** Of the changed files, those committed with conflict markers from a merge. */
   async findCommittedConflicts(worktreePath: string, branch: string, files: string[]): Promise<string[]> {
-    const mainRef = `refs/heads/${branch}`;
+    const mainRef = await this.branchOrCommit(worktreePath, branch);
     // The label of our own merge, in case an agent dropped the merge but kept the files.
     const found = new Set(await this.findNewMarkers(worktreePath, files, [mainRef], `>>>>>>> ${mainRef}`));
     const merges = (await runGit(["rev-list", "--merges", "--parents", `${mainRef}..HEAD`], worktreePath)).trim();
@@ -719,6 +726,14 @@ export class WorktreeManager {
     return ref.trim().replace(/^refs\/heads\//, "") || null;
   }
 
+  async fetchPullRequestHead(repoPath: string, number: number, headOid: string): Promise<void> {
+    const changed = () => Object.assign(new Error("The pull request changed. Look at it again."), { code: "CONFLICT" });
+    if (!Number.isSafeInteger(number) || number < 1 || !/^[0-9a-f]{40}$/.test(headOid)) throw changed();
+    await runRemoteGit(["fetch", "--no-tags", "--no-recurse-submodules", "origin",
+      `+refs/pull/${number}/head:refs/remotes/origin/pr/${number}`], repoPath, 120_000);
+    await runGit(["cat-file", "-e", `${headOid}^{commit}`], repoPath).catch(() => { throw changed(); });
+  }
+
   /** Brings origin/<branch> up to date; nothing of the user's own branches moves. */
   async fetchBranch(repoPath: string, branch: string): Promise<void> {
     await runRemoteGit(["fetch", "--no-tags", "--no-recurse-submodules", "origin",
@@ -791,8 +806,9 @@ export class WorktreeManager {
   /** Files that landing the worktree's HEAD would change on the branch, plus those only its commits touch. */
   async listChangedFiles(worktreePath: string, branch: string): Promise<ChangedFiles> {
     const raw = ["--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z"];
-    const net = await runGit(["diff", ...raw, `refs/heads/${branch}...HEAD`], worktreePath);
-    const history = await runGit(["log", "-c", "--format=", ...raw, `refs/heads/${branch}..HEAD`], worktreePath);
+    const ref = await this.branchOrCommit(worktreePath, branch);
+    const net = await runGit(["diff", ...raw, `${ref}...HEAD`], worktreePath);
+    const history = await runGit(["log", "-c", "--format=", ...raw, `${ref}..HEAD`], worktreePath);
     const files = new Set<string>();
     const gitlinks = new Set<string>();
     const removedGitlinks: string[] = [];
@@ -805,7 +821,7 @@ export class WorktreeManager {
       const parts = meta.split(" ");
       if (parts[meta.lastIndexOf(":") + 1] === GITLINK_MODE) {
         // A commit that restores the branch's own link loses nothing.
-        const known = await runGit(["ls-tree", "-z", "--full-tree", `refs/heads/${branch}`, "--", file], worktreePath);
+        const known = await runGit(["ls-tree", "-z", "--full-tree", ref, "--", file], worktreePath);
         if (!known.startsWith(`${GITLINK_MODE} commit ${parts.at(-2)}\t`)) gitlinks.add(file);
       }
       else if (i < netFields.length && meta.startsWith(`:${GITLINK_MODE}`)) removedGitlinks.push(file);

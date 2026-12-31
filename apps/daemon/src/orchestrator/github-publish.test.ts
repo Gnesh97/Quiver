@@ -11,6 +11,22 @@ beforeEach(initGithubPublishEnv);
 afterEach(cleanupGithubPublishEnv);
 
 describe("publishing a task as a draft pull request", () => {
+  it("updates the original pull request and skips files already in its history", async () => {
+    const { id, worktreePath, publish } = await setup();
+    fs.writeFileSync(path.join(worktreePath, ".env"), "ghp_" + "a".repeat(30));
+    git(worktreePath, "add", "-f", ".env");
+    git(worktreePath, "commit", "-qm", "existing PR file");
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    git(bare, "fetch", "-q", root, head + ":refs/heads/fix");
+    db.prepare("UPDATE tasks SET pr_number = 5, pr_url = ?, pr_head_branch = 'fix', pr_head_oid = ? WHERE id = ?")
+      .run(PR_URL, head, id);
+    answer({ prs: [{ number: 5, url: PR_URL, head: "fix" }] });
+    expect(await publish()).toMatchObject({ status: 200, body: { created: false, url: PR_URL } });
+    expect(remoteHead("fix")).toBe(git(worktreePath, "rev-parse", "HEAD"));
+    expect(git(bare, "show", "fix:feature.txt")).toBe("new");
+    expect(creates()).toEqual([]);
+  });
+
   it("pushes the work and opens a draft", async () => {
     const { id, branch, publish, worktreePath } = await setup();
     const res = await publish();

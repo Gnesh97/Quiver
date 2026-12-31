@@ -436,6 +436,11 @@ export const IssueSelectionSchema = z.object({
 });
 export type IssueSelection = z.infer<typeof IssueSelectionSchema>;
 
+export const PullRequestPreviewInputSchema = IssueSelectionSchema.omit({ hash: true }).extend({
+  checks: z.array(z.string().trim().min(1).max(500)).max(100)
+});
+export type PullRequestPreviewInput = z.infer<typeof PullRequestPreviewInputSchema>;
+
 export const IssuePreviewInputSchema = z.object({
   ref: z.string().trim().min(1).max(500),
   instructions: z.string().trim().max(4000).default(""),
@@ -596,6 +601,13 @@ export const GithubIssueSchema = z.object({
 });
 export type GithubIssue = z.infer<typeof GithubIssueSchema>;
 
+export const OpenPullRequestSchema = GithubIssueSchema.pick({ number: true, title: true, body: true, url: true }).extend({
+  headRefName: z.string(),
+  headRefOid: z.string().regex(/^[0-9a-f]{40}$/),
+  baseRefName: z.string(),
+  isCrossRepository: z.boolean()
+});
+
 /** A line comment of a pull request, as GitHub's REST API gives it. */
 export const GithubReviewCommentSchema = z.object({
   id: z.number().int().positive(),
@@ -637,6 +649,8 @@ export const TaskSchema = z.object({
   issueNumber: z.number().int().positive().nullable().default(null),
   prNumber: z.number().int().positive().nullable().default(null),
   prUrl: z.string().nullable().default(null),
+  prHeadBranch: z.string().nullable().default(null),
+  prHeadOid: z.string().nullable().default(null),
   branchPushed: z.boolean().default(false),
   permissionMode: PermissionModeSchema.optional(),
   createdAt: z.string().datetime(),
@@ -657,8 +671,10 @@ export const CreateTaskInputSchema = z.object({
   chatSessionId: z.string().trim().min(1).optional(),
   /** `prompt` is then what the user asks for; the issue text is added to it. */
   issue: IssueSelectionSchema.optional(),
+  pullRequest: PullRequestPreviewInputSchema.extend({ hash: IssueSelectionSchema.shape.hash }).optional(),
   skills: ChosenSkillsSchema
-}).refine((input) => !input.selection || !(input.membershipId || input.provider || input.override),
+}).refine((input) => !input.issue || !input.pullRequest, "Choose either an issue or a pull request.")
+  .refine((input) => !input.selection || !(input.membershipId || input.provider || input.override),
   "Choose either a model selection or legacy routing options.");
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 

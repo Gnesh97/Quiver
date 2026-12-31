@@ -1,9 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
-import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type FailedCheck, type IssuePreviewInput, type DiffComment, type IssueSelection, type ResolveGithubEntitiesInput, type ResolveGithubEntitiesResponse, type SpecPayload, type Task, type TaskRun, type VerifyCheckResult, type Workspace } from "@acp/shared";
+import { EvidenceBundlePayloadSchema, WRITERS, type AcpProjectConfig, type FailedCheck, type PullRequestPreviewInput, type IssuePreviewInput, type DiffComment, type IssueSelection, type ResolveGithubEntitiesInput, type ResolveGithubEntitiesResponse, type SpecPayload, type Task, type TaskRun, type VerifyCheckResult, type Workspace } from "@acp/shared";
 import {
-  buildIssuePrompt, buildPrBody, cleanOutsideText, clip, createDraftPullRequest, createGithubEntityResolver, fetchFailedChecks, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
+  listOpenPullRequests, buildIssuePrompt, buildPrBody, cleanOutsideText, clip, createDraftPullRequest, createGithubEntityResolver, fetchFailedChecks, fetchIssue, fetchReviewComments, findOpenPullRequest, githubRepoOf, githubState, hasSecret, mentionsFolder, parseIssueRef,
   ProcessError, prTitle, runProcess, scrubSecretsAndPii, WorktreeBootstrapManager, type GithubState, type WorktreeManager
 } from "@acp/core";
 import type { DaemonRepository } from "../db/repository.js";
@@ -75,6 +75,50 @@ export class GithubFlow {
     const title = scrubSecretsAndPii(issue.title).text;
     const specTruncated = buildIssuePrompt(issue, { ...options, maxChars: SPEC_ISSUE_CHARS }).truncated;
     return { number, title, url: issue.url, state: issue.state, ...built, prompt, specTruncated };
+  }
+
+  async pullRequests(workspace: Workspace) {
+    const repo = await this.repoOf(workspace);
+    return this.read(() => listOpenPullRequests(workspace.rootPath, repo));
+  }
+
+  async previewPullRequest(workspace: Workspace, input: PullRequestPreviewInput) {
+    const { prompt, hash, title } = await this.readPullRequest(workspace, input);
+    return { prompt, hash, title };
+  }
+
+  async startFromPullRequest(workspace: Workspace, input: PullRequestPreviewInput & { hash: string }) {
+    const { prompt, hash, pullRequest } = await this.readPullRequest(workspace, input);
+    if (hash !== input.hash) throw codedError("CONFLICT", "The pull request changed. Look at it again.");
+    return { prompt, pullRequest };
+  }
+
+  private async readPullRequest(workspace: Workspace, input: PullRequestPreviewInput) {
+    const repo = await this.repoOf(workspace);
+    const { rootPath, mainBranch } = workspace;
+    const prs = await this.read(() => listOpenPullRequests(rootPath, repo));
+    const pr = prs.find(({ number }) => number === input.number);
+    if (!pr || pr.url.toLowerCase() !== `https://github.com/${repo}/pull/${input.number}`.toLowerCase()) {
+      throw codedError("CONFLICT", "The pull request changed. Look at it again.");
+    }
+    if (pr.isCrossRepository) throw codedError("BAD_REQUEST", "Pull requests from a fork are not supported.");
+    if (pr.baseRefName !== mainBranch) throw codedError("BAD_REQUEST", `The pull request must target ${mainBranch}.`);
+    const headBranch = pr.headRefName;
+    const valid = await runProcess("git", ["check-ref-format", "--branch", headBranch], { cwd: rootPath, timeoutMs: 15_000 })
+      .then(({ stdout }) => stdout.trim() === headBranch, () => false);
+    if (!valid || headBranch.toLowerCase() === mainBranch.toLowerCase()) {
+      throw codedError("BAD_REQUEST", "Choose a valid pull request branch other than the main branch.");
+    }
+    const { comments } = await this.read(() => fetchReviewComments(rootPath, repo, pr.number));
+    const checks = input.checks.length ? "\n\nChecks:\n" + input.checks.join("\n") : "";
+    const built = buildIssuePrompt({
+      ...pr, state: "OPEN", body: pr.body + checks,
+      comments: comments.map((comment) => ({ ...comment, body: `${comment.path}:${comment.line}\n${comment.body}` }))
+    }, { instructions: "Address this pull request.", includeOutsiders: input.includeOutsiders });
+    const pullRequest = { number: pr.number, url: pr.url, headBranch, headOid: pr.headRefOid };
+    const hash = crypto.createHash("sha1").update(JSON.stringify([pr, input.checks, input.includeOutsiders, built.hash])).digest("hex");
+    const prompt = built.prompt.replace("(the issue title)", "(the pull request title)");
+    return { prompt, hash, title: cleanOutsideText(pr.title), pullRequest };
   }
 
   /** Reads the issue again: the agent gets what the user saw, or nothing. */
@@ -187,24 +231,33 @@ export class GithubFlow {
     const config = approvedConfig(workspace, "the pull request cannot be tested");
     const rules = pathRules(config, worktreePath);
 
-    await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
-    const remoteBase = `refs/remotes/origin/${base}`;
-    if ((await worktreeManager.commitsAhead(rootPath, remoteBase, `refs/heads/${base}`)).length > 0) {
-      throw codedError("CONFLICT", `Your ${base} branch has commits that are not on GitHub. Push them first.`);
+    const target = task.prHeadBranch ?? branch;
+    const remoteBase = task.prHeadOid ?? `refs/remotes/origin/${base}`;
+    if (task.prHeadBranch) {
+      if (!task.prHeadOid || !task.prNumber || target === base ||
+          task.prUrl?.toLowerCase() !== `https://github.com/${remoteRepo}/pull/${task.prNumber}`.toLowerCase()) {
+        throw codedError("CONFLICT", "The pull request changed. Look at it again.");
+      }
+    } else {
+      await onGithub(`${base} could not be read from GitHub`, worktreeManager.fetchBranch(rootPath, base));
+      if ((await worktreeManager.commitsAhead(rootPath, remoteBase, `refs/heads/${base}`)).length > 0) {
+        throw codedError("CONFLICT", `Your ${base} branch has commits that are not on GitHub. Push them first.`);
+      }
     }
     await commitTaskWork(worktreeManager, rootPath, worktreePath, commitMessage(task, roots), rules);
     // Exactly the checked and tested commit is sent, whatever happens to the branch meanwhile.
     const tested = await worktreeManager.headCommit(worktreePath);
-    await checkBranch(worktreeManager, worktreePath, base, rules);
+    const scanBase = task.prHeadOid ?? base;
+    await checkBranch(worktreeManager, worktreePath, scanBase, rules);
     if ((await worktreeManager.commitsAhead(worktreePath, remoteBase, tested)).length === 0) {
       throw codedError("CONFLICT", "This task has no changes to publish.");
     }
     const denied = (await worktreeManager.pathsInCommits(worktreePath, remoteBase, tested)).filter(rules.blocked);
     if (denied.length > 0) {
       throw codedError("CONFLICT", "Commits of this task hold files that must not be published. Rewrite the branch so that no commit " +
-        `contains them (git reset --soft ${base}, unstage them, commit again):\n${listFiles(denied)}`);
+        `contains them (git reset --soft ${scanBase}, unstage them, commit again):\n${listFiles(denied)}`);
     }
-    await this.refusePrivate(worktreePath, remoteBase, tested, base, roots);
+    await this.refusePrivate(worktreePath, remoteBase, tested, scanBase, roots);
 
     // Checks that passed on these very files with these very commands are not run a second time.
     const stamp = checkStamp(await worktreeManager.treeOf(worktreePath, tested), config);
@@ -222,7 +275,7 @@ export class GithubFlow {
     }
     // Also after a create that failed or whose answer got lost: never a second pull request.
     let pr = await onGithub("The pull requests of this branch could not be read",
-      findOpenPullRequest(rootPath, remoteRepo, branch, base, task.prNumber));
+      findOpenPullRequest(rootPath, remoteRepo, target, base, task.prNumber));
     if (task.prNumber && !pr) {
       throw codedError("CONFLICT", `The task's pull request #${task.prNumber} is not open, so nothing was sent. ` +
         "Reopen it on GitHub, then publish again.");
@@ -235,7 +288,7 @@ export class GithubFlow {
     }
     if (stopRequested()) throw codedError("CONFLICT", "Stopped before anything was sent.");
 
-    await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, branch));
+    await onGithub("GitHub did not accept the branch", worktreeManager.push(worktreePath, tested, target));
     repo.setTaskBranchPushed(task.id);
     // Same status: tells the user's windows, also when no pull request follows.
     orchestrator.setTaskStatus(task.id, "ready_to_merge");

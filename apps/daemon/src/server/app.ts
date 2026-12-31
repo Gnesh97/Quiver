@@ -14,6 +14,7 @@ import {
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
   IssuePreviewInputSchema,
+  PullRequestPreviewInputSchema,
   ResolveGithubEntitiesInputSchema,
   ReviewCommentsInputSchema,
   FixChecksInputSchema,
@@ -598,7 +599,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-    const { workspaceId: _workspaceId, issue: _issue, ...options } = parsed.data;
+    const { workspaceId: _workspaceId, issue: _issue, pullRequest: _pullRequest, ...options } = parsed.data;
     try {
       return c.json(await deps.orchestrator.previewDryRun(workspace, options, true));
     } catch (err: unknown) {
@@ -634,6 +635,28 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const workspace = deps.repo.getWorkspace(c.req.param("id"));
       if (!workspace) return c.json({ error: "Workspace not found" }, 404);
       return c.json(await githubFlow.resolveEntities(workspace, parsed.data));
+    });
+
+    app.get("/api/workspaces/:id/pull-requests", async (c) => {
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      try {
+        return c.json(await githubFlow.pullRequests(workspace));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.post("/api/workspaces/:id/pull-requests/preview", async (c) => {
+      const parsed = PullRequestPreviewInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      try {
+        return c.json(await githubFlow.previewPullRequest(workspace, parsed.data));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
     });
 
     app.post("/api/workspaces/:id/issues/preview", async (c) => {
@@ -692,19 +715,25 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-    const { workspaceId: _workspaceId, prompt: instruction, issue, ...options } = parsed.data;
+    const { workspaceId: _workspaceId, prompt: instruction, issue, pullRequest, ...options } = parsed.data;
     let prompt = instruction;
-    if (issue) {
+    let source;
+    if (issue || pullRequest) {
       if (!githubFlow) return c.json({ error: "GitHub is not available" }, 404);
       try {
         workerChoice(deps.repo, workspace.id, options.chatSessionId);
-        prompt = await githubFlow.issuePrompt(workspace, issue, prompt);
+        if (issue) prompt = await githubFlow.issuePrompt(workspace, issue, prompt);
+        if (pullRequest) {
+          const selected = await githubFlow.startFromPullRequest(workspace, pullRequest);
+          source = selected.pullRequest;
+          prompt = selected.prompt;
+        }
       } catch (err: unknown) {
         return codedError(c, err);
       }
     }
     try {
-      const result = await deps.orchestrator.startOrQueue(workspace, prompt, { ...options, issueNumber: issue?.number });
+      const result = await deps.orchestrator.startOrQueue(workspace, prompt, { ...options, issueNumber: issue?.number, pullRequest: source });
       return c.json(result, 201);
     } catch (err: unknown) {
       return codedError(c, err, 400);
