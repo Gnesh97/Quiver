@@ -260,7 +260,7 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
     "acp_dispatch_task",
     {
       title: "Dispatch Async Worker Task",
-      description: "Start an isolated git worktree worker task linked to this Lead Chat. Returns without waiting for it to finish.",
+      description: 'Start an isolated git worktree worker task linked to this Lead Chat. Returns without waiting for it to finish. Use profile "report" for questions, analysis and reports that need no code change.',
       inputSchema: routingInput.extend({
         skipVerification: optionalFlag,
         skills: SkillNameSchema.array().max(10).optional()

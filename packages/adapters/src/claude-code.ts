@@ -43,6 +43,22 @@ function claudeDirArgs(input: AdapterRunInput): string[] {
   return (input.addDirs ?? []).flatMap((dir) => ["--add-dir", dir]);
 }
 
+function quiverDenialReason(message: unknown): string | undefined {
+  const blocks = asRecord(message)?.content;
+  if (!Array.isArray(blocks)) return;
+  for (const value of blocks) {
+    const block = asRecord(value);
+    if (block?.type !== "tool_result" || block.is_error !== true) continue;
+    const parts = Array.isArray(block.content) ? block.content : [{ text: block.content }];
+    for (const part of parts) {
+      const text = asRecord(part)?.text;
+      if (typeof text !== "string") continue;
+      const reason = text.split(/\r?\n/).find((line) => line.includes("Blocked by Quiver:"));
+      if (reason) return reason;
+    }
+  }
+}
+
 export class ClaudeCodeAdapter implements AdapterContract {
   readonly id = "claude-code";
   // Windows .exe/.cmd shim resolution is handled shell-free by resolveExecutable in @acp/core.
@@ -119,22 +135,23 @@ export class ClaudeCodeAdapter implements AdapterContract {
             externalSessionId: sessionId
           };
         }
-        if (rawType === "result" && parsed.is_error === true) {
-          return {
-            type: "run.error",
-            summary: String(parsed.result ?? parsed.error ?? trimmed),
-            data: parsed,
-            highSignal: true,
-            externalSessionId: sessionId
-          };
-        }
         if (rawType === "result") {
+          const isError = parsed.is_error === true;
+          const denials = Array.isArray(parsed.permission_denials) ? parsed.permission_denials : [];
+          const denied = denials.map((value) => {
+            const entry = asRecord(value);
+            const input = asRecord(entry?.tool_input);
+            const target = [input?.command, input?.file_path, entry?.tool_name]
+              .find((item): item is string => typeof item === "string" && item.length > 0) ?? "tool";
+            return { target, reason: "Not allowed in this permission mode" };
+          });
           return {
-            type: "run.output",
-            summary: String(parsed.result ?? "completed"),
+            type: isError ? "run.error" : "run.output",
+            summary: String(parsed.result ?? (isError ? parsed.error ?? trimmed : "completed")),
             data: parsed,
             highSignal: true,
-            externalSessionId: sessionId
+            externalSessionId: sessionId,
+            ...(denied.length > 0 ? { denied } : {})
           };
         }
         if (rawType === "assistant") {
@@ -161,12 +178,15 @@ export class ClaudeCodeAdapter implements AdapterContract {
             };
           }
         }
+        const reason = rawType === "user" ? quiverDenialReason(parsed.message) : undefined;
         return {
           type: "run.output",
           summary: rawType,
           data: parsed,
-          highSignal: false,
-          externalSessionId: sessionId
+          highSignal: reason !== undefined,
+          externalSessionId: sessionId,
+          // The daemon has the preceding tool call and fills in its target.
+          ...(reason ? { denied: [{ target: "", reason }] } : {})
         };
       } catch {
         // Fall through to plain line handling

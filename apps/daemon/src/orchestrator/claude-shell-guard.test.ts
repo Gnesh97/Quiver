@@ -18,6 +18,20 @@ describe("evaluateShellGuard", () => {
     approvedCommandHashes: [hashShellCommand("cat .env.approved"), hashShellCommand(multiline)]
   };
 
+  it.each(["git diff --no-index .env /dev/null", "git log --output=x", "git show --ext-diff"])(
+    "blocks unsafe git options in auto-edit only (%s)", (command) => {
+      const payload = { tool_name: "Bash", tool_input: { command } };
+      expect(evaluateShellGuard(payload, { ...config, inspect: true })).toEqual({
+        blocked: true, reason: "Blocked by Quiver: this git option writes or reads files outside the task."
+      });
+      expect(evaluateShellGuard(payload, config)).toEqual({ blocked: false });
+    });
+
+  it("allows git status in auto-edit", () => {
+    expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "git status" } }, { ...config, inspect: true }))
+      .toEqual({ blocked: false });
+  });
+
   it("allows non-shell tools and ordinary commands", () => {
     expect(evaluateShellGuard({ tool_name: "Read", tool_input: { file_path: ".env" } }, config)).toEqual({ blocked: false });
     expect(evaluateShellGuard({ tool_name: "Bash", tool_input: { command: "npm test" } }, config)).toEqual({ blocked: false });

@@ -246,6 +246,23 @@ describe("Phase 2 orchestrator", () => {
     expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
   });
 
+  it("finishes a report task that changed nothing and keeps its folder", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    h.getDiff.mockResolvedValue("");
+    const { task } = await h.orchestrator.startTask(h.workspace, "explain README.md", { profile: "report" });
+    await waitFor(() => ["done", "failed"].includes(h.repo.getTask(task.id)!.status));
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "done", worktreePath: expect.any(String) });
+    expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
+    expect(h.verify).not.toHaveBeenCalled();
+  });
+
+  it("verifies a report task that wrote a file", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    const { task } = await h.orchestrator.startTask(h.workspace, "write README.md", { profile: "report" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "ready_to_merge");
+    expect(h.verify).toHaveBeenCalledTimes(1);
+  });
+
   it("finishes a task in read-only permission mode that changed nothing", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.getDiff.mockResolvedValue("");

@@ -37,6 +37,37 @@ function allowRules(adapterId: string, commands: string[]): string[] {
   return [];
 }
 
+// Read-only commands a task worker may run without asking. Claude rules are prefixes; an agy rule must match the whole line.
+const CLAUDE_INSPECT = ["git status:*", "git diff:*", "git log:*", "git show:*", "git branch", "git branch --show-current", "git branch --list:*", "ls:*"];
+const AGY_ARGS = "( [^;&|<>`$]*)?";
+const AGY_INSPECT = [
+  `regex:git (status|diff|log|show)${AGY_ARGS}`,
+  "regex:git branch( (--show-current|--list|-a|-r|-v|-vv))*",
+  `regex:ls${AGY_ARGS}`
+];
+// git options that write a file or read one outside the repository. Claude's are caught by the shell guard.
+const AGY_UNSAFE_FLAGS = "regex:.*\\s--(output|no-index|ext-diff|textconv)(\\W.*)?";
+const DENIED_GIT = ["git push", "git reset --hard", "git clean"];
+
+function workerRules(adapterId: string, inspect: boolean): { allow: string[]; deny: string[] } {
+  if (adapterId === "claude-code") {
+    return {
+      allow: inspect ? allowRules(adapterId, CLAUDE_INSPECT) : [],
+      deny: allowRules(adapterId, DENIED_GIT.map((c) => `${c}:*`))
+    };
+  }
+  if (adapterId === "antigravity-cli") {
+    return {
+      allow: inspect ? allowRules(adapterId, AGY_INSPECT) : [],
+      deny: [
+        ...DENIED_GIT.map((c) => `command(regex:(.*[;&|]\\s*)?${c}(\\s.*)?)`),
+        ...(inspect ? [`command(${AGY_UNSAFE_FLAGS})`] : [])
+      ]
+    };
+  }
+  return { allow: [], deny: [] };
+}
+
 export interface CliMcpSettings {
   serverName?: string;
   readOnly: boolean;
@@ -50,8 +81,10 @@ export function buildCliSettingsPayload(
   readOnlyPaths: string[] = [],
   /** Command lines the CLI may run without asking. */
   allowedCommands: string[] = [],
-  /** Blocking PreToolUse command for Claude Code shell calls in Full auto. */
-  shellGuardCommand?: string
+  /** Blocking PreToolUse command for Claude Code shell calls. */
+  shellGuardCommand?: string,
+  /** Set for a task worker that may change files. `inspect` also allows the read-only commands. */
+  worker?: { inspect: boolean }
 ): Record<string, unknown> | null {
   const clean = (paths: string[]) => paths.map((p) => p.trim()).filter(Boolean);
   const deny = denyRules(adapterId, clean(deniedAbsPaths), clean(readOnlyPaths));
@@ -74,6 +107,11 @@ export function buildCliSettingsPayload(
     allow.push("mcp(*)");
   }
   allow.push(...allowRules(adapterId, allowedCommands));
+  if (worker) {
+    const rules = workerRules(adapterId, worker.inspect);
+    allow.push(...rules.allow);
+    deny.push(...rules.deny);
+  }
   const hooks = adapterId === "claude-code" && shellGuardCommand
     ? { PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: shellGuardCommand }] }] }
     : undefined;

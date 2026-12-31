@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { HoldToDiscardButton } from "@/components/ui/HoldToDiscardButton";
 import { StatusDot } from "@/components/shell/StatusDot";
-import { failureText, githubLeftovers, permissionModeLabel, ranWithText, taskStatusLabel } from "@/lib/copy";
+import { deniedText, failureText, githubLeftovers, permissionModeLabel, ranWithText, taskStatusLabel } from "@/lib/copy";
 import { viewOnGithub } from "@/lib/github";
 import { cn } from "@/lib/utils";
 import { InlineChangesCard } from "./InlineChangesCard";
@@ -70,6 +70,7 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
 }) {
   const status = taskStatusLabel(task.status, awaitingModel);
   const failure = failureText(task);
+  const denied = task.denied ? deniedText(task.denied) : null;
   const ranWith = ranWithText(task);
   // It stopped before any agent ran, so there is nothing to look at or sum up.
   const neverRan = task.status === "failed" && task.runCount === 0;
@@ -90,6 +91,7 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
       {failure && <p className={cn("break-words text-xs", task.status === "failed" ? "text-failed" : "text-attention")}>{failure}</p>}
       {ranWith && <p className="truncate text-xs text-muted-foreground">{ranWith}</p>}
       {warning && <p className="text-xs text-attention">{warning}</p>}
+      {denied && <p className="truncate text-xs text-attention" title={denied}>{denied}</p>}
       {diffSummary && <InlineChangesCard summary={diffSummary} onViewChanges={onViewChanges} />}
       <div className="flex flex-wrap gap-2">
         {!neverRan && <Button type="button" size="xs" variant="outline" onClick={onViewChanges}>View changes</Button>}
