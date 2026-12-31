@@ -90,6 +90,7 @@ import { daemonPrivatePaths, START_CONFIG_SUFFIX } from "../paths.js";
 import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
+import { attachmentArgvCost, expandAttachmentRefs } from "../storage/attachments.js";
 import { visiblePaths } from "../mcp/inspect-tools.js";
 import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
@@ -329,6 +330,14 @@ class WorkerQuotaReached extends Error {
   }
 }
 
+class AttachmentPromptTooLarge extends Error {
+  readonly code = "BAD_REQUEST";
+
+  constructor() {
+    super("The task and its attachments exceed the worker's prompt limit. Shorten the task, remove an attachment, or choose fewer skills.");
+  }
+}
+
 interface WorkerReservation {
   accountIdentity: string | null;
   windowStartedAt: string | null;
@@ -372,6 +381,7 @@ interface LaunchRequest {
   promptText: string;
   /** Mandatory prefix (task + chosen skills) excluding optional generated context. */
   requiredPromptText?: string;
+  attachmentDirs?: string[];
   resumeSessionId?: string | null;
   reservation?: WorkerReservation;
   handoffFromRunId?: string;
@@ -1101,8 +1111,7 @@ export class RunOrchestrator {
           await this.rollbackWorktree(context.taskId, context);
           throw err;
         }
-        reservation = undefined;
-        context = next;
+        ({ context, reservation } = next);
       }
     }
   }
@@ -1943,15 +1952,16 @@ export class RunOrchestrator {
   }
 
   /** Reserves the next membership when a launch failed because its CLI is missing. */
-  private nextAfterMissingBinary(context: RunContext, err: unknown, adapterFilter?: string): RunContext | null {
+  private nextAfterMissingBinary(
+    context: RunContext, err: unknown, adapterFilter?: string
+  ): { context: RunContext; reservation: WorkerReservation | undefined } | null {
     const pool = this.deps.providerPool;
     if (context.modelChoice?.pick.kind === "ready" || !pool || !context.membership || !isMissingBinary(err, context.worktreePath)) return null;
     if (context.attemptHandoffs >= (this.deps.getMaxHandoffs?.() ?? pool.getMaxHandoffs())) return null;
     const next = pool.selectMembership({ adapterFilter, excludeIds: context.triedMemberships, ...this.accountOptions(context.tier) });
     if (!next) return null;
     const switched = this.switchMembership(context, next);
-    pool.acquireSlot(next.id);
-    return switched;
+    return { context: switched, reservation: this.reserveWorker(next) };
   }
 
   private claudeFallbackMode(
@@ -1982,13 +1992,40 @@ export class RunOrchestrator {
   private async launchRun(context: RunContext, request: LaunchRequest): Promise<TaskRun> {
     context = { ...context, circuitBreaker: this.newCircuitBreaker(), pauseReason: undefined };
     const { taskId, adapter, membership, worktreePath, branchName, workspace, modelChoice } = context;
+    const { repo } = this.deps;
     const choice = modelChoice && (modelChoice.state.nextSelection ?? modelChoice.state.selection);
     const releaseSlot = () => {
       if (membership) this.deps.providerPool!.releaseSlot(membership.id);
     };
+    const readOnly = context.profile === "cross_review";
+    const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
+    const preparePrompt = () => {
+      // Read again: the user may have changed folder access or command approval since the task started.
+      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
+      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
+        : approvedTestCommands(currentWorkspace);
+      const coreHint = [
+        adapter.id === "antigravity-cli" && AGY_HINT,
+        testCommands.length > 0 && testHint(testCommands)
+      ].filter(Boolean).map((block) => `\n\n${block}`).join("");
+      const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
+      const { text: promptText, dirs } = expand(request.promptText);
+      const requiredText = request.requiredPromptText && expand(request.requiredPromptText).text;
+      const attachmentDirs = [...new Set([...(request.attachmentDirs ?? []), ...dirs])];
+      const requiredCost = promptCost(requiredText ?? promptText);
+      const coreHintCost = promptCost(coreHint);
+      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(attachmentDirs);
+      if (requiredText && attachmentDirs.length && requiredCost + coreHintCost + attachmentCost > MAX_PROMPT_CHARS) {
+        const error = new AttachmentPromptTooLarge();
+        this.emitEvent(taskId, null, "run.error", { message: error.message, code: error.code });
+        throw error;
+      }
+      return { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost };
+    };
     let catalog: SkillCatalog | null;
     let readOnlyPaths: string[] | undefined;
     let launchIdentity: string | null = null;
+    let prepared: ReturnType<typeof preparePrompt>;
     try {
       // An agent works in the folder again, so an earlier failed removal must not be repeated later.
       fs.rmSync(this.removeMarkFile(workspace.id, taskId), { force: true });
@@ -2041,10 +2078,10 @@ export class RunOrchestrator {
           throw conflict("The selected account can no longer start this task.");
         }
       }
+      prepared = preparePrompt();
     } catch (err) {
-      // A refused continuation stays pending, so it must not use up the account's local run limit.
       try {
-        if (request.quotaClaim && membership && request.reservation) {
+        if ((request.quotaClaim || err instanceof AttachmentPromptTooLarge) && membership && request.reservation) {
           this.deps.providerPool!.refundRun(membership.id, request.reservation);
         }
       } catch (refundError: unknown) {
@@ -2124,7 +2161,6 @@ export class RunOrchestrator {
       resolveClosed = resolve;
     });
 
-    const { repo } = this.deps;
     const failRun = async (err: Error, remainingPid?: number) => {
       if (settled) return;
       settled = true;
@@ -2163,26 +2199,15 @@ export class RunOrchestrator {
       const registry = this.skillRegistry();
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
       const mcpBridge = endpoint ? buildMcpBridge(endpoint, "worker", workspace.id, undefined, tools ?? undefined, tempRun.id) : undefined;
-      const readOnly = context.profile === "cross_review";
-      const agyReadOnly = adapter.id === "antigravity-cli" && (readOnly || context.permissionMode === "ask");
-      // Read again: the user may have changed folder access or command approval since the task started.
-      const currentWorkspace = repo.getWorkspace(workspace.id) ?? workspace;
-      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
-        : approvedTestCommands(currentWorkspace);
-      const coreHint = [
-        adapter.id === "antigravity-cli" && AGY_HINT,
-        testCommands.length > 0 && testHint(testCommands)
-      ]
-        .filter(Boolean).map((block) => `\n\n${block}`).join("");
-      const requiredCost = promptCost(request.requiredPromptText ?? request.promptText);
-      const coreHintCost = promptCost(coreHint);
+      const { currentWorkspace, testCommands, coreHint, coreHintCost, promptText, requiredText, requiredCost, attachmentDirs, attachmentCost } = prepared;
       const { active: resolvedActive, warnings } = resolveActiveAttachedFolders(currentWorkspace.attachedFolders, {
         workspaceRoot: workspace.rootPath, dataDir: this.deps.dataDir, configDir: this.deps.configDir
       });
-      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost));
-      const { fitted: active, skipped, argvCost } = adapter.id === "codex-cli"
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - coreHintCost - attachmentCost));
+      const { fitted: active, skipped, argvCost: folderCost } = adapter.id === "codex-cli"
         ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
         : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
+      const argvCost = folderCost + attachmentCost;
       for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
       const codexReadOnlyDowngrade = adapter.id === "codex-cli" && !readOnly && context.permissionMode !== "ask" &&
         active.some((f) => f.access === "read-write");
@@ -2191,7 +2216,7 @@ export class RunOrchestrator {
         this.warnOnce(taskId, "Codex cannot enforce protected-path deny rules inside writable attached folders; keeping attached folders read-only for this run.");
       }
       const attachedReadOnly = active.filter((folder) => forceReadOnly || folder.access === "read-only").map((folder) => folder.path);
-      const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly])];
+      const effectiveReadOnlyPaths = [...new Set([...(readOnlyPaths ?? []), ...attachedReadOnly, ...attachmentDirs])];
       const writableDirs = forceReadOnly ? [] : active.filter((folder) => folder.access === "read-write").map((folder) => folder.path);
       writesOutside = writableDirs.length > 0;
       const deniedAbs = [
@@ -2243,17 +2268,16 @@ export class RunOrchestrator {
         writePrivateJson(mcpConfigFile, mcpConfigPayload(mcpBridge));
       }
       const promptLimit = Math.max(4_000, MAX_PROMPT_CHARS - hintCost - argvCost);
-      const req = request.requiredPromptText;
-      const body = req && promptCost(req) <= promptLimit && request.promptText.startsWith(req)
-        ? (promptCost(request.promptText) <= promptLimit
-            ? request.promptText
+      const body = requiredText && requiredCost <= promptLimit && promptText.startsWith(requiredText)
+        ? (promptCost(promptText) <= promptLimit
+            ? promptText
             : (() => {
-                const spare = promptLimit - promptCost(req);
-                return spare > 22 ? req + clampCliPrompt(request.promptText.slice(req.length), spare) : req;
+                const spare = promptLimit - requiredCost;
+                return spare > 22 ? requiredText + clampCliPrompt(promptText.slice(requiredText.length), spare) : requiredText;
               })())
-        : clampCliPrompt(request.promptText, promptLimit);
-      const addDirs = this.deps.skills || active.length > 0
-        ? [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path)])]
+        : clampCliPrompt(promptText, promptLimit);
+      const addDirs = this.deps.skills || active.length > 0 || attachmentDirs.length > 0
+        ? [...new Set([...skillDirs(context.skills, offered), ...active.map((folder) => folder.path), ...attachmentDirs])]
         : undefined;
       const input = {
         mcpConfigFile, mcpBridge,
@@ -3033,11 +3057,11 @@ export class RunOrchestrator {
         const { promptText, catalog } = handoff;
         const chosen = selectedBlock(context.skills);
         // The last text that must stay: the chosen skills, which follow the task, or else the comment that is being fixed.
-        const last = chosen || (comment ? rawPrompt : "");
+        const last = chosen || (comment ? expandAttachmentRefs(rawPrompt, this.deps.dataDir, context.workspace.id).text : "");
         const head = promptCost(promptText.slice(0, promptText.indexOf(last) + last.length));
         const limit = Math.min(8000 + head + promptCost(catalog?.block ?? ""), MAX_PROMPT_CHARS - reserve);
         // The catalog, the diff and the output make room for the context, the chosen skills do not.
-        prompt = { catalog, promptText: clampCliPrompt(promptText, chosen ? Math.max(limit, head + CUT_MARK) : limit) + expanded };
+        prompt = { ...handoff, promptText: clampCliPrompt(promptText, chosen ? Math.max(limit, head + CUT_MARK) : limit) + expanded };
         contextSummary = compiled.summary;
       }
     }
@@ -3210,8 +3234,8 @@ export class RunOrchestrator {
         } catch (err: unknown) {
           const fallback = this.nextAfterMissingBinary(context, err);
           if (!fallback) throw err;
-          context = fallback;
-          reservedId = fallback.membership!.id;
+          context = fallback.context;
+          reservedId = context.membership!.id;
           if (!previous) announce(reservedId);
         }
       }
@@ -3233,7 +3257,7 @@ export class RunOrchestrator {
     this.broadcast({ kind: "diff.comment.updated", comment });
   }
 
-  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog">>> {
+  private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog" | "attachmentDirs">>> {
     let diff: string;
     try {
       diff = await this.deps.worktreeManager.getDiff(context.worktreePath, context.workspace.mainBranch);
@@ -3242,8 +3266,11 @@ export class RunOrchestrator {
     }
     // For this account: another CLI loads other skills by itself.
     const catalog = await this.catalogFor(context);
+    const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, context.workspace.id);
+    const original = expand(context.rawPrompt);
+    const steering = context.steering.map(expand);
     const promptText = buildCleanHandoffPrompt({
-      originalPrompt: context.rawPrompt,
+      originalPrompt: original.text,
       diff: scrubSecretsAndPii(diff).text,
       recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
       reason,
@@ -3251,14 +3278,14 @@ export class RunOrchestrator {
       chosenSkills: selectedBlock(context.skills),
       catalog: catalog?.block,
       skills: this.skillsText(context.profile, context.rawPrompt) || undefined,
-      steering: context.steering,
+      steering: steering.map(note => note.text),
       reserve,
       constraints:
         context.profile === "cross_review"
           ? "Do not edit files. This task is a read-only cross-review."
           : undefined
     });
-    return { promptText, catalog };
+    return { promptText, catalog, attachmentDirs: [...original.dirs, ...steering.flatMap(note => note.dirs)] };
   }
 
   setTaskStatus(taskId: string, status: Task["status"]): void {

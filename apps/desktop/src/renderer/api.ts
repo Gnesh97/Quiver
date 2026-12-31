@@ -2,7 +2,7 @@ import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact,
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
-import type { ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
+import type { FileRefDestination, ResolveGithubEntitiesInput, ResolveGithubEntitiesResponse, TaskDiffSummary } from "@acp/shared";
 import type { LogLine } from "./lib/log-merge";
 import type { UpdateState } from "../main/update-state.js";
 
@@ -18,6 +18,7 @@ declare global {
   interface Window {
     acpBridge: {
       platform: NodeJS.Platform;
+      pathForFile(file: File): string;
       stopServiceAndQuit(): Promise<void>;
       getDaemonConnection(): Promise<DaemonConnection>;
       selectFolder(defaultPath?: string, fallbackPath?: string): Promise<string | null>;
@@ -61,6 +62,12 @@ export interface IssuePreview {
   /** A spec gets less of the issue than a task does. */
   specTruncated: boolean;
   hash: string;
+}
+
+export interface RepoFileRefs {
+  refs: string[];
+  outside: string[];
+  refused: { path: string; reason: "private" | "folder_outside" | "missing" }[];
 }
 
 export interface SkillList {
@@ -120,6 +127,14 @@ export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
   searchFiles: (c: DaemonConnection, workspaceId: string, query: string) =>
     req<{ files: string[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/files?q=${encodeURIComponent(query)}`),
+  fileRefs: (c: DaemonConnection, workspaceId: string, paths: string[], destination: FileRefDestination) =>
+    req<RepoFileRefs>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/file-refs`, {
+      method: "POST", body: JSON.stringify({ paths, destination })
+    }),
+  uploadAttachment: (c: DaemonConnection, workspaceId: string, name: string, file: File) =>
+    req<{ ref: string; name: string }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/attachments?name=${encodeURIComponent(name)}`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file
+    }),
   createWorkspace: (c: DaemonConnection, body: { name: string; rootPath: string; mainBranch?: string }) =>
     req<Workspace>(c, "/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
   updateAttachedFolders: (c: DaemonConnection, workspaceId: string, folders: AttachedFolderInput[]) =>

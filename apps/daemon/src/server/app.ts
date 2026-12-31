@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
   ContinueModelInputSchema,
@@ -12,6 +13,7 @@ import {
   CreateSpecInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
+  FileRefDestinationSchema,
   IssuePreviewInputSchema,
   ResolveGithubEntitiesInputSchema,
   ReviewCommentsInputSchema,
@@ -47,6 +49,7 @@ import {
   loadAcpConfig,
   matchDenyPath,
   rankPaths,
+  repoFileRefs,
   scrubSecretsAndPii,
   suggestRouting,
   writeAcpYamlExclusive,
@@ -73,6 +76,7 @@ import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
 import type { NoticeService } from "../quota/notice-service.js";
 import { readRunLogsWithOffsets } from "../storage/jsonl-logger.js";
+import { MAX_ATTACHMENT_BYTES, saveAttachment } from "../storage/attachments.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import type { VaultSyncService } from "../vault/vault-sync-service.js";
 import { createSecurityMiddleware, type ScopedMcpTokens } from "./auth-middleware.js";
@@ -225,6 +229,49 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       return c.json({ files: rankPaths(paths, c.req.query("q") ?? "", 20) });
     } catch {
       return c.json({ error: "Failed to search workspace files" }, 500);
+    }
+  });
+
+  app.post("/api/workspaces/:id/file-refs", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const body = await c.req.json().catch(() => undefined);
+    const paths = body?.paths;
+    if (!Array.isArray(paths) || !paths.every((file) =>
+      typeof file === "string" && path.isAbsolute(file) && !file.includes("\0")
+    )) {
+      return c.json({ error: "Expected an array of absolute paths" }, 400);
+    }
+    const destination = FileRefDestinationSchema.safeParse(body?.destination);
+    if (!destination.success) return c.json({ error: "Expected chat or worker as the attachment destination" }, 400);
+    try {
+      const config = loadAcpConfig(workspace.rootPath);
+      return c.json(await repoFileRefs(workspace.rootPath, paths, effectiveDenyPaths(config), workspace.mainBranch, destination.data));
+    } catch {
+      return c.json({ error: "Failed to resolve workspace file references" }, 500);
+    }
+  });
+
+  app.post("/api/workspaces/:id/attachments", bodyLimit({
+    maxSize: MAX_ATTACHMENT_BYTES,
+    onError: (c) => c.json({ error: "Attachment exceeds 10 MiB" }, 413)
+  }), async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    if (c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/octet-stream") {
+      return c.json({ error: "Expected application/octet-stream" }, 415);
+    }
+    const name = c.req.query("name");
+    if (!name) return c.json({ error: "Attachment name is required" }, 400);
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.byteLength > MAX_ATTACHMENT_BYTES) return c.json({ error: "Attachment exceeds 10 MiB" }, 413);
+    try {
+      return c.json(saveAttachment(deps.dataDir, workspace.id, name, bytes), 201);
+    } catch (error) {
+      if (error instanceof Error && error.message === "Unsupported attachment extension") {
+        return c.json({ error: error.message }, 400);
+      }
+      return c.json({ error: "Failed to save attachment" }, 500);
     }
   });
 

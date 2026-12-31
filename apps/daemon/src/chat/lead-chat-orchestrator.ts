@@ -49,6 +49,7 @@ import { activated, pickModel, validateStoredSelection } from "../orchestrator/m
 import { accountEnv, type ProviderPool } from "../orchestrator/provider-pool.js";
 import { buildMcpBridge, daemonPrivatePaths, mcpConfigPayload, readAgyMcpServerNames, skillDirs, writeAgyMcpConfig, writePrivateJson, type McpEndpoint } from "../orchestrator/run-orchestrator.js";
 import { clampCliPrompt } from "../orchestrator/verification-gate.js";
+import { attachmentArgvCost, expandAttachmentRefs } from "../storage/attachments.js";
 import { quotaObserver } from "../quota/observer.js";
 import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-service.js";
 import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
@@ -610,6 +611,16 @@ export class LeadChatOrchestrator {
         // The destination CLI can have a different skill catalog.
         const catalog = await this.catalogFor(workspace, membership, active.skills);
         const chosen = selectedBlock(active.skills);
+        const attachmentDirs = new Set<string>();
+        const expand = (text: string) => {
+          const result = expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
+          for (const dir of result.dirs) attachmentDirs.add(dir);
+          return result.text;
+        };
+        const userText = expand(turnText);
+        const includeHistory = !resumeId && (prior.length > 0 || !!handoff);
+        const messages = includeHistory ? prior.slice(-12).map(m => ({ ...m, content: expand(m.content) })) : [];
+        const tasks = includeHistory ? repo.listTasksByChatSession(sessionId).slice(-10).map(t => ({ ...t, prompt: expand(t.prompt) })) : [];
         const skills = { chosen, catalog: catalog?.block };
         const reason = handoff ? `${handoff.reason} on ${handoff.source.membershipId ?? "the chosen account"}` : handoffReason;
         const alreadyDispatched = handoff ? dispatched() : [];
@@ -618,6 +629,7 @@ export class LeadChatOrchestrator {
         attempt = await this.spawnTurn({
           session, workspace, membership, adapter, model, effort, resumeId, active, quotaIdentity,
           skillDirs: skillDirs(active.skills, catalog?.skills ?? []),
+          attachmentDirs: [...attachmentDirs],
           beforeLaunch: () => {
             if (pool.quotaIdentity(membership.id) !== quotaIdentity) {
               throw chatError("CONFLICT", "The account changed before this turn could start.");
@@ -637,12 +649,12 @@ export class LeadChatOrchestrator {
             ...execution, externalSessionId: pool.quotaIdentity(membership.id) === quotaIdentity ? resumeId : null
           }, handoff),
           prompt: (mcpAvailable, prefix, maxChars) => {
-            if (resumeId) return prefix + (chosen ? `${turnText}\n\n${chosen}` : turnText);
-            if (prior.length === 0 && !handoff) return buildLeadInitialPrompt(turnText, mcpAvailable, skills, prefix, maxChars);
+            if (resumeId) return prefix + (chosen ? `${userText}\n\n${chosen}` : userText);
+            if (!includeHistory) return buildLeadInitialPrompt(userText, mcpAvailable, skills, prefix, maxChars);
             return buildLeadHandoffPrompt({
-              messages: prior,
-              tasks: repo.listTasksByChatSession(sessionId),
-              userMessage: turnText,
+              messages,
+              tasks,
+              userMessage: userText,
               reason: contextReason,
               mcpAvailable,
               skills,
@@ -784,6 +796,7 @@ export class LeadChatOrchestrator {
     quotaIdentity: string | null;
     active: ActiveTurn;
     skillDirs: string[];
+    attachmentDirs: string[];
     beforeLaunch: () => void;
     onLaunch: () => void;
     prompt: (mcpAvailable: boolean, prefix: string, maxChars: number) => string;
@@ -832,14 +845,15 @@ export class LeadChatOrchestrator {
           resolvedActive.push({ ...folder, access: "read-only" });
         }
       }
-      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost));
+      const attachmentCost = adapter.id === "codex-cli" ? 0 : attachmentArgvCost(turn.attachmentDirs);
+      const dirBudget = Math.max(0, Math.min(MAX_ATTACHED_DIR_CHARS, MAX_PROMPT_CHARS - requiredCost - attachmentCost));
       const { fitted: attachedFolders, skipped, argvCost } = adapter.id === "codex-cli"
         ? { fitted: resolvedActive, skipped: [], argvCost: 0 }
         : fitAttachedFoldersForArgv(resolvedActive, dirBudget);
       for (const { label } of skipped) warnings.push(`Skipped attached folder "${label}": CLI argument budget exceeded.`);
       if (warnings.length > 0) console.warn("[acp-daemon] Lead Chat:", scrub(warnings.join("\n")));
-      const promptBudget = Math.max(4_000, MAX_PROMPT_CHARS - argvCost);
-      const attachedPaths = attachedFolders.map((folder) => folder.path);
+      const promptBudget = Math.max(4_000, MAX_PROMPT_CHARS - argvCost - attachmentCost);
+      const attachedPaths = [...attachedFolders.map((folder) => folder.path), ...turn.attachmentDirs];
       const acpConfig = loadAcpConfig(workspace.rootPath);
       const denied = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, workspace.rootPath, acpConfig);
       const deniedPaths = [...daemonPrivatePaths(this.deps.dataDir), ...denied, ...collectAttachedDeniedPaths(attachedFolders, acpConfig)];
@@ -848,7 +862,7 @@ export class LeadChatOrchestrator {
       if (adapter.id === "claude-code") {
         guardFile = path.join(this.deps.dataDir, "runs", `${session.id}-guard.json`);
         tempFiles.push(guardFile);
-        writePrivateJson(guardFile, { deniedPaths, approvedCommandHashes: [], readOnlyOnly: true });
+        writePrivateJson(guardFile, { deniedPaths, readOnlyPaths: turn.attachmentDirs, approvedCommandHashes: [], readOnlyOnly: true });
         const localEntry = fileURLToPath(new URL("../orchestrator/claude-shell-guard.js", import.meta.url));
         const entry = fs.existsSync(localEntry) ? localEntry :
           fileURLToPath(new URL("../../dist/orchestrator/claude-shell-guard.js", import.meta.url));

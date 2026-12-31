@@ -15,6 +15,7 @@ import { DagScheduler } from "./orchestrator/dag-scheduler.js";
 import { ProviderPool } from "./orchestrator/provider-pool.js";
 import { RunOrchestrator } from "./orchestrator/run-orchestrator.js";
 import { resolveDefaultsDir } from "./paths.js";
+import { saveAttachment } from "./storage/attachments.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -32,6 +33,65 @@ describe("readApiToken", () => {
 });
 
 describe("startDaemon", () => {
+  it("keeps old attachments referenced by unfinished tasks and existing chats on startup", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-attachment-prune-"));
+    vi.stubEnv("ACP_CONFIG_DIR", path.join(dataDir, "config"));
+    vi.spyOn(ProviderPool.prototype, "runHealthChecks").mockResolvedValue([]);
+    vi.spyOn(DagScheduler.prototype, "tickAll").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const signals = ["SIGINT", "SIGTERM"] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    const token = "f".repeat(64);
+    let port: number | undefined;
+    try {
+      const db = openDatabase(path.join(dataDir, "acp.sqlite"));
+      let uploads: { ref: string; file: string }[];
+      try {
+        runMigrations(db);
+        const repo = new DaemonRepository(db);
+        const ws = repo.createWorkspace({ name: "demo", rootPath: dataDir });
+        const old = new Date(Date.now() - 31 * 86400000);
+        uploads = ["queued.pdf", "waiting.md", "steering.txt", "chat.txt", "done.log", "unused.txt"].map((name) => {
+          const { ref } = saveAttachment(dataDir, ws.id, name, Uint8Array.of(1));
+          const file = path.join(dataDir, "attachments", ws.id, ref.slice("@attachment:".length));
+          fs.utimesSync(path.dirname(file), old, old);
+          return { ref, file };
+        });
+        const [queued, waiting, steering, chat, done] = uploads;
+        repo.createTask({ workspaceId: ws.id, prompt: queued!.ref, queuedStart: { provider: "claude-code" } });
+        const pending = repo.createTask({ workspaceId: ws.id, prompt: waiting!.ref });
+        repo.updateTaskStatus(pending.id, "needs_approval");
+        repo.models.setContinuation(pending.id, {
+          pauseId: "pause", runId: null, checkpointId: null, commentId: null,
+          instructions: [`Read ${steering!.ref}\nThen continue.`]
+        });
+        const session = repo.createChatSession({ workspaceId: ws.id });
+        repo.createChatMessage({ chatSessionId: session.id, role: "user", content: `See (${chat!.ref}).` });
+        const finished = repo.createTask({ workspaceId: ws.id, prompt: done!.ref });
+        repo.updateTaskStatus(finished.id, "done");
+      } finally {
+        db.close();
+      }
+
+      port = (await startDaemon({ dataDir, port: 0, token })).port;
+      expect(uploads.map(({ file }) => fs.existsSync(file))).toEqual([true, true, true, true, false, false]);
+    } finally {
+      if (port !== undefined) {
+        await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
+          method: "POST", headers: { authorization: `Bearer ${token}` }
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+      }
+      signals.forEach((signal, i) => {
+        for (const listener of process.listeners(signal)) {
+          if (!before[i]!.includes(listener)) process.removeListener(signal, listener);
+        }
+      });
+      vi.unstubAllEnvs();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it("restores quota warnings at startup and broadcasts quota changes over the authenticated socket", async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-quota-api-"));
     const configDir = path.join(dataDir, "config");

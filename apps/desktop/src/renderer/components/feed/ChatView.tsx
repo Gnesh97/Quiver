@@ -3,10 +3,11 @@ import { toast } from "sonner";
 import { Copy, Quote } from "lucide-react";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
+import { splitAttachmentRefs } from "@/lib/attachments";
 import { chatMessageText } from "@/lib/copy";
 import { withRunProviders, type ActiveWorkersSummary } from "@/lib/active-workers";
-import { extractGithubEntityRefs, parseEntitySegments, type EntityParseContext } from "@/lib/entity-chips";
-import { disambiguateFilePaths } from "@/lib/file-links";
+import { attachmentChip, extractGithubEntityRefs, parseEntitySegments, type EntityParseContext } from "@/lib/entity-chips";
+import { disambiguateFilePaths, isAbsoluteFilePath } from "@/lib/file-links";
 import { viewOnGithub } from "@/lib/github";
 import { tickTextContent } from "@/lib/live-clock";
 import { deriveReplyDurationMs, formatDuration, formatFullTimestamp, formatLiveElapsed, formatMessageTimestamp, previousUserMessage } from "@/lib/time";
@@ -16,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { SkeletonLines } from "@/components/ui/skeleton";
 import { ActiveWorkersCard } from "./ActiveWorkersCard";
 import { EmptyState } from "./EmptyState";
+import { EntityChip } from "./EntityChip";
 import { Markdown } from "./Markdown";
 import { TaskCard } from "./TaskCard";
 
@@ -59,6 +61,7 @@ const messageClasses: Record<ChatMessage["role"], string> = {
 };
 
 const prose = "whitespace-pre-wrap break-words text-sm leading-6";
+const attachmentContext: EntityParseContext = {};
 
 function selectedReply(feed: HTMLElement | null) {
   const selection = document.getSelection();
@@ -208,7 +211,9 @@ export function ChatView(props: ChatViewProps) {
     for (const message of messages) {
       if (message.role !== "assistant") continue;
       for (const segment of parseEntitySegments(message.content, entityContext)) {
-        if (segment.type === "entity" && segment.entity.kind === "file") paths.push(segment.entity.path);
+        if (segment.type === "entity" && segment.entity.kind === "file" && isAbsoluteFilePath(segment.entity.path)) {
+          paths.push(segment.entity.path);
+        }
       }
     }
     return paths.length > 0 ? disambiguateFilePaths(paths) : undefined;
@@ -271,6 +276,7 @@ export function ChatView(props: ChatViewProps) {
   }, [conn, props.activeWorkers, runAdapters]);
 
   const handleOpenFile = useCallback((filePath: string, opts?: { line?: number; column?: number }) => {
+    if (!isAbsoluteFilePath(filePath)) return;
     void window.acpBridge.openFileInVsCode(filePath, opts).catch(() => {
       toast.error("Could not open file", { description: filePath });
     });
@@ -359,16 +365,21 @@ export function ChatView(props: ChatViewProps) {
                     <div data-assistant-reply>
                       <Markdown
                         text={message.content}
-                        entityContext={entityContext}
+                        entityContext={entityContext ?? (message.content.includes("@attachment:") ? attachmentContext : undefined)}
                         entitySummaries={entitySummaries}
                         parentSuffixByPath={parentSuffixByPath}
                         onOpenGithub={viewOnGithub}
-                        onOpenFile={handleOpenFile}
+                        onOpenFile={entityContext ? handleOpenFile : undefined}
                         onOpenVaultNote={handleOpenVaultNote}
                       />
                     </div>
                   )
-                  : <div className={cn(prose, messageClasses[message.role])}>{chatMessageText(message, accountLabels)}</div>}
+                  : <div className={cn(prose, messageClasses[message.role])}>
+                    {message.role === "user" ? splitAttachmentRefs(message.content).map((part, index) => part.type === "text"
+                      ? part.value
+                      : <EntityChip key={index} entity={attachmentChip(part.name)} />)
+                      : chatMessageText(message, accountLabels)}
+                  </div>}
                 {message.role === "assistant" ? (
                   <div className="flex items-center gap-2 text-muted-foreground">
                     {messageTime(messages, index)}
@@ -391,7 +402,8 @@ export function ChatView(props: ChatViewProps) {
                 })}
               </div>
             ))}
-            {streamingText && <div aria-busy="true"><Markdown text={streamingText} /></div>}
+            {streamingText && <div aria-busy="true"><Markdown text={streamingText}
+              entityContext={streamingText.includes("@attachment:") ? attachmentContext : undefined} /></div>}
             {running && !paused && !streamingText && (
               <p className="self-start text-xs tabular-nums text-muted-foreground thinking-shimmer" title={formatFullTimestamp(startMs)}>
                 <span className="sr-only">Thinking</span>

@@ -85,9 +85,10 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const worktrees = new WorktreeManager();
     const token = "c".repeat(64);
 
-    const buildCommand = vi.fn<AdapterContract["buildCommand"]>(({ cwd }) => ({
+    const buildCommand = vi.fn<AdapterContract["buildCommand"]>(({ cwd, prompt, addDirs }) => ({
       command: process.execPath,
-      args: ["-e", `require('node:fs').writeFileSync('a.txt', 'changed\\n'); console.log('ok-line');`],
+      args: ["-e", `require('node:fs').writeFileSync('a.txt', 'changed\\n'); console.log('ok-line');`,
+        "--", ...(addDirs ?? []).flatMap(dir => ["--add-dir", dir]), prompt],
       cwd
     }));
     const fakeAdapter: AdapterContract = {
@@ -205,6 +206,21 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const ws = (await wsRes.json()) as { id: string; mainBranch: string };
     expect(ws.mainBranch).toBe("trunk");
 
+    const upload = (name: string, id = ws.id, body = Uint8Array.of(1, 2), type = "application/octet-stream") => app.request(
+      `http://127.0.0.1:4000/api/workspaces/${id}/attachments?name=${name}`, {
+        method: "POST", headers: { ...authHeaders, "Content-Type": type }, body
+      });
+    expect((await upload("notes.txt", ws.id, new Uint8Array(10 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await upload("notes.txt", ws.id, Uint8Array.of(1), "text/plain")).status).toBe(415);
+    expect((await upload("bad.exe")).status).toBe(400);
+    expect((await upload("notes.txt", "missing")).status).toBe(404);
+    const uploaded = await upload("notes.txt");
+    expect(uploaded.status).toBe(201);
+    const { ref, name } = await uploaded.json() as { ref: string; name: string };
+    expect(name).toBe("notes.txt");
+    const file = path.join(dataDir, "attachments", ws.id, ref.slice("@attachment:".length));
+    expect(fs.readFileSync(file)).toEqual(Buffer.from([1, 2]));
+
     const removed = fs.mkdtempSync(path.join(os.tmpdir(), "acp-removed-attachment-"));
     tmpDirs.push(removed);
     const attached = await app.request(`http://127.0.0.1:4000/api/workspaces/${ws.id}/attached-folders`, {
@@ -218,11 +234,14 @@ describe("Daemon HTTP security & task lifecycle", () => {
     const taskRes = await app.request("http://127.0.0.1:4000/api/tasks", {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ workspaceId: ws.id, prompt: "change a.txt" })
+      body: JSON.stringify({ workspaceId: ws.id, prompt: `change a.txt using ${ref}` })
     });
     expect(taskRes.status).toBe(201);
     const created = (await taskRes.json()) as { task: { id: string }; run: { id: string } };
-    expect(buildCommand.mock.calls[0]?.[0].addDirs ?? []).toEqual([]);
+    const args = buildCommand.mock.results[0]!.value.args;
+    expect(args.slice(-3, -1)).toEqual(["--add-dir", path.dirname(file)]);
+    expect(args.at(-1)).toContain(file);
+    expect(repo.getTask(created.task.id)!.prompt).toBe(`change a.txt using ${ref}`);
     expect(buildCommand.mock.calls[0]?.[0].writableDirs).toBeUndefined();
     expect(repo.listEventsByTask(created.task.id)).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "task.warning", payload: expect.objectContaining({ summary: expect.stringContaining("Removed docs") }) })
@@ -290,6 +309,107 @@ it("searches up to 20 allowed workspace files and rejects unknown workspaces", a
     expect(files).toHaveLength(20);
     expect(files[0]).toBe("src/app0.ts");
     expect(await (await search(f.workspace.id, "private")).json()).toEqual({ files: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
+it("resolves workspace file references and validates the dropped paths", async () => {
+  const f = createFixture();
+  try {
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const post = (id: string, paths: unknown) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+        method: "POST", headers: f.headers, body: JSON.stringify({ paths })
+      });
+    const { id, rootPath } = f.workspace;
+    const file = path.join(rootPath, "a.txt");
+    const denied = path.join(rootPath, "private.txt");
+    fs.writeFileSync(path.join(rootPath, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [private.txt]\n");
+    fs.writeFileSync(denied, "");
+    const response = await post(id, [file, denied]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      refs: ["@a.txt"], outside: [], refused: [{ path: denied, reason: "private" }]
+    });
+    expect((await post("missing", [file])).status).toBe(404);
+    expect((await post(id, [file, 42])).status).toBe(400);
+    expect((await post(id, ["relative.txt"])).status).toBe(400);
+  } finally {
+    f.db.close();
+  }
+});
+
+it("offers to upload dropped files missing from the worker base branch", async () => {
+  const f = createFixture();
+  try {
+    const { rootPath, id } = f.workspace;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: rootPath });
+    fs.writeFileSync(path.join(rootPath, ".gitignore"), "build.log\n");
+    const ignored = path.join(rootPath, "build.log");
+    const branchOnly = path.join(rootPath, "branch.md");
+    const untracked = path.join(rootPath, "draft.md");
+    git("switch", "-c", "other");
+    fs.writeFileSync(ignored, "log");
+    fs.writeFileSync(branchOnly, "branch notes");
+    fs.writeFileSync(untracked, "draft");
+    git("add", "branch.md");
+    git("commit", "-m", "add branch notes");
+
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const response = await app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+      method: "POST", headers: f.headers, body: JSON.stringify({ paths: [ignored, branchOnly, untracked] })
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ refs: [], outside: [ignored, branchOnly, untracked], refused: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
+it("resolves local source files for chat and checks the worker base branch for tasks", async () => {
+  const f = createFixture();
+  try {
+    const { rootPath, id } = f.workspace;
+    const draft = path.join(rootPath, "draft file.ts");
+    const denied = path.join(rootPath, "private.ts");
+    fs.writeFileSync(draft, "export {}");
+    fs.writeFileSync(denied, "");
+    fs.writeFileSync(path.join(rootPath, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [private.ts]\n");
+
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const post = (destination: string) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+        method: "POST", headers: f.headers, body: JSON.stringify({ paths: [draft, denied], destination })
+      });
+    const refused = [{ path: denied, reason: "private" }];
+    const chat = await post("chat");
+    expect(chat.status).toBe(200);
+    expect(await chat.json()).toEqual({ refs: ['@"draft file.ts"'], outside: [], refused });
+    const worker = await post("worker");
+    expect(worker.status).toBe(200);
+    expect(await worker.json()).toEqual({ refs: [], outside: [draft], refused });
+    expect((await post("unknown")).status).toBe(400);
+  } finally {
+    f.db.close();
+  }
+});
+
+it("quotes dropped workspace references with spaces", async () => {
+  const f = createFixture();
+  try {
+    const { rootPath, id } = f.workspace;
+    const file = path.join(rootPath, "release notes.md");
+    fs.writeFileSync(file, "notes");
+    execFileSync("git", ["add", "release notes.md"], { cwd: rootPath });
+    execFileSync("git", ["commit", "-m", "add release notes"], { cwd: rootPath });
+
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const response = await app.request(`http://127.0.0.1:4000/api/workspaces/${id}/file-refs`, {
+      method: "POST", headers: f.headers, body: JSON.stringify({ paths: [file] })
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ refs: ['@"release notes.md"'], outside: [], refused: [] });
   } finally {
     f.db.close();
   }
