@@ -183,6 +183,8 @@ it("keeps model controls usable at 900px and 200% zoom", async ({ device }) => {
   await menu.waitFor({ state: "detached" });
   await models.click();
   await menu.waitFor();
+  // The menu listens for outside clicks only just after it takes focus; an earlier click is lost.
+  await vi.waitFor(async () => expect(await menu.evaluate(el => el.contains(document.activeElement))).toBe(true));
   await page.mouse.click(5, 100);
   await menu.waitFor({ state: "detached" });
   await page.getByRole("textbox", { name: "Chat message" }).focus();
