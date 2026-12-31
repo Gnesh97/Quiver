@@ -4,7 +4,7 @@ import { EvidenceBundlePayloadSchema, type Task, type TaskDiffSummary, type Task
 import type { DaemonRepository } from "../db/repository.js";
 
 export function taskDiffBase<T extends string | undefined>(task: Task | null, mainBranch: T) {
-  return task?.prHeadOid ? { commit: task.prHeadOid } : mainBranch;
+  return task?.prHeadOid ? { commit: task.prHeadOid, upstream: mainBranch } : mainBranch;
 }
 
 const pathEscapes = {
