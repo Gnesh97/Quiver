@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
 import { Copy, Quote } from "lucide-react";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
@@ -18,10 +18,13 @@ import { SkeletonLines } from "@/components/ui/skeleton";
 import { ActiveWorkersCard } from "./ActiveWorkersCard";
 import { EmptyState } from "./EmptyState";
 import { EntityChip } from "./EntityChip";
+import { FindBar } from "./FindBar";
+import { Minimap } from "./Minimap";
 import { Markdown } from "./Markdown";
 import { TaskCard } from "./TaskCard";
 
 interface ChatViewProps {
+  ref?: Ref<{ find: () => void }>;
   messages: ChatMessage[];
   /** The conversation is still being read. */
   loading: boolean;
@@ -104,6 +107,13 @@ export function ChatView(props: ChatViewProps) {
   const { messages, running, paused, requests, accountLabels = {}, conn, workspaceId, workspaceRoot, vaultRoot, attachedFolders } = props;
   const streamingText = paused ? "" : props.streamingText;
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const [searchFeed, setSearchFeed] = useState<HTMLDivElement | null>(null);
+  const [workersOpen, setWorkersOpen] = useState(false);
+  useImperativeHandle(props.ref, () => ({
+    find() {
+      setSearchFeed(feedRef.current);
+    }
+  }), []);
   const stickToBottomRef = useRef(true);
   const wasLoadingRef = useRef(props.loading);
   const turnStartRef = useRef<number | null>(null);
@@ -324,12 +334,13 @@ export function ChatView(props: ChatViewProps) {
       summary={withRunProviders(props.activeWorkers, runAdapters)}
       diffSummaries={currentDiffSummaries}
       onOpenTask={props.onViewChanges}
+      onOpenChange={setWorkersOpen}
       companion={props.empty ? undefined : props.companion}
       companionStatus={props.companionStatus}
     />
   );
   return (
-    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col">
+    <div className="@container relative flex min-h-0 w-full min-w-0 flex-1 flex-col">
       {props.header != null ? (
         <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] bg-canvas px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">{props.header}</div>
@@ -338,6 +349,8 @@ export function ChatView(props: ChatViewProps) {
       ) : workers && (
         <div className="relative z-10 flex shrink-0 justify-end px-4">{workers}</div>
       )}
+      {showMessages && searchFeed && <FindBar container={searchFeed} onClose={() => setSearchFeed(null)} />}
+      {showMessages && <Minimap messages={messages} feedRef={feedRef} hidden={workersOpen && Boolean(workers)} />}
       {showLoading ? (
         <SkeletonLines label="Loading the conversation" className="mx-auto w-full max-w-[760px] min-h-0 flex-1 justify-center px-4 py-6" />
       ) : props.empty ? (
