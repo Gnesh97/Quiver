@@ -178,6 +178,30 @@ describe("first run to approved change", () => {
     await setup.waitFor({ state: "hidden" });
   });
 
+  it("completes a project file mention with the keyboard", async () => {
+    const otherFile = path.join(dirs.repo, "project-notes.md");
+    fs.writeFileSync(otherFile, "# Project notes\n");
+    const box = page.locator("textarea[aria-label='Chat message']");
+    const files = page.getByRole("listbox", { name: "Files" });
+    const selected = (name: string) => files.getByRole("option", { name, exact: true, selected: true });
+    try {
+      await button("Chat").click();
+      await box.focus();
+      await page.keyboard.type("@");
+      await selected("README.md").waitFor({ timeout: 10_000 });
+      await box.press("ArrowUp");
+      await selected("project-notes.md").waitFor();
+      await box.press("ArrowDown");
+      await selected("README.md").waitFor();
+      await box.press("Enter");
+      await files.waitFor({ state: "detached" });
+      expect(await box.inputValue()).toBe("@README.md");
+    } finally {
+      fs.rmSync(otherFile);
+      await box.clear({ timeout: 5_000 });
+    }
+  });
+
   it("runs a quick task and shows its steps and changes", async () => {
     await button("Quick task").click();
     const model = page.getByRole("button", { name: /^Task model ·/ });
