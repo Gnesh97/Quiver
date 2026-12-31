@@ -118,6 +118,8 @@ type TaskStart = { task: Task; run: TaskRun | null };
 
 export const daemonApi = {
   listWorkspaces: (c: DaemonConnection) => req<{ workspaces: Workspace[] }>(c, "/api/workspaces"),
+  searchFiles: (c: DaemonConnection, workspaceId: string, query: string) =>
+    req<{ files: string[] }>(c, `/api/workspaces/${encodeURIComponent(workspaceId)}/files?q=${encodeURIComponent(query)}`),
   createWorkspace: (c: DaemonConnection, body: { name: string; rootPath: string; mainBranch?: string }) =>
     req<Workspace>(c, "/api/workspaces", { method: "POST", body: JSON.stringify(body) }),
   updateAttachedFolders: (c: DaemonConnection, workspaceId: string, folders: AttachedFolderInput[]) =>

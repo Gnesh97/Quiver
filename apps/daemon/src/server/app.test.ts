@@ -271,6 +271,30 @@ function createFixture() {
   return { dataDir, db, repo, worktreeManager, workspace, token, headers };
 }
 
+it("searches up to 20 allowed workspace files and rejects unknown workspaces", async () => {
+  const f = createFixture();
+  try {
+    const { app } = createDaemonApp({ ...f, orchestrator: new RunOrchestrator(f) });
+    const search = (id: string, query: string) =>
+      app.request(`http://127.0.0.1:4000/api/workspaces/${id}/files?q=${query}`, { headers: f.headers });
+    expect((await search("missing", "app")).status).toBe(404);
+
+    const root = f.workspace.rootPath;
+    fs.writeFileSync(path.join(root, ".acp.yaml"), "version: 1\nenv:\n  denyPaths: [app-private.ts]\n");
+    fs.writeFileSync(path.join(root, "app-private.ts"), "");
+    fs.mkdirSync(path.join(root, "src"));
+    for (let i = 0; i < 21; i++) fs.writeFileSync(path.join(root, "src", `app${i}.ts`), "");
+    const response = await search(f.workspace.id, "app");
+    expect(response.status).toBe(200);
+    const { files } = await response.json();
+    expect(files).toHaveLength(20);
+    expect(files[0]).toBe("src/app0.ts");
+    expect(await (await search(f.workspace.id, "private")).json()).toEqual({ files: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
 describe("Vault routes", () => {
   it("gets and updates Vault config, validates input, and reports unavailable service", async () => {
     const f = createFixture();

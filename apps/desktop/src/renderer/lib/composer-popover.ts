@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 
-type PopoverName = "model" | "project" | "branch";
+type PopoverName = "model" | "project" | "branch" | "files";
 let openPopover: PopoverName | null = null;
 const listeners = new Set<() => void>();
 

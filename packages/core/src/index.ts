@@ -9,6 +9,7 @@ export * from "./attached-folders.js";
 export * from "./routing-config.js";
 export * from "./router-2d.js";
 export * from "./context-compiler.js";
+export * from "./file-search.js";
 export * from "./dag-planner.js";
 export * from "./task-env.js";
 export * from "./skill-registry.js";

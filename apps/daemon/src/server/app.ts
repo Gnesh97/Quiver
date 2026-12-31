@@ -43,8 +43,10 @@ import {
   detectProjectSetup,
   effectiveDenyPaths,
   isForbiddenVaultRelPath,
+  listRepoFiles,
   loadAcpConfig,
   matchDenyPath,
+  rankPaths,
   scrubSecretsAndPii,
   suggestRouting,
   writeAcpYamlExclusive,
@@ -213,6 +215,18 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   );
 
   app.get("/api/workspaces", (c) => c.json({ workspaces: deps.repo.listWorkspaces() }));
+
+  app.get("/api/workspaces/:id/files", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    try {
+      const config = loadAcpConfig(workspace.rootPath);
+      const paths = await listRepoFiles(workspace.rootPath, effectiveDenyPaths(config));
+      return c.json({ files: rankPaths(paths, c.req.query("q") ?? "", 20) });
+    } catch {
+      return c.json({ error: "Failed to search workspace files" }, 500);
+    }
+  });
 
   app.post("/api/workspaces", async (c) => {
     const parsed = CreateWorkspaceInputSchema.safeParse(await c.req.json().catch(() => undefined));

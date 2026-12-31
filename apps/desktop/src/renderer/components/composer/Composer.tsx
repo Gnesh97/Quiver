@@ -9,6 +9,7 @@ import { canRecall, historyStep, type HistoryState } from "@/lib/composer-keys";
 import { skillScopeLabel } from "@/lib/copy";
 import { usableSkills } from "@/lib/skill-input";
 import { cn } from "@/lib/utils";
+import { FileMenu, useFileMenu } from "./FileMenu";
 import { ChosenSkills, SkillMenu, useSkillMenu } from "./SkillPicker";
 
 const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: string; limit?: number }> = {
@@ -21,7 +22,7 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
 const VIEWS = [["chat", "Chat"], ["task", "Quick task"]] as const;
 
 /** The one place to type, whatever the text is for. */
-export function Composer({ view, onView, mode, taskId, history, value, onChange, onSubmit, canSubmit, skills, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, footer, hasProject }: {
+export function Composer({ view, onView, mode, taskId, history, value, onChange, onSubmit, canSubmit, skills, searchFiles, chosen, onAddSkill, onRemoveSkill, busyLabel, onStop, controls, options, onAttachFolder, footer, hasProject }: {
   view: "chat" | "task";
   onView: (view: "chat" | "task") => void;
   mode: ComposerMode;
@@ -34,6 +35,7 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
   canSubmit: boolean;
   /** Everything the slash menu can offer. */
   skills: SkillSummary[];
+  searchFiles: (query: string) => Promise<string[]>;
   /** The skills that go with this text. */
   chosen: { refs: SkillRef[]; gone: string[]; budget: ReturnType<typeof skillBudget>; problem: string | null };
   onAddSkill: (skill: SkillRef) => void;
@@ -63,20 +65,31 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
     before.current = { taskId, mode, value };
   });
   const nextCaret = useRef<number | null>(null);
-  const menu = useSkillMenu({
+  function replaceText(result: { text: string; caret: number }) {
+    setWalking({ index: null, draft: "" });
+    nextCaret.current = result.caret;
+    onChange(result.text);
+  }
+  const skillMenu = useSkillMenu({
     box, value, skills,
     onPick: (skill, rest) => {
-      setWalking({ index: null, draft: "" });
-      nextCaret.current = rest.caret;
-      onChange(rest.text);
+      replaceText(rest);
       onAddSkill(skill);
     }
   });
+  const fileMenu = useFileMenu({ box, value, search: searchFiles, onPick: (_path, result) => replaceText(result) });
+  const boxProps = {
+    ...fileMenu.boxProps,
+    ...skillMenu.boxProps,
+    onSelect: () => { skillMenu.boxProps.onSelect(); fileMenu.boxProps.onSelect(); },
+    onFocus: () => { skillMenu.boxProps.onFocus(); fileMenu.boxProps.onFocus(); },
+    onBlur: () => { skillMenu.boxProps.onBlur(); fileMenu.boxProps.onBlur(); }
+  };
   // React puts the caret at the end when the text changes under it.
   useLayoutEffect(() => {
     if (nextCaret.current !== null && box.current) {
       box.current.setSelectionRange(nextCaret.current, nextCaret.current);
-      if (box.current === document.activeElement) menu.boxProps.onSelect();
+      if (box.current === document.activeElement) boxProps.onSelect();
     }
     nextCaret.current = null;
   });
@@ -157,13 +170,13 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
             value={value}
             aria-describedby={chosen.problem ? problemId : undefined}
             aria-invalid={chosen.problem ? true : undefined}
-            {...menu.boxProps}
+            {...boxProps}
             onChange={(event) => {
               setWalking({ index: null, draft: "" });
               onChange(event.target.value);
             }}
             onKeyDown={(event) => {
-              if (menu.onKeyDown(event)) return;
+              if (skillMenu.onKeyDown(event) || fileMenu.onKeyDown(event)) return;
               if (event.shiftKey || event.nativeEvent.isComposing) return;
               if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                 if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -213,7 +226,8 @@ export function Composer({ view, onView, mode, taskId, history, value, onChange,
         </div>
       </form>
       {footer}
-      <SkillMenu menu={menu} anchor={form} />
+      <SkillMenu menu={skillMenu} anchor={form} />
+      <FileMenu menu={fileMenu} anchor={form} />
     </div>
   );
 }

@@ -922,6 +922,7 @@ export function App() {
               onSubmit={() => void submitComposer()}
               canSubmit={canSubmit}
               skills={skills ?? []}
+              searchFiles={async (query) => conn && project ? (await daemonApi.searchFiles(conn, project.id, query)).files : []}
               chosen={{ refs: chips, gone: chosen.gone, budget, problem: chipsProblem }}
               onAddSkill={(skill) => setSkillChips((prev) => addSkill(prev, boxKey, skill))}
               onRemoveSkill={(skill) => setSkillChips((prev) => removeSkill(prev, boxKey, skill))}
