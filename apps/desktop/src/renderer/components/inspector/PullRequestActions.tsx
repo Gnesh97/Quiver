@@ -1,10 +1,12 @@
 import { useState } from "react";
+import type { FailedCheck } from "@acp/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { viewOnGithub } from "@/lib/github";
 
 /** Nothing is sent to GitHub before the confirmation here. */
-export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments }: {
+export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments,
+  canGetChecks, canFixChecks, onGetChecks, onFixChecks }: {
   prUrl: string | null;
   canPublish: boolean;
   publishing: boolean;
@@ -14,10 +16,43 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
   canGetComments: boolean;
   gettingComments: boolean;
   onGetComments: (includeOutsiders: boolean) => void;
+  canGetChecks: boolean;
+  canFixChecks: boolean;
+  onGetChecks: () => Promise<FailedCheck[] | null>;
+  onFixChecks: (names: string[]) => Promise<boolean>;
 }) {
   const [includeOutsiders, setIncludeOutsiders] = useState(false);
   const [open, setOpen] = useState(false);
+  const [checks, setChecks] = useState<string[] | null>(null);
+  const [selectedChecks, setSelectedChecks] = useState<string[]>([]);
+  const [gettingChecks, setGettingChecks] = useState(false);
+  const [fixingChecks, setFixingChecks] = useState(false);
   const label = prUrl ? "Update pull request" : "Open draft pull request";
+
+  async function getChecks() {
+    setGettingChecks(true);
+    setChecks(null);
+    setSelectedChecks([]);
+    try {
+      const result = await onGetChecks();
+      if (result) setChecks([...new Set(result.map(({ name }) => name))]);
+    } finally {
+      setGettingChecks(false);
+    }
+  }
+
+  async function fixChecks() {
+    setFixingChecks(true);
+    try {
+      if (await onFixChecks(selectedChecks)) {
+        setChecks(null);
+        setSelectedChecks([]);
+      }
+    } finally {
+      setFixingChecks(false);
+    }
+  }
+
   return (<>
     {prUrl && <Button size="sm" type="button" variant="ghost" onClick={() => viewOnGithub(prUrl)}>View pull request</Button>}
     {(canPublish || publishing) && (
@@ -33,6 +68,29 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
         <input type="checkbox" checked={includeOutsiders} onChange={(event) => setIncludeOutsiders(event.target.checked)} />
         Also from people who are not an owner, member or collaborator
       </label>
+    </>)}
+    {canGetChecks && (<>
+      <Button size="sm" type="button" variant="secondary" disabled={gettingChecks || fixingChecks} onClick={() => void getChecks()}>
+        {gettingChecks ? "Getting failed checks..." : "Get failed checks"}
+      </Button>
+      {checks?.length === 0 && <p role="status" className="w-full text-xs text-muted-foreground">No failed checks.</p>}
+      {checks && checks.length > 0 && (
+        <fieldset aria-label="Failed checks" className="flex w-full flex-col items-start gap-2" disabled={fixingChecks}>
+          {checks.map((name) => (
+            <label key={name} className="flex gap-2 text-xs">
+              <input type="checkbox" checked={selectedChecks.includes(name)} onChange={({ target }) => {
+                const checked = target.checked;
+                setSelectedChecks((selected) => checked ? [...selected, name] : selected.filter((check) => check !== name));
+              }} />
+              <span className="break-all">{name}</span>
+            </label>
+          ))}
+          <Button size="sm" type="button" variant="secondary" disabled={!canFixChecks || fixingChecks || selectedChecks.length === 0}
+            onClick={() => void fixChecks()}>
+            {fixingChecks ? "Starting fix..." : "Fix selected checks"}
+          </Button>
+        </fieldset>
+      )}
     </>)}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent showCloseButton={false}>

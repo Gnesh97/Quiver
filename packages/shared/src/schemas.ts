@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GithubDatabaseIdSchema } from "./github-entities.js";
 import { ModelEffortsSchema, ModelSelectionInputSchema } from "./model-catalog.js";
 import { EffortLevelSchema, ModelSelectionSchema, SelectionStateSchema } from "./model-selection.js";
 import { SafeRelPathSchema, VaultConfigSchema, VaultSyncRecordSchema } from "./vault.js";
@@ -599,9 +600,9 @@ export const GithubIssueSchema = z.object({
 });
 export type GithubIssue = z.infer<typeof GithubIssueSchema>;
 
-/** A line comment of a pull request, as GitHub's REST API gives it. */
+/** A REST review comment with its database ID decoded as a decimal string. */
 export const GithubReviewCommentSchema = z.object({
-  id: z.number().int().positive(),
+  id: GithubDatabaseIdSchema,
   path: z.string(),
   /** Null once the commented line is gone. */
   line: z.number().int().positive().nullable().default(null),

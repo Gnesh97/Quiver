@@ -10,6 +10,7 @@ import {
   initialSelectionState,
   isNpmNoTestStub,
   MAX_PROMPT_CHARS,
+  PermissionModeSchema,
   PLAIN_WORD,
   promptCost,
   skillBudget,
@@ -92,7 +93,7 @@ import type { FrozenSkill, SkillCatalog, SkillService } from "../skills/skill-se
 import { JsonlLogWriter } from "../storage/jsonl-logger.js";
 import { attachmentArgvCost, expandAttachmentRefs } from "../storage/attachments.js";
 import { visiblePaths } from "../mcp/inspect-tools.js";
-import { buildCleanHandoffPrompt, CUT_MARK, fit } from "./clean-handoff.js";
+import { buildCleanHandoffPrompt, CUT_MARK, fit, roomBefore } from "./clean-handoff.js";
 import { buildDiffCommentPrompt, commentFits, type CommentText } from "./diff-comment-prompt.js";
 import type { Playbooks } from "./playbooks.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
@@ -107,6 +108,7 @@ export { clampCliPrompt } from "./verification-gate.js";
 const MAX_RECENT_LINES = 25;
 const MAX_RECENT_ERROR_LINES = 10;
 const DEFAULT_ADAPTER_ID = "codex-cli";
+const FOLLOW_UP_PROMPT_SUFFIX = ".follow-up";
 /** How long a merged task keeps its restore points. */
 const MERGED_CHECKPOINT_DAYS = 14;
 /** What the skill folders may take of the command line: the prompt is an argument too, and Windows allows about 32k in all. */
@@ -348,6 +350,7 @@ interface RunContext {
   rawPrompt: string;
   profile: TaskProfileId;
   permissionMode: PermissionMode;
+  followUpPermissionMode?: PermissionMode;
   /** Set when a fallback into Claude lowered Full auto to Auto-edit; persisted only after spawn commits. */
   permissionDowngraded?: boolean;
   workspace: Workspace;
@@ -1191,18 +1194,35 @@ export class RunOrchestrator {
   }
 
   async runDiffCommentFix(taskId: string, commentId: string): Promise<{ run: TaskRun; comment: DiffComment }> {
-    if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) {
-      throw new Error(`Task ${taskId} is busy`);
-    }
-    const task = this.deps.repo.getTask(taskId);
-    if (!task) throw new Error(`Task ${taskId} not found`);
-    // startTask is still bootstrapping while the task is queued or running without an active process.
-    if (["queued", "running", "verifying", "needs_approval"].includes(task.status)) throw new Error(`Task ${taskId} is busy`);
+    const task = this.followUpTask(taskId);
     const comment = this.deps.repo.getDiffComment(commentId);
     if (!comment || comment.taskId !== taskId) throw new Error(`Comment ${commentId} not found`);
+    const { run } = await this.runFollowUp(taskId, {
+      prompt: buildDiffCommentPrompt(comment, task.prompt),
+      permissionMode: comment.externalId ? "auto_edit" : (task.permissionMode ?? "auto_edit"),
+      diffCommentId: commentId
+    });
+    return { run, comment: this.deps.repo.getDiffComment(commentId)! };
+  }
+
+  private followUpTask(taskId: string): Task {
+    const task = this.deps.repo.getTask(taskId);
+    if (!task) throw Object.assign(new Error(`Task ${taskId} not found`), { code: "NOT_FOUND" });
+    // startTask is still bootstrapping while the task is queued or running without an active process.
+    if (this.isBusy(taskId) || ["queued", "running", "verifying", "needs_approval"].includes(task.status)) {
+      throw conflict(`Task ${taskId} is busy`);
+    }
+    return task;
+  }
+
+  async runFollowUp(taskId: string, input: { prompt: string; permissionMode: PermissionMode; diffCommentId?: string }): Promise<{ run: TaskRun }> {
+    const task = this.followUpTask(taskId);
+    const { prompt: rawPrompt, permissionMode, diffCommentId } = input;
+    const comment = diffCommentId === undefined ? null : this.deps.repo.getDiffComment(diffCommentId);
+    if (diffCommentId !== undefined && comment?.taskId !== taskId) throw new Error(`Comment ${diffCommentId} not found`);
     const { worktreePath, branchName } = task;
     // Checked before provider selection: spawning in a missing cwd raises ENOENT and would blame the provider.
-    if (!worktreePath || !fs.existsSync(worktreePath)) throw new Error("Task worktree directory does not exist");
+    if (!worktreePath || !fs.existsSync(worktreePath)) throw conflict("Task worktree directory does not exist");
     const workspace = this.deps.repo.getWorkspace(task.workspaceId);
     if (!workspace) throw new Error(`Workspace ${task.workspaceId} not found`);
 
@@ -1210,13 +1230,15 @@ export class RunOrchestrator {
       const skills = await this.taskSkills({ taskId, workspace }) ?? [];
       const chosen = selectedBlock(skills);
       // Also for a resumed session, as a failover would need both. Before anything changes, so the task stays as it is.
-      requireCommentFits(comment, chosen);
+      if (comment) requireCommentFits(comment, chosen);
+      else if (promptCost(rawPrompt) > roomBefore(chosen) - 2 * CUT_MARK) {
+        throw conflict("The failed checks and the selected skills do not fit in the prompt. Select fewer checks.");
+      }
       const acpConfig = loadAcpConfig(workspace.rootPath);
       const deniedAbsPaths = this.bootstrapManager.collectDeniedAbsPaths(workspace.rootPath, worktreePath, acpConfig);
       const lastRun = this.deps.repo.listTaskRuns(taskId).at(-1);
       const pool = this.deps.providerPool;
       const routed = lastRun ? this.deps.repo.insights.runRouting(lastRun.id) : null;
-      const rawPrompt = buildDiffCommentPrompt(comment, task.prompt);
       const autoRouting = lastRun?.selection?.mode === "pinned" ? await this.scoreTask(workspace, rawPrompt, "quick_fix") : null;
       const state = this.deps.repo.models.readTask(taskId);
       const pick = this.readyWorker(state);
@@ -1227,11 +1249,12 @@ export class RunOrchestrator {
       const auto = autoRouting?.route(adapter.id);
       const context = this.withWorkerModel({
         taskId,
-        // Carries the comment into failover and steering handoff prompts.
+        // Carries the request into failover and steering handoff prompts.
         rawPrompt,
         // A fix run edits files, so a read-only profile constraint must not follow it.
         profile: "quick_fix",
-        permissionMode: comment.externalId ? "auto_edit" : (task.permissionMode ?? "auto_edit"),
+        permissionMode: comment?.externalId ? "auto_edit" : permissionMode,
+        followUpPermissionMode: comment ? undefined : permissionMode,
         workspace,
         worktreePath,
         branchName: branchName ?? "",
@@ -1242,7 +1265,7 @@ export class RunOrchestrator {
         steering: [],
         acpConfig,
         deniedAbsPaths,
-        diffCommentId: comment.id,
+        diffCommentId: comment?.id ?? null,
         // A model name means nothing to another CLI.
         model: lastRun?.selection?.mode === "pinned" ? auto?.model ?? null : lastRun?.provider === adapter.id ? lastRun.model
           : this.deps.routingConfigLoader?.getConfig().tierModels[adapter.id]?.[routed?.tier ?? "balanced"] ?? null,
@@ -1250,7 +1273,7 @@ export class RunOrchestrator {
         tier: auto?.tier ?? routed?.tier ?? "balanced",
         score: auto?.score ?? routed?.score ?? null,
         // Text from outside may ask for what the user once approved, so nothing carries over to its fix.
-        approvedActions: comment.externalId ? new Set<string>() : this.approvedActions(taskId),
+        approvedActions: comment && !comment.externalId ? this.approvedActions(taskId) : new Set<string>(),
         circuitBreaker: null,
         skipVerification: false,
         skills
@@ -1264,10 +1287,13 @@ export class RunOrchestrator {
         const handoff = !resumeSessionId && pinned ? lastRun?.id : undefined;
         let prompt: Pick<LaunchRequest, "promptText" | "catalog">;
         if (handoff) {
-          prompt = await this.handoffPrompt(context, [], "Fix the review comment");
+          prompt = await this.handoffPrompt(context, [], comment ? "Fix the review comment" : "Fix the selected pull request checks");
         } else {
           const catalog = resumeSessionId ? await this.resumedCatalog(context, lastRun?.id) : await this.catalogFor(context);
-          prompt = { catalog, promptText: resumeSessionId ? rawPrompt : buildDiffCommentPrompt(comment, task.prompt, { chosen, catalog: catalog?.block }) };
+          const promptText = resumeSessionId ? rawPrompt : comment
+            ? buildDiffCommentPrompt(comment, task.prompt, { chosen, catalog: catalog?.block })
+            : [rawPrompt, chosen, catalog?.block].filter(Boolean).join("\n\n");
+          prompt = { catalog, promptText };
         }
         slotOwnedHere = false;
         const run = await this.launchRun(context, { ...prompt, reservation, resumeSessionId, handoffFromRunId: handoff });
@@ -1278,12 +1304,14 @@ export class RunOrchestrator {
           this.setTaskStatus(taskId, changed.status);
           this.emitEvent(taskId, null, "merge.failed", { summary: "Removed from the merge queue" });
         }
-        this.emitEvent(taskId, run.id, "diff.commented", {
-          summary: `${comment.filePath}:${comment.startLine}-${comment.endLine}`,
-          commentId: comment.id
-        });
+        if (comment) {
+          this.emitEvent(taskId, run.id, "diff.commented", {
+            summary: `${comment.filePath}:${comment.startLine}-${comment.endLine}`,
+            commentId: comment.id
+          });
+        }
         if (this.stopRequested.has(taskId)) await this.killActive(taskId);
-        return { run, comment: this.deps.repo.getDiffComment(comment.id)! };
+        return { run };
       } catch (err: unknown) {
         if (slotOwnedHere) pool!.releaseSlot(membership!.id);
         this.setTaskStatus(taskId, "failed");
@@ -2195,6 +2223,11 @@ export class RunOrchestrator {
     let spawnedAt = 0;
     try {
       writer = new JsonlLogWriter(tempRun.logPath);
+      if (context.followUpPermissionMode || context.diffCommentId) {
+        // Save the request before spawning so a fresh session can use it after a restart.
+        const prompt = clampCliPrompt(scrubSecretsAndPii(context.rawPrompt).text);
+        fs.writeFileSync(tempRun.logPath + FOLLOW_UP_PROMPT_SUFFIX, prompt, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      }
       const endpoint = adapter.capabilities.supportsMcpInjection ? this.deps.getMcpEndpoint?.() : null;
       const registry = this.skillRegistry();
       const tools = registry ? selectMcpTools(registry, context.profile) : null;
@@ -2381,7 +2414,8 @@ export class RunOrchestrator {
         if (context.permissionDowngraded) repo.setTaskPermissionMode(taskId, "auto_edit");
         const task = repo.updateTaskStatus(taskId, "running")!;
         const started = repo.appendEvent({ taskId, runId: tempRun.id, type: "run.started", logOffset: 0,
-          payload: { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification } });
+          payload: { provider: adapter.id, pid: child.pid, branchName, tier: context.tier, skipVerification: context.skipVerification,
+            ...(context.followUpPermissionMode && { followUpPermissionMode: context.followUpPermissionMode }) } });
         return { item, comment, task, started };
       });
     } catch (err: unknown) {
@@ -2704,12 +2738,13 @@ export class RunOrchestrator {
       ? hits.find((entry) => entry.kind === "secret_access")
       : hits[0];
     if (hit && !active.context.approvedActions.has(hit.fingerprint)) {
-      const externalComment = Boolean(active.context.diffCommentId && this.deps.repo.getDiffComment(active.context.diffCommentId)?.externalId);
+      const externalContent = active.context.followUpPermissionMode !== undefined ||
+        Boolean(active.context.diffCommentId && this.deps.repo.getDiffComment(active.context.diffCommentId)?.externalId);
       this.pauseRun(active, { kind: "permission", title: `Permission required: ${hit.kind}`,
         detail: hit.detail, fingerprint: hit.fingerprint }, {
         fingerprint: hit.fingerprint, kind: hit.kind,
         ...(hit.commandHashes?.length ? { commandHashes: hit.commandHashes } : {}),
-        ...(externalComment ? { externalComment: true } : {})
+        ...(externalContent ? { externalComment: true } : {})
       });
       return;
     }
@@ -2837,9 +2872,12 @@ export class RunOrchestrator {
     if (switchToFullAuto === true && (initial.kind !== "permission" || decision !== "approved")) {
       throw Object.assign(new Error("Switching to Full auto is only available when approving a permission request."), { code: "BAD_REQUEST" });
     }
-    if (switchToFullAuto === true && (initial.payload.externalComment === true ||
-        Boolean(initial.runId && repo.findDiffCommentByRunId(initial.runId)?.externalId))) {
-      throw Object.assign(new Error("Switching to Full auto is not available while fixing an imported review comment."), { code: "BAD_REQUEST" });
+    if (switchToFullAuto === true) {
+      const externalComment = initial.runId && repo.findDiffCommentByRunId(initial.runId)?.externalId;
+      if (externalComment || initial.payload.externalComment === true) {
+        const source = externalComment ? "an imported review comment" : "a GitHub check";
+        throw Object.assign(new Error(`Switching to Full auto is not available while fixing ${source}.`), { code: "BAD_REQUEST" });
+      }
     }
     if (initial.kind === "quota_reached") {
       if (decision !== "approved" || !selection) {
@@ -2928,22 +2966,38 @@ export class RunOrchestrator {
     const pool = this.deps.providerPool;
     const routed = previous ? this.deps.repo.insights.runRouting(previous.id) : null;
     const state = quota?.state ?? this.deps.repo.models.readTask(taskId);
+    const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
+    const comment = quota?.continuation.commentId ? this.deps.repo.getDiffComment(quota.continuation.commentId) :
+      previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
+    const followUpPermissionMode = item.kind === "merge_conflict" ? undefined
+      : PermissionModeSchema.safeParse(started?.payload.followUpPermissionMode).data;
+    const followUpComment = item.kind === "merge_conflict" ? null : comment;
+    const profile = followUpPermissionMode || followUpComment ? "quick_fix" : task.profile;
+    let savedPrompt: string | undefined;
+    if (!paused && previous && (followUpPermissionMode || followUpComment)) {
+      try {
+        savedPrompt = fs.readFileSync(previous.logPath + FOLLOW_UP_PROMPT_SUFFIX, "utf8");
+      } catch (err: unknown) {
+        // Older runs may not have saved a prompt.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
+    if (followUpPermissionMode && !paused && savedPrompt === undefined) {
+      throw conflict("The check fix prompt is unavailable. Start the check fix again.");
+    }
+    const rawPrompt = (item.kind === "merge_conflict" ? undefined : paused?.context.rawPrompt) ?? savedPrompt ??
+      (followUpComment ? buildDiffCommentPrompt(followUpComment, task.prompt) : task.prompt);
     const autoRouting = previous?.selection?.mode === "pinned" && (state.nextSelection ?? state.selection).mode === "auto"
-      ? await this.scoreTask(workspace, task.prompt, task.profile) : null;
+      ? await this.scoreTask(workspace, rawPrompt, profile) : null;
     const pick = this.readyWorker(state);
     const membership = pick.kind === "ready" ? pick.membership
       : pool?.selectMembership({ quotaContinuation: Boolean(quota), preferredId: previous?.membershipId ?? undefined, ...this.accountOptions(autoRouting?.tier ?? routed?.tier) }) ?? null;
     if (pool && !membership) throw new Error("No eligible provider membership is available");
     const adapter = this.resolveAdapter(membership?.adapter ?? previous?.provider ?? DEFAULT_ADAPTER_ID);
     const acpConfig = loadAcpConfig(workspace.rootPath);
-    const started = this.deps.repo.listEventsByTask(taskId).find((event) => event.runId === previous?.id && event.type === "run.started");
-    const comment = quota?.continuation.commentId ? this.deps.repo.getDiffComment(quota.continuation.commentId) :
-      previous ? this.deps.repo.findDiffCommentByRunId(previous.id) : null;
     const storedTier = started?.payload.tier;
     let context: RunContext = {
-      taskId, profile: comment && quota ? "quick_fix" : task.profile, workspace, worktreePath: task.worktreePath,
-      // After a restart as well, the fix of a comment needs the comment. Resolving a conflict is not that fix.
-      rawPrompt: comment && item.kind !== "merge_conflict" ? buildDiffCommentPrompt(comment, task.prompt) : task.prompt,
+      taskId, profile, workspace, worktreePath: task.worktreePath,
       branchName: task.branchName ?? "", attemptHandoffs: 0,
       triedMemberships: new Set(membership ? [membership.id] : []), steering: quota?.continuation.instructions ?? [],
       diffCommentId: comment?.id ?? null,
@@ -2951,8 +3005,10 @@ export class RunOrchestrator {
       skipVerification: started?.payload.skipVerification === true,
       model: previous?.model ?? null, effort: previous?.effort ?? null, score: routed?.score ?? null, skills: [],
       ...paused?.context,
+      rawPrompt,
+      followUpPermissionMode,
       ...(() => {
-        const base = comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit");
+        const base = followUpPermissionMode ?? (comment?.externalId && item.kind !== "merge_conflict" ? "auto_edit" : (task.permissionMode ?? "auto_edit"));
         return previous && previous.provider !== adapter.id
           ? this.claudeFallbackMode(previous.provider, adapter.id, base)
           : { permissionMode: base, permissionDowngraded: false };
@@ -2969,8 +3025,8 @@ export class RunOrchestrator {
     }
     context = this.withWorkerModel(context, state, pick);
     const reservation = this.reserveWorker(membership);
-    // The fix of an outside comment keeps to what was approved during it.
-    if (context.diffCommentId && this.deps.repo.getDiffComment(context.diffCommentId)?.externalId) {
+    // A fix based on GitHub content keeps to what was approved during it.
+    if (followUpPermissionMode || (context.diffCommentId && this.deps.repo.getDiffComment(context.diffCommentId)?.externalId)) {
       const approved = item.kind === "permission" ? [item.payload.fingerprint as string] : [];
       context.approvedActions = new Set([...paused?.context.approvedActions ?? [], ...approved]);
     }

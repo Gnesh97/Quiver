@@ -2,6 +2,34 @@ import { z } from "zod";
 
 export const MAX_GITHUB_ENTITY_REFS = 15;
 
+export const GithubCheckSchema = z.object({
+  name: z.string(),
+  bucket: z.string(),
+  link: z.string()
+});
+
+export const FailedCheckSchema = z.object({ name: z.string(), url: z.string(), log: z.string() });
+export type FailedCheck = z.infer<typeof FailedCheckSchema>;
+
+export const FixChecksInputSchema = z.object({ names: z.array(z.string().min(1)).min(1).max(5) });
+
+export const GithubDatabaseIdSchema = z.string().regex(/^[1-9]\d*$/);
+
+export const GithubReviewThreadsPageSchema = z.object({
+  data: z.object({
+    repository: z.object({
+      pullRequest: z.object({
+        reviewThreads: z.object({
+          nodes: z.array(z.object({
+            isResolved: z.boolean(),
+            comments: z.object({ nodes: z.array(z.object({ fullDatabaseId: GithubDatabaseIdSchema.nullable() })) })
+          }))
+        })
+      })
+    })
+  })
+});
+
 export const GithubRepoSchema = z
   .string()
   .trim()
