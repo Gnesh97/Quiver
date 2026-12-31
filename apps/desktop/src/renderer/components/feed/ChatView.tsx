@@ -57,8 +57,8 @@ interface ChatViewProps {
   onQuote?: (text: string) => void;
   onBranch?: (messageId: string) => void;
   warningFor: (task: Task) => string | null;
-  /** What the lead asked for in this conversation and still needs an answer. */
-  requests: ReactNode[];
+  /** The cards for what the lead asked for in this conversation, each with the time it was asked. */
+  requests: { key: string; at: string; node: ReactNode }[];
 }
 
 /** Only your own words get a surface; replies read as the page's text. */
@@ -67,6 +67,26 @@ const messageClasses: Record<ChatMessage["role"], string> = {
   assistant: "self-start",
   system: "self-center text-center text-xs text-attention"
 };
+
+/**
+ * The message each card stays under: the reply of the turn that asked for it. A card whose reply
+ * has not come yet has no place and stays at the end.
+ */
+function requestPlaces(messages: ChatMessage[], requests: ChatViewProps["requests"]) {
+  const places = new Map<string, ChatViewProps["requests"]>();
+  const tail: ChatViewProps["requests"] = [];
+  for (const request of requests) {
+    let next = messages.findIndex((message) => message.createdAt >= request.at);
+    // A notice, such as a change of account, can come before the reply. A stopped or failed turn has none:
+    // the next reply can belong to a task summary, so the card stays at the notice.
+    while (messages[next]?.role === "system" && !/^Lead turn (stopped|failed)/.test(messages[next]!.content)) next++;
+    // A turn that left no reply ends where the next message of the user begins.
+    const anchor = messages[next]?.role === "user" ? messages[next - 1] : messages[next];
+    if (!anchor) tail.push(request);
+    else places.set(anchor.id, [...(places.get(anchor.id) ?? []), request]);
+  }
+  return { places, tail };
+}
 
 const prose = "whitespace-pre-wrap break-words text-sm leading-6";
 const attachmentContext: EntityParseContext = {};
@@ -337,17 +357,23 @@ export function ChatView(props: ChatViewProps) {
   }, [messages, streamingText, props.tasks, props.loading, showMessages, requests.length]);
 
   // A request grows while its files are read and when it has a question.
-  const requestsRef = useRef<HTMLDivElement | null>(null);
-  const hasRequests = requests.length > 0;
+  const requestKeys = requests.map((request) => request.key).join();
   useEffect(() => {
-    if (!showMessages || !requestsRef.current) return;
+    if (!showMessages || !requestKeys) return;
     const observer = new ResizeObserver(() => {
       const el = feedRef.current;
       if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
     });
-    observer.observe(requestsRef.current);
+    for (const card of feedRef.current?.querySelectorAll("[data-request]") ?? []) observer.observe(card);
     return () => observer.disconnect();
-  }, [hasRequests, showMessages]);
+  }, [requestKeys, showMessages]);
+
+  const { places, tail } = requestPlaces(messages, requests);
+  // Cards are siblings of the messages, so that one keeps its state when its reply arrives.
+  // Too long to be read out whole when it arrives.
+  const requestCard = (request: ChatViewProps["requests"][number]) => (
+    <div key={`request-${request.key}`} data-request aria-live="off" className="flex shrink-0 flex-col">{request.node}</div>
+  );
 
   const workers = props.activeWorkers && (
     <ActiveWorkersCard
@@ -394,7 +420,8 @@ export function ChatView(props: ChatViewProps) {
           className="relative min-h-0 w-full flex-1 overflow-y-auto outline-none"
         >
           <div className="mx-auto w-full max-w-[760px] flex min-w-0 flex-col gap-6 px-4 py-6">
-            {messages.map((message, index) => (
+            {/* One list, so that a card is not built again when it gets its place. */}
+            {[...messages.flatMap((message, index) => [
               <div key={message.id} className="flex flex-col gap-2">
                 {message.role === "assistant"
                   ? (
@@ -440,18 +467,18 @@ export function ChatView(props: ChatViewProps) {
                       onSummarize={() => props.onSummarizeTask(task.id)} onDiscard={() => props.onDiscardTask(task.id)} />
                   );
                 })}
-              </div>
-            ))}
-            {streamingText && <div aria-busy="true"><Markdown text={streamingText}
-              entityContext={streamingText.includes("@attachment:") ? attachmentContext : undefined} /></div>}
-            {running && !paused && !streamingText && (
-              <p className="self-start text-xs tabular-nums text-muted-foreground thinking-shimmer" title={formatFullTimestamp(startMs)}>
+              </div>,
+              ...(places.get(message.id) ?? []).map(requestCard)
+            ]),
+            streamingText && <div key="streaming" aria-busy="true"><Markdown text={streamingText}
+              entityContext={streamingText.includes("@attachment:") ? attachmentContext : undefined} /></div>,
+            running && !paused && !streamingText && (
+              <p key="thinking" className="self-start text-xs tabular-nums text-muted-foreground thinking-shimmer" title={formatFullTimestamp(startMs)}>
                 <span className="sr-only">Thinking</span>
                 <span ref={thinkingRef} aria-hidden="true" />
               </p>
-            )}
-            {/* Too long to be read out whole when it arrives. */}
-            {hasRequests && <div ref={requestsRef} aria-live="off" className="flex shrink-0 flex-col gap-3">{requests}</div>}
+            ),
+            ...tail.map(requestCard)]}
           </div>
         </div>
         </div>
