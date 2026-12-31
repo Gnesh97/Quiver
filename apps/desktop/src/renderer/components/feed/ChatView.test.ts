@@ -129,11 +129,27 @@ describe("ChatView", () => {
       messages: [message],
       running: true,
       streamingText: "Streaming `src`",
-      requests: [createElement("p", { key: "request" }, "Request")]
+      requests: [{ key: "request", at: "9999", node: createElement("p", null, "Request") }]
     });
     expect(html).toMatch(/role="log"[^>]*class="[^"]*overflow-y-auto[^"]*"><div class="[^"]*mx-auto w-full max-w-\[760px\][^"]*gap-6[^"]*px-4/);
-    expect(html).toMatch(/>Hello<[\s\S]*aria-busy="true"[\s\S]*>Request<\/p><\/div><\/div>/);
+    expect(html).toMatch(/>Hello<[\s\S]*aria-busy="true"[\s\S]*>Request<\/p><\/div><\/div><\/div>/);
     expect(html).toMatch(/<code class="[^"]*px-1\.5 py-0\.5[^"]*">src<\/code>/);
+  });
+
+  it("keeps a card under the reply of the turn that asked for it", () => {
+    const at = (id: string, role: "user" | "assistant" | "system", second: number, content: string) =>
+      ({ ...message, id, role, content, createdAt: `2026-01-01T00:00:0${second}.000Z` });
+    const card = (key: string, second: number) =>
+      ({ key, at: `2026-01-01T00:00:0${second}.000Z`, node: createElement("p", null, key) });
+    const html = renderChat({
+      messages: [at("1", "user", 1, "ask"), at("2", "assistant", 3, "reply"), at("3", "user", 4, "again"),
+        at("4", "user", 6, "more"), at("5", "assistant", 7, "later"),
+        at("6", "system", 9, "switched"), at("7", "assistant", 9, "after switch")],
+      requests: [card("replied", 2), card("unanswered", 5), card("handed over", 8), { ...card("waiting", 9), at: "2026-01-01T00:00:09.500Z" }]
+    });
+    const order = [">reply<", ">replied<", ">again<", ">unanswered<", ">more<", ">later<", ">after switch<", ">handed over<", ">waiting<"].map((text) => html.indexOf(text));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order).not.toContain(-1);
   });
 });
 

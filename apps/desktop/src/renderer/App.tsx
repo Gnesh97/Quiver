@@ -925,16 +925,16 @@ export function App() {
                 onDiscardTask={(taskId) => void handleDiscardTask(taskId)}
                 onSummarizeTask={(taskId) => void handleChatTurn(() => daemonApi.summarizeTaskInChat(conn, activeChat.id, taskId))}
                 requests={[
-                  ...chatInstalls.map((request) => (
-                    <InstallCard key={request.id} conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
+                  ...chatInstalls.map((request) => ({ key: request.id, at: request.createdAt, node: (
+                    <InstallCard conn={conn} request={request} installs={skillInstalls} workspaces={workspaces} openWorkspaceId={selectedWs}
                       onGone={() => document.querySelector<HTMLElement>("[role=log]")?.focus()} />
-                  )),
-                  ...visibleChecks.map((check) => (
-                    <CheckCard key={check.id} check={check}
+                  ) })),
+                  ...visibleChecks.map((check) => ({ key: check.id, at: check.createdAt, node: (
+                    <CheckCard check={check}
                       busy={activeChat.status === "running" || runningCheckId !== null}
                       onRun={() => void handleRunCheck(check.id)}
                       onDismiss={() => void handleDismissCheck(check.id)} />
-                  ))
+                  ) }))
                 ]}
               />
           ) : (
