@@ -849,7 +849,8 @@ export class RunOrchestrator {
     return this.deps.repo.runInTransaction(() => {
       options.assertCanDispatch?.();
       const task = this.deps.repo.createTask({ workspaceId: workspace.id, prompt, profile: options.profile,
-        baseBranch: options.fromCheckpoint ? workspace.mainBranch : undefined,
+        // The base this request was checked against; a queued task must not follow a later change.
+        baseBranch: workspace.mainBranch,
         permissionMode: options.permissionMode,
         chatSessionId: options.chatSessionId, parentCheckpointId: options.fromCheckpoint?.id, issueNumber: options.issueNumber,
         pullRequest: options.pullRequest, selection: options.selection, dispatchTurnId: options.dispatchTurnId, dispatchKey: options.dispatchKey,
@@ -1605,7 +1606,7 @@ export class RunOrchestrator {
         taskId: task.id,
         worktreeRoot: path.join(this.deps.dataDir, "worktrees", workspace.id)
       });
-      this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName, workspace.mainBranch);
+      this.deps.repo.setTaskWorktree(task.id, worktreePath, branchName);
       created = { worktreePath, branchName, acpConfig: null };
       // Before the bootstrap: the snapshot commit must never be on a branch that could be merged.
       if (fromCheckpoint) await this.deps.worktreeManager.unstageSnapshot(worktreePath);

@@ -315,12 +315,14 @@ it("lists local branches and changes the workspace base independently of existin
     expect((await change("missing")).status).toBe(400);
     const task = repo.createTask({ workspaceId: workspace.id, prompt: "p" });
     const updated = await change("main");
+    // A task that has not started yet keeps the base it was created on.
+    expect(repo.getTask(task.id)?.baseBranch).toBe("dev");
     expect(updated.status).toBe(200);
     expect(await updated.json()).toEqual(repo.getWorkspace(workspace.id));
-    repo.setTaskWorktree(task.id, path.join(workspace.rootPath, "task"), "acp/task", "main");
+    repo.setTaskWorktree(task.id, path.join(workspace.rootPath, "task"), "acp/task");
     expect((await change("dev")).status).toBe(200);
     expect(repo.getWorkspace(workspace.id)?.mainBranch).toBe("dev");
-    expect(repo.getTask(task.id)?.baseBranch).toBe("main");
+    expect(repo.getTask(task.id)?.baseBranch).toBe("dev");
   } finally {
     db.close();
   }
