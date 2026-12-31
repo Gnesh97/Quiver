@@ -352,6 +352,8 @@ export const CreateWorkspaceInputSchema = z.object({
 });
 export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
 
+export const UpdateMainBranchInputSchema = z.strictObject({ mainBranch: z.string().min(1) });
+
 export const FileRefDestinationSchema = z.enum(["chat", "worker"]).default("worker");
 export type FileRefDestination = z.infer<typeof FileRefDestinationSchema>;
 

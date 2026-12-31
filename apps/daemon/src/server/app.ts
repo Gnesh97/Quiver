@@ -35,6 +35,7 @@ import {
   UpdateAttachedFoldersInputSchema,
   UpdateChatSessionInputSchema,
   UpdateDiffCommentInputSchema,
+  UpdateMainBranchInputSchema,
   UpdateSelectionInputSchema,
   UpdateVaultConfigInputSchema,
   UpdateWorkspaceVaultInputSchema,
@@ -308,6 +309,32 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to create workspace" }, 409);
     }
+  });
+
+  app.get("/api/workspaces/:id/branches", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const branches = await deps.worktreeManager.listLocalBranches(workspace.rootPath);
+    return c.json({ branches });
+  });
+
+  app.put("/api/workspaces/:id/main-branch", async (c) => {
+    const workspace = deps.repo.getWorkspace(c.req.param("id"));
+    if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+    const parsed = UpdateMainBranchInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const { mainBranch } = parsed.data;
+    const branches = await deps.worktreeManager.listLocalBranches(workspace.rootPath);
+    if (!branches.includes(mainBranch)) return c.json({ error: "Local branch not found" }, 400);
+    if (deps.repo.listTasks().some((task) =>
+      task.workspaceId === workspace.id && task.status !== "done" && task.worktreePath
+    )) {
+      return c.json({ error: "Finish tasks with worktrees before changing the main branch" }, 409);
+    }
+    deps.repo.setWorkspaceMainBranch(workspace.id, mainBranch);
+    const updated = deps.repo.getWorkspace(workspace.id)!;
+    broadcast({ kind: "workspace.updated", workspace: updated });
+    return c.json(updated);
   });
 
   app.put("/api/workspaces/:id/attached-folders", async (c) => {

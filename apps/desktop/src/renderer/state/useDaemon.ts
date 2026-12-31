@@ -71,6 +71,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   const [conn, setConn] = useState<DaemonConnection | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [savingMainBranch, setSavingMainBranch] = useState(false);
   const [savingAttachedFolders, setSavingAttachedFolders] = useState(false);
   const [attachedFoldersError, setAttachedFoldersError] = useState<string | null>(null);
   const clearAttachedFoldersError = useCallback(() => setAttachedFoldersError(null), []);
@@ -945,6 +946,21 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
+  async function handleUpdateMainBranch(workspaceId: string, mainBranch: string) {
+    if (!conn || savingMainBranch) return;
+    setError(null);
+    setSavingMainBranch(true);
+    try {
+      const workspace = await daemonApi.updateMainBranch(conn, workspaceId, mainBranch);
+      setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? workspace : w)));
+      if (selectedWsRef.current === workspace.id) invalidatePreview();
+    } catch (e: unknown) {
+      setError(errorMessage(e));
+    } finally {
+      setSavingMainBranch(false);
+    }
+  }
+
   async function handleUpdateAttachedFolders(workspaceId: string, folders: AttachedFolderInput[]): Promise<boolean> {
     if (!conn || savingAttachedFolders) return false;
     setAttachedFoldersError(null);
@@ -1493,6 +1509,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleBranchChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
+    savingMainBranch, handleUpdateMainBranch,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,

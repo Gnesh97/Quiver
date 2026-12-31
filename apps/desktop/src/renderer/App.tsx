@@ -192,6 +192,7 @@ export function App() {
   const {
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId,
+    savingMainBranch, handleUpdateMainBranch,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
@@ -1127,8 +1128,9 @@ export function App() {
             />
           </>)}
           <div className="mt-auto shrink-0">
-            <ComposerContextStrip workspaces={workspaces} project={project} tasks={tasks}
+            <ComposerContextStrip conn={conn} workspaces={workspaces} project={project} tasks={tasks}
               onSelectWorkspace={selectWorkspace} onAddWorkspace={handleAddWorkspace} onSelectTask={selectSidebarTask}
+              onSelectBaseBranch={handleUpdateMainBranch} savingMainBranch={savingMainBranch} onError={setError}
               onReloadSettings={project ? () => handleSyncConfig() : undefined}
               onOpenVsCode={canOpenWorktree ? handleOpenVsCode : undefined}
               showSendHint={view !== "specs" && !blocked} />
