@@ -16,6 +16,7 @@ import {
   RuntimeInfoSchema,
   SendChatMessageInputSchema,
   SkillNameSchema,
+  SteerTaskInputSchema,
   TaskProfileIdSchema,
   UpdateChatSessionInputSchema,
   type CreateTaskInput,
@@ -315,9 +316,9 @@ export function createLeadMcpServer(deps: McpServerDeps, workspaceId: string, ch
   if (!report) server.registerTool(
     "acp_steer_task",
     {
-      title: "Steer Running Worker Task",
-      description: "Send mid-flight steering instructions to an active worker task in this workspace.",
-      inputSchema: { taskId: id, instruction: prompt },
+      title: "Steer Worker Task",
+      description: "Guide a running worker or append an instruction to a queued task in this workspace. Queued tasks return a null runId.",
+      inputSchema: { taskId: id, instruction: SteerTaskInputSchema.shape.instruction },
       annotations: WRITE
     },
     async ({ taskId, instruction }) => {

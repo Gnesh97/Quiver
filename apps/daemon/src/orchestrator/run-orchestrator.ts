@@ -519,6 +519,16 @@ const AGY_HINT = "# Files\nRead, search and list files with your file tools, not
 const testHint = (commands: string[]): string =>
   `# Tests\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
 
+function launchHints(context: RunContext, workspace: Workspace) {
+  const { adapter, profile, permissionMode } = context;
+  const agy = adapter.id === "antigravity-cli";
+  const testCommands = profile === "cross_review" || (agy && permissionMode === "ask") || adapter.id === "codex-cli"
+    ? [] : approvedTestCommands(workspace);
+  const coreHint = [agy && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
+    .filter(Boolean).map((block) => `\n\n${block}`).join("");
+  return { testCommands, coreHint };
+}
+
 const conflict = (message: string): Error => Object.assign(new Error(message), { code: "CONFLICT" });
 
 function inboxConflict(): Error {
@@ -1326,23 +1336,39 @@ export class RunOrchestrator {
   }
 
   private steerable(taskId: string): ActiveRun {
-    if (this.transitioning.has(taskId)) throw new Error(`Task ${taskId} is already in transition`);
+    if (this.transitioning.has(taskId)) throw conflict(`Task ${taskId} is already in transition`);
     const active = this.activeByTask.get(taskId);
     if (!active || active.stopMode !== "none") throw new Error(`Task ${taskId} has no active run to steer`);
     return active;
   }
 
   /** `skills` are added to the task. A later handoff needs all of its skills, so all of them must fit. */
-  async steerTask(taskId: string, instruction: string, skills: SkillRef[] = [], selection?: ModelSelection): Promise<{ runId: string }> {
-    let active = this.steerable(taskId);
+  async steerTask(taskId: string, instruction: string, skills: SkillRef[] = [], selection?: ModelSelection): Promise<{ runId: string | null }> {
+    const { repo } = this.deps;
+    if (this.deletingTasks.has(taskId)) throw conflict("The task is being deleted.");
+    if (repo.getTask(taskId)?.status === "queued" && !this.transitioning.has(taskId) && !this.activeByTask.has(taskId)) {
+      if (skills.length || selection) throw conflict("Skills and models can be changed once the task starts.");
+      // The scheduler reads the prompt and registers its transition synchronously.
+      const { task, event } = repo.runInTransaction(() => {
+        repo.appendTaskPrompt(taskId, instruction);
+        const event = repo.appendEvent({ taskId, runId: null, type: "run.steered", payload: { summary: instruction }, logOffset: null });
+        return { task: repo.getTask(taskId)!, event };
+      });
+      this.broadcast({ kind: "task.updated", task });
+      this.broadcast({ kind: "event", event });
+      return { runId: null };
+    }
+
+    const active = this.steerable(taskId);
     let addedSkills: FrozenSkill[] = [];
     const withAdded = <T extends SkillRef>(known: T[]) => mergeByName<T | FrozenSkill>(known, addedSkills);
     if (skills.length && this.deps.skills) {
       // Before the run is stopped, so that a refusal changes nothing.
       const { workspace, profile, rawPrompt, steering, skills: known } = active.context;
       addedSkills = await this.deps.skills.resolve(skills, workspace);
+      if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
+      this.steerable(taskId);
       if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("Remove one or shorten the note");
-      active = this.steerable(taskId);
     }
 
     return this.withTransition(taskId, async () => {
@@ -2039,12 +2065,7 @@ export class RunOrchestrator {
     const preparePrompt = () => {
       // Read again: the user may have changed folder access or command approval since the task started.
       const currentWorkspace = repo.getTaskWorkspace(repo.getTask(taskId)!) ?? workspace;
-      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
-        : approvedTestCommands(currentWorkspace);
-      const coreHint = [
-        adapter.id === "antigravity-cli" && AGY_HINT,
-        testCommands.length > 0 && testHint(testCommands)
-      ].filter(Boolean).map((block) => `\n\n${block}`).join("");
+      const { testCommands, coreHint } = launchHints(context, currentWorkspace);
       const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
       const { text: promptText, dirs } = expand(request.promptText);
       const requiredText = request.requiredPromptText && expand(request.requiredPromptText).text;
@@ -3330,9 +3351,9 @@ export class RunOrchestrator {
   }
 
   private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog" | "attachmentDirs">>> {
+    const task = this.deps.repo.getTask(context.taskId);
     let diff: string;
     try {
-      const task = this.deps.repo.getTask(context.taskId);
       diff = await this.deps.worktreeManager.getDiff(context.worktreePath, taskDiffBase(task, context.workspace.mainBranch));
     } catch {
       diff = "(diff unavailable; inspect the worktree directly)";
@@ -3342,7 +3363,13 @@ export class RunOrchestrator {
     const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, context.workspace.id);
     const original = expand(context.rawPrompt);
     const steering = context.steering.map(expand);
+    const attachmentDirs = [...original.dirs, ...steering.flatMap(note => note.dirs)];
+    const workspace = task && this.deps.repo.getTaskWorkspace(task) || context.workspace;
+    const overhead = steering.length && context.adapter.id !== "codex-cli"
+      ? promptCost(launchHints(context, workspace).coreHint) + attachmentArgvCost([...new Set(attachmentDirs)])
+      : 0;
     const promptText = buildCleanHandoffPrompt({
+      overhead,
       originalPrompt: original.text,
       diff: scrubSecretsAndPii(diff).text,
       recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
@@ -3358,7 +3385,7 @@ export class RunOrchestrator {
           ? "Do not edit files. This task is a read-only cross-review."
           : undefined
     });
-    return { promptText, catalog, attachmentDirs: [...original.dirs, ...steering.flatMap(note => note.dirs)] };
+    return { promptText, catalog, attachmentDirs };
   }
 
   setTaskStatus(taskId: string, status: Task["status"]): void {

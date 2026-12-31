@@ -177,12 +177,12 @@ describe("account routing", () => {
     await vi.waitFor(() => expect(t.repo.getTaskRun(run.id)?.externalSessionId).toBe("claude-thread"));
     const first = await t.orchestrator.steerTask(task.id, "keep going");
     expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "claude-thread", model: PINNED.primary.model, effort: "low" }));
-    await vi.waitFor(() => expect(t.repo.getTaskRun(first.runId)?.externalSessionId).toBe("claude-thread"));
+    await vi.waitFor(() => expect(t.repo.getTaskRun(first.runId!)?.externalSessionId).toBe("claude-thread"));
     const changed = { ...PINNED, primary: { ...PINNED.primary, model: "claude-sonnet-5-6" } } as const;
     const second = await t.orchestrator.steerTask(task.id, "try the new model", [], changed);
     expect(resume).toHaveBeenCalledTimes(1);
     expect(fresh).toHaveBeenLastCalledWith(expect.objectContaining({ model: changed.primary.model, prompt: expect.stringContaining("try the new model") }));
-    expect(t.repo.getTaskRun(second.runId)).toMatchObject({ externalSessionId: null, model: changed.primary.model, handoffFromRunId: first.runId });
+    expect(t.repo.getTaskRun(second.runId!)).toMatchObject({ externalSessionId: null, model: changed.primary.model, handoffFromRunId: first.runId });
   });
 
   it("rejects legacy routing fields that would bypass the Worker pin", async () => {

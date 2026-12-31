@@ -642,7 +642,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const { instruction, skills, selection } = parsed.data;
     try {
       const { runId } = await deps.orchestrator.steerTask(task.id, instruction, skills, selection);
-      return c.json({ ok: true, runId });
+      return c.json<{ ok: true; runId: string | null }>({ ok: true, runId });
     } catch (err: unknown) {
       return codedError(c, err, 409);
     }

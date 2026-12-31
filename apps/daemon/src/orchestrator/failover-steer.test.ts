@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { classifyError, getAdapter } from "@acp/adapters";
-import { isProcessAlive, ProvidersConfigLoader, spawnProcess, WorktreeManager } from "@acp/core";
+import { isProcessAlive, killProcessTree, loadAcpConfig, ProvidersConfigLoader, spawnProcess, WorktreeManager } from "@acp/core";
 import { TASK_PROFILES, type AdapterContract, type ModelSelection, type WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
 import { runMigrations } from "../db/migrate.js";
@@ -12,22 +12,30 @@ import { DaemonRepository } from "../db/repository.js";
 import { DagScheduler } from "./dag-scheduler.js";
 import { ProviderPool } from "./provider-pool.js";
 import { RunOrchestrator } from "./run-orchestrator.js";
+import { cleanup as cleanupSkills, hasSession, HANGS as SKILL_WORKER, ref, setup as setupSkills, write } from "./run-skills.test.setup.js";
 import { copyTemplateRepo } from "./test-git-template.js";
 
 vi.mock("@acp/core", async (original) => {
   const core = await original<typeof import("@acp/core")>();
-  return { ...core, spawnProcess: vi.fn(core.spawnProcess) };
+  return { ...core, spawnProcess: vi.fn(core.spawnProcess), killProcessTree: vi.fn(core.killProcessTree) };
 });
 
 const realSpawn = vi.mocked(spawnProcess).getMockImplementation()!;
+
+// These fixtures have no descendants. Keep the real tree kill for the grandchild regression.
+function stopSingleWorker(): void {
+  vi.mocked(killProcessTree).mockImplementation(async (pid) => {
+    if (isProcessAlive(pid)) process.kill(pid, "SIGTERM");
+  });
+}
 
 const tmpDirs: string[] = [];
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   while (cleanups.length > 0) await cleanups.pop()!();
+  vi.restoreAllMocks();
   while (tmpDirs.length > 0) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
 });
 
@@ -590,6 +598,130 @@ describe("Worker quota pauses", () => {
 });
 
 describe("RunOrchestrator failover and steering", () => {
+  it.each(["saved start", "spec/DAG"])("appends queued notes in order for a %s before the scheduler starts it", async (kind) => {
+    const calls = newCalls();
+    const h = setup({ "codex-cli": mockAdapter("codex-cli", SUCCEEDS, calls) });
+    const spec = h.repo.createArtifact({ workspaceId: h.ws.id, taskId: null, kind: "spec", title: "Spec", payload: {} });
+    const task = h.repo.createTask({
+      workspaceId: h.ws.id, prompt: "fix it",
+      ...(kind === "saved start" ? { queuedStart: { provider: "codex-cli" } } : { specArtifactId: spec.id })
+    });
+    const first = h.orchestrator.steerTask(task.id, "use pnpm");
+    const second = h.orchestrator.steerTask(task.id, "run tests");
+    const prompt = "fix it\n\nAdditional instruction:\nuse pnpm\n\nAdditional instruction:\nrun tests";
+    const savedPrompt = h.repo.getTask(task.id)?.prompt;
+    await expect(Promise.all([first, second])).resolves.toEqual([{ runId: null }, { runId: null }]);
+    expect(savedPrompt).toBe(prompt);
+    expect(h.repo.listTaskRuns(task.id)).toEqual([]);
+    expect(h.repo.listEventsByTask(task.id)).toMatchObject([
+      { type: "run.steered", runId: null, payload: { summary: "use pnpm" } },
+      { type: "run.steered", runId: null, payload: { summary: "run tests" } }
+    ]);
+    expect(h.messages).toContainEqual(expect.objectContaining({ kind: "task.updated", task: expect.objectContaining({ prompt }) }));
+
+    const scheduler = new DagScheduler({ repo: h.repo, orchestrator: h.orchestrator, worktreeManager: h.worktrees });
+    await scheduler.tick(h.ws.id);
+    await scheduler.stop();
+    expect(calls.build[0]).toContain(prompt);
+  });
+
+  it("rejects queued skill and model changes without saving the note", async () => {
+    const h = setup({});
+    const task = h.repo.createTask({ workspaceId: h.ws.id, prompt: "fix it", queuedStart: {} });
+    const error = { code: "CONFLICT", message: "Skills and models can be changed once the task starts." };
+    await expect(h.orchestrator.steerTask(task.id, "go", [ref("late")])).rejects.toMatchObject(error);
+    await expect(h.orchestrator.steerTask(task.id, "go", [], PINNED)).rejects.toMatchObject(error);
+    expect(h.repo.getTask(task.id)?.prompt).toBe("fix it");
+    expect(h.repo.listEventsByTask(task.id)).toEqual([]);
+  });
+
+  it("rejects a note during queued startup after the prompt has been read", async () => {
+    const calls = newCalls();
+    const h = setup({ "codex-cli": mockAdapter("codex-cli", SUCCEEDS, calls) });
+    const task = h.repo.createTask({ workspaceId: h.ws.id, prompt: "fix it", queuedStart: {} });
+    const start = h.orchestrator.startTask(h.ws, task.prompt, { taskId: task.id });
+    expect(h.repo.getTask(task.id)?.status).toBe("queued");
+    await Promise.all([start, expect(h.orchestrator.steerTask(task.id, "too late")).rejects.toMatchObject({ code: "CONFLICT" })]);
+    expect(h.repo.getTask(task.id)?.prompt).toBe(task.prompt);
+    expect(calls.build[0]).not.toContain("too late");
+  });
+
+  it("rejects a stale note after skill resolution without stopping the replacement run", async () => {
+    stopSingleWorker();
+    const f = setupSkills("claude-code", { scripts: [SKILL_WORKER, SKILL_WORKER] });
+    cleanups.push(cleanupSkills);
+    cleanups.push(() => f.orchestrator.stopAll());
+    write(path.join(f.global, "late"));
+    const { task } = await f.orchestrator.startTask(f.ws, "fix it");
+    await hasSession(f, task.id);
+    const skills = [ref("late")];
+    const resolved = await f.skills.resolve(skills, f.ws);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => { release = done; });
+    vi.spyOn(f.skills, "resolve").mockImplementationOnce(async () => {
+      await pending;
+      return resolved;
+    });
+    const slow = f.orchestrator.steerTask(task.id, "stale", skills);
+    const fresh = await f.orchestrator.steerTask(task.id, "current");
+    await vi.waitFor(() => expect(f.repo.listTaskRuns(task.id)[1]?.externalSessionId).toBe("sess-1"), { timeout: 20_000 });
+    release();
+    await expect(slow).rejects.toMatchObject({ code: "CONFLICT", message: "The task already moved on. Send the note again." });
+    expect(f.launches).toHaveLength(2);
+    expect(f.repo.listTaskRuns(task.id)[1]).toMatchObject({ id: fresh.runId, status: "running" });
+    expect(f.repo.skills.listTaskSkills(task.id)).toEqual([]);
+  });
+
+  it("keeps a worker's file and stops its grandchild when steering resumes the session", async () => {
+    const calls = newCalls();
+    const script = `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      fs.writeFileSync("partial.txt", "work in progress");
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      fs.writeFileSync("child.pid", String(child.pid));
+      ${HANGS}
+    `;
+    const h = setup({ "codex-cli": mockAdapter("codex-cli", script, calls) });
+    const { task, run } = await h.orchestrator.startTask(h.ws, "build feature");
+    const worktree = task.worktreePath!;
+    const pidFile = path.join(worktree, "child.pid");
+    await waitFor(() => fs.existsSync(pidFile) && h.repo.getTaskRun(run.id)?.externalSessionId === "sess-1");
+    const childPid = Number(fs.readFileSync(pidFile, "utf8"));
+    try {
+      expect(isProcessAlive(childPid)).toBe(true);
+      await h.orchestrator.steerTask(task.id, "continue");
+      await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+      expect(calls.resume).toHaveLength(1);
+      expect(h.repo.getTask(task.id)?.worktreePath).toBe(worktree);
+      expect(fs.readFileSync(path.join(worktree, "partial.txt"), "utf8")).toBe("work in progress");
+      expect(isProcessAlive(childPid)).toBe(false);
+    } finally {
+      if (isProcessAlive(childPid)) process.kill(childPid, "SIGTERM");
+      if (run.pid && isProcessAlive(run.pid)) {
+        process.kill(run.pid, "SIGTERM");
+        await waitFor(() => h.repo.getTaskRun(run.id)?.status !== "running");
+      }
+    }
+  });
+
+  it.each(["codex-cli", "antigravity-cli"])("keeps the entire steering note in a fresh %s session after a 23000-character task", async (id) => {
+    stopSingleWorker();
+    const calls = newCalls();
+    const h = setup({ [id]: mockAdapter(id, HANGS, calls, false) }, 2,
+      "  - { id: m3, adapter: antigravity-cli, label: M3, binary: agy, priority: 3 }\n");
+    const { task } = await h.orchestrator.startTask(h.ws, "x".repeat(23_000), id);
+    const testCommand = { command: "pnpm", args: ["test", "x".repeat(180)] };
+    fs.writeFileSync(path.join(h.ws.rootPath, ".acp.yaml"), JSON.stringify({ version: 1, verify: { test: [testCommand] } }));
+    h.repo.updateWorkspaceAcpConfig(h.ws.id, loadAcpConfig(h.ws.rootPath), true);
+    const note = "use pnpm ".repeat(400) + "then run tests";
+    await h.orchestrator.steerTask(task.id, note);
+    await waitFor(() => h.repo.getTask(task.id)?.status !== "running");
+    expect(calls.build[1]).toContain(note);
+    if (id === "antigravity-cli") expect(calls.build[1]).toContain("pnpm test");
+    expect(calls.build[1]!.length).toBeLessThanOrEqual(24_000);
+  });
+
   it("hands off to the next membership on rate_limit without failing the task", async () => {
     const first = newCalls();
     const second = newCalls();

@@ -46,7 +46,7 @@ describe("skills of a continued task: steering and recovery", () => {
     expect(input.prompt).not.toContain("Body of mine");
     expect(input.prompt).not.toContain("# Available skills");
     expect(f.repo.skills.listTaskSkills(task.id).map((s) => s.name)).toEqual(["mine", "late"]);
-    expect(f.repo.skills.listRunSkills(second.runId)).toMatchObject([
+    expect(f.repo.skills.listRunSkills(second.runId!)).toMatchObject([
       { name: "mine", selected: true }, { name: "late", selected: true }, { name: "other", hash: offered.hash, selected: false }]);
     expect(added(f, task.id)).toEqual(["mine", "late"]);
 
@@ -66,7 +66,7 @@ describe("skills of a continued task: steering and recovery", () => {
 
     expect(f.launches[1]!.input.prompt).toContain("NEW FOO");
     expect(f.repo.skills.listTaskSkills(task.id)).toMatchObject([ref("foo")]);
-    expect(f.repo.skills.listRunSkills(second.runId)).toMatchObject([{ ...ref("foo"), selected: true }]);
+    expect(f.repo.skills.listRunSkills(second.runId!)).toMatchObject([{ ...ref("foo"), selected: true }]);
   });
 
   it("refuses a note whose skills do not fit, and the run goes on", async () => {
