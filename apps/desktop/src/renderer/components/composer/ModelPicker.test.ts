@@ -27,7 +27,7 @@ describe("ComposerModelMenu", () => {
     expect(next.match(/<button /g)).toHaveLength(1);
     expect(next).toContain("aria-label=\"Models");
     expect(next).toContain("bg-attention/10");
-    expect(next).toContain(">claude-haiku-5-5</span>");
+    expect(next).toContain(">Claude Haiku 5.5</span>");
     expect(next).toContain(">Applies next turn</span>");
     expect(next).not.toContain("disabled=\"\"");
     const idle = renderToStaticMarkup(createElement(ComposerModelMenu, props));
@@ -35,7 +35,7 @@ describe("ComposerModelMenu", () => {
   });
 
   it("opens chat on Orchestrator with two tabs and a fixed reasoning bar", () => {
-    const html = renderToStaticMarkup(createElement(ComposerModelMenuBody, { catalog, model, worker, settings, onClose: () => {} }));
+    const html = renderToStaticMarkup(createElement(ComposerModelMenuBody, { catalog, model, worker, settings }));
     expect(html.match(/role="tab"/g)).toHaveLength(2);
     expect(html.match(/role="tabpanel"[^>]*q-tab-fade/g)).toHaveLength(2);
     expect(html).toContain(">Orchestrator</button>");
@@ -48,7 +48,7 @@ describe("ComposerModelMenu", () => {
   });
 
   it("offers a filter per model family only when there is more than one", () => {
-    const render = (entries: typeof catalog) => renderToStaticMarkup(createElement(ComposerModelMenuBody, { catalog: entries, model, onClose: () => {} }));
+    const render = (entries: typeof catalog) => renderToStaticMarkup(createElement(ComposerModelMenuBody, { catalog: entries, model }));
     const one = catalog[0]!;
     const mixed = [{ ...one, models: [{ model: "gpt-6-luna", efforts: ["low" as const] }, { model: "claude-haiku-5-5", efforts: ["low" as const] }] }];
     const html = render(mixed);
@@ -59,12 +59,12 @@ describe("ComposerModelMenu", () => {
   });
 
   it("uses instant rows without tabs for notes and quick tasks, with worker settings only for tasks", () => {
-    const props = { catalog, model: worker, onClose: () => {} };
+    const props = { catalog, model: worker };
     const note = renderToStaticMarkup(createElement(ComposerModelMenuBody, props));
     const task = renderToStaticMarkup(createElement(ComposerModelMenuBody, { ...props, settings }));
     for (const html of [note, task]) {
       expect(html).not.toContain('role="tab"');
-      expect(html).toContain("claude-haiku-5-5");
+      expect(html).toContain("Claude Haiku 5.5");
       expect(html).not.toContain("<select");
       expect(html).not.toContain("Apply");
     }

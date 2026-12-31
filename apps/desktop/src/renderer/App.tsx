@@ -5,7 +5,7 @@ import { Folder, PanelRight } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { toast } from "sonner";
 import { SpecPayloadSchema, skillBudget, TASK_PROFILES } from "@acp/shared";
-import type { Artifact, AttachedFolder, ChatMessage, CreateMemoryInput, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, SkillRef, Task, TaskProfileId } from "@acp/shared";
+import type { Artifact, AttachedFolder, ChatMessage, CreateMemoryInput, ModelSelection, NotificationTarget, PermissionMode, SelectionState, SetupInput, SetupProposal, SkillRef, Task, TaskProfileId } from "@acp/shared";
 import { daemonApi } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { DiffViewer } from "./components/DiffViewer";
@@ -66,6 +66,7 @@ import { quoteWithin } from "./lib/quote";
 import { applyReduceMotionAttribute, useAppearancePrefs } from "./lib/appearance";
 import { failureText, conflictWarning, permissionModeLabel, skillsProblem, taskPresetCopy, taskStatusLabel } from "./lib/copy";
 import { igorStatusLabel } from "./lib/igor-state";
+import { modelName } from "./lib/model-picker";
 import { loadPresets, presetNameTaken, presetSkills, savePresets, upsertPreset, type Preset } from "./lib/presets";
 import { dismissSetupId, draftFromSetup, loadDismissedSetupIds, shouldOfferSetup, type SetupDraft } from "./lib/setup-helpers";
 import { shortcutFor } from "./lib/shortcuts";
@@ -546,7 +547,7 @@ export function App() {
 
   const logText = runIds.map((runId, index) => {
     const run = detailRuns?.find((entry) => entry.id === runId);
-    const meta = [run?.membershipId ?? run?.provider ?? runId, run?.model, run?.effort].filter(Boolean).join(" · ");
+    const meta = [run?.membershipId ?? run?.provider ?? runId, run?.model && modelName(run.model), run?.effort].filter(Boolean).join(" · ");
     const header = `--- ${run?.handoffFromRunId ? "Handoff → " : ""}Run ${index + 1} (${meta}) ---`;
     return [header, ...(logsByRun[runId] ?? []).map((entry) => `[${entry.stream}] ${entry.line}`)].join("\n");
   }).join("\n\n");
@@ -575,10 +576,35 @@ export function App() {
     pickProfile(preset.profile);
     setTaskSelection(preset.selection ?? { mode: "auto" });
     setPermissionMode(preset.permissionMode);
-    const key = draftKey({ mode: "newTask", workspaceId: selectedWs });
+    applyPresetSkills(preset, draftKey({ mode: "newTask", workspaceId: selectedWs }));
+  }
+
+  function applyPresetSkills(preset: Preset, key: string) {
     const skillsHere = presetSkills(preset, selectedWs);
     if (skillsHere.length < preset.skills.length) toast.info(taskPresetCopy.skillsLeftOut);
     setSkillChips((prev) => ({ ...prev, [key]: skillsHere }));
+  }
+
+  // A preset's model is the task model: in a chat that is the worker, and the chat stays open.
+  function applyChatPreset(preset: Preset) {
+    changeWorker(preset.selection ?? { mode: "auto" });
+    setChatPermissionMode(preset.permissionMode);
+    applyPresetSkills(preset, boxKey);
+  }
+
+  function changeWorker(workerSelection: ModelSelection) {
+    if (activeChat) handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 });
+    else worker.onChange(workerSelection);
+  }
+
+  function presetOptions(selection: ModelSelection, mode: PermissionMode, onApply: (preset: Preset) => void) {
+    return project && (
+      <PresetOptions presets={presets} onApply={onApply}
+        onSave={(name) => storePresets(upsertPreset(presets, {
+          id: crypto.randomUUID(), name, profile, selection, skills: chips, permissionMode: mode, workspaceId: selectedWs
+        }))}
+        onDelete={(id) => storePresets(presets.filter(preset => preset.id !== id))} />
+    );
   }
 
   const canOpenComposerFromPalette = Boolean(project && (view === "specs" ? !chatPaused : !blocked));
@@ -913,7 +939,7 @@ export function App() {
               <header className="flex flex-wrap items-start gap-2 px-1">
                 <div className="min-w-0 flex-1 basis-32">
                   <h1 className="truncate text-sm font-semibold" title={activeTask.prompt}>{activeTask.prompt}</h1>
-                  {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ?? "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
+                  {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ? modelName(latestRun.model) : "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
                 </div>
                 <span className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
@@ -1030,9 +1056,7 @@ export function App() {
                   }}
                   worker={{
                     value: worker.value,
-                    onChange: workerSelection => activeChat
-                      ? handleUpdateChat(activeChat.id, { workerSelection, revision: leadState?.revision ?? 0 })
-                      : worker.onChange(workerSelection)
+                    onChange: changeWorker
                   }}
                   settings={{
                     permissionMode: chatPermissionMode,
@@ -1041,20 +1065,23 @@ export function App() {
                     providers,
                     autoWake: activeChat?.autoWake,
                     onAutoWakeChange: activeChat ? (autoWake) => handleUpdateChat(activeChat.id, { autoWake }) : undefined,
-                    actions: activeChat ? (
-                      <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
-                        saved={chatWorkDrafts[activeChat.id]}
-                        onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
-                        onStart={async (kind, request, selection, permissionMode) => {
-                          const options = { chatSessionId: activeChat.id, selection };
-                          if (kind === "task") return Boolean(await handleStartTask({
-                            workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
-                          }));
-                          const spec = await handleCreateSpec(request, undefined, options);
-                          if (spec) showCreatedSpec(spec);
-                          return Boolean(spec);
-                        }} />
-                    ) : undefined
+                    actions: (activeChat || project) && <>
+                      {activeChat && (
+                        <ChatWork key={activeChat.id} {...picker} inherited={worker.value} defaultPermissionMode={chatPermissionMode} outdated={outdatedDaemon}
+                          saved={chatWorkDrafts[activeChat.id]}
+                          onSavedChange={(next) => setChatWorkDrafts((prev) => ({ ...prev, [activeChat.id]: next }))}
+                          onStart={async (kind, request, selection, permissionMode) => {
+                            const options = { chatSessionId: activeChat.id, selection };
+                            if (kind === "task") return Boolean(await handleStartTask({
+                              workspaceId: selectedWs, profile: "quick_fix", prompt: request, permissionMode, ...options
+                            }));
+                            const spec = await handleCreateSpec(request, undefined, options);
+                            if (spec) showCreatedSpec(spec);
+                            return Boolean(spec);
+                          }} />
+                      )}
+                      {presetOptions(worker.value, chatPermissionMode, applyChatPreset)}
+                    </>
                   }}
                 />
               ) : mode === "guide" ? (
@@ -1079,13 +1106,7 @@ export function App() {
                         setPullRequestWorkspace(selectedWs);
                       }}>From pull request</Button>
                     )}
-                    {project && (
-                      <PresetOptions presets={presets} onApply={applyPreset}
-                        onSave={(name) => storePresets(upsertPreset(presets, {
-                          id: crypto.randomUUID(), name, profile, selection: taskSelection, skills: chips, permissionMode, workspaceId: selectedWs
-                        }))}
-                        onDelete={(id) => storePresets(presets.filter(preset => preset.id !== id))} />
-                    )}
+                    {presetOptions(taskSelection, permissionMode, applyPreset)}
                   </> }}
                 />
               ) : undefined}

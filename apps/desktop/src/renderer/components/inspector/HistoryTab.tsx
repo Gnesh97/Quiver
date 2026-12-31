@@ -1,3 +1,4 @@
+import { modelName } from "@/lib/model-picker";
 import type { ComponentProps } from "react";
 import type { InboxItem, TaskRun } from "@acp/shared";
 import { CheckpointTimeline } from "./CheckpointTimeline";
@@ -24,7 +25,7 @@ export function HistoryTab({ runs, inboxItems, restore, accountLabels = {} }: Hi
             <li key={run.id} className="rounded-md border bg-card p-2">
               <p className="font-medium">Run <span className="tabular-nums">{index + 1}</span></p>
               <p className="break-words text-muted-foreground">
-                {[account, run.model ?? "default model", run.effort].filter(Boolean).join(" · ")}
+                {[account, run.model ? modelName(run.model) : "default model", run.effort].filter(Boolean).join(" · ")}
               </p>
               {from >= 0 && <p className="text-muted-foreground">Continued from run {from + 1}</p>}
             </li>

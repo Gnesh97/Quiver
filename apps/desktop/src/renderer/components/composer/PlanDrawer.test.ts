@@ -38,6 +38,7 @@ describe("PlanDrawer", () => {
     }));
     expect(html.match(/<details class="q-disclosure /g)).toHaveLength(2);
     expect(html).not.toContain("animate-in");
+    expect(html).toContain("6.2 Sol, balanced level, medium effort");
     const rationale = html.match(/<details[^>]*><summary[^>]*>Why this model\?<\/summary>(.*?)<\/details>/)?.[1] ?? "";
     expect(rationale).toContain("Selected gpt-6.2-sol at medium effort.");
   });

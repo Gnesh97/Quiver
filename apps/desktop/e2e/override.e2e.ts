@@ -31,16 +31,18 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   device.script({ hold: true });
   const start = await openChatWork(page);
   const taskPicker = start.getByRole("button", { name: /^Task model ·/ });
-  expect(await taskPicker.getAttribute("aria-label")).toContain("gpt-5.6-luna");
+  expect(await taskPicker.getAttribute("aria-label")).toContain("5.6 Luna");
   let editor = await popoverFor(taskPicker);
   await field(editor, "Selection").selectOption("auto");
   await closePopover(page, editor);
   await vi.waitFor(async () => expect(await taskPicker.evaluate(element => element === document.activeElement)).toBe(true));
-  expect(await taskPicker.getAttribute("aria-label")).toContain("gpt-5.6-luna");
+  expect(await taskPicker.getAttribute("aria-label")).toContain("5.6 Luna");
   editor = await popoverFor(taskPicker);
-  await field(editor, "Model").selectOption("gpt-6.2-sol");
+  const model = field(editor, "Model");
+  await model.selectOption("gpt-6.2-sol");
+  expect(await model.getByRole("option", { name: "6.2 Sol", exact: true }).getAttribute("value")).toBe("gpt-6.2-sol");
   await field(editor, "Effort").selectOption("max");
-  await field(editor, "Model").selectOption("gpt-6-luna");
+  await model.selectOption("gpt-6-luna");
   expect(await field(editor, "Effort").inputValue()).toBe("");
   expect(await field(editor, "Effort").getByRole("option", { name: "Max", exact: true }).count()).toBe(0);
   const apply = editor.getByRole("button", { name: "Apply", exact: true });
@@ -57,7 +59,7 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   const sidebar = page.getByRole("navigation", { name: "Projects and conversations" });
   await sidebar.getByTitle(task, { exact: true }).click();
   await button(page, "Quick task").click();
-  await vi.waitFor(async () => expect(await trigger(page, "Note model ·").getAttribute("aria-label")).toContain("gpt-6-luna"));
+  await vi.waitFor(async () => expect(await trigger(page, "Note model ·").getAttribute("aria-label")).toContain("6 Luna"));
   await chooseComposerModel(page, "Note model", "claude-haiku-5-5");
   await input(page, "Note for the agent").fill(note);
   await button(page, "Guide").click();
@@ -84,10 +86,10 @@ it("overrides one task, one spec and one note", async ({ device }) => {
 
   await sidebar.getByTitle(chat, { exact: true }).click();
   const models = trigger(page, "Models ·");
-  await vi.waitFor(async () => expect(await models.getAttribute("aria-label")).toContain("claude-opus-5-6"));
+  await vi.waitFor(async () => expect(await models.getAttribute("aria-label")).toContain("Claude Opus 5.6"));
   const menu = await popoverFor(models);
   await menu.getByRole("tab", { name: "Worker", exact: true }).click();
   await menu.getByRole("tabpanel", { name: "Worker", exact: true })
-    .getByRole("button", { name: "gpt-5.6-luna Codex Primary", exact: true, pressed: true }).waitFor();
+    .getByRole("button", { name: "5.6 Luna Codex Primary", exact: true, pressed: true }).waitFor();
   await closePopover(page, menu);
 });

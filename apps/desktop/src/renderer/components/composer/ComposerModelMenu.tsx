@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useComposerPopover } from "@/lib/composer-popover";
-import { chatEfforts, chooseChatModel, describeModelChoice, effortLabels, MODEL_FAMILIES, modelFamily, type ModelFamily } from "@/lib/model-picker";
+import { chatEfforts, chooseChatModel, describeModelChoice, effortLabels, MODEL_FAMILIES, modelFamily, modelName, type ModelFamily } from "@/lib/model-picker";
 import { cn } from "@/lib/utils";
 import { WorkerSettings, type WorkerSettingsProps } from "./WorkerMenuPopover";
 
@@ -47,21 +47,21 @@ export function ComposerModelMenu(props: MenuProps) {
           <StatusDot tone={summary.unavailable ? "attention" : model.value.mode === "auto" ? "idle" : "ready"}
             label={summary.unavailable ? "Unavailable" : model.value.mode === "auto" ? "Auto" : "Ready"} />
           <BlurSwap valueKey={summary.text} className="min-w-0">
-            <span className="max-w-28 truncate">{model.value.mode === "pinned" ? model.value.primary.model : "Auto"}</span>
+            <span className="max-w-28 truncate">{model.value.mode === "pinned" ? modelName(model.value.primary.model) : "Auto"}</span>
           </BlurSwap>
           {appliesNextTurn && <span className="min-w-0 truncate text-[11px]">Applies next turn</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={{ top: 36, bottom: 8, left: 8, right: 8 }}
         aria-label={label} className="composer-pop flex w-80 max-w-(--radix-popover-content-available-width) max-h-(--radix-popover-content-available-height) flex-col">
-        <ComposerModelMenuBody {...props} onClose={() => setOpen(false)} />
+        <ComposerModelMenuBody {...props} />
       </PopoverContent>
     </Popover>
   );
 }
 
-export function ComposerModelMenuBody({ model, worker, settings, catalog, accountLabels, onClose }: MenuProps & { onClose: () => void }) {
-  const rows = { catalog, accountLabels, onClose };
+export function ComposerModelMenuBody({ model, worker, settings, catalog, accountLabels }: MenuProps) {
+  const rows = { catalog, accountLabels };
   const panel = "flex min-h-0 flex-col overflow-x-hidden overflow-y-auto";
   const controls = settings && <WorkerSettings {...settings} />;
 
@@ -87,7 +87,7 @@ export function ComposerModelMenuBody({ model, worker, settings, catalog, accoun
   );
 }
 
-function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onClose }: Choice & Pick<MenuProps, "catalog" | "accountLabels"> & { onClose: () => void }) {
+function ChatModelRows({ catalog, accountLabels, value, onChange, disabled }: Choice & Pick<MenuProps, "catalog" | "accountLabels">) {
   const primary = value.mode === "pinned" ? value.primary : null;
   const account = catalog.find(a => a.accountId === primary?.accountId);
   const selected = account?.models.find(m => m.model === primary?.model);
@@ -98,10 +98,9 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onCl
   // A family that has since left the catalog must not leave the list empty.
   const shown = family !== "All" && present.includes(family) ? family : "All";
 
-  function apply(next: ModelSelection | null, close: boolean) {
-    if (!next) return;
-    onChange(next);
-    if (close) onClose();
+  // Picking keeps the menu open: a misclick can be fixed and the effort chosen right away.
+  function apply(next: ModelSelection | null) {
+    if (next) onChange(next);
   }
 
   return <fieldset disabled={disabled} className="flex min-h-20 min-w-0 flex-col">
@@ -112,16 +111,16 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onCl
       </button>)}
     </div>}
     <div className="min-h-0 max-h-[280px] overflow-y-auto overscroll-contain">
-      <button type="button" className={row} aria-pressed={!primary} onClick={() => apply({ mode: "auto" }, true)}>
+      <button type="button" className={row} aria-pressed={!primary} onClick={() => apply({ mode: "auto" })}>
         Auto
         {!primary && <Check className="ml-auto size-4" aria-hidden="true" />}
       </button>
       {catalog.map(({ accountId, models }) => models.filter(({ model }) => shown === "All" || modelFamily(model) === shown).map(({ model, efforts }) => {
         const active = primary?.accountId === accountId && primary.model === model;
         return <button type="button" key={JSON.stringify([accountId, model])} className={row} aria-pressed={active}
-          disabled={!efforts.length} onClick={() => apply(chooseChatModel(catalog, value, { accountId, model }), true)}>
+          disabled={!efforts.length} onClick={() => apply(chooseChatModel(catalog, value, { accountId, model }))}>
           <span className="min-w-0 flex-1">
-            <span className="block truncate">{model}</span>
+            <span className="block truncate">{modelName(model)}</span>
             {catalog.length > 1 && <span className="block truncate text-xs text-muted-foreground">
               {accountLabels?.[accountId] ?? accountId}
             </span>}
@@ -134,7 +133,7 @@ function ChatModelRows({ catalog, accountLabels, value, onChange, disabled, onCl
       {chatEfforts(selected?.efforts).map(effort => <button key={effort} type="button" aria-pressed={primary?.reasoningEffort === effort}
         disabled={!selected?.efforts.includes(effort)}
         className="flex-auto whitespace-nowrap rounded-md px-1 py-1 text-xs enabled:aria-[pressed=false]:hover:bg-accent aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-        onClick={() => primary && apply(chooseChatModel(catalog, value, primary, effort), false)}>
+        onClick={() => primary && apply(chooseChatModel(catalog, value, primary, effort))}>
         {effortLabels[effort]}
       </button>)}
     </div>
