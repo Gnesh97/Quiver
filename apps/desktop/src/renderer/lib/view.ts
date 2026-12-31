@@ -10,11 +10,16 @@ const CANVAS_MIN = 480;
 const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
 
 export function sidebarRows(chats: ChatSession[], tasks: Task[], workspaceId: string) {
-  const own = tasks.filter((task) => task.workspaceId === workspaceId).sort(newestFirst);
+  const all = tasks.filter((task) => task.workspaceId === workspaceId).sort(newestFirst);
+  const own = all.filter((task) => !task.archivedAt);
   const rows = chats.filter((chat) => chat.workspaceId === workspaceId).sort(newestFirst)
     .map((chat) => ({ chat, tasks: own.filter((task) => task.chatSessionId === chat.id) }));
   const known = new Set(rows.map((row) => row.chat.id));
-  return { chats: rows, quickTasks: own.filter((task) => !task.chatSessionId || !known.has(task.chatSessionId)) };
+  return {
+    chats: rows,
+    quickTasks: own.filter((task) => !task.chatSessionId || !known.has(task.chatSessionId)),
+    archived: all.filter((task) => task.archivedAt)
+  };
 }
 
 /** A selected task must be one the sidebar shows: Stop and the Changes panel act on it. */

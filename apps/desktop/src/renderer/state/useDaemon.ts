@@ -1237,6 +1237,15 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }
   }
 
+  async function handleArchiveTask(id: string, archived = true) {
+    if (!conn) return;
+    await runAction(async () => {
+      const { task } = await daemonApi.archiveTask(conn, id, archived);
+      if (deletedTaskIdsRef.current.has(id)) return;
+      setTasks((prev) => prev.some((entry) => entry.id === id && entry.updatedAt >= task.updatedAt) ? prev : upsertById(prev, task));
+    });
+  }
+
   async function handleDeleteTask(id: string, confirmation: DeleteInput = {}) {
     if (!conn) return false;
     return runAction(async () => {
@@ -1475,7 +1484,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
     handleSyncConfig, savingSetup, handleSaveProjectSetup, setupErrorWorkspaceId, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview,
-    handleStopTask, handleDiscardTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
+    handleStopTask, handleDiscardTask, handleArchiveTask, handleDeleteTask, handleDeleteChat, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask,
     handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
     handleGetFailedChecks, handleFixChecks, handleFixComment, handleOpenVsCode, notices, latestRun,
     skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain

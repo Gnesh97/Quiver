@@ -7,6 +7,16 @@ const task = (id: string, createdAt: string, chatSessionId: string | null = null
   ({ id, createdAt, chatSessionId, workspaceId }) as Task;
 
 describe("sidebarRows", () => {
+  it("hides archived chat and quick tasks but keeps the chat", () => {
+    const archivedAt = "2026-12-31T00:00:00.000Z";
+    const rows = sidebarRows([chat("c", "1")], [
+      { ...task("a", "1", "c"), archivedAt },
+      { ...task("b", "2"), archivedAt }
+    ], "w");
+    expect(rows.chats).toEqual([{ chat: chat("c", "1"), tasks: [] }]);
+    expect(rows.quickTasks).toEqual([]);
+    expect(rows.archived.map((t) => t.id)).toEqual(["b", "a"]);
+  });
   it("nests tasks under their chat and keeps the rest as quick tasks, newest first", () => {
     const rows = sidebarRows(
       [chat("c1", "1"), chat("c2", "2"), chat("other", "3", "x")],

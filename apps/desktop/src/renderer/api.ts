@@ -256,6 +256,10 @@ export const daemonApi = {
     ),
   stopTask: (c: DaemonConnection, taskId: string) =>
     req<{ ok: boolean }>(c, `/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: "POST" }),
+  archiveTask: (c: DaemonConnection, taskId: string, archived: boolean) =>
+    req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/archive`, {
+      method: "POST", body: JSON.stringify({ archived })
+    }),
   deleteTask: (c: DaemonConnection, taskId: string, confirmation: { stopRunning?: boolean; discardChanges?: boolean } = {}) =>
     req<{ ok: true }>(c, `/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE", body: JSON.stringify(confirmation) }),
   discardTask: (c: DaemonConnection, taskId: string) =>

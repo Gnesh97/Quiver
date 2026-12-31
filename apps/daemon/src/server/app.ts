@@ -5,6 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { createNodeWebSocket } from "@hono/node-ws";
 import {
   ContinueModelInputSchema,
+  ArchiveTaskInputSchema,
   DeleteInputSchema,
   CreateChatSessionInputSchema,
   CreateDiffCommentInputSchema,
@@ -957,6 +958,21 @@ export function createDaemonApp(deps: DaemonAppDeps) {
   });
 
   const deleting = new Set<string>();
+
+  app.post("/api/tasks/:id/archive", async (c) => {
+    const parsed = ArchiveTaskInputSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: "Invalid archive request." }, 400);
+    const task = deps.repo.getTask(c.req.param("id"));
+    if (!task) return c.json({ error: "Task not found" }, 404);
+    if (parsed.data.archived && task.status !== "done" && task.status !== "failed") {
+      return c.json({ error: "Only a finished task can be archived." }, 409);
+    }
+    if (deleting.has(task.id)) return c.json({ error: "Task deletion is already in progress." }, 409);
+    const updated = deps.repo.setTaskArchived(task.id, parsed.data.archived)!;
+    broadcast({ kind: "task.updated", task: updated });
+    return c.json({ task: updated });
+  });
+
   const deleteItem = async (c: Context, chatId?: string) => {
     const { repo, orchestrator, leadChat } = deps;
     const body = await c.req.text();
