@@ -45,6 +45,10 @@ export async function collectAttachmentRefs(
     try {
       const resolved = await daemonApi.fileRefs(conn, workspaceId, paths, destination);
       refs.push(...resolved.refs);
+      for (const { file, path } of entries) {
+        const ref = path ? resolved.refs.find((ref) => refName(ref) === file.name) : undefined;
+        if (ref) keepPreview(workspaceId, ref, file);
+      }
       outside = new Set(resolved.outside);
       rejected = resolved.refused.length;
       outsideFolder = resolved.refused.some(({ reason }) => reason === "folder_outside");
@@ -60,6 +64,7 @@ export async function collectAttachmentRefs(
     try {
       const uploaded = await daemonApi.uploadAttachment(conn, workspaceId, name, file);
       refs.push(uploaded.ref);
+      keepPreview(workspaceId, uploaded.ref, file);
     } catch {
       rejected++;
     }
@@ -67,11 +72,39 @@ export async function collectAttachmentRefs(
   return { refs, rejected, outsideFolder };
 }
 
-export function insertAttachmentRefs(text: string, start: number, end: number, refs: readonly string[]) {
-  const before = text.slice(0, start);
-  const after = text.slice(end);
-  const leading = before && !/\s$/.test(before) ? " " : "";
-  const inserted = before + leading + refs.join(" ");
-  const trailing = /^[ \t]/.test(after) ? "" : " ";
-  return { text: inserted + trailing + after, caret: inserted.length + 1 };
+/** Starts the list of attached files at the end of a draft. Invisible to whoever reads the text. */
+const ATTACHED = "\u2063";
+const REF_LIST = /^@[^\n]+(?:\n@[^\n]+)*$/;
+
+/** What was typed, and the files attached to it. */
+export function splitDraft(value: string): { text: string; refs: string[] } {
+  const at = value.lastIndexOf(ATTACHED);
+  const tail = value.slice(at + 1).trimEnd();
+  if (at < 0 || !REF_LIST.test(tail)) return { text: value, refs: [] };
+  return { text: value.slice(0, at).replace(/\n$/, ""), refs: tail.split("\n") };
+}
+
+export function joinDraft(text: string, refs: readonly string[]): string {
+  if (!refs.length) return text;
+  return (text ? text + "\n" : "") + ATTACHED + [...new Set(refs)].join("\n");
+}
+
+export function refName(ref: string): string {
+  return ref.replace(/^@"?|"$/g, "").split("/").pop()!;
+}
+
+export function isImageRef(ref: string): boolean {
+  return /\.(png|jpe?g|gif|webp)"?$/i.test(ref);
+}
+
+// shortcut: preview addresses are never revoked, revisit if people attach hundreds of images in one sitting.
+const previews = new Map<string, string>();
+
+// A project path is only one file within its workspace.
+export function previewFor(workspaceId: string, ref: string): string | undefined {
+  return previews.get(`${workspaceId}\n${ref}`);
+}
+
+function keepPreview(workspaceId: string, ref: string, file: File) {
+  if (isImageRef(ref) && file instanceof Blob) previews.set(`${workspaceId}\n${ref}`, URL.createObjectURL(file));
 }

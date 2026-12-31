@@ -1,4 +1,4 @@
-import { DiffCommentSchema, GithubCheckSchema, GithubIssueSchema, GithubReviewCommentSchema, GithubReviewThreadsPageSchema, type GithubIssue } from "@acp/shared";
+import { OpenPullRequestSchema, DiffCommentSchema, GithubCheckSchema, GithubIssueSchema, GithubReviewCommentSchema, GithubReviewThreadsPageSchema, type GithubIssue } from "@acp/shared";
 import { cleanOutsideText, clip } from "./issue-context.js";
 import { childEnv, ProcessError, runProcess } from "./process-tree.js";
 
@@ -74,6 +74,22 @@ export async function fetchIssue(repoPath: string, repo: string, number: number)
     ...raw,
     comments: (raw.comments ?? []).map((c) => ({ author: c.author?.login ?? "", authorAssociation: c.authorAssociation ?? "NONE", body: c.body ?? "" }))
   });
+}
+
+export interface OpenPullRequest extends PullRequest {
+  title: string;
+  body: string;
+  headRefName: string;
+  headRefOid: string;
+  baseRefName: string;
+  isCrossRepository: boolean;
+}
+
+export async function listOpenPullRequests(repoPath: string, repo: string): Promise<OpenPullRequest[]> {
+  const fields = "number,title,url,body,headRefName,headRefOid,baseRefName,isCrossRepository";
+  const output = await runGh(["pr", "list", "--repo", `github.com/${repo}`, "--state", "open", "--limit", "100",
+    "--json", fields], repoPath);
+  return OpenPullRequestSchema.array().parse(JSON.parse(output));
 }
 
 export interface PullRequest {

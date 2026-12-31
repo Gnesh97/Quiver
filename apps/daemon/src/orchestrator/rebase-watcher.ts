@@ -1,5 +1,5 @@
-import { checkBranchRebaseStatus, loadAcpConfig, type WorktreeManager } from "@acp/core";
-import type { BranchRebaseStatus, Task, WsServerMessage } from "@acp/shared";
+import { checkBranchRebaseStatus, loadAcpConfig, type WorktreeBase, type WorktreeManager } from "@acp/core";
+import type { BranchRebaseStatus, Task, Workspace, WsServerMessage } from "@acp/shared";
 import type { DaemonRepository } from "../db/repository.js";
 import { checkpointExclude, type Checkpoints } from "./checkpoints.js";
 import { commitMessage, listFiles } from "./prepare-branch.js";
@@ -20,11 +20,17 @@ const isWaiting = (task: Task | null): task is WaitingTask =>
 
 const conflict = (message: string): Error => Object.assign(new Error(message), { code: "CONFLICT" });
 
+export async function taskUpdateBase(task: Task, workspace: Workspace, worktrees: WorktreeManager): Promise<WorktreeBase> {
+  const { rootPath, mainBranch } = workspace;
+  return task.prHeadBranch ? { commit: await worktrees.fetchBranch(rootPath, mainBranch) } : mainBranch;
+}
+
 /** Tells which waiting tasks would conflict with the main branch, before anything is merged. Kept in memory only. */
 export class RebaseWatcher {
   private readonly checked = new Map<string, { key: string; status: BranchRebaseStatus }>();
   private readonly reported = new Set<string>();
   private running: Promise<void> | null = null;
+  private readonly fetchedAt = new Map<string, number>();
   private stopped = false;
 
   constructor(private readonly deps: RebaseWatcherDeps) {}
@@ -52,13 +58,15 @@ export class RebaseWatcher {
     return orchestrator.runExclusive(taskId, async () => {
       const task = repo.getTask(taskId)!;
       if (!isWaiting(task)) throw conflict("Only a task that waits to be merged can be updated.");
-      const { rootPath, mainBranch } = repo.getWorkspace(task.workspaceId)!;
+      const workspace = repo.getWorkspace(task.workspaceId)!;
+      const { rootPath, mainBranch } = workspace;
       const { worktreePath } = task;
       let merge;
       try {
+        const base = await taskUpdateBase(task, workspace, worktreeManager);
         await worktreeManager.commitAll(worktreePath, commitMessage(task),
           checkpointExclude(rootPath, worktreePath, this.configs(task, rootPath)));
-        merge = await worktreeManager.mergeBase(worktreePath, mainBranch);
+        merge = await worktreeManager.mergeBase(worktreePath, base);
       } catch (err: unknown) {
         throw conflict(`The task could not be updated. ${(err as Error).message}`);
       }
@@ -102,17 +110,27 @@ export class RebaseWatcher {
     if (!isWaiting(task)) return;
     const workspace = repo.getWorkspace(task.workspaceId)!;
     const { rootPath, mainBranch } = workspace;
+    // An imported pull request is compared with GitHub's base, which only a fetch moves.
+    if (task.prHeadBranch && Date.now() - (this.fetchedAt.get(rootPath) ?? 0) > 5 * 60_000) {
+      this.fetchedAt.set(rootPath, Date.now());
+      // Not awaited: a slow remote must not hold up shutdown. The next check sees what it brought.
+      void worktreeManager.fetchBranch(rootPath, mainBranch).catch((err: unknown) =>
+        console.error(`[acp-daemon] could not fetch ${mainBranch}:`, err));
+    }
+    const base = await worktreeManager.branchHead(rootPath, mainBranch, task.prHeadBranch ? "origin" : undefined);
+    if (!base) {
+      this.forget(taskId);
+      return;
+    }
     // updatedAt: another run changes the files without moving HEAD.
-    const key = async () => [await worktreeManager.branchHead(rootPath, mainBranch),
-      await worktreeManager.headCommit(task.worktreePath), task.updatedAt].join(":");
-    const current = await key();
+    const current = [base, await worktreeManager.headCommit(task.worktreePath), task.updatedAt].join(":");
     if (this.checked.get(taskId)?.key === current) return;
 
     await orchestrator.runInBackground(taskId, async () => {
       const task = repo.getTask(taskId);
       if (!isWaiting(task)) return;
       const commit = await checkpoints.probe(task, workspace, this.configs(task, rootPath));
-      const status = await checkBranchRebaseStatus(rootPath, `refs/heads/${mainBranch}`, commit);
+      const status = await checkBranchRebaseStatus(rootPath, base, commit);
       const previous = this.checked.get(taskId)?.status;
       this.checked.set(taskId, { key: current, status });
       if (JSON.stringify(previous) !== JSON.stringify(status)) {

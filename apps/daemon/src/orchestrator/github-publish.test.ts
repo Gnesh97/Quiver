@@ -1,16 +1,105 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadAcpConfig, WorktreeBootstrapManager } from "@acp/core";
+import { CheckpointStore } from "../db/checkpoint-store.js";
+import { Checkpoints } from "./checkpoints.js";
 import {
-  answer, bare, cleanupGithubPublishEnv, creates, db, dir, git, initGithubPublishEnv,
+  answer, bare, cleanupGithubPublishEnv, creates, db, dir, git, initGithubPublishEnv, orchestrator,
   PR_URL, remoteHead, repo, root, scenarioNow, setup, worktreeManager
 } from "./github-publish.test.setup.js";
+import { RebaseWatcher } from "./rebase-watcher.js";
 
 beforeEach(initGithubPublishEnv);
 afterEach(cleanupGithubPublishEnv);
 
+async function importedTask() {
+  const task = await setup();
+  const initial = remoteHead("main");
+  task.commit("existing.txt", "original pull request");
+  const head = git(task.worktreePath, "rev-parse", "HEAD");
+  git(bare, "fetch", "-q", root, head + ":refs/heads/fix");
+  db.prepare("UPDATE tasks SET pr_number = 5, pr_url = ?, pr_head_branch = 'fix', pr_head_oid = ? WHERE id = ?")
+    .run(PR_URL, head, task.id);
+  answer({ prs: [{ number: 5, url: PR_URL, head: "fix" }] });
+  return { ...task, initial, head };
+}
+
 describe("publishing a task as a draft pull request", () => {
+  it("updates an imported task from the remote base even when local main diverged", async () => {
+    const { id, worktreePath, publish, initial } = await importedTask();
+    const remote = git(bare, "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+      "commit-tree", "main^{tree}", "-p", initial, "-m", "remote update");
+    git(bare, "update-ref", "refs/heads/main", remote);
+    fs.writeFileSync(path.join(root, "local.txt"), "local only\n");
+    git(root, "add", "local.txt");
+    git(root, "commit", "-qm", "local main");
+    const watcher = new RebaseWatcher({ repo, orchestrator, worktreeManager,
+      checkpoints: new Checkpoints({ store: new CheckpointStore(db) }), onBroadcast: () => {} });
+    expect((await watcher.updateFromMain(id)).result).toBe("updated");
+    expect(fs.existsSync(path.join(worktreePath, "local.txt"))).toBe(false);
+    expect(git(worktreePath, "merge-base", remote, "HEAD")).toBe(remote);
+    expect((await publish()).status).toBe(200);
+  });
+
+  it("refuses an imported task that already merged local-only main commits", async () => {
+    const { worktreePath, publish, head } = await importedTask();
+    git(root, "commit", "-qm", "local-only main commit", "--allow-empty");
+    git(worktreePath, "merge", "-qm", "merge local main", "main");
+    const res = await publish();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("local main");
+    expect(remoteHead("fix")).toBe(head);
+  });
+
+  it.each(["before publishing", "during publishing"])("refuses a PR rewind %s", async (when) => {
+    const { publish, initial } = await importedTask();
+    const rewind = () => git(bare, "update-ref", "refs/heads/fix", initial);
+    if (when === "before publishing") {
+      rewind();
+    } else {
+      const push = worktreeManager.push.bind(worktreeManager);
+      vi.spyOn(worktreeManager, "push").mockImplementationOnce((...args) => {
+        rewind();
+        return push(...args);
+      });
+    }
+    expect((await publish()).status).toBe(409);
+    expect(remoteHead("fix")).toBe(initial);
+  });
+
+  it("uses the last published head for subsequent updates and keeps the original baseline", async () => {
+    const { id, publish, commit, head } = await importedTask();
+    expect((await publish()).status).toBe(200);
+    const first = remoteHead("fix");
+    const unchanged = await publish();
+    expect(unchanged).toMatchObject({ status: 409, body: { error: "This task has no changes to publish." } });
+    commit("follow-up.txt", "follow-up");
+    expect((await publish()).status).toBe(200);
+    expect(git(bare, "show", "fix:follow-up.txt")).toBe("x");
+    expect(repo.getTask(id)?.prHeadOid).toBe(head);
+    git(bare, "update-ref", "refs/heads/fix", first);
+    commit("another.txt", "another follow-up");
+    expect((await publish()).status).toBe(409);
+    expect(remoteHead("fix")).toBe(first);
+  });
+
+  it("updates the original pull request and skips files already in its history", async () => {
+    const { id, worktreePath, publish } = await setup();
+    fs.writeFileSync(path.join(worktreePath, ".env"), "ghp_" + "a".repeat(30));
+    git(worktreePath, "add", "-f", ".env");
+    git(worktreePath, "commit", "-qm", "existing PR file");
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    git(bare, "fetch", "-q", root, head + ":refs/heads/fix");
+    db.prepare("UPDATE tasks SET pr_number = 5, pr_url = ?, pr_head_branch = 'fix', pr_head_oid = ? WHERE id = ?")
+      .run(PR_URL, head, id);
+    answer({ prs: [{ number: 5, url: PR_URL, head: "fix" }] });
+    expect(await publish()).toMatchObject({ status: 200, body: { created: false, url: PR_URL } });
+    expect(remoteHead("fix")).toBe(git(worktreePath, "rev-parse", "HEAD"));
+    expect(git(bare, "show", "fix:feature.txt")).toBe("new");
+    expect(creates()).toEqual([]);
+  });
+
   it("pushes the work and opens a draft", async () => {
     const { id, branch, publish, worktreePath } = await setup();
     const res = await publish();

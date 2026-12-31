@@ -1,13 +1,24 @@
-import { execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { childEnv, killProcessTree, resolveExecutable, runProcess, spawnProcess } from "./process-tree.js";
+import { inertMergeOptions } from "./rebase-check.js";
 import { WorktreeBootstrapManager } from "./worktree-bootstrap.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_INLINE_BYTES = 1_048_576;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const GIT_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** A branch, or a fixed commit plus what was merged in later from origin/<upstream>. */
+export type WorktreeBase = string | { commit: string; upstream?: string };
+
+function baseRef(base: WorktreeBase): string {
+  if (typeof base === "string") return `refs/heads/${base}`;
+  if (!GIT_OID_RE.test(base.commit)) throw new Error("Invalid Git commit.");
+  return base.commit;
+}
 
 function inlineTooLarge(): Error {
   return Object.assign(new Error("File is too large to expand inline."), { code: "BAD_REQUEST" });
@@ -120,8 +131,8 @@ async function runGit(args: string[], cwd: string, maxBuffer = 10 * 1024 * 1024)
 }
 
 /** For git that talks to the remote: it may hang, and must never wait for a password nobody can type. */
-async function runRemoteGit(args: string[], cwd: string, timeoutMs: number): Promise<void> {
-  await runProcess("git", args, { cwd, env: childEnv({ GIT_TERMINAL_PROMPT: "0" }), timeoutMs });
+async function runRemoteGit(args: string[], cwd: string, timeoutMs: number): Promise<string> {
+  return (await runProcess("git", args, { cwd, env: childEnv({ GIT_TERMINAL_PROMPT: "0" }), timeoutMs })).stdout;
 }
 
 const RETRY_REMOVAL = new Set(["EPERM", "EBUSY", "ENOTEMPTY", "EACCES"]);
@@ -309,7 +320,12 @@ export class WorktreeManager {
   }
 
   /** Whether the worktree's branch holds commits that the base branch does not. */
-  async hasNewCommits(worktreePath: string, baseBranch: string): Promise<boolean> {
+  async hasNewCommits(worktreePath: string, baseBranch: WorktreeBase): Promise<boolean> {
+    if (typeof baseBranch !== "string" && baseBranch.upstream) {
+      const upstream = await this.branchHead(worktreePath, baseBranch.upstream, "origin");
+      const exclude = [`^${baseRef(baseBranch)}`, ...(upstream ? [`^${upstream}`] : [])];
+      return (await runGit(["rev-list", "--count", "--no-merges", "HEAD", ...exclude], worktreePath)).trim() !== "0";
+    }
     const base = await this.resolveDiffBase(worktreePath, baseBranch);
     return (await runGit(["rev-list", "--count", `${base}..HEAD`], worktreePath)).trim() !== "0";
   }
@@ -427,10 +443,10 @@ export class WorktreeManager {
   }
 
   async listDiffFilePairs(
-    worktreePath: string, mainBranch: string
+    worktreePath: string, baseline: WorktreeBase
   ): Promise<Array<{ oldPath: string; path: string }>> {
-    const base = await this.resolveDiffBase(worktreePath, mainBranch);
-    const tokens = splitNul(await runGit(["diff", "--name-status", "-z", base], worktreePath));
+    const base = await this.resolveDiffBase(worktreePath, baseline);
+    const tokens = splitNul(await runGit(["diff", "--name-status", "-z", base, "--"], worktreePath));
     const pairs: Array<{ oldPath: string; path: string }> = [];
     for (let i = 0; i < tokens.length; ) {
       const status = tokens[i++] ?? "";
@@ -451,30 +467,40 @@ export class WorktreeManager {
   }
 
   async readDiffFileContents(
-    worktreePath: string, mainBranch: string, relPath: string, oldRelPath?: string,
+    worktreePath: string, baseline: WorktreeBase, relPath: string, oldRelPath?: string,
     opts?: { isProtected?: (relPath: string) => boolean }
   ): Promise<{ oldContents: string; newContents: string }> {
     const current = diffPath(relPath);
     const previous = oldRelPath === undefined ? current : diffPath(oldRelPath);
     if (opts?.isProtected?.(previous)) throw forbiddenFile();
     const newContents = await readCurrentFile(worktreePath, current, opts?.isProtected);
-    const base = await this.resolveDiffBase(worktreePath, mainBranch);
+    const base = await this.resolveDiffBase(worktreePath, baseline);
     const oldContents = await readBaseFile(worktreePath, base, previous);
     return { oldContents, newContents };
   }
 
-  private async resolveDiffBase(worktreePath: string, baseBranch?: string): Promise<string> {
-    return (await this.mergeInProgress(worktreePath))
-      ? "MERGE_HEAD"
-      : baseBranch ? (await runGit(["merge-base", "HEAD", `refs/heads/${baseBranch}`], worktreePath)).trim() : "HEAD";
+  private async resolveDiffBase(worktreePath: string, baseline?: WorktreeBase): Promise<string> {
+    if (await this.mergeInProgress(worktreePath)) return "MERGE_HEAD";
+    if (!baseline) return "HEAD";
+    const ref = baseRef(baseline);
+    if (typeof baseline === "string") return (await runGit(["merge-base", "HEAD", ref], worktreePath)).trim();
+    if (!baseline.upstream) return ref;
+    // The tree of "commit plus the upstream commits the branch has merged", so those are not the task's changes.
+    // No such ref, a conflict or an old git: the commit itself.
+    try {
+      const merged = (await runGit(["merge-base", "HEAD", `refs/remotes/origin/${baseline.upstream}`], worktreePath)).trim();
+      return (await runGit([...await inertMergeOptions(worktreePath), "merge-tree", "--write-tree", ref, merged], worktreePath)).split("\n")[0]!.trim();
+    } catch {
+      return ref;
+    }
   }
 
   /** Changes of the task itself: commits the worker made count, commits that came from the base branch do not. */
-  async getDiff(worktreePath: string, baseBranch?: string): Promise<string> {
-    const base = await this.resolveDiffBase(worktreePath, baseBranch);
+  async getDiff(worktreePath: string, baseline?: WorktreeBase): Promise<string> {
+    const base = await this.resolveDiffBase(worktreePath, baseline);
     const trackedDiff = await runGit([
       "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
-      "diff", "--src-prefix=a/", "--dst-prefix=b/", base
+      "diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"
     ], worktreePath);
     const untrackedList = await this.listUntracked(worktreePath);
     if (untrackedList.length === 0) return trackedDiff;
@@ -512,8 +538,9 @@ export class WorktreeManager {
   }
 
   /** The commit the branch points at, or null when there is no such branch. Rejects when git cannot tell. */
-  async branchHead(repoPath: string, branchName: string): Promise<string | null> {
-    return (await runGit(["for-each-ref", "--format=%(objectname)", `refs/heads/${branchName}`], repoPath)).trim() || null;
+  async branchHead(repoPath: string, branchName: string, remote?: "origin"): Promise<string | null> {
+    const namespace = remote ? `refs/remotes/${remote}` : "refs/heads";
+    return (await runGit(["for-each-ref", "--format=%(objectname)", `${namespace}/${branchName}`], repoPath)).trim() || null;
   }
 
   private mergeInProgress(worktreePath: string): Promise<boolean> {
@@ -618,9 +645,16 @@ export class WorktreeManager {
     return found;
   }
 
+  /** A pinned PR commit can serve as the baseline for the same checks as a local branch. */
+  private async branchOrCommit(repoPath: string, branch: string): Promise<string> {
+    const ref = `refs/heads/${branch}`;
+    if (!/^[0-9a-f]{40}$/.test(branch) || await this.refExists(repoPath, ref)) return ref;
+    return branch;
+  }
+
   /** Of the changed files, those committed with conflict markers from a merge. */
   async findCommittedConflicts(worktreePath: string, branch: string, files: string[]): Promise<string[]> {
-    const mainRef = `refs/heads/${branch}`;
+    const mainRef = await this.branchOrCommit(worktreePath, branch);
     // The label of our own merge, in case an agent dropped the merge but kept the files.
     const found = new Set(await this.findNewMarkers(worktreePath, files, [mainRef], `>>>>>>> ${mainRef}`));
     const merges = (await runGit(["rev-list", "--merges", "--parents", `${mainRef}..HEAD`], worktreePath)).trim();
@@ -639,7 +673,7 @@ export class WorktreeManager {
   }
 
   /** Merges the branch into the worktree. A conflict is reported and the merge undone. */
-  async mergeBase(worktreePath: string, branch: string): Promise<MergeBaseResult> {
+  async mergeBase(worktreePath: string, branch: WorktreeBase): Promise<MergeBaseResult> {
     const file = await this.mergeBaseFile(worktreePath);
     fs.writeFileSync(file, "");
     const conflicts = await this.merge(worktreePath, branch);
@@ -652,16 +686,16 @@ export class WorktreeManager {
   }
 
   /** Merges the branch into the worktree. Conflict markers stay in place; returns the conflicting files. */
-  async startConflictMerge(worktreePath: string, branch: string): Promise<string[]> {
+  async startConflictMerge(worktreePath: string, branch: WorktreeBase): Promise<string[]> {
     // From here on the merge is the agent's, also one that mergeBase could not undo.
     fs.rmSync(await this.mergeBaseFile(worktreePath), { force: true });
     return this.merge(worktreePath, branch);
   }
 
-  private async merge(worktreePath: string, branch: string): Promise<string[]> {
+  private async merge(worktreePath: string, branch: WorktreeBase): Promise<string[]> {
     const clean = !(await this.mergeInProgress(worktreePath)) && (await this.listStaged(worktreePath)).length === 0;
     try {
-      await this.runInWorktree([...MERGE, "--ff", `refs/heads/${branch}`], worktreePath);
+      await this.runInWorktree([...MERGE, "--ff", baseRef(branch)], worktreePath);
       return [];
     } catch (err: unknown) {
       const conflicts = await this.listUnmerged(worktreePath);
@@ -719,10 +753,20 @@ export class WorktreeManager {
     return ref.trim().replace(/^refs\/heads\//, "") || null;
   }
 
+  async fetchPullRequestHead(repoPath: string, number: number, headOid: string): Promise<void> {
+    const changed = () => Object.assign(new Error("The pull request changed. Look at it again."), { code: "CONFLICT" });
+    if (!Number.isSafeInteger(number) || number < 1 || !/^[0-9a-f]{40}$/.test(headOid)) throw changed();
+    await runRemoteGit(["fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin",
+      `+refs/pull/${number}/head:refs/quiver/pull/${number}/head`], repoPath, 120_000);
+    await runGit(["cat-file", "-e", `${headOid}^{commit}`], repoPath).catch(() => { throw changed(); });
+  }
+
   /** Brings origin/<branch> up to date; nothing of the user's own branches moves. */
-  async fetchBranch(repoPath: string, branch: string): Promise<void> {
+  async fetchBranch(repoPath: string, branch: string): Promise<string> {
+    const ref = `refs/remotes/origin/${branch}`;
     await runRemoteGit(["fetch", "--no-tags", "--no-recurse-submodules", "origin",
-      `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repoPath, 120_000);
+      `+refs/heads/${branch}:${ref}`], repoPath, 120_000);
+    return (await runGit(["rev-parse", "--verify", ref], repoPath)).trim();
   }
 
   /** Commits of head that base does not have. */
@@ -768,9 +812,26 @@ export class WorktreeManager {
     return (await runGit(["remote", "get-url", "--push", "--all", "origin"], worktreePath)).split(/\r?\n/).filter(Boolean);
   }
 
-  /** Sends one commit to origin as the branch. Never forced, with the project's hooks, and nothing else goes along. */
-  async push(worktreePath: string, commit: string, branch: string, timeoutMs = 600_000): Promise<void> {
-    await runRemoteGit(["push", "--no-follow-tags", "--recurse-submodules=no", "origin", `${commit}:refs/heads/${branch}`],
+  async remoteBranchHead(worktreePath: string, branch: string): Promise<string | null> {
+    const ref = `refs/heads/${branch}`;
+    const output = await runRemoteGit(["ls-remote", "--refs", "origin", ref], worktreePath, 120_000);
+    const [commit, name] = output.trim().split("\t");
+    return name === ref && commit && GIT_OID_RE.test(commit) ? commit : null;
+  }
+
+  /** Sends one commit to origin, with the project's hooks. A lease still requires a fast-forward. */
+  async push(worktreePath: string, commit: string, branch: string, timeoutMs = 600_000, expectedHead?: string): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    const lease: string[] = [];
+    if (expectedHead !== undefined) {
+      const old = baseRef({ commit: expectedHead });
+      await runGit(["merge-base", "--is-ancestor", old, commit], worktreePath).catch((err: unknown) => {
+        if ((err as { code?: unknown }).code !== 1) throw err;
+        throw new Error("The task branch no longer contains the accepted pull request head.");
+      });
+      lease.push(`--force-with-lease=${ref}:${old}`);
+    }
+    await runRemoteGit(["push", "--no-follow-tags", "--recurse-submodules=no", ...lease, "origin", `${commit}:${ref}`],
       worktreePath, timeoutMs);
   }
 
@@ -791,8 +852,9 @@ export class WorktreeManager {
   /** Files that landing the worktree's HEAD would change on the branch, plus those only its commits touch. */
   async listChangedFiles(worktreePath: string, branch: string): Promise<ChangedFiles> {
     const raw = ["--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z"];
-    const net = await runGit(["diff", ...raw, `refs/heads/${branch}...HEAD`], worktreePath);
-    const history = await runGit(["log", "-c", "--format=", ...raw, `refs/heads/${branch}..HEAD`], worktreePath);
+    const ref = await this.branchOrCommit(worktreePath, branch);
+    const net = await runGit(["diff", ...raw, `${ref}...HEAD`], worktreePath);
+    const history = await runGit(["log", "-c", "--format=", ...raw, `${ref}..HEAD`], worktreePath);
     const files = new Set<string>();
     const gitlinks = new Set<string>();
     const removedGitlinks: string[] = [];
@@ -805,7 +867,7 @@ export class WorktreeManager {
       const parts = meta.split(" ");
       if (parts[meta.lastIndexOf(":") + 1] === GITLINK_MODE) {
         // A commit that restores the branch's own link loses nothing.
-        const known = await runGit(["ls-tree", "-z", "--full-tree", `refs/heads/${branch}`, "--", file], worktreePath);
+        const known = await runGit(["ls-tree", "-z", "--full-tree", ref, "--", file], worktreePath);
         if (!known.startsWith(`${GITLINK_MODE} commit ${parts.at(-2)}\t`)) gitlinks.add(file);
       }
       else if (i < netFields.length && meta.startsWith(`:${GITLINK_MODE}`)) removedGitlinks.push(file);

@@ -76,6 +76,7 @@ export class MergeQueue {
     }
     const task = repo.getTask(taskId);
     if (!task) throw Object.assign(new Error("Task not found"), { code: "NOT_FOUND" });
+    if (task.prHeadBranch) throw Object.assign(new Error("Merge this pull request on GitHub."), { code: "CONFLICT" });
     if (task.status !== "ready_to_merge" || !task.worktreePath || task.mergeQueuedAt) {
       throw Object.assign(new Error(`Task ${taskId} is not ready to merge or already queued`), { code: "CONFLICT" });
     }

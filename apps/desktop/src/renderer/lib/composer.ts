@@ -1,4 +1,5 @@
 import type { ChatSession, TaskStatus } from "@acp/shared";
+import { joinDraft, splitDraft } from "./attachments";
 
 export type ComposerMode = "chat" | "chatBusy" | "newTask" | "guide";
 
@@ -16,7 +17,12 @@ export function draftKey({ mode, chatId, taskId, workspaceId }: { mode: Composer
 
 export type Drafts = Record<string, string>;
 
-const join = (first: string, second: string) => second.trim() ? `${first}\n\n${second}` : first;
+/** The second draft after the first, with the files of both at the end. */
+const join = (first: string, second: string) => {
+  if (!second.trim()) return first;
+  const [a, b] = [splitDraft(first), splitDraft(second)];
+  return joinDraft([a.text, b.text].filter((text) => text.trim()).join("\n\n"), [...a.refs, ...b.refs]);
+};
 
 /** Empties a box after its text went out, unless the user has typed something else meanwhile. */
 export function clearSent(drafts: Drafts, key: string, sent: string): Drafts {

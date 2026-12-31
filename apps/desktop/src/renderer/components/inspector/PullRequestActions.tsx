@@ -5,10 +5,13 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { viewOnGithub } from "@/lib/github";
 
 /** Nothing is sent to GitHub before the confirmation here. */
-export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments,
-  canGetChecks, canFixChecks, onGetChecks, onFixChecks }: {
+export function PullRequestActions({ prUrl, prHeadBranch, canPublish, publishing, busy, onPublish, canGetComments, gettingComments, onGetComments,
+  canGetChecks, canFixChecks, onGetChecks, onFixChecks, needsPullRequest }: {
   prUrl: string | null;
+  prHeadBranch: string | null;
   canPublish: boolean;
+  /** The project is on GitHub but this task has no pull request, so there is nothing to read yet. */
+  needsPullRequest: boolean;
   publishing: boolean;
   /** Some task is being published; only one can be at a time. */
   busy: boolean;
@@ -60,6 +63,11 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
         {publishing ? "Checking and sending..." : label}
       </Button>
     )}
+    {needsPullRequest && (
+      <p className="w-full text-xs text-muted-foreground">
+        Review comments and failed checks show up here once this task has a pull request. Open one when the task is ready, or start a task with From pull request (Quick task, model menu).
+      </p>
+    )}
     {canGetComments && (<>
       <Button size="sm" type="button" variant="secondary" disabled={gettingComments} onClick={() => onGetComments(includeOutsiders)}>
         {gettingComments ? "Getting comments..." : "Get review comments"}
@@ -97,7 +105,8 @@ export function PullRequestActions({ prUrl, canPublish, publishing, busy, onPubl
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
           <DialogDescription>
-            {prUrl ? "This sends the task's new changes to GitHub. Others can see them."
+            {prUrl ? (prHeadBranch ? <>This sends the task's changes to <code>{prHeadBranch}</code> on GitHub. Others can see them.</>
+              : "This sends the task's new changes to GitHub. Others can see them.")
               : "This sends the task's branch to GitHub and opens a draft pull request. Others can see it."}
           </DialogDescription>
         </DialogHeader>

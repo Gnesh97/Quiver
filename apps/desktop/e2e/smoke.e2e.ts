@@ -214,10 +214,11 @@ describe("first run to approved change", () => {
         textarea.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
       });
       await vi.waitFor(async () => {
-        const value = await box.inputValue();
-        expect(value).toMatch(/^See @attachment:[0-9a-f]{10}\/screenshot-\d{2}-\d{2}-\d{2}\.png now$/);
-        expect(await box.evaluate((textarea: HTMLTextAreaElement) => textarea.selectionStart)).toBe(value.indexOf("now"));
+        await page.getByRole("button", { name: /^Remove screenshot-.*\.png$/ }).waitFor({ timeout: 1_000 });
+        expect(await box.inputValue()).toBe("See now");
       });
+      await page.getByRole("button", { name: /^Remove screenshot-/ }).click();
+      await page.getByRole("list", { name: "Attachments" }).waitFor({ state: "detached" });
     } finally {
       await box.clear();
     }
@@ -633,6 +634,66 @@ describe("first run to approved change", () => {
     await button("New").click();
     await page.getByRole("menuitem", { name: "New quick task" }).click();
     expect(errors).toEqual([]);
+  });
+
+  it("starts a task from an open pull request and links it to GitHub", async () => {
+    // The smoke test also runs on its own after the setup step.
+    if (!fs.existsSync(remote)) {
+      git("clone", "-q", "--bare", ".", remote);
+      git("remote", "add", "origin", "git@github.com:demo/project.git");
+    }
+    const headRefOid = execFileSync("git", ["rev-parse", "main"], { cwd: remote, encoding: "utf8" }).trim();
+    execFileSync("git", ["update-ref", "refs/pull/12/head", headRefOid], { cwd: remote });
+    const url = "https://github.com/demo/project/pull/12";
+    const scenario = fs.readFileSync(ghScenario, "utf8");
+    fs.writeFileSync(ghScenario, JSON.stringify({
+      prs: [{ number: 12, title: "Fix the heading", url, body: "Use the project name.",
+        headRefName: "heading", headRefOid, baseRefName: "main", isCrossRepository: false }],
+      githubEntities: { data: { repository: { e0: {
+        __typename: "PullRequest", state: "OPEN", title: "Fix the heading", url, statusCheckRollup: { state: "FAILURE" }
+      } } } },
+      reviewComments: [[{ id: 42, path: "README.md", line: 1, body: "Keep the heading short.",
+        user: { login: "ann" }, author_association: "MEMBER", diff_hunk: "@@ -0,0 +1 @@\n+Heading" }]]
+    }));
+    try {
+      await app.evaluate(({ shell }) => {
+        shell.openExternal = async (link) => void ((globalThis as { opened?: string }).opened = link);
+      });
+      await button("Chat").click();
+      await button("New").click();
+      await page.getByRole("menuitem", { name: "New quick task" }).click();
+      await page.getByRole("button", { name: /^Task model ·/ }).click();
+      await page.getByRole("dialog", { name: "Task model", exact: true })
+        .getByRole("button", { name: "From pull request", exact: true }).click({ timeout: 10000 });
+      const dialog = page.getByRole("dialog", { name: "Start from a GitHub pull request" });
+      await dialog.getByRole("button", { name: /#12 Fix the heading/ }).click();
+      await dialog.getByText("1 review comment", { exact: true }).waitFor();
+      await dialog.getByText("Checks failed", { exact: true }).waitFor();
+      const preview = dialog.getByLabel("Text the agent gets");
+      await preview.getByText("Keep the heading short.").waitFor();
+      await dialog.getByRole("button", { name: "Start task" }).click();
+      await dialog.waitFor({ state: "detached" });
+      const task = page.getByRole("navigation", { name: "Projects and conversations" })
+        .getByRole("button", { name: /#12 Fix the heading/ });
+      await task.getByRole("img", { name: "Has pull request" }).waitFor();
+      if (!(await page.getByRole("complementary", { name: "Changes" }).isVisible())) await button("Changes").click();
+      await page.getByRole("tab", { name: /^Checks & Review/ }).click();
+      await button("View pull request").click();
+      await vi.waitFor(async () => expect(await app.evaluate(() => (globalThis as { opened?: string }).opened)).toBe(url));
+      await page.locator("main header").getByText("Needs your approval").waitFor();
+      const approvals = page.getByRole("region", { name: "Waiting for your approval" });
+      const next = approvals.getByRole("button", { name: "Next request" });
+      while (await next.isVisible() && await next.isEnabled()) await next.click();
+      await approvals.getByText(/#12 Fix the heading/).waitFor();
+      await approvals.getByRole("button", { name: "Accept anyway" }).click();
+      await button("Update pull request").waitFor();
+      expect(await button("Add to merge queue").count()).toBe(0);
+      await button("New").click();
+      await page.getByRole("menuitem", { name: "New quick task" }).click();
+      expect(errors).toEqual([]);
+    } finally {
+      fs.writeFileSync(ghScenario, scenario);
+    }
   });
 
   it("shows the skill the agent loaded", async () => {

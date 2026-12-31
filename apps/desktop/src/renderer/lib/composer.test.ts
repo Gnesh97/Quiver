@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "@acp/shared";
+import { joinDraft, splitDraft } from "./attachments";
 import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveDraft, restoreFailed } from "./composer";
 
 describe("composerMode", () => {
@@ -74,4 +75,9 @@ it("isolates chat, task, note and spec drafts", () => {
   const keys = ["a", "b"].flatMap(workspace => ["x", "y"].flatMap(id =>
     (["lead", "worker", "task", "note", "spec", "rewind"] as const).map(kind => modelDraftKey(workspace, kind, id))));
   expect(new Set(keys).size).toBe(24);
+});
+
+it("keeps the attached files of both drafts at the end when one moves into another", () => {
+  const drafts = { "guide:t": joinDraft("note", ["@b.png"]), "task:w": joinDraft("plan", ["@a.png"]) };
+  expect(splitDraft(moveDraft(drafts, "guide:t", "task:w")["task:w"]!)).toEqual({ text: "plan\n\nnote", refs: ["@a.png", "@b.png"] });
 });

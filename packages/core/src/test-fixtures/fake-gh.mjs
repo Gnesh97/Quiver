@@ -26,9 +26,10 @@ else if (args[0] === "auth") {
   if (!issue) fail("GraphQL: Could not resolve to an issue or pull request.");
   process.stdout.write(JSON.stringify(issue));
 } else if (args[0] === "api" && args[1] === "graphql") {
-  process.stdout.write(JSON.stringify(scenario.reviewThreads ?? [
-    { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }
-  ]));
+  const result = args.includes("--slurp")
+    ? scenario.reviewThreads ?? [{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]
+    : scenario.githubEntities ?? { data: { repository: {} } };
+  process.stdout.write(JSON.stringify(result));
 } else if (args[0] === "pr" && args[1] === "checks") {
   process.stdout.write(JSON.stringify(scenario.checks ?? []));
   process.exitCode = scenario.checksExit ?? 0;
@@ -45,9 +46,14 @@ else if (args[0] === "auth") {
   // As gh does with --slurp: one array for each page.
   process.stdout.write(JSON.stringify(scenario.reviewComments ?? [[]]));
 } else if (args[0] === "pr" && args[1] === "list") {
-  const open = (scenario.prs ?? []).filter((pr) => pr.head === option("--head") &&
-    (!args.includes("--base") || (pr.base ?? option("--base")) === option("--base")));
-  process.stdout.write(JSON.stringify(open.map(({ number, url }) => ({ number, url }))));
+  const prs = scenario.prs ?? [];
+  if (!args.includes("--head")) {
+    process.stdout.write(JSON.stringify(prs));
+  } else {
+    const open = prs.filter((pr) => (pr.head ?? pr.headRefName) === option("--head") &&
+      (!args.includes("--base") || (pr.base ?? pr.baseRefName ?? option("--base")) === option("--base")));
+    process.stdout.write(JSON.stringify(open.map(({ number, url, isCrossRepository }) => ({ number, url, isCrossRepository }))));
+  }
 } else if (args[0] === "pr" && args[1] === "create") {
   if (scenario.createFails) fail("GraphQL: something went wrong");
   const number = 5 + (scenario.prs ?? []).length;

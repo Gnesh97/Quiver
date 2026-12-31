@@ -15,6 +15,7 @@ import {
   CreateWorkspaceInputSchema,
   FileRefDestinationSchema,
   IssuePreviewInputSchema,
+  PullRequestPreviewInputSchema,
   ResolveGithubEntitiesInputSchema,
   ReviewCommentsInputSchema,
   FixChecksInputSchema,
@@ -71,7 +72,7 @@ import type { DagScheduler } from "../orchestrator/dag-scheduler.js";
 import type { RebaseWatcher } from "../orchestrator/rebase-watcher.js";
 import type { Checkpoints } from "../orchestrator/checkpoints.js";
 import { SPEC_ISSUE_CHARS, type GithubFlow } from "../orchestrator/github-flow.js";
-import { createTaskDiffSummaryService } from "../orchestrator/diff-summary.js";
+import { createTaskDiffSummaryService, taskDiffBase } from "../orchestrator/diff-summary.js";
 import type { Playbooks } from "../orchestrator/playbooks.js";
 import type { MergeQueue } from "../orchestrator/merge-queue.js";
 import type { SpecEngine } from "../spec/spec-engine.js";
@@ -601,7 +602,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-    const { workspaceId: _workspaceId, issue: _issue, ...options } = parsed.data;
+    const { workspaceId: _workspaceId, issue: _issue, pullRequest: _pullRequest, ...options } = parsed.data;
     try {
       return c.json(await deps.orchestrator.previewDryRun(workspace, options, true));
     } catch (err: unknown) {
@@ -637,6 +638,28 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       const workspace = deps.repo.getWorkspace(c.req.param("id"));
       if (!workspace) return c.json({ error: "Workspace not found" }, 404);
       return c.json(await githubFlow.resolveEntities(workspace, parsed.data));
+    });
+
+    app.get("/api/workspaces/:id/pull-requests", async (c) => {
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      try {
+        return c.json(await githubFlow.pullRequests(workspace));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.post("/api/workspaces/:id/pull-requests/preview", async (c) => {
+      const parsed = PullRequestPreviewInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const workspace = deps.repo.getWorkspace(c.req.param("id"));
+      if (!workspace) return c.json({ error: "Workspace not found" }, 404);
+      try {
+        return c.json(await githubFlow.previewPullRequest(workspace, parsed.data));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
     });
 
     app.post("/api/workspaces/:id/issues/preview", async (c) => {
@@ -695,19 +718,25 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     const workspace = deps.repo.getWorkspace(parsed.data.workspaceId);
     if (!workspace) return c.json({ error: "Workspace not found" }, 404);
-    const { workspaceId: _workspaceId, prompt: instruction, issue, ...options } = parsed.data;
+    const { workspaceId: _workspaceId, prompt: instruction, issue, pullRequest, ...options } = parsed.data;
     let prompt = instruction;
-    if (issue) {
+    let source;
+    if (issue || pullRequest) {
       if (!githubFlow) return c.json({ error: "GitHub is not available" }, 404);
       try {
         workerChoice(deps.repo, workspace.id, options.chatSessionId);
-        prompt = await githubFlow.issuePrompt(workspace, issue, prompt);
+        if (issue) prompt = await githubFlow.issuePrompt(workspace, issue, prompt);
+        if (pullRequest) {
+          const selected = await githubFlow.startFromPullRequest(workspace, pullRequest);
+          source = selected.pullRequest;
+          prompt = selected.prompt;
+        }
       } catch (err: unknown) {
         return codedError(c, err);
       }
     }
     try {
-      const result = await deps.orchestrator.startOrQueue(workspace, prompt, { ...options, issueNumber: issue?.number });
+      const result = await deps.orchestrator.startOrQueue(workspace, prompt, { ...options, issueNumber: issue?.number, pullRequest: source });
       return c.json(result, 201);
     } catch (err: unknown) {
       return codedError(c, err, 400);
@@ -722,7 +751,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     let diff = "";
     if (task.worktreePath) {
       try {
-        diff = await deps.worktreeManager.getDiff(task.worktreePath, deps.repo.getWorkspace(task.workspaceId)?.mainBranch);
+        diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getWorkspace(task.workspaceId)?.mainBranch));
       } catch {
         diff = "";
       }
@@ -793,7 +822,8 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       if (resolvedCurrent && (!resolvedCurrent.startsWith(realRoot + path.sep) || isProtected(path.relative(realRoot, resolvedCurrent)))) {
         return protectedFile();
       }
-      const pairs = await deps.worktreeManager.listDiffFilePairs(worktree, workspace.mainBranch);
+      const base = taskDiffBase(task, workspace.mainBranch);
+      const pairs = await deps.worktreeManager.listDiffFilePairs(worktree, base);
       const normalizePairPath = (value: string) => process.platform === "win32" ? value.replace(/\\/g, "/") : value;
       const entry = pairs.find((pair) => normalizePairPath(pair.path) === normalizePairPath(current));
       if (!entry) return c.json({ error: "File not found in this diff." }, 404);
@@ -802,7 +832,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
       if (isProtected(entry.oldPath)) return protectedFile();
       return c.json(await deps.worktreeManager.readDiffFileContents(
-        worktree, workspace.mainBranch, entry.path, entry.oldPath, { isProtected }
+        worktree, base, entry.path, entry.oldPath, { isProtected }
       ));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;

@@ -3,7 +3,9 @@ import { toast } from "sonner";
 import { Copy, Quote } from "lucide-react";
 import { githubEntityKey, type ChatMessage, type GithubEntitySummary, type Task, type TaskDiffSummary } from "@acp/shared";
 import { daemonApi, type DaemonConnection } from "@/api";
-import { splitAttachmentRefs } from "@/lib/attachments";
+import { AttachmentCards } from "@/components/AttachmentCards";
+import { splitAttachmentRefs, splitDraft } from "@/lib/attachments";
+import { splitMentions } from "@/lib/mention";
 import { chatMessageText } from "@/lib/copy";
 import { withRunProviders, type ActiveWorkersSummary } from "@/lib/active-workers";
 import { attachmentChip, extractGithubEntityRefs, parseEntitySegments, type EntityParseContext } from "@/lib/entity-chips";
@@ -62,6 +64,18 @@ const messageClasses: Record<ChatMessage["role"], string> = {
 
 const prose = "whitespace-pre-wrap break-words text-sm leading-6";
 const attachmentContext: EntityParseContext = {};
+
+function UserText({ workspaceId, content }: { workspaceId: string; content: string }) {
+  const { text, refs } = splitDraft(content);
+  return (<>
+    {splitAttachmentRefs(text).map((part, index) => part.type === "attachment"
+      ? <EntityChip key={index} entity={attachmentChip(part.name)} />
+      : splitMentions(part.value).map((piece, at) => piece.mention
+        ? <span key={`${index}-${at}`} className="rounded bg-mention-surface font-medium text-mention">{piece.value}</span>
+        : piece.value))}
+    {refs.length > 0 && <div className={cn(text && "mt-2")}><AttachmentCards workspaceId={workspaceId} refs={refs} /></div>}
+  </>);
+}
 
 function selectedReply(feed: HTMLElement | null) {
   const selection = document.getSelection();
@@ -375,9 +389,7 @@ export function ChatView(props: ChatViewProps) {
                     </div>
                   )
                   : <div className={cn(prose, messageClasses[message.role])}>
-                    {message.role === "user" ? splitAttachmentRefs(message.content).map((part, index) => part.type === "text"
-                      ? part.value
-                      : <EntityChip key={index} entity={attachmentChip(part.name)} />)
+                    {message.role === "user" ? <UserText workspaceId={workspaceId ?? ""} content={message.content} />
                       : chatMessageText(message, accountLabels)}
                   </div>}
                 {message.role === "assistant" ? (
@@ -419,8 +431,8 @@ export function ChatView(props: ChatViewProps) {
         <Button
           type="button"
           size="xs"
-          variant="outline"
-          className="fixed z-50 -translate-x-1/2 -translate-y-full shadow-md"
+          // The light, solid style: it lies over the reply, and a dark button reads as part of that text.
+          className="fixed z-50 -translate-x-1/2 -translate-y-full shadow-[0_4px_14px_rgba(0,0,0,0.6)]"
           style={{ top: quote.top - 4, left: quote.left }}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
