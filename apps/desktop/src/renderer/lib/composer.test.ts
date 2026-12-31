@@ -7,8 +7,9 @@ describe("composerMode", () => {
   it("waits while the chat is replying", () => expect(composerMode({ view: "chat", chatStatus: "running" })).toBe("chatBusy"));
   it("takes a message otherwise", () => expect(composerMode({ view: "chat", chatStatus: "idle" })).toBe("chat"));
   it("guides the task that is working", () => expect(composerMode({ view: "task", taskStatus: "running" })).toBe("guide"));
+  it("guides a queued task before it starts", () => expect(composerMode({ view: "task", taskStatus: "queued" })).toBe("guide"));
   it("starts a new task in every other state", () => {
-    for (const taskStatus of ["queued", "done", "failed", "ready_to_merge", undefined] as (TaskStatus | undefined)[]) {
+    for (const taskStatus of ["needs_approval", "verifying", "done", "failed", "ready_to_merge", undefined] as (TaskStatus | undefined)[]) {
       expect(composerMode({ view: "task", taskStatus })).toBe("newTask");
     }
   });

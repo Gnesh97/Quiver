@@ -83,7 +83,9 @@ export function ActiveWorkersCardBody({
                 {diff?.available && (diff.totalAdded > 0 || diff.totalRemoved > 0) && (
                   <span className="shrink-0 font-mono text-[11px] tabular-nums"><span className="text-ready">+{diff.totalAdded}</span> <span className="text-failed">-{diff.totalRemoved}</span></span>
                 )}
-                <span className="sr-only">{workerStatusLabels[item.state]}</span>
+                <span className={item.statusLabel ? "shrink-0 text-xs text-muted-foreground" : "sr-only"}>
+                  {item.statusLabel ?? workerStatusLabels[item.state]}
+                </span>
                 <WorkerStatusGlyph state={item.state} />
               </button>
             );

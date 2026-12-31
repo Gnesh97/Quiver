@@ -73,6 +73,17 @@ it("omits the workers divider for an idle companion and omits the lead section w
   expect(workers).not.toContain("border-t");
 });
 
+it("visibly labels the worker receiving a note", () => {
+  const html = renderToStaticMarkup(createElement(ActiveWorkersCardBody, {
+    summary: selectActiveWorkers([working, queued], "project", { steeringTaskId: queued.id }),
+    onOpenTask,
+  }));
+  const rows = html.match(/<button\b.*?<\/button>/g) ?? [];
+  expect(rows[0]).not.toContain("Steering...");
+  expect(rows[1]).toMatch(/>queued<.*>Steering\.\.\.<\/span>/);
+  expect(rows[1]).not.toContain('class="sr-only">Steering...');
+});
+
 it("takes the badge from the provider that really ran and says why a worker failed", () => {
   const resolved = { ...task("auto", "failed", ""), provider: "codex-cli", accountLabel: "Codex Primary",
     failureReason: "The worker finished without changing any files." };

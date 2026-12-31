@@ -58,7 +58,7 @@ import { Button } from "./components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
-import { selectActiveWorkers } from "./lib/active-workers";
+import { selectActiveWorkers, STEERING_STATUS } from "./lib/active-workers";
 import { collectAttachmentRefs } from "./lib/attachments";
 import { composerMode, draftKey, moveChoice, moveDraft, restoreFailed } from "./lib/composer";
 import { openComposerPopoverNextFrame, setPopoverOpen } from "./lib/composer-popover";
@@ -198,7 +198,7 @@ export function App() {
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
     vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
     handleGetFailedChecks, handleFixChecks, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
     , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck, handleBranchChat
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
@@ -246,6 +246,9 @@ export function App() {
   }
 
   const taskPause = activeTask && pendingQuota(inboxItems, activeTask.id);
+  const activeTaskStatus = activeTask && (steeringTaskId === activeTask.id
+    ? STEERING_STATUS
+    : taskStatusLabel(activeTask.status, Boolean(taskPause)));
   const chatPaused = activeChat?.status === "awaiting_model";
   const specPaused = specData?.status === "awaiting_model";
   const blocked = view === "task" ? Boolean(taskPause) : view === "chat" ? chatPaused : view === "specs" && specPaused;
@@ -648,7 +651,7 @@ export function App() {
   // A preset being applied changes the draft's skills once its model is saved: Send waits for it.
   const canSubmit = !blocked && !(view === "chat" && saving?.workerSelection) && Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
-    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steering : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
+    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? note.valid && !steeringTaskId : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
     if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));
@@ -790,7 +793,8 @@ export function App() {
   const activeWorkers = selectActiveWorkers(tasks, selectedWs, {
     providers,
     sessionStartedAtMs: sessionStartedAtRef.current,
-    waitingForModel: taskWaitingForModel
+    waitingForModel: taskWaitingForModel,
+    steeringTaskIds
   });
   const chatMessages = activeChatId ? messagesByChat[activeChatId] : undefined;
   const history = useMemo(() => promptHistory({ view, mode, workspaceId: selectedWs, messages: chatMessages ?? noMessages, tasks }),
@@ -963,10 +967,12 @@ export function App() {
                   {latestRun && <p className="truncate text-xs text-subtle-foreground">{[latestRun.membershipId ?? latestRun.provider, latestRun.model ? modelName(latestRun.model) : "default model", latestRun.effort].filter(Boolean).join(", ")}</p>}
                 </div>
                 <span className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <StatusDot tone={taskStatusLabel(activeTask.status, Boolean(taskPause)).tone} label={taskStatusLabel(activeTask.status, Boolean(taskPause)).label} />
-                    {taskStatusLabel(activeTask.status, Boolean(taskPause)).label}
-                  </span>
+                  {activeTaskStatus && (
+                    <span aria-live="polite" className="inline-flex items-center gap-1.5">
+                      <StatusDot tone={activeTaskStatus.tone} label={activeTaskStatus.label} />
+                      {activeTaskStatus.label}
+                    </span>
+                  )}
                   {activeTask.permissionMode === "full_auto" && (
                     <span className="rounded-full border border-attention/40 bg-attention/10 px-2 py-0.5 text-[11px] font-medium text-attention">
                       {permissionModeLabel(activeTask.permissionMode)}
@@ -1058,7 +1064,7 @@ export function App() {
               chosen={{ refs: chips, gone: chosen.gone, budget, problem: chipsProblem }}
               onAddSkill={addComposerSkill}
               onRemoveSkill={(skill) => setSkillChips((prev) => removeSkill(prev, boxKey, skill))}
-              busyLabel={mode === "newTask" && starting ? "Starting..." : mode === "guide" && steering ? "Sending..." : null}
+              busyLabel={mode === "newTask" && starting ? "Starting..." : mode === "guide" && steeringTaskId ? STEERING_STATUS.label : null}
               onStop={view === "chat"
                 ? (activeChat?.status === "running" ? () => handleStopChat(activeChat.id) : undefined)
                 : (activeTask?.status === "running" || activeTask?.status === "queued" || activeTask?.mergeQueuedAt ? handleStopTask : undefined)}

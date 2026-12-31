@@ -79,7 +79,18 @@ describe("activityRows", () => {
       event("run.handoff", { fromMembershipId: "a", toMembershipId: "b" }),
       { ...event("run.steered", { summary: "use pnpm" }), id: 2 }
     ]);
-    expect(out.map((row) => [row.kind, row.text])).toEqual([["handoff", "a hit its usage limit. b is continuing the task."], ["guide", "You: use pnpm"]]);
+    expect(out.map((row) => [row.kind, row.text])).toEqual([["handoff", "a hit its usage limit. b is continuing the task."], ["guide", 'Steered: "use pnpm"']]);
+  });
+
+  it("shows notes sent before a task had a run ahead of run activity", () => {
+    const event: Event = {
+      id: 1, taskId: "task-1", runId: null, type: "run.steered", payload: { summary: "use pnpm" },
+      createdAt: "2026-01-01T00:00:00Z", logOffset: null
+    };
+    const said = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Working on it." } });
+    expect(activityRows([], {}, [event]).map(({ text }) => text)).toEqual(['Steered: "use pnpm"']);
+    expect(activityRows(runs, { r1: lines(said) }, [event]).map(({ text }) => text))
+      .toEqual(['Steered: "use pnpm"', "Working on it."]);
   });
 
   it("shows added and used skills in the activity list", () => {

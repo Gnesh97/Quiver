@@ -5,7 +5,7 @@ export type ComposerMode = "chat" | "chatBusy" | "newTask" | "guide";
 
 export function composerMode(state: { view: "chat" | "task"; chatStatus?: ChatSession["status"]; taskStatus?: TaskStatus }): ComposerMode {
   if (state.view === "chat") return state.chatStatus === "running" || state.chatStatus === "awaiting_model" ? "chatBusy" : "chat";
-  return state.taskStatus === "running" ? "guide" : "newTask";
+  return state.taskStatus === "running" || state.taskStatus === "queued" ? "guide" : "newTask";
 }
 
 /** One box per thing being written, so text for one is never shown or sent as another. */

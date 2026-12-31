@@ -271,7 +271,7 @@ export const daemonApi = {
   discardTask: (c: DaemonConnection, taskId: string) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/discard`, { method: "POST" }),
   steerTask: (c: DaemonConnection, taskId: string, instruction: string, skills?: SkillRef[], selection?: ModelSelection) =>
-    req<{ ok: true; runId: string }>(c, `/api/tasks/${encodeURIComponent(taskId)}/steer`, {
+    req<{ ok: true; runId: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}/steer`, {
       method: "POST",
       body: JSON.stringify({ instruction, skills, selection })
     }),

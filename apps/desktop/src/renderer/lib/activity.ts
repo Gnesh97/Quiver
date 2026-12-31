@@ -170,12 +170,15 @@ function eventRow(event: Event, accountLabels: Readonly<Record<string, string>>)
   }
   if (event.type === "skill.selected") return { id, kind: "guide", text: `Added skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "skill.used") return { id, kind: "other", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
-  if (event.type === "run.steered") return { id, kind: "guide", text: `You: ${str(event.payload.summary)}`, ok: null, detail: "" };
+  if (event.type === "run.steered") return { id, kind: "guide", text: `Steered: "${str(event.payload.summary)}"`, ok: null, detail: "" };
   return null;
 }
 
 export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<string, LogLine[]>, events: Event[], accountLabels: Readonly<Record<string, string>> = {}, pausedRunId?: string | null): ActivityRow[] {
   const rows: ActivityRow[] = [];
+  for (const event of events) {
+    if (event.runId === null && event.type === "run.steered") rows.push(eventRow(event, accountLabels)!);
+  }
   for (const run of runs) {
     const calls = new Map<string, ActivityRow>();
     let output = null as ActivityRow | null;

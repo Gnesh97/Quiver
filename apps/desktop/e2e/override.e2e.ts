@@ -61,8 +61,10 @@ it("overrides one task, one spec and one note", async ({ device }) => {
   await button(page, "Quick task").click();
   await vi.waitFor(async () => expect(await trigger(page, "Note model ·").getAttribute("aria-label")).toContain("6 Luna"));
   await chooseComposerModel(page, "Note model", "claude-haiku-5-5");
+  await page.getByPlaceholder("Steer this worker...", { exact: true }).waitFor();
   await input(page, "Note for the agent").fill(note);
-  await button(page, "Guide").click();
+  await button(page, "Send").click();
+  await page.getByText(`Steered: "${note}"`, { exact: true }).waitFor();
   const resumed = await waitForCall(args => args.at(-1)?.includes(note) ?? false);
   expect(resumed).toEqual(expect.arrayContaining(["--model", "claude-haiku-5-5", "--effort", "high"]));
 

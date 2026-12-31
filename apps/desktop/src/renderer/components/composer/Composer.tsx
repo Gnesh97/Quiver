@@ -21,7 +21,7 @@ const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: s
   chat: { label: "Chat message", placeholder: "Ask or type / for skills...", submit: "Send", limit: 8000 },
   chatBusy: { label: "Chat message", placeholder: "The reply is on its way...", submit: "Send", limit: 8000 },
   newTask: { label: "Task prompt", placeholder: "Describe the task...", submit: "Run" },
-  guide: { label: "Note for the agent", placeholder: "Guide the agent...", submit: "Guide", limit: 4000 }
+  guide: { label: "Note for the agent", placeholder: "Steer this worker...", submit: "Send", limit: 4000 }
 };
 
 // Opaque backgrounds: these lie over the box's own text and replace how it looks. No padding, it would move the text.
