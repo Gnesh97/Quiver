@@ -1567,6 +1567,31 @@ describe("Daemon Phase 3A routes", () => {
     f.db.close();
   });
 
+  it("keeps, returns and removes a message that waits for the Lead", async () => {
+    const f = createLeadFixture(() => `console.log("hi")`);
+    try {
+      const chat = f.repo.createChatSession({ workspaceId: f.workspace.id });
+      const url = `/api/chats/${chat.id}/queued`;
+      expect((await f.send("PUT", url, { content: "   " })).status).toBe(400);
+      expect((await f.send("PUT", url, { content: "x".repeat(8001) })).status).toBe(400);
+      expect((await f.send("PUT", "/api/chats/nope/queued", { content: "a" })).status).toBe(404);
+      expect((await f.send("DELETE", "/api/chats/nope/queued")).status).toBe(404);
+      expect((await f.send("POST", `${url}/send`)).status).toBe(404);
+
+      f.repo.updateChatSession(chat.id, { status: "failed" });
+      const stored = await f.send("PUT", url, { content: "later" });
+      expect(await stored.json()).toMatchObject({ session: { queued: { content: "later" } } });
+      const long = await f.send("POST", `/api/chats/${chat.id}/messages`, { content: "x".repeat(8000) });
+      expect(long.status).toBe(400);
+      expect(await long.json()).toEqual({ error: "The waiting message is full. Send it now, edit it or remove it." });
+      expect(await (await f.send("DELETE", url)).json()).toMatchObject({ removed: { content: "later" } });
+      expect(await (await f.send("DELETE", url)).json()).toMatchObject({ removed: null });
+    } finally {
+      await f.leadChat.stopAll();
+      f.db.close();
+    }
+  });
+
   it("creates, reads and patches chats, and returns 409 for a concurrent message", async () => {
     let release = "";
     const f = createLeadFixture(
