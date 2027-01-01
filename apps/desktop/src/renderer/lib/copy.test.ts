@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import * as shared from "@acp/shared";
 import { TASK_FAILURE_REASONS, type ProviderState } from "@acp/shared";
 import { deniedText, permissionModeHint, permissionModeLabel } from "./copy";
 import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
@@ -53,7 +54,7 @@ function visibleText(): { file: string; text: string }[] {
     "lib/skill-install.ts", "lib/time.ts", "lib/live-clock.ts", "lib/attached-folders.ts", "lib/vault.ts",
     "lib/changed-file-kind.ts", "lib/diff-collapse.ts", "lib/diff-model.ts", "lib/accounts-summary.ts",
     "lib/entity-chips.ts", "lib/file-links.ts", "lib/active-workers.ts", "lib/path-shorten.ts", "lib/appearance.ts",
-    "lib/igor-state.ts", "lib/igor-events.ts"];
+    "lib/igor-state.ts", "lib/igor-events.ts", "../../../../packages/shared/src/activity-lines.ts"];
   const out = sources.flatMap((file) => textIn(readFileSync(new URL(file.replaceAll("\\", "/"), renderer), "utf8")).map((text) => ({ file, text })));
   // copy.ts is the dictionary itself: every string it can return is read.
   const copy = readFileSync(new URL("lib/copy.ts", renderer), "utf8");
@@ -61,6 +62,21 @@ function visibleText(): { file: string; text: string }[] {
   return out;
 }
 
+
+describe("shared activity lines", () => {
+  it.each([
+    ["Codex command", '{"type":"item.completed","item":{"type":"command_execution","command":"pwd","exit_code":0,"aggregated_output":"/project"}}', "stdout",
+      [{ row: { kind: "command", text: "Ran pwd", ok: true, detail: "/project" } }]],
+    ["Claude tool result", '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":"file contents"}]}}', "stdout",
+      [{ result: { callId: "call-1", ok: true, detail: "file contents" } }]],
+    ["Antigravity final response", '{"event":"result","result":{"status":"SUCCESS","response":" Done "}}', "stdout",
+      [{ final: "Done" }]],
+    ["broken JSON", '{"type":', "stdout", [{ raw: '{"type":', stderr: false }]],
+    ["stderr", '{"type":"result","result":"Done"}', "stderr", [{ raw: '{"type":"result","result":"Done"}', stderr: true }]]
+  ] as const)("parses %s through the shared package", (_name, line, stream, expected) => {
+    expect(shared.parseActivityLine?.(line, stream)).toEqual(expected);
+  });
+});
 
 describe("copy", () => {
   it("says what to do about a task that failed", () => {

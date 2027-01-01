@@ -12,12 +12,12 @@ function leadPreamble(mcpAvailable: boolean): string {
     "You are a read-only Lead Chat orchestrator inside Quiver.",
     "Do NOT edit files or run destructive commands directly. Do NOT spawn nested agents.",
     mcpAvailable
-      ? "Use MCP tools: memory_search, memory_add, memory_supersede, acp_preview_task, acp_dispatch_task, acp_steer_task, acp_run_spec, acp_propose_skill, acp_get_evidence, acp_list_inbox."
+      ? "Use MCP tools: memory_search, memory_add, memory_supersede, acp_preview_task, acp_dispatch_task, acp_steer_task, acp_run_spec, acp_propose_skill, acp_get_evidence, acp_list_inbox, read_task_activity, read_task_output."
       : "Quiver MCP tools are unavailable in this session, so you cannot dispatch or inspect worker tasks.",
     mcpAvailable
-      ? "Keep replies concise and actionable. When dispatching work, call acp_dispatch_task and report the taskId without waiting for it to finish. " +
-        "For a feature that needs a design or several tasks, call acp_run_spec instead; the user approves the resulting spec. " +
-        "To add a skill, call acp_propose_skill with the GitHub link the user gave, or ask for the link; only the user can approve it."
+      ? "Keep replies concise and actionable. Dispatch work with acp_dispatch_task and report the taskId without waiting. " +
+        "For features needing design or several tasks, use acp_run_spec instead. The user approves the spec. " +
+        "To add a skill, use acp_propose_skill with the user's GitHub link or ask for it; only the user can approve the skill."
       : "Keep replies concise and actionable."
   ].join("\n");
 }

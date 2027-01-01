@@ -10,6 +10,7 @@ import { CheckProposalService } from "./check-proposals.js";
 import { handleMcpHttpRequest, type McpServerDeps } from "./mcp-server.js";
 
 import { buildAutoWakePrompt } from "../chat/lead-chat-handoff.js";
+const TASK_READ_TOOLS = ["read_task_activity", "read_task_output"];
 const SECRET = "sk-1234567890abcdef123456";
 const MEMORY_TOOLS = ["memory_add", "memory_search", "memory_supersede"];
 const INSPECT_TOOLS = ["repo_git_diff", "repo_git_log", "repo_git_status", "repo_list_files", "repo_read_file", "repo_search"];
@@ -134,6 +135,7 @@ describe("MCP HTTP server", () => {
       "acp_preview_task",
       "acp_steer_task",
       ...MEMORY_TOOLS,
+      ...TASK_READ_TOOLS,
       ...INSPECT_TOOLS
     ]);
     expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual([
@@ -142,6 +144,7 @@ describe("MCP HTTP server", () => {
       "acp_list_tasks",
       "acp_preview_task",
       "memory_search",
+      ...TASK_READ_TOOLS,
       ...INSPECT_TOOLS
     ]);
   });
@@ -404,15 +407,32 @@ describe("MCP HTTP server", () => {
     expect((await post("lead", oldQuery, "tools/list")).status).toBe(401);
     expect((await post("lead", { workspaceId: wsA, chatSessionId: chatA }, "tools/list")).status).toBe(401);
     expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
-      "acp_get_evidence", "acp_list_inbox", "acp_list_tasks", "acp_preview_task", "memory_search", ...INSPECT_TOOLS
+      "acp_get_evidence", "acp_list_inbox", "acp_list_tasks", "acp_preview_task", "memory_search", ...TASK_READ_TOOLS, ...INSPECT_TOOLS
     ]);
+  });
+
+  it("scopes both task readers to the Lead workspace and validates the activity limit", async () => {
+    const own = repo.createTask({ workspaceId: wsA, prompt: "a" });
+    const foreign = repo.createTask({ workspaceId: wsB, prompt: "b" });
+    for (const name of TASK_READ_TOOLS) {
+      expect((await call("lead", name, { taskId: foreign.id })).text).toContain("Task not found in this workspace");
+      expect((await call("lead", name, { taskId: own.id })).data).toMatchObject({ status: own.status, runId: null });
+    }
+    for (const limit of [0, 1.5, 101]) {
+      expect((await call("lead", "read_task_activity", { taskId: own.id, limit })).isError).toBe(true);
+    }
+    expect((await call("lead", "read_task_activity", { taskId: own.id, limit: 100 })).isError).toBe(false);
   });
 
   it("only offers read-only tools during a worker report turn", async () => {
     deps.isReportTurn = () => true;
-    expect((await listTools("lead")).map((tool) => tool.name).sort()).toEqual([
-      "acp_get_evidence", "acp_list_inbox", "acp_list_tasks", "acp_preview_task", "memory_search", ...INSPECT_TOOLS
+    const tools = await listTools("lead");
+    expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "acp_get_evidence", "acp_list_inbox", "acp_list_tasks", "acp_preview_task", "memory_search", ...TASK_READ_TOOLS, ...INSPECT_TOOLS
     ]);
+    for (const name of TASK_READ_TOOLS) {
+      expect(tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint).toBe(true);
+    }
     const result = await call("lead", "acp_dispatch_task", { prompt: "build it" });
     expect(result.isError).toBe(true);
     expect(orchestrator.startOrQueue).not.toHaveBeenCalled();
