@@ -36,3 +36,10 @@ it("shows saved checks when only the diff failed", () => {
   }));
   expect(html).toContain("All checks passed");
 });
+
+it("says why the actions are locked when only the diff failed", () => {
+  const html = renderToStaticMarkup(createElement(ChecksTab, { ...props, diffError: "boom" }));
+  expect(html).toContain("boom");
+  expect(html).toContain("Retry");
+  expect(html).toContain("No checks have run yet");
+});

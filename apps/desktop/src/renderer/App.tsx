@@ -1205,7 +1205,7 @@ export function App() {
             ),
             checks: selectedTaskId ? (
               <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={checkNotices}
-                loading={detailLoading} loadError={detailError} onRetry={reloadDetail}
+                loading={detailLoading} loadError={detailError} diffError={diffError} onRetry={reloadDetail}
                 verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
                 onVerify={handleVerifyTask}
                 canEnqueueMerge={ready && Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt && !activeTask.prHeadBranch)}

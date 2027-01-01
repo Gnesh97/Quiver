@@ -10,6 +10,8 @@ import { PullRequestActions } from "./PullRequestActions";
 interface ChecksTabProps {
   loading: boolean;
   loadError: string | null;
+  /** The checks can be read but the changes cannot: merge and publishing stay locked. */
+  diffError?: string | null;
   onRetry: () => void;
   artifacts: Artifact[];
   canVerify: boolean;
@@ -105,7 +107,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function ChecksTab({ loading, loadError, onRetry, artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain, pullRequest }: ChecksTabProps) {
+export function ChecksTab({ loading, loadError, diffError, onRetry, artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain, pullRequest }: ChecksTabProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
@@ -148,6 +150,12 @@ export function ChecksTab({ loading, loadError, onRetry, artifacts, canVerify, v
             <Button size="xs" type="button" variant="outline" disabled={updating} onClick={() => void onUpdateFromMain()}>
               {updating ? "Updating..." : "Update to latest"}
             </Button>
+          </div>
+        )}
+        {!loadError && diffError && (
+          <div className="flex flex-col items-start gap-2 text-xs">
+            <p role="alert" className="break-words text-failed">{diffError}</p>
+            <Button size="sm" variant="outline" type="button" onClick={onRetry}>Retry</Button>
           </div>
         )}
         {loadError ? (
