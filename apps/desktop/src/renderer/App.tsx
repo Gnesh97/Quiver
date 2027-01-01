@@ -1046,6 +1046,14 @@ export function App() {
                 }} />
             </div>
           )}
+          {/* Outside the composer: a paused chat hides that, and Continue still sends this. */}
+          {view === "chat" && conn && activeChat?.queued && (
+            <QueuedMessage key={activeChat.id} text={activeChat.queued.content} skills={activeChat.queued.skills} stamp={activeChat.updatedAt}
+              replying={activeChat.status === "running"} canSendNow={activeChat.status !== "awaiting_model"}
+              onSendNow={() => handleQueuedChat(() => daemonApi.sendQueuedChatMessage(conn, activeChat.id))}
+              onEdit={() => editQueued(activeChat.id)}
+              onRemove={() => void handleQueuedChat(() => daemonApi.dropQueuedChatMessage(conn, activeChat.id))} />
+          )}
           {view !== "specs" && !blocked && (<>
             {view === "task" && mode === "newTask" && activeTask && instruction.trim() && (
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
@@ -1065,13 +1073,6 @@ export function App() {
                   starting={starting} onCancel={invalidatePreview} onRun={(planned) => void startQuickTask(planned)} />
               )}
             </Drawer>
-            {view === "chat" && conn && activeChat?.queued && (
-              <QueuedMessage key={activeChat.id} text={activeChat.queued.content} skills={activeChat.queued.skills} stamp={activeChat.updatedAt}
-                replying={activeChat.status === "running"} canSendNow={activeChat.status !== "awaiting_model"}
-                onSendNow={() => handleQueuedChat(() => daemonApi.sendQueuedChatMessage(conn, activeChat.id))}
-                onEdit={() => editQueued(activeChat.id)}
-                onRemove={() => void handleQueuedChat(() => daemonApi.dropQueuedChatMessage(conn, activeChat.id))} />
-            )}
             <Composer
               view={view}
               hasProject={Boolean(project)}

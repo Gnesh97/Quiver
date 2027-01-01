@@ -1608,6 +1608,82 @@ describe("a message written while the Lead replies", () => {
     expect(() => lead.sendQueuedNow(chat.id)).toThrow("No message is waiting.");
   });
 
+  it.each([false, true])("keeps the cut request when a later turn was cut before its session id (already launched: %s)", async (launchedFirst) => {
+    const chat = newSession();
+    await lead.sendMessage(chat.id, "warm up");
+    calls.length = 0;
+    const { turn, ready } = start(chat.id, hang("partial"));
+    if (launchedFirst) {
+      await ready;
+      await said("partial");
+    }
+    const stored = lead.queueMessage(chat.id, "also this");
+    lead.sendQueuedNow(chat.id);
+    // A CLI that never launched did not take its script.
+    if (!launchedFirst) {
+      expect(calls).toHaveLength(0);
+      scripts.length = 0;
+    }
+    await stored;
+    await turn;
+    await vi.waitFor(() => expect(calls.at(-1)?.input.prompt).toContain("also this"), WAIT);
+    await settled(chat.id);
+    expect(calls.at(-1)!.kind).toBe("new");
+    expect(calls.at(-1)!.input.prompt).toContain("first");
+  });
+
+  it("does not send a message left after Stop when a worker report ends", async () => {
+    const chat = newSession(true);
+    const { turn, ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    await lead.stopSession(chat.id);
+    await turn;
+    lead.handleWorkerSettled(settledTask(chat.id));
+    await launched(2);
+    await settled(chat.id);
+    expect(calls).toHaveLength(2);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it("does not send a message left by a failed turn after the waiting worker report", async () => {
+    const chat = newSession(true);
+    const { turn, ready } = start(chat.id, afterGate(gate(), `process.exitCode = 1;`));
+    await ready;
+    lead.handleWorkerSettled(settledTask(chat.id));
+    await lead.queueMessage(chat.id, "second");
+    open();
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls).toHaveLength(2);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it.each([
+    ["a pinned account", () => pinnedChat()],
+    ["every account", () => newSession()]
+  ])("keeps the text when %s cannot take it", async (_name, open_) => {
+    const chat = open_();
+    createLead([["claude-a", "claude-code"]]);
+    pool.markUnavailable("claude-a", "signed out");
+    repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    lead.sendQueuedNow(chat.id);
+    await settled(chat.id);
+    expect(queued(chat.id)).toEqual({ content: "kept" });
+    expect(talk(chat.id)).toEqual([["system", expect.stringMatching(/^The waiting message was not sent: /)]]);
+    expect(repo.getChatSession(chat.id)!.status).toBe("idle");
+  });
+
+  it("says why a sent waiting message got no reply", async () => {
+    const chat = newSession();
+    repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    vi.spyOn(pool, "quotaIdentity").mockReturnValueOnce("before").mockReturnValue("after");
+    lead.sendQueuedNow(chat.id);
+    await settled(chat.id);
+    expect(talk(chat.id)).toEqual([["user", "kept"], ["system", expect.stringMatching(/^Lead turn failed: The account changed/)]]);
+  });
+
   it("returns the removed message once", async () => {
     const chat = newSession();
     const { ready } = start(chat.id);
