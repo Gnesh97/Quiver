@@ -10,6 +10,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, SKILL_BUDGET_LIMIT, VaultConfigSchema } from "@acp/shared";
+import { joinDraft } from "@acp/shared";
 import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
 import { buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
@@ -1414,5 +1415,369 @@ describe("LeadChatOrchestrator", () => {
     expect(prompt).toContain("s".repeat(100));
     expect(prompt).toContain(ending);
     expect(prompt).not.toContain("prompt truncated");
+  });
+});
+
+describe("a message written while the Lead replies", () => {
+  const gate = () => path.join(dir, "gate");
+  const open = () => fs.writeFileSync(gate(), "");
+  /** Says something and then stays alive until it is killed. */
+  const hang = (text: string, sid?: string) =>
+    `console.log(JSON.stringify(${JSON.stringify({ sid, text })}));setInterval(()=>{},1000);`;
+  const talk = (id: string) => repo.listChatMessages(id).map((m) => [m.role, m.content]);
+  const queued = (id: string) => repo.getChatSession(id)!.queued;
+  const launched = (count: number) => vi.waitFor(() => expect(calls).toHaveLength(count), WAIT);
+  const settled = (id: string) => vi.waitFor(() => expect(lead.isChatRunning(id)).toBe(false), WAIT);
+  const said = (text: string) =>
+    vi.waitFor(() => expect(broadcasts).toContainEqual(expect.objectContaining({ kind: "chat.chunk", text })), WAIT);
+  const start = (id: string, script?: string) => {
+    scripts.push(script ?? gated(gate(), "first answer"));
+    const turn = lead.sendMessage(id, "first");
+    return { turn, ready: launched(1) };
+  };
+
+  it("sends the waiting message after the reply", async () => {
+    const chat = newSession();
+    const { turn, ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    open();
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls[1]).toMatchObject({ kind: "resume" });
+    expect(calls[1]!.input.prompt).toContain("second");
+    expect(talk(chat.id)).toEqual([["user", "first"], ["assistant", "first answer"], ["user", "second"], ["assistant", "ok"]]);
+    expect(queued(chat.id)).toBeUndefined();
+  });
+
+  it("joins a second waiting message and refuses past 8000", async () => {
+    const chat = newSession();
+    const { ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "one");
+    expect((await lead.queueMessage(chat.id, "two")).queued).toEqual({ content: "one\n\ntwo" });
+    await expect(lead.queueMessage(chat.id, "x".repeat(8000))).rejects.toMatchObject({
+      code: "BAD_REQUEST", message: "The waiting message is full. Send it now, edit it or remove it."
+    });
+    expect(queued(chat.id)).toEqual({ content: "one\n\ntwo" });
+  });
+
+  it("sends the waiting message before a worker report", async () => {
+    const chat = newSession(true);
+    const { turn, ready } = start(chat.id);
+    await ready;
+    lead.handleWorkerSettled(settledTask(chat.id));
+    await lead.queueMessage(chat.id, "second");
+    open();
+    await turn;
+    await launched(3);
+    await settled(chat.id);
+    expect(calls[1]!.input.prompt).toContain("second");
+    expect(calls[2]!.input.prompt).toContain("worker job");
+  });
+
+  it("keeps the waiting message after Stop", async () => {
+    const chat = newSession();
+    const { turn, ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    await lead.stopSession(chat.id);
+    await turn;
+    expect(calls).toHaveLength(1);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it("keeps the waiting message after a failed turn", async () => {
+    const chat = newSession();
+    const { turn, ready } = start(chat.id, afterGate(gate(), `process.exitCode = 1;`));
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    open();
+    expect((await turn).session.status).toBe("failed");
+    expect(calls).toHaveLength(1);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it("sends a paused chat's waiting message only after the turn is continued", async () => {
+    const chat = pinnedChat();
+    const { turn, ready } = start(chat.id, afterGate(gate(), rateLimited));
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    open();
+    const { session: paused } = await turn;
+    expect(paused.status).toBe("awaiting_model");
+    expect(() => lead.sendQueuedNow(chat.id)).toThrow("Continue the paused chat with a model selection.");
+    await lead.continueTurn(chat.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } });
+    await launched(3);
+    await settled(chat.id);
+    expect(calls[2]!.input.prompt).toContain("second");
+    expect(queued(chat.id)).toBeUndefined();
+  });
+
+  it("sends right away when the chat is already idle", async () => {
+    const chat = newSession();
+    await lead.queueMessage(chat.id, "late");
+    await settled(chat.id);
+    expect(talk(chat.id)).toEqual([["user", "late"], ["assistant", "ok"]]);
+  });
+
+  it("adds a kept message in front of the next one", async () => {
+    const chat = newSession();
+    repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    await lead.sendMessage(chat.id, "next");
+    expect(talk(chat.id)[0]).toEqual(["user", "kept\n\nnext"]);
+    expect(queued(chat.id)).toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops the reply and sends now", async () => {
+    const chat = newSession();
+    const { turn, ready } = start(chat.id, hang("partial", "ext-9"));
+    await ready;
+    await said("partial");
+    await lead.queueMessage(chat.id, "second");
+    lead.sendQueuedNow(chat.id);
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls[1]).toMatchObject({ kind: "resume", input: { sessionId: "ext-9" } });
+    expect(talk(chat.id)).toEqual([["user", "first"], ["assistant", "partial"], ["user", "second"], ["assistant", "ok"]]);
+    expect(talk(chat.id).some(([, text]) => text!.includes("cancelled the worker report"))).toBe(false);
+  });
+
+  it.each([true, false])("rebuilds from history when the cut turn had no session id (resume support: %s)", async (resumes) => {
+    createLead([["claude-a", "claude-code"]], (id) => {
+      const adapter = fakeAdapter(id);
+      return { ...adapter, capabilities: { ...adapter.capabilities, supportsSessionResume: resumes } };
+    });
+    const chat = newSession();
+    const { turn, ready } = start(chat.id, hang("partial", resumes ? undefined : "ext-9"));
+    await ready;
+    await said("partial");
+    await lead.queueMessage(chat.id, "second");
+    lead.sendQueuedNow(chat.id);
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls[1]!.kind).toBe("new");
+    for (const text of ["first", "partial", "second"]) expect(calls[1]!.input.prompt).toContain(text);
+  });
+
+  it("rebuilds from history when a branch's first turn had no session id", async () => {
+    const source = newSession();
+    const { message } = await lead.sendMessage(source.id, "original question");
+    const chat = lead.branchSession(source.id, message.id);
+    calls.length = 0;
+    const { turn, ready } = start(chat.id, hang("partial"));
+    await ready;
+    await said("partial");
+    await lead.queueMessage(chat.id, "second");
+    lead.sendQueuedNow(chat.id);
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls[1]!.kind).toBe("new");
+    for (const text of ["original question", "first", "partial", "second"]) expect(calls[1]!.input.prompt).toContain(text);
+  });
+
+  it("ignores a second send now and gives a cut-off worker report once more", async () => {
+    const chat = newSession(true);
+    const task = settledTask(chat.id);
+    scripts.push(hang("partial"));
+    lead.handleWorkerSettled(task);
+    await launched(1);
+    await lead.queueMessage(chat.id, "second");
+    lead.sendQueuedNow(chat.id);
+    lead.sendQueuedNow(chat.id);
+    await launched(3);
+    await settled(chat.id);
+    expect(calls).toHaveLength(3);
+    expect(calls[1]!.input.prompt).toContain("second");
+    expect(calls[2]!.input.prompt).toContain("worker job");
+  });
+
+  it("does not cut the turn that is already sending the waiting message", async () => {
+    const chat = newSession();
+    repo.updateChatSession(chat.id, { queued: { content: "kept", skills: [writeSkill("mine", "body")] } });
+    lead.sendQueuedNow(chat.id);
+    lead.sendQueuedNow(chat.id);
+    await settled(chat.id);
+    expect(calls).toHaveLength(1);
+    expect(talk(chat.id)).toEqual([["user", "kept"], ["assistant", "ok"]]);
+    expect(() => lead.sendQueuedNow(chat.id)).toThrow("No message is waiting.");
+  });
+
+  it.each([false, true])("keeps the cut request when a later turn was cut before its session id (already launched: %s)", async (launchedFirst) => {
+    const chat = newSession();
+    await lead.sendMessage(chat.id, "warm up");
+    calls.length = 0;
+    const { turn, ready } = start(chat.id, hang("partial"));
+    if (launchedFirst) {
+      await ready;
+      await said("partial");
+    }
+    const stored = lead.queueMessage(chat.id, "also this");
+    lead.sendQueuedNow(chat.id);
+    // A CLI that never launched did not take its script.
+    if (!launchedFirst) {
+      expect(calls).toHaveLength(0);
+      scripts.length = 0;
+    }
+    await stored;
+    await turn;
+    await vi.waitFor(() => expect(calls.at(-1)?.input.prompt).toContain("also this"), WAIT);
+    await settled(chat.id);
+    expect(calls.at(-1)!.kind).toBe("new");
+    expect(calls.at(-1)!.input.prompt).toContain("first");
+  });
+
+  it("does not send a message left after Stop when a worker report ends", async () => {
+    const chat = newSession(true);
+    const { turn, ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    await lead.stopSession(chat.id);
+    await turn;
+    lead.handleWorkerSettled(settledTask(chat.id));
+    await launched(2);
+    await settled(chat.id);
+    expect(calls).toHaveLength(2);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it("does not send a message left by a failed turn after the waiting worker report", async () => {
+    const chat = newSession(true);
+    const { turn, ready } = start(chat.id, afterGate(gate(), `process.exitCode = 1;`));
+    await ready;
+    lead.handleWorkerSettled(settledTask(chat.id));
+    await lead.queueMessage(chat.id, "second");
+    open();
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls).toHaveLength(2);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it.each([
+    ["a pinned account", () => pinnedChat()],
+    ["every account", () => newSession()]
+  ])("keeps the text when %s cannot take it", async (_name, open_) => {
+    const chat = open_();
+    createLead([["claude-a", "claude-code"]]);
+    pool.markUnavailable("claude-a", "signed out");
+    repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    lead.sendQueuedNow(chat.id);
+    await settled(chat.id);
+    expect(queued(chat.id)).toEqual({ content: "kept" });
+    expect(talk(chat.id)).toEqual([["system", expect.stringMatching(/^The waiting message was not sent: /)]]);
+    expect(repo.getChatSession(chat.id)!.status).toBe("idle");
+  });
+
+  it("says why a sent waiting message got no reply", async () => {
+    const chat = newSession();
+    repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    vi.spyOn(pool, "quotaIdentity").mockReturnValueOnce("before").mockReturnValue("after");
+    lead.sendQueuedNow(chat.id);
+    await settled(chat.id);
+    expect(talk(chat.id)).toEqual([["user", "kept"], ["system", expect.stringMatching(/^Lead turn failed: The account changed/)]]);
+  });
+
+  it.each([false, true])("sends a waiting message after a continued report only if it was written during it (%s)", async (during) => {
+    const chat = pinnedChat(null, true);
+    if (!during) repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    scripts.push(afterGate(gate(), rateLimited));
+    const turn = lead.summarizeTask(chat.id, settledTask(chat.id).id);
+    await launched(1);
+    if (during) await lead.queueMessage(chat.id, "kept");
+    open();
+    const { session: paused } = await turn;
+    expect(paused.status).toBe("awaiting_model");
+    await lead.continueTurn(chat.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } });
+    if (during) await launched(3);
+    await settled(chat.id);
+    expect(calls).toHaveLength(during ? 3 : 2);
+    expect(queued(chat.id)).toEqual(during ? undefined : { content: "kept" });
+  });
+
+  it("keeps all of a long request that was cut before its session id", async () => {
+    const chat = newSession();
+    scripts.push(hang("partial"));
+    const turn = lead.sendMessage(chat.id, `${"x".repeat(1200)} Do not modify the tests.`);
+    await launched(1);
+    await said("partial");
+    await lead.queueMessage(chat.id, "second");
+    lead.sendQueuedNow(chat.id);
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls[1]!.input.prompt).toContain("Do not modify the tests.");
+  });
+
+  it("joins attached files into one list at the end", async () => {
+    const chat = newSession();
+    const { ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, joinDraft("Read this", ["@a.txt"]));
+    expect((await lead.queueMessage(chat.id, "Focus on page two.")).queued!.content)
+      .toBe(joinDraft("Read this\n\nFocus on page two.", ["@a.txt"]));
+    expect((await lead.queueMessage(chat.id, joinDraft("", ["@b.txt", "@a.txt"]))).queued!.content)
+      .toBe(joinDraft("Read this\n\nFocus on page two.", ["@a.txt", "@b.txt"]));
+  });
+
+  it("returns the removed message once", async () => {
+    const chat = newSession();
+    const { ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    expect(lead.dropQueued(chat.id).removed).toEqual({ content: "second" });
+    expect(lead.dropQueued(chat.id).removed).toBeNull();
+    expect(queued(chat.id)).toBeUndefined();
+  });
+
+  it.each(["idle", "failed"] as const)("refuses a merged message that is too long or has too many skills (%s)", async (status) => {
+    const chat = newSession();
+    const many = (from: number) => Array.from({ length: 6 }, (_, i) => ({ scope: "global" as const, name: `s${from + i}` }));
+    const kept = { content: "x".repeat(7999), skills: many(0) };
+    repo.updateChatSession(chat.id, { queued: kept, status });
+    const full = { code: "BAD_REQUEST", message: "The waiting message is full. Send it now, edit it or remove it." };
+    await expect(lead.sendMessage(chat.id, "more")).rejects.toMatchObject(full);
+    await expect(lead.sendMessage(chat.id, "a", many(6))).rejects.toMatchObject(full);
+    expect(queued(chat.id)).toEqual(kept);
+    expect(talk(chat.id)).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("starts nothing for a deleted chat", async () => {
+    const chat = newSession();
+    const { ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    await lead.prepareChatDeletion(chat.id);
+    expect(calls).toHaveLength(1);
+    expect(() => lead.sendQueuedNow(chat.id)).toThrow("being deleted");
+  });
+
+  it("starts nothing when the daemon shuts down", async () => {
+    const chat = newSession();
+    const { ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, "second");
+    await lead.stopAll();
+    expect(calls).toHaveLength(1);
+    expect(queued(chat.id)).toEqual({ content: "second" });
+  });
+
+  it("keeps the text when it cannot be sent", async () => {
+    const chat = newSession();
+    repo.updateChatSession(chat.id, { queued: { content: "kept", skills: [{ scope: "global", name: "gone" }] } });
+    lead.sendQueuedNow(chat.id);
+    await settled(chat.id);
+    expect(queued(chat.id)).toMatchObject({ content: "kept" });
+    expect(talk(chat.id)).toEqual([["system", expect.stringMatching(/^The waiting message was not sent: /)]]);
+    expect(calls).toHaveLength(0);
   });
 });

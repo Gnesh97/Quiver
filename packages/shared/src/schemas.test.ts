@@ -493,6 +493,12 @@ describe("@acp/shared Phase 3A schemas", () => {
     expect(SendChatMessageInputSchema.safeParse({ content: "x".repeat(8001) }).success).toBe(false);
   });
 
+  it("carries a waiting message of at most 8000 characters", () => {
+    const queued = { content: "next" };
+    expect(ChatSessionSchema.parse({ ...session, queued })).toHaveProperty("queued", queued);
+    expect(ChatSessionSchema.safeParse({ ...session, queued: { content: "x".repeat(8001) } }).success).toBe(false);
+  });
+
   it("carries the pending pause ID when a chat is awaiting a model", () => {
     expect(ChatSessionSchema.parse({ ...session, status: "awaiting_model", pauseId: "pause_1" }))
       .toHaveProperty("pauseId", "pause_1");

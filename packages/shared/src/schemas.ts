@@ -1003,7 +1003,15 @@ export type SupersedeMemoryInput = z.infer<typeof SupersedeMemoryInputSchema>;
 export const ChatSessionStatusSchema = z.enum(["idle", "running", "awaiting_model", "failed"]);
 export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
 
+/** A message the user wrote while the Lead was replying. One per chat. */
+export const QueuedChatMessageSchema = z.object({
+  content: z.string().min(1).max(8000),
+  skills: ChosenSkillsSchema
+});
+export type QueuedChatMessage = z.infer<typeof QueuedChatMessageSchema>;
+
 export const ChatSessionSchema = z.object({
+  queued: QueuedChatMessageSchema.optional(),
   branchedFromChatId: z.string().nullable().default(null),
   leadState: SelectionStateSchema.optional(),
   workerSelection: ModelSelectionSchema.optional(),
@@ -1211,7 +1219,9 @@ export const PendingTurnSchema = z.strictObject({
   messageId: z.string().min(1).nullable(),
   reportTaskId: z.string().min(1).nullable(),
   dispatchedTaskIds: z.array(z.string().min(1)),
-  skills: z.array(SkillRefSchema.extend({ hash: z.string().min(1) }))
+  skills: z.array(SkillRefSchema.extend({ hash: z.string().min(1) })),
+  /** The message already waiting when a report turn began. The report does not send it. */
+  keptQueued: QueuedChatMessageSchema.optional()
 }).refine((turn) => (turn.messageId === null) !== (turn.reportTaskId === null));
 export type PendingTurn = z.infer<typeof PendingTurnSchema>;
 

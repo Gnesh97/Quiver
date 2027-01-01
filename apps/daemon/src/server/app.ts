@@ -1212,6 +1212,32 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       }
     });
 
+    app.put("/api/chats/:id/queued", async (c) => {
+      const parsed = SendChatMessageInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      try {
+        return c.json({ session: await leadChat.queueMessage(c.req.param("id"), parsed.data.content, parsed.data.skills) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.delete("/api/chats/:id/queued", (c) => {
+      try {
+        return c.json(leadChat.dropQueued(c.req.param("id")));
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
+    app.post("/api/chats/:id/queued/send", (c) => {
+      try {
+        return c.json({ session: leadChat.sendQueuedNow(c.req.param("id")) });
+      } catch (err: unknown) {
+        return codedError(c, err);
+      }
+    });
+
     app.post("/api/chats/:id/continue", async (c) => {
       const parsed = ContinueModelInputSchema.strict().safeParse(await c.req.json().catch(() => undefined));
       if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);

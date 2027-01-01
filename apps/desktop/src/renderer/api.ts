@@ -1,4 +1,4 @@
-import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, ChatUsageReport, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, TokenUsage, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { AcpProjectConfig, AttachedFolderInput, ApproveSpecInput, Artifact, BranchRebaseStatus, Checkpoint, CliSkill, RewindInput, ChatMessage, ChatSession, QueuedChatMessage, ChatUsageReport, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, IssuePreviewInput, CreateSpecInput, CreateTaskInput, DiffComment, DryRunPreview, Event, InboxItem, InboxItemStatus, MemoryItem, MemoryKind, ModelCatalog, ModelSelection, ProviderState, ResolveInboxInput, RoutingSuggestion, PlaybookSuggestion, SavePlaybookInput, SetupInput, SetupProposal, SkillInstallRequest, SkillRef, SkillSummary, SupersedeMemoryInput, Task, TaskRun, TokenUsage, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { AccountLoginStartResponse, CheckProposal, StartAccountLoginInput } from "@acp/shared";
 import type { ContinueModelInput, NotificationPrefs, NotificationRequest, NotificationTarget, QuotaNoticeView, UpdateSelectionInput } from "@acp/shared";
 import type { StartVaultSyncInput, UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
@@ -344,6 +344,12 @@ export const daemonApi = {
     req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}/continue`, { method: "POST", body: JSON.stringify(body) }),
   sendChatMessage: (c: DaemonConnection, chatId: string, content: string, skills?: SkillRef[]) =>
     req<ChatTurn>(c, `/api/chats/${encodeURIComponent(chatId)}/messages`, { method: "POST", body: JSON.stringify({ content, skills }) }),
+  queueChatMessage: (c: DaemonConnection, chatId: string, content: string, skills?: SkillRef[]) =>
+    req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}/queued`, { method: "PUT", body: JSON.stringify({ content, skills }) }),
+  dropQueuedChatMessage: (c: DaemonConnection, chatId: string) =>
+    req<{ session: ChatSession; removed: QueuedChatMessage | null }>(c, `/api/chats/${encodeURIComponent(chatId)}/queued`, { method: "DELETE" }),
+  sendQueuedChatMessage: (c: DaemonConnection, chatId: string) =>
+    req<{ session: ChatSession }>(c, `/api/chats/${encodeURIComponent(chatId)}/queued/send`, { method: "POST" }),
   stopChat: (c: DaemonConnection, chatId: string) =>
     req<{ ok: true }>(c, `/api/chats/${encodeURIComponent(chatId)}/stop`, { method: "POST" }),
   summarizeTaskInChat: (c: DaemonConnection, chatId: string, taskId: string) =>

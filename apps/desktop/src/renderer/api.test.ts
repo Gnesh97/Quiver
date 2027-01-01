@@ -43,6 +43,22 @@ describe("renderer model API", () => {
     }));
   });
 
+  it("stores, removes and sends a message that waits for the Lead", async () => {
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json({ session: {}, removed: null })));
+    vi.stubGlobal("fetch", fetch);
+
+    await daemonApi.queueChatMessage(connection, "chat/one", "next", [{ scope: "global", name: "tdd" }]);
+    await daemonApi.dropQueuedChatMessage(connection, "chat/one");
+    await daemonApi.sendQueuedChatMessage(connection, "chat/one");
+
+    const url = "http://127.0.0.1:4321/api/chats/chat%2Fone/queued";
+    expect(fetch).toHaveBeenNthCalledWith(1, url, expect.objectContaining({
+      method: "PUT", body: '{"content":"next","skills":[{"scope":"global","name":"tdd"}]}'
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(2, url, expect.objectContaining({ method: "DELETE" }));
+    expect(fetch).toHaveBeenNthCalledWith(3, `${url}/send`, expect.objectContaining({ method: "POST" }));
+  });
+
   it("allows a rewind to create a queued or paused task without a run", () => {
     expectTypeOf<Awaited<ReturnType<typeof daemonApi.rewind>>>().toEqualTypeOf<{ task: Task; run: TaskRun | null }>();
   });

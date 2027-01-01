@@ -19,7 +19,7 @@ import { ChosenSkills, SkillMenu, useSkillMenu } from "./SkillPicker";
 
 const MODE: Record<ComposerMode, { label: string; placeholder: string; submit: string; limit?: number }> = {
   chat: { label: "Chat message", placeholder: "Ask or type / for skills...", submit: "Send", limit: 8000 },
-  chatBusy: { label: "Chat message", placeholder: "The reply is on its way...", submit: "Send", limit: 8000 },
+  chatBusy: { label: "Chat message", placeholder: "Message the Lead. It is sent after this reply.", submit: "Send", limit: 8000 },
   newTask: { label: "Task prompt", placeholder: "Describe the task...", submit: "Run" },
   guide: { label: "Note for the agent", placeholder: "Steer this worker...", submit: "Send", limit: 4000 }
 };
@@ -333,14 +333,12 @@ export function Composer({ view, onView, mode, taskId, draftId, workspaceId, his
           )}
           <div className="ml-auto flex h-8 shrink-0 items-center gap-1.5">
             {onStop && <Button type="button" size="sm" variant="destructive" onClick={onStop}><Square aria-hidden="true" />Stop</Button>}
-            {mode !== "chatBusy" && (
-              <Hint label={text.submit} shortcut="Enter">
-                <Button type="submit" size={busyLabel ? "sm" : "icon"} disabled={!readyToSubmit}
-                  aria-label={busyLabel ?? text.submit} className="rounded-full">
-                  {busyLabel}<ArrowUp aria-hidden="true" />
-                </Button>
-              </Hint>
-            )}
+            <Hint label={text.submit} shortcut="Enter">
+              <Button type="submit" size={busyLabel ? "sm" : "icon"} disabled={!readyToSubmit}
+                aria-label={busyLabel ?? text.submit} className="rounded-full">
+                {busyLabel}<ArrowUp aria-hidden="true" />
+              </Button>
+            </Hint>
           </div>
         </div>
       </form>

@@ -14,6 +14,7 @@ import type {
   ModelTarget,
   PendingTurn,
   ProviderMembershipConfig,
+  QueuedChatMessage,
   SelectionState,
   SkillRef,
   Task,
@@ -23,7 +24,7 @@ import type {
   Workspace,
   WsServerMessage
 } from "@acp/shared";
-import { initialSelectionState, MAX_PROMPT_CHARS, promptCost, SKILL_BUDGET_LIMIT } from "@acp/shared";
+import { joinDraft, splitDraft, initialSelectionState, MAX_PROMPT_CHARS, promptCost, QueuedChatMessageSchema, SKILL_BUDGET_LIMIT, skillKey } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
   changeSelection,
@@ -62,6 +63,22 @@ const scrub = (text: string): string => scrubSecretsAndPii(text).text;
 const chatError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: string): Error =>
   Object.assign(new Error(message), { code });
 
+/** The message that waits, with `text` added to its end. */
+function joinQueued(queued: QueuedChatMessage | undefined, text: string, refs: SkillRef[]): QueuedChatMessage {
+  const skills = [...new Map([...queued?.skills ?? [], ...refs].map((ref) => [skillKey(ref), ref])).values()];
+  const held = splitDraft(queued?.content ?? "");
+  const added = splitDraft(text);
+  const joined = QueuedChatMessageSchema.safeParse({
+    content: queued ? joinDraft([held.text, added.text].filter(Boolean).join("\n\n"), [...held.refs, ...added.refs]) : text,
+    ...(skills.length > 0 && { skills })
+  });
+  if (!joined.success) throw chatError("BAD_REQUEST", "The waiting message is full. Send it now, edit it or remove it.");
+  return joined.data;
+}
+
+const sameQueued = (a: QueuedChatMessage | undefined, b: QueuedChatMessage | undefined) => JSON.stringify(a) === JSON.stringify(b);
+const CUT_OFF_REASON = "The previous reply was cut off to send this message";
+
 export interface LeadChatDeps {
   repo: DaemonRepository;
   providerPool: ProviderPool;
@@ -86,6 +103,16 @@ interface ActiveTurn {
   attemptId?: string;
   pending?: PendingTurn;
   stopRequested: boolean;
+  /** The user stopped this reply to send the waiting message. */
+  sendNext: boolean;
+  /** This turn sends the waiting message. */
+  draining: boolean;
+  /** This turn stored its request. Only such a turn may be followed by the waiting message. */
+  began: boolean;
+  /** The CLI of the current attempt reported its session id, so that session holds this request. */
+  sessionSeen: boolean;
+  /** The message that already waited when this turn started. */
+  keptAtStart?: QueuedChatMessage;
   selectionEdited: boolean;
   /** A worker report turn, which must not start or steer tasks. */
   report: boolean;
@@ -277,16 +304,113 @@ export class LeadChatOrchestrator {
   }
 
   async sendMessage(sessionId: string, content: string, refs: SkillRef[] = []): Promise<LeadTurnResult> {
-    const text = scrub(content);
-    this.requireAvailableSession(sessionId, false);
+    const added = scrub(content);
+    // A message that was left waiting goes out in front of this one.
+    const { queued } = this.requireAvailableSession(sessionId, false);
+    const { content: text, skills: chosen = [] } = queued ? joinQueued(queued, added, refs) : { content: added, skills: refs };
     // Before the message is stored, so that a refusal changes nothing.
-    const skills = refs.length ? await this.chooseSkills(sessionId, text, refs) : [];
+    const skills = chosen.length ? await this.chooseSkills(sessionId, text, chosen) : [];
     return this.runExclusive(sessionId, false, (active, session) => {
+      if (!sameQueued(session.queued, queued)) throw chatError("CONFLICT", "The waiting message changed. Send again.");
       active.skills = skills;
       const prior = this.deps.repo.listChatMessages(sessionId);
       this.beginTurn(session, active, { message: text });
       return this.runTurn(sessionId, text, prior, "Continuing an existing conversation", active);
     });
+  }
+
+  /** Keeps a message until the running reply ends. */
+  async queueMessage(sessionId: string, content: string, refs: SkillRef[] = []): Promise<ChatSession> {
+    const text = scrub(content);
+    for (;;) {
+      const { queued } = this.requireOpenSession(sessionId);
+      const next = joinQueued(queued, text, refs);
+      // Refuses skills that cannot be used before they are stored.
+      if (next.skills) await this.chooseSkills(sessionId, next.content, next.skills);
+      if (!sameQueued(this.requireOpenSession(sessionId).queued, queued)) continue;
+      const session = this.saveSession(sessionId, { queued: next });
+      // The reply can end between the key press and this request.
+      if (!this.isBusy(session) && session.status === "idle") this.sendQueued(sessionId);
+      return this.requireSession(sessionId);
+    }
+  }
+
+  dropQueued(sessionId: string): { session: ChatSession; removed: QueuedChatMessage | null } {
+    const session = this.requireSession(sessionId);
+    const removed = session.queued ?? null;
+    return { session: removed ? this.saveSession(sessionId, { queued: null }) : session, removed };
+  }
+
+  /** Stops the running reply, if there is one, and sends the waiting message. Returns before that turn ends. */
+  sendQueuedNow(sessionId: string): ChatSession {
+    const session = this.requireOpenSession(sessionId);
+    const active = this.activeBySession.get(sessionId);
+    // A second press must not stop the turn that the first one started.
+    if (active && (active.sendNext || (active.draining && !active.began))) return session;
+    if (!session.queued) throw chatError("NOT_FOUND", "No message is waiting.");
+    if (session.status === "awaiting_model") throw chatError("CONFLICT", "Continue the paused chat with a model selection.");
+    if (!active) {
+      this.sendQueued(sessionId);
+      return this.requireSession(sessionId);
+    }
+    // A report that is cut off is given again after the message.
+    const report = active.pending?.reportTaskId ? this.deps.repo.getTask(active.pending.reportTaskId) : null;
+    if (report) {
+      const waiting = this.pendingAutoWake.get(sessionId) ?? new Map<string, Task>();
+      this.pendingAutoWake.set(sessionId, waiting.set(report.id, report));
+    }
+    this.stopSession(sessionId).catch((err: unknown) => console.error("[acp-daemon] lead stop failed:", err));
+    active.sendNext = true;
+    return session;
+  }
+
+  private sendQueued(sessionId: string, reason = "Continuing an existing conversation"): void {
+    let turn: ActiveTurn | undefined;
+    this.runExclusive(sessionId, false, async (active) => {
+      turn = active;
+      active.draining = true;
+      for (;;) {
+        const { queued } = this.requireSession(sessionId);
+        if (!queued) return;
+        const skills = queued.skills ? await this.chooseSkills(sessionId, queued.content, queued.skills) : [];
+        if (active.stopRequested) return;
+        const session = this.requireSession(sessionId);
+        // Edited or removed while the skills were read.
+        if (!sameQueued(session.queued, queued)) continue;
+        // Before the message leaves its card.
+        this.requireAccount(session);
+        active.skills = skills;
+        const prior = this.deps.repo.listChatMessages(sessionId);
+        this.beginTurn(session, active, { message: queued.content });
+        await this.runTurn(sessionId, queued.content, prior, reason, active);
+        return;
+      }
+    }).catch((err: unknown) => {
+      console.error("[acp-daemon] the waiting message was not sent:", err);
+      const session = this.deps.repo.getChatSession(sessionId);
+      if (this.stopping || this.deletingSessions.has(sessionId) || !session || (!turn?.began && !session.queued)) return;
+      const reason = scrub(err instanceof Error ? err.message : String(err));
+      this.persistMessage(sessionId, "system", `${turn?.began ? "Lead turn failed" : "The waiting message was not sent"}: ${reason}`);
+    });
+  }
+
+  /** Throws when no account could take a turn now. A limited account passes: that turn pauses and keeps its request. */
+  private requireAccount(session: ChatSession): void {
+    const pool = this.deps.providerPool;
+    const state = session.leadState ?? initialSelectionState();
+    const selection = state.nextSelection ?? state.selection;
+    try {
+      const pick = pickModel(pool, state, "lead");
+      if (pick.kind === "wait") throw chatError("CONFLICT", "The chosen account is busy.");
+      if (pick.kind === "auto" && !this.pickMembership(session.membershipId, new Set())) {
+        throw chatError("CONFLICT", "No eligible account is available.");
+      }
+    } catch (err: unknown) {
+      const slot = state.nextSelection ? "primary" : state.activeSlot ?? "primary";
+      const target = selection.mode === "pinned" ? selection[slot] : null;
+      if (target && pool.checkTarget(target, "lead") === "limited") return;
+      throw err;
+    }
   }
 
   async continueTurn(sessionId: string, input: ContinueModelInput): Promise<ChatSession> {
@@ -313,6 +437,8 @@ export class LeadChatOrchestrator {
         throw chatError("CONFLICT", "The paused chat request is no longer available.");
       }
       active.report = task !== null;
+      active.keptAtStart = pending.keptQueued;
+      active.began = true;
       active.pending = { ...pending, attemptPid: undefined, attemptStartedAt: undefined };
       const claimed = repo.runInTransaction(() => {
         const current = this.requireSession(sessionId);
@@ -415,6 +541,7 @@ export class LeadChatOrchestrator {
     const active = this.activeBySession.get(sessionId);
     if (!active) return false;
     active.stopRequested = true;
+    active.sendNext = false;
     if (active.pid) await killProcessTree(active.pid, 600);
     await active.closed;
     return true;
@@ -455,13 +582,16 @@ export class LeadChatOrchestrator {
     const { repo } = this.deps;
     const { message, pending, running } = repo.runInTransaction(() => {
       const message = "message" in request ? repo.createChatMessage({ chatSessionId: session.id, role: "user", content: request.message }) : null;
+      active.began = true;
       const pending: PendingTurn = {
         pauseId: crypto.randomUUID(), messageId: message?.id ?? null, reportTaskId: "taskId" in request ? request.taskId : null,
-        dispatchedTaskIds: [], skills: active.skills.map(({ scope, name, hash }) => ({ scope, name, hash }))
+        dispatchedTaskIds: [], skills: active.skills.map(({ scope, name, hash }) => ({ scope, name, hash })),
+        ...(active.report && active.keptAtStart && { keptQueued: active.keptAtStart })
       };
       const selection = session.leadState?.nextSelection ?? session.leadState?.selection;
       if (selection?.mode === "pinned") repo.models.setPendingTurn(session.id, pending);
-      return { message, pending, running: repo.updateChatSession(session.id, { status: "running" })! };
+      // A new message carries the waiting one with it.
+      return { message, pending, running: repo.updateChatSession(session.id, { status: "running", ...(message && { queued: null }) })! };
     });
     active.pending = pending;
     if (message) this.broadcast({ kind: "chat.message.created", message });
@@ -483,12 +613,23 @@ export class LeadChatOrchestrator {
     return session;
   }
 
+  private requireOpenSession(sessionId: string): ChatSession {
+    if (this.stopping) throw chatError("CONFLICT", "Daemon is shutting down");
+    if (this.deletingSessions.has(sessionId)) throw chatError("CONFLICT", "Chat session is being deleted");
+    return this.requireSession(sessionId);
+  }
+
   private async runExclusive<T>(sessionId: string, resuming: boolean, turn: (active: ActiveTurn, session: ChatSession) => Promise<T>): Promise<T> {
     const session = this.requireAvailableSession(sessionId, resuming);
     let close: () => void = () => {};
     const active: ActiveTurn = {
       pid: null,
       stopRequested: false,
+      sendNext: false,
+      draining: false,
+      began: false,
+      sessionSeen: false,
+      keptAtStart: resuming ? undefined : session.queued,
       selectionEdited: false,
       report: false,
       skills: [],
@@ -516,9 +657,19 @@ export class LeadChatOrchestrator {
       this.activeBySession.delete(sessionId);
       close();
       // A worker can settle while the process is being killed; Stop must not start another turn for it.
-      if (active.stopRequested) this.cancelAutoWake(sessionId);
+      if (active.stopRequested && !active.sendNext) this.cancelAutoWake(sessionId);
+      else if (this.mayFollow(sessionId, active)) this.sendQueued(sessionId, active.sendNext ? CUT_OFF_REASON : undefined);
       else this.drainAutoWake(sessionId);
     }
+  }
+
+  /** The user's waiting message goes out before any worker report. */
+  private mayFollow(sessionId: string, active: ActiveTurn): boolean {
+    const session = this.deps.repo.getChatSession(sessionId);
+    if (this.stopping || this.deletingSessions.has(sessionId) || !session?.queued || !active.began) return false;
+    // A report turn ends "idle" too; it does not release a message that Stop or a failure left on its card.
+    if (active.report && !active.sendNext && sameQueued(session.queued, active.keptAtStart)) return false;
+    return session.status === "idle" || (active.sendNext && session.status === "failed");
   }
 
   private cancelAutoWake(sessionId: string): void {
@@ -560,6 +711,8 @@ export class LeadChatOrchestrator {
       }
       const linkedTaskIds = dispatched();
       const result = repo.runInTransaction(() => {
+        // The old session never saw a request that was cut this early, so the next turn rebuilds from history.
+        if (active.stopRequested && !active.sessionSeen) repo.updateChatSession(sessionId, { externalSessionId: null });
         repo.models.setPendingTurn(sessionId, status === "awaiting_model"
           ? { ...pending, attemptPid: undefined, attemptStartedAt: undefined, dispatchedTaskIds: linkedTaskIds }
           : null);
@@ -703,7 +856,8 @@ export class LeadChatOrchestrator {
               requestAttachmentDirs,
               chargeAttachmentDirs: adapter.id !== "codex-cli",
               maxChars,
-              history
+              history,
+              keepLastRequest: handoffReason === CUT_OFF_REASON
             });
           }
         });
@@ -1088,6 +1242,7 @@ export class LeadChatOrchestrator {
           console.error("[acp-daemon] usage could not be read:", err);
         }
         externalSessionId ??= parsed.externalSessionId ?? null;
+        if (externalSessionId) active.sessionSeen = true;
         observeQuota(parsed.data);
         if (parsed.type === "run.error" || source === "stderr") {
           errors.push(parsed.type === "run.error" ? parsed.summary : line);
@@ -1105,6 +1260,7 @@ export class LeadChatOrchestrator {
       });
     };
 
+    active.sessionSeen = false;
     return new Promise<Attempt>((resolve) => {
       child.on("error", (err: NodeJS.ErrnoException) => {
         spawnError = err;
