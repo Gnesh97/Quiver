@@ -2961,10 +2961,14 @@ export class RunOrchestrator {
     const bounded = scrubbed.length > 4000
       ? `${scrubbed.slice(0, 2400)}\n… (${scrubbed.length - 3900} characters omitted) …\n${scrubbed.slice(-1500)}`
       : scrubbed;
-    const result = this.deps.repo.runInTransaction(() => ({
-      item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: bounded, payload }),
-      task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
-    }));
+    const result = this.deps.repo.runInTransaction(() => {
+      // A task that waits for a decision does not stay in the merge queue.
+      this.deps.repo.setMergeQueuedAt(taskId, null);
+      return {
+        item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: bounded, payload }),
+        task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
+      };
+    });
     this.publishInbox(result);
     return result.item;
   }
@@ -3433,7 +3437,6 @@ export class RunOrchestrator {
       const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!, taskDiffBase(task, workspace.mainBranch));
       const { artifact, evidence } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff);
       if (this.deps.repo.getTask(taskId)!.status === "ready_to_merge" && blocksMerge(evidence)) {
-        this.deps.repo.setMergeQueuedAt(taskId, null);
         this.openVerificationInbox(taskId, last?.id ?? null, artifact.id, !diff);
       }
       return artifact;
