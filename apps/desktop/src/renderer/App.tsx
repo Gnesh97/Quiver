@@ -81,6 +81,7 @@ import { cn } from "./lib/utils";
 import { isInspectorVisible, toastFor } from "./lib/view";
 import { useChatStore } from "./state/useChats";
 import { useDaemon } from "./state/useDaemon";
+import { detailState } from "./lib/detail-state";
 import { useUi } from "./state/useUi";
 
 const noMessages: ChatMessage[] = [];
@@ -199,7 +200,7 @@ export function App() {
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
     vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleQueuedChat, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleQueuedChat, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, reloadDetail, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
     handleGetFailedChecks, handleFixChecks, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
     , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck, handleBranchChat
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
@@ -718,7 +719,7 @@ export function App() {
 
   const chatInstalls = openInstalls(skillInstalls.requests, skillInstalls.results).filter((request) => request.chatSessionId === activeChat?.id);
   const activityRuns = runIds.map((id) => ({ id }));
-  const detailLoading = Boolean(selectedTaskId) && !activeDetail && detailFailed !== selectedTaskId;
+  const { loading: detailLoading, detailError, diffError, ready } = detailState(selectedTaskId, activeDetail, detailFailed);
 
   const notesPanel = selectedWs ? (
     <div className="flex min-h-0 flex-1 flex-col [&>section]:max-h-full">
@@ -1184,6 +1185,8 @@ export function App() {
               <DiffViewer
                 key={selectedTaskId}
                 diff={activeDetail?.diff ?? ""}
+                loadError={detailError ?? diffError}
+                onRetry={reloadDetail}
                 onLoadFileContents={conn && selectedTaskId
                   ? (filePath, oldPath) => daemonApi.getTaskDiffFile(conn, selectedTaskId, filePath, oldPath)
                   : undefined}
@@ -1202,9 +1205,10 @@ export function App() {
             ),
             checks: selectedTaskId ? (
               <ChecksTab key={selectedTaskId} artifacts={activeDetail?.artifacts ?? []} canVerify={canVerify} notices={checkNotices}
+                loading={detailLoading} loadError={detailError} diffError={diffError} onRetry={reloadDetail}
                 verifying={verifyingTaskId === selectedTaskId || activeTask?.status === "verifying"}
                 onVerify={handleVerifyTask}
-                canEnqueueMerge={Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt && !activeTask.prHeadBranch)}
+                canEnqueueMerge={ready && Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt && !activeTask.prHeadBranch)}
                 mergeBlocker={activeDetail?.mergeBlocker ?? null}
                 enqueuing={enqueuingTaskId === selectedTaskId} onEnqueueMerge={handleEnqueueMerge}
                 rebase={activeRebase} mainBranch={mainBranchOf(activeTask)}
@@ -1212,11 +1216,11 @@ export function App() {
                 pullRequest={{
                   prUrl: activeTask?.prUrl ?? null,
                   prHeadBranch: activeTask?.prHeadBranch ?? null,
-                  canPublish: Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt &&
+                  canPublish: ready && Boolean(activeTask?.status === "ready_to_merge" && activeTask.worktreePath && !activeTask.mergeQueuedAt &&
                     activeTask.workspaceId === githubWs),
                   publishing: publishingTaskId === selectedTaskId,
                   busy: publishingTaskId !== null,
-                  onPublish: () => void handlePublish(),
+                  onPublish: () => { if (ready) void handlePublish(); },
                   canGetComments: Boolean(activeTask?.prUrl && activeTask.workspaceId === githubWs),
                   gettingComments: fetchingComments,
                   onGetComments: (includeOutsiders) => void handleGetReviewComments(includeOutsiders)

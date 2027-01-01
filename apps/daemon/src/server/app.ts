@@ -773,11 +773,15 @@ export function createDaemonApp(deps: DaemonAppDeps) {
     const runs = deps.repo.listTaskRuns(task.id);
     const events = deps.repo.listEventsByTask(task.id);
     let diff = "";
+    let diffError: string | undefined;
     if (task.worktreePath) {
       try {
         diff = await deps.worktreeManager.getDiff(task.worktreePath, taskDiffBase(task, deps.repo.getTaskWorkspace(task)?.mainBranch));
-      } catch {
-        diff = "";
+      } catch (error) {
+        if (task.status !== "done") {
+          const message = error instanceof Error ? error.message : String(error);
+          diffError = scrub(`The changes could not be read: ${message}`);
+        }
       }
     }
     return c.json({
@@ -785,6 +789,7 @@ export function createDaemonApp(deps: DaemonAppDeps) {
       runs,
       events,
       diff,
+      diffError,
       comments: deps.repo.listDiffComments(task.id),
       artifacts: deps.repo.listArtifactsByTask(task.id),
       inboxItems: deps.repo.listInboxItems({ taskId: task.id }),
