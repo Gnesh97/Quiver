@@ -134,3 +134,12 @@ it("refuses a fresh handoff that would cut the selected skill before stopping th
   expect(f.launches[1]!.input.prompt).toContain("Use pnpm");
   expect(f.launches[1]!.input.prompt).toContain("END OF SKILL");
 });
+
+it("charges a Codex task no folder arguments, as its launch adds none", async () => {
+  const f = fixture();
+  const { ref: file } = saveAttachment(f.dataDir, f.ws.id, "note.md", Buffer.from("test"));
+  const { text } = expandAttachmentRefs(file, f.dataDir, f.ws.id);
+  const room = MAX_PROMPT_CHARS - promptCost(PREFIX + "\n\nAdditional instruction:\n" + text);
+  const task = f.repo.createTask({ workspaceId: f.ws.id, prompt: "x".repeat(room), queuedStart: { provider: "codex-cli" } });
+  expect((await f.steer(task.id, file)).status).toBe(200);
+});

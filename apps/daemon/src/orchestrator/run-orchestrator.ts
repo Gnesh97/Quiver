@@ -1342,12 +1342,23 @@ export class RunOrchestrator {
     return active;
   }
 
-  /** The frozen skills a waiting task starts with. No await for a task without any. */
+  /** The frozen skills a waiting task starts with. */
   private async queuedSkills(taskId: string): Promise<FrozenSkill[]> {
-    const pins = this.deps.repo.skills.listTaskSkills(taskId);
-    const workspace = pins.length ? this.deps.repo.getTaskWorkspace(this.deps.repo.getTask(taskId)!) : null;
+    const workspace = this.deps.repo.getTaskWorkspace(this.deps.repo.getTask(taskId)!);
     if (!this.deps.skills || !workspace) return [];
-    return (await this.deps.skills.pinned(pins, workspace)).skills;
+    return (await this.deps.skills.pinned(this.deps.repo.skills.listTaskSkills(taskId), workspace)).skills;
+  }
+
+  /** The CLIs a waiting task can start with, as far as its saved choice says. Empty when Auto still decides. */
+  private queuedAdapters(taskId: string): string[] {
+    const { nextSelection, selection } = this.deps.repo.models.readTask(taskId);
+    const choice = nextSelection ?? selection;
+    const start = this.deps.repo.models.queuedStart(taskId);
+    const accounts = choice.mode === "pinned"
+      ? [choice.primary.accountId, choice.fallback?.accountId]
+      : [start?.membershipId];
+    const adapters = accounts.flatMap((id) => (id && this.deps.providerPool?.getMembership(id)?.adapter) || []);
+    return adapters.length ? adapters : start?.provider ? [start.provider] : [];
   }
 
   /** A first prompt that is too long is cut at the end, where the notes are, so refuse a note that would not arrive. */
@@ -1356,12 +1367,19 @@ export class RunOrchestrator {
     const workspace = task && this.deps.repo.getTaskWorkspace(task);
     if (!task || !workspace) return;
     const profile = task.profile ?? "quick_fix";
-    const { text, dirs } = expandAttachmentRefs(`${task.prompt}\n\nAdditional instruction:\n${note}`, this.deps.dataDir, workspace.id);
+    const saved = `${task.prompt}\n\nAdditional instruction:\n${note}`;
+    const { text, dirs } = expandAttachmentRefs(saved, this.deps.dataDir, workspace.id);
     const commands = profile === "cross_review" ? [] : approvedTestCommands(workspace);
     const required = [TASK_PROFILES[profile].promptPrefix + text, selectedBlock(skills)].filter(Boolean).join("\n\n");
-    const hint = commands.length ? `\n\n${testHint(commands)}` : "";
-    const overBudget = skills.length > 0 && skillBudget({ profile, task: text, skills }).over;
-    if (overBudget || promptCost(required) + promptCost(hint) + attachmentArgvCost(dirs) > MAX_PROMPT_CHARS) {
+    // What the launch adds for that CLI: Codex gets no test hint and no folder arguments.
+    const extra = (adapter: string) => adapter === "codex-cli" ? 0 : attachmentArgvCost(dirs) +
+      promptCost([adapter === "antigravity-cli" ? AGY_HINT : "", commands.length ? testHint(commands) : ""]
+        .filter(Boolean).map((block) => `\n\n${block}`).join(""));
+    const adapters = this.queuedAdapters(taskId);
+    const overhead = Math.max(...(adapters.length ? adapters : ["claude-code"]).map(extra));
+    // The skill allowance counts the saved text, as the start does.
+    const overBudget = skills.length > 0 && skillBudget({ profile, task: saved, skills }).over;
+    if (overBudget || promptCost(required) + overhead > MAX_PROMPT_CHARS) {
       throw conflict("The note does not fit in this waiting task's prompt. Shorten the note.");
     }
   }
@@ -1395,8 +1413,9 @@ export class RunOrchestrator {
     if (this.deletingTasks.has(taskId)) throw conflict("The task is being deleted.");
     if (repo.getTask(taskId)?.status === "queued" && !this.transitioning.has(taskId) && !this.activeByTask.has(taskId)) {
       if (skills.length || selection) throw conflict("Skills and models can be changed once the task starts.");
-      const frozen = await this.queuedSkills(taskId);
-      // Read after the await: another note or the scheduler may have moved the task on.
+      // Await only for a task with skills: without one the note is saved before the caller continues.
+      const frozen = repo.skills.listTaskSkills(taskId).length ? await this.queuedSkills(taskId) : [];
+      // Read after that await: another note or the scheduler may have moved the task on.
       // The scheduler reads the prompt and registers its transition synchronously.
       if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) throw conflict("The task already moved on. Send the note again.");
       this.requireQueuedNoteFits(taskId, instruction, frozen);
