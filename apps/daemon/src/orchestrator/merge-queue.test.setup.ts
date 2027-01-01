@@ -28,6 +28,7 @@ export const git = (dir: string, ...args: string[]) => execFileSync("git", args,
 interface SetupOptions {
   /** Node source of the project's test command; null configures no command. Receives the temp dir. */
   verify?: ((dir: string) => string) | null;
+  gate?: VerificationGate["run"];
   approved?: boolean;
   bootstrap?: { link?: string[]; copy?: string[] };
   denyPaths?: string[];
@@ -41,7 +42,7 @@ interface SetupOptions {
   withCheckpoints?: boolean;
 }
 
-export async function setup({ verify = () => "", approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs, playbooks, withCheckpoints = false }: SetupOptions = {}) {
+export async function setup({ verify = () => "", gate, approved = true, bootstrap = {}, denyPaths = [], envTemplate, maxLeftoverBytes, landWarningMs, agent, snapshotTimeoutMs, playbooks, withCheckpoints = false }: SetupOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-merge-"));
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(dir, "repo");
@@ -96,7 +97,9 @@ export async function setup({ verify = () => "", approved = true, bootstrap = {}
   const orchestrator = new RunOrchestrator({
     repo, worktreeManager, dataDir, resolveAdapter: () => adapter, checkpoints: withCheckpoints ? checkpoints : undefined,
     onTaskSettled: (task) => settled.push(`${task.id}:${task.status}`),
-    verificationGate: { run: async () => ({ checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }) } as unknown as VerificationGate
+    verificationGate: {
+      run: gate ?? (async () => ({ checks: [], audit: null, riskyFiles: [], diffLineCount: 0 }))
+    } as VerificationGate
   });
   const queue = new MergeQueue({ repo, orchestrator, worktreeManager, dataDir, maxLeftoverBytes, playbooks });
   cleanups.push(async () => { await Promise.all([queue.stop(), orchestrator.stopAll()]); });

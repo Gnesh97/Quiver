@@ -199,6 +199,57 @@ describe("Phase 2 orchestrator", () => {
     expect(record).toHaveBeenCalledTimes(2); // the run's own checks and the manual ones
   }, 20_000);
 
+  async function readyTask() {
+    const h = setup(["done"], undefined, emptyEvidence);
+    const { task } = await h.orchestrator.startTask(h.workspace, "inspect README.md");
+    await waitFor(() => h.repo.getTask(task.id)?.status === "ready_to_merge");
+
+    const check = async () => {
+      h.verify.mockResolvedValueOnce({
+        ...emptyEvidence,
+        diffLineCount: 1,
+        audit: {
+          reviewerMembershipId: null,
+          reviewerAdapter: null,
+          sameMembershipFallback: false,
+          summary: "bad",
+          findings: [{ severity: "high", summary: "bad" }],
+        },
+      });
+      await h.orchestrator.runManualVerify(task.id);
+      expect(h.repo.getTask(task.id)!.status).toBe("needs_approval");
+      return h.repo.listInboxItems({ taskId: task.id, status: "pending" });
+    };
+    return { h, id: task.id, check };
+  }
+
+  it("a manual check with a serious finding takes a ready task back to approval", async () => {
+    const { check } = await readyTask();
+    const pending = await check();
+    expect(pending.map((item) => item.kind)).toEqual(["verification_failed"]);
+  }, 20_000);
+
+  it("a manual check takes a queued task out of the merge queue", async () => {
+    const { h, id, check } = await readyTask();
+    h.repo.setMergeQueuedAt(id, new Date().toISOString());
+    await check();
+    expect(h.repo.getTask(id)!.mergeQueuedAt).toBeFalsy();
+  }, 20_000);
+
+  it("a second failing check opens no second request", async () => {
+    const { check } = await readyTask();
+    await check();
+    const pending = await check();
+    expect(pending).toHaveLength(1);
+  }, 20_000);
+
+  it("accepting the request makes the task ready again", async () => {
+    const { h, id, check } = await readyTask();
+    const [item] = await check();
+    await h.orchestrator.resolveInboxItem(item!.id, "approved");
+    expect(h.repo.getTask(id)!.status).toBe("ready_to_merge");
+  }, 20_000);
+
   it("finishes a read-only task that changed nothing without verification or a merge and frees its worktree and port", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.getDiff.mockResolvedValue("");

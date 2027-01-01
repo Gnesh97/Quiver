@@ -109,7 +109,10 @@ export async function setup({ mainBranch = "main", files = { "feature.txt": "new
   runMigrations(db);
   repo = new DaemonRepository(db);
   worktreeManager = new WorktreeManager();
-  orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: path.join(dir, "data"), verificationGate: new VerificationGate() });
+  // No provider pool here: without this every manual check reports a missing reviewer and takes the task back.
+  const gate = new VerificationGate();
+  orchestrator = new RunOrchestrator({ repo, worktreeManager, dataDir: path.join(dir, "data"),
+    verificationGate: { run: async (opts) => ({ ...await gate.run(opts), audit: null }) } as VerificationGate });
   const workspace = repo.createWorkspace({ name: "app", rootPath: root, mainBranch, acpConfig: loadAcpConfig(root), allowBootstrapCommands: true });
   const githubFlow = new GithubFlow({ repo, orchestrator, worktreeManager, dataDir: path.join(dir, "data") });
   app = createDaemonApp({ repo, orchestrator, worktreeManager, token, dataDir: path.join(dir, "data"), githubFlow }).app;
