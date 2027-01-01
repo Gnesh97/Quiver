@@ -241,6 +241,7 @@ export type RanWith = z.infer<typeof RanWithSchema>;
 export const EvidenceBundlePayloadSchema = z.object({
   checks: z.array(VerifyCheckResultSchema),
   audit: z.object({
+    partial: z.boolean().optional(),
     reviewerMembershipId: z.string().nullable(),
     reviewerAdapter: z.string().nullable(),
     sameMembershipFallback: z.boolean(),

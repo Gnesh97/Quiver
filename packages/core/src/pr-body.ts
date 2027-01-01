@@ -56,7 +56,7 @@ export function buildPrBody({ task, evidence, issueNumber, closes = true, roots 
   task: Pick<Task, "prompt">;
   evidence: {
     checks: EvidenceBundlePayload["checks"];
-    audit: Pick<NonNullable<EvidenceBundlePayload["audit"]>, "summary" | "findings"> | null;
+    audit: (Pick<NonNullable<EvidenceBundlePayload["audit"]>, "summary" | "findings"> & { partial?: boolean }) | null;
   };
   issueNumber: number | null;
   /** False when this pull request is only a part of what the issue asks. */
@@ -75,7 +75,11 @@ export function buildPrBody({ task, evidence, issueNumber, closes = true, roots 
     ["| Check | Command | Result |", "| --- | --- | --- |",
       ...checks.map((c) => `| ${c.name} | ${cell(c.command)} | ${c.ok ? "Passed" : "Failed"} |`)].join("\n"),
     "## Review",
-    audit ? [clean(audit.summary, MAX_SUMMARY), ...(findings.length > 0 ? [findings.join("\n")] : [])].join("\n\n") : "No review is available.",
+    audit ? [
+      ...(audit.partial ? ["Partial review: the reviewer did not see the whole change."] : []),
+      clean(audit.summary, MAX_SUMMARY),
+      ...(findings.length > 0 ? [findings.join("\n")] : [])
+    ].join("\n\n") : "No review is available.",
     ...(issueNumber ? [`${closes ? "Closes" : "Part of"} #${issueNumber}`] : [])
   ].join("\n\n") + "\n";
 }
