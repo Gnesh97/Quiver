@@ -1,5 +1,5 @@
 import { modelName } from "./model-picker";
-import type { RanWith, TaskDenied, TaskFailure, BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
+import type { RanWith, Task, TaskDenied, TaskFailure, BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 import type { UpdateState } from "../../main/update-state";
 
 const permissionModes = {
@@ -38,8 +38,10 @@ const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
   failed: { label: "Failed", tone: "failed" }
 };
 
-export function taskStatusLabel(status: TaskStatus, awaitingModel = false): { label: string; tone: Tone } {
-  return awaitingModel ? { label: "Waiting for a model", tone: "attention" } : TASK_STATUS[status];
+export function taskStatusLabel({ status, mergeQueuedAt }: Pick<Task, "status" | "mergeQueuedAt">, awaitingModel = false): { label: string; tone: Tone } {
+  if (awaitingModel) return { label: "Waiting for a model", tone: "attention" };
+  if (status === "ready_to_merge" && mergeQueuedAt) return { label: "In merge queue", tone: "idle" };
+  return TASK_STATUS[status];
 }
 
 /** Why a task failed or is held back, with the files in the way. */

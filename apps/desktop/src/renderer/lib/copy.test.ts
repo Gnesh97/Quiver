@@ -113,10 +113,14 @@ describe("copy", () => {
   });
 
   it("names task states in plain words", () => {
-    expect(taskStatusLabel("running")).toEqual({ label: "Working", tone: "working" });
-    expect(taskStatusLabel("needs_approval")).toEqual({ label: "Needs your approval", tone: "attention" });
-    expect(taskStatusLabel("verifying")).toEqual({ label: "Running checks", tone: "working" });
-    expect(taskStatusLabel("ready_to_merge")).toEqual({ label: "Ready to merge", tone: "ready" });
+    expect(taskStatusLabel({ status: "running", mergeQueuedAt: null })).toEqual({ label: "Working", tone: "working" });
+    expect(taskStatusLabel({ status: "needs_approval", mergeQueuedAt: null })).toEqual({ label: "Needs your approval", tone: "attention" });
+    expect(taskStatusLabel({ status: "verifying", mergeQueuedAt: null })).toEqual({ label: "Running checks", tone: "working" });
+    expect(taskStatusLabel({ status: "ready_to_merge", mergeQueuedAt: null })).toEqual({ label: "Ready to merge", tone: "ready" });
+  });
+
+  it("labels a ready task waiting in the merge queue", () => {
+    expect(taskStatusLabel({ status: "ready_to_merge", mergeQueuedAt: "2027-01-01T00:00:00Z" })).toEqual({ label: "In merge queue", tone: "idle" });
   });
 
   it("describes an account by what the user can do with it", () => {
