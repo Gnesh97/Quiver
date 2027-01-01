@@ -4,6 +4,7 @@ import {
   initialSelectionState, ModelSelectionSchema, type ModelSelection,
   type RanWith,
   type TaskFailure,
+  type TaskDenied,
   AcpProjectConfigSchema,
   AttachedFolderSchema,
   type AcpProjectConfig,
@@ -78,6 +79,7 @@ interface TaskRow {
   archived_at: string | null;
   failure_json: string | null;
   ran_with_json: string | null;
+  denied_json: string | null;
   selection_state_json: string | null;
   id: string;
   workspace_id: string;
@@ -320,6 +322,7 @@ const mapTask = (r: TaskRow): Task => ({
   ...(r.selection_state_json != null && { selectionState: readState(r.selection_state_json) }),
   ...(r.failure_json != null && JSON.parse(r.failure_json) as TaskFailure),
   ...(r.ran_with_json != null && JSON.parse(r.ran_with_json) as RanWith),
+  ...(r.denied_json != null && { denied: JSON.parse(r.denied_json) as TaskDenied }),
   id: r.id,
   workspaceId: r.workspace_id,
   prompt: r.prompt,
@@ -843,6 +846,10 @@ export class DaemonRepository {
   setTaskFailure(id: string, failure: TaskFailure | null): void {
     this.db.prepare("UPDATE tasks SET failure_json = ?, updated_at = ? WHERE id = ?")
       .run(failure && JSON.stringify(failure), new Date().toISOString(), id);
+  }
+
+  setTaskDenied(id: string, denied: TaskDenied | null): void {
+    this.db.prepare("UPDATE tasks SET denied_json = ? WHERE id = ?").run(denied && JSON.stringify(denied), id);
   }
 
   setTaskRanWith(id: string, ranWith: RanWith): void {

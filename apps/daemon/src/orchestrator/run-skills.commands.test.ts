@@ -13,7 +13,10 @@ afterEach(cleanup);
 
 describe("test commands of a run", () => {
   const command = (name: string, ...args: string[]) => ({ command: name, args, timeoutSec: 60 });
-  const verify = { build: [command("make")], test: [command("node", "test.mjs"), command("sh", "-c", "a && b"), command("pytest", "*")] };
+  const verify = { build: [command("make")], lint: [command("npm", "run", "lint")],
+    test: [command("node", "test.mjs"), command("sh", "-c", "a && b"), command("pytest", "*")] };
+  const inspect = buildCliSettingsPayload("claude-code", [], undefined, [], [], undefined, { inspect: true })!
+    .permissions as { allow: string[] };
 
   async function launch(approved: boolean, profile: "quick_fix" | "cross_review" = "quick_fix", { prompt = "do it", script = "" } = {}) {
     const f = setup("claude-code", { script });
@@ -25,10 +28,14 @@ describe("test commands of a run", () => {
     return { ...f.launches[0]!, f, task };
   }
 
-  it("lets the agent run the approved test commands, and only those", async () => {
+  it("lets the agent run approved plain verification commands and inspect the worktree", async () => {
     const { allow, input } = await launch(true);
-    // Not the build, and nothing a rule or a shell would read as more than the command.
-    expect(allow).toEqual(["Bash(node test.mjs)", "PowerShell(node test.mjs)"]);
+    expect(allow).toEqual([
+      "Bash(make)", "PowerShell(make)", "Bash(npm run lint)", "PowerShell(npm run lint)",
+      "Bash(node test.mjs)", "PowerShell(node test.mjs)", ...inspect.allow
+    ]);
+    expect(input.prompt).toContain("# Commands");
+    expect(input.prompt).toContain("- npm run lint");
     expect(input.prompt).toContain("- node test.mjs");
     expect(input.prompt).not.toContain("pytest");
   });
@@ -43,7 +50,7 @@ describe("test commands of a run", () => {
     execFileSync("git", ["add", "."], { cwd: f.ws.rootPath });
     execFileSync("git", ["commit", "-m", "package"], { cwd: f.ws.rootPath });
     await f.orchestrator.startTask(f.ws, "do it");
-    expect(f.launches[0]!.allow).toEqual(expected);
+    expect(f.launches[0]!.allow).toEqual([...expected, ...inspect.allow]);
   });
 
   it("looks for the test script in the branch tasks start from, not in the checkout", async () => {
@@ -76,14 +83,14 @@ describe("test commands of a run", () => {
     const { f, task } = await launch(true, "quick_fix", { script: "setInterval(() => {}, 1000)" });
     fs.writeFileSync(path.join(f.ws.rootPath, ".acp.yaml"), JSON.stringify({ version: 1 }));
     await f.orchestrator.steerTask(task.id, "go on");
-    expect(f.launches[1]!.allow).toEqual([]);
+    expect(f.launches[1]!.allow).toEqual(inspect.allow);
   });
 
   it.each([["without approval", false, "quick_fix"], ["in a read-only run", true, "cross_review"]] as const)(
-    "allows nothing %s", async (_, approved, profile) => {
+    "skips verification commands %s", async (_, approved, profile) => {
       const { allow, input } = await launch(approved, profile);
-      expect(allow).toEqual([]);
-      expect(input.prompt).not.toContain("# Tests");
+      expect(allow).toEqual(approved ? [] : inspect.allow);
+      expect(input.prompt).not.toContain("# Commands");
     });
 });
 

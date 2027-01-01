@@ -2,13 +2,20 @@ import { readdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { TASK_FAILURE_REASONS, type ProviderState } from "@acp/shared";
-import { permissionModeHint, permissionModeLabel } from "./copy";
+import { deniedText, permissionModeHint, permissionModeLabel } from "./copy";
 import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
 import { failureText, ranWithText, accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const account = (patch: Partial<ProviderState>) =>
   ({ label: "Codex", enabled: true, healthStatus: "healthy", cooldownUntil: null, ...patch }) as ProviderState;
+
+it("names the refused command and reason and counts additional refusals", () => {
+  expect(deniedText({ target: "git push", reason: "Permission refused", count: 1 }))
+    .toBe("Blocked: git push. Permission refused");
+  expect(deniedText({ target: "git clean.", reason: "Permission refused.", count: 3 }))
+    .toBe("Blocked: git clean. Permission refused. (+2 more)");
+});
 
 const JARGON = /membership|worktree|dry[- ]run|\bsteer|daemon|\bdoom|evidence bundle|supersede|lead chat|direct run|cooldown/i;
 /** Attributes and object properties whose value a person reads. */

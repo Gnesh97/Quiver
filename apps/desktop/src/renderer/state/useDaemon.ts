@@ -248,7 +248,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
 
   const addNotice = useCallback((event: Event) => {
     if (event.taskId !== selectedTaskIdRef.current ||
-        (event.type !== "run.steered" && event.type !== "run.handoff" && taskNotices([event]).length === 0)) return;
+        (event.type !== "run.steered" && event.type !== "run.handoff" && event.type !== "run.denied" && taskNotices([event]).length === 0)) return;
     detailUpdatesRef.current = { ...detailUpdatesRef.current, events: upsertEvent(detailUpdatesRef.current.events, event) };
     setDetail((prev) => prev?.task.id === event.taskId ? { ...prev, events: upsertEvent(prev.events, event) } : prev);
   }, []);

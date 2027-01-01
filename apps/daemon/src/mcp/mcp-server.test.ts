@@ -79,7 +79,7 @@ const queryFor = (scope: Scope, workspaceId: string): Record<string, string> => 
 
 async function listTools(scope: Scope) {
   const response = await post(scope, queryFor(scope, wsA), "tools/list");
-  const body = (await response.json()) as { result: { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] } };
+  const body = (await response.json()) as { result: { tools: { name: string; description?: string; annotations?: { readOnlyHint?: boolean } }[] } };
   return body.result.tools;
 }
 
@@ -124,6 +124,8 @@ describe("MCP HTTP server", () => {
 
   it("exposes memory and control plane tools to the lead", async () => {
     const tools = await listTools("lead");
+    expect(tools.find((tool) => tool.name === "acp_dispatch_task")?.description)
+      .toContain('Use profile "report" for questions, analysis and reports that need no code change.');
     expect(tools.map((t) => t.name).sort()).toEqual([
       "acp_dispatch_task",
       "acp_get_evidence",

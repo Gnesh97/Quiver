@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isUnsafeGitHistoryCommand } from "@acp/adapters";
 import { isReadOnlyInspectCommand } from "@acp/core";
 import { hashShellCommand, readsSecretFile } from "./shell-secrets.js";
 
 export interface ShellGuardConfig {
+  inspect?: boolean;
   readOnlyOnly?: boolean;
   deniedPaths: string[];
   readOnlyPaths?: string[];
@@ -187,6 +189,12 @@ function extractCommand(payload: unknown): string | null {
 export function evaluateShellGuard(payload: unknown, config: ShellGuardConfig): ShellGuardResult {
   const command = extractCommand(payload);
   if (!command) return { blocked: false };
+  if (config.inspect && /\bgit(?:\.exe)?\b[^;&|]*?\s["']?--(?:output|no-index|ext-diff)\b/i.test(command)) {
+    return { blocked: true, reason: "Blocked by Quiver: this git option writes or reads files outside the task." };
+  }
+  if (config.inspect && isUnsafeGitHistoryCommand(command)) {
+    return { blocked: true, reason: "Blocked by Quiver: auto-edit permits Git history commands that print only metadata." };
+  }
   if (config.readOnlyOnly && !isReadOnlyInspectCommand(command)) {
     return { blocked: true, reason: "Blocked by Quiver: only read-only inspection commands are allowed in chat." };
   }
@@ -214,12 +222,14 @@ function runCli(): void {
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as Partial<ShellGuardConfig>;
     if (!Array.isArray(parsed.deniedPaths) || !Array.isArray(parsed.approvedCommandHashes) ||
+        (parsed.inspect !== undefined && typeof parsed.inspect !== "boolean") ||
         (parsed.readOnlyOnly !== undefined && typeof parsed.readOnlyOnly !== "boolean") ||
         (parsed.readOnlyPaths !== undefined &&
           (!Array.isArray(parsed.readOnlyPaths) || parsed.readOnlyPaths.some((entry) => typeof entry !== "string")))) {
       throw new Error("Invalid guard config");
     }
     config = {
+      inspect: parsed.inspect,
       readOnlyOnly: parsed.readOnlyOnly,
       readOnlyPaths: parsed.readOnlyPaths,
       deniedPaths: parsed.deniedPaths.filter((entry): entry is string => typeof entry === "string"),

@@ -171,6 +171,7 @@ function eventRow(event: Event, accountLabels: Readonly<Record<string, string>>)
   if (event.type === "skill.selected") return { id, kind: "guide", text: `Added skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "skill.used") return { id, kind: "other", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "run.steered") return { id, kind: "guide", text: `You: ${str(event.payload.summary)}`, ok: null, detail: "" };
+  if (event.type === "run.denied") return { id, kind: "error", text: `Blocked: ${str(event.payload.summary)}`, ok: false, detail: "" };
   return null;
 }
 
