@@ -1,7 +1,7 @@
 import { EvidenceBundlePayloadSchema } from "@acp/shared";
 import type { Artifact, BranchRebaseStatus, EvidenceBundlePayload } from "@acp/shared";
 import { Button } from "@/components/ui/button";
-import { CircleCheck, CircleX } from "lucide-react";
+import { CircleCheck, CircleX, TriangleAlert } from "lucide-react";
 import { checksSummary } from "@/lib/checks";
 import { conflictWarning } from "@/lib/copy";
 import { PullRequestActions } from "./PullRequestActions";
@@ -35,12 +35,15 @@ const severityClasses = {
 };
 
 function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
+  const { ok, partial, text } = checksSummary(bundle);
+  const Icon = !ok ? CircleX : partial ? TriangleAlert : CircleCheck;
+  const color = !ok ? "text-failed" : partial ? "text-attention" : "text-ready";
   return (
     <div className="flex flex-col gap-3 text-xs">
       <div>
-        <p className={`flex items-center gap-1.5 text-sm font-medium ${checksSummary(bundle).ok ? "text-ready" : "text-failed"}`}>
-          {checksSummary(bundle).ok ? <CircleCheck aria-hidden="true" className="size-4 shrink-0" /> : <CircleX aria-hidden="true" className="size-4 shrink-0" />}
-          {checksSummary(bundle).text}
+        <p className={`flex items-center gap-1.5 text-sm font-medium ${color}`}>
+          <Icon aria-hidden="true" className="size-4 shrink-0" />
+          {text}
         </p>
         <p className="text-muted-foreground">{bundle.diffLineCount} diff lines, {bundle.riskyFiles.length} risky files</p>
       </div>

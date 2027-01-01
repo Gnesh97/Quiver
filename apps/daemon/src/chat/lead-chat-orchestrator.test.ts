@@ -12,7 +12,7 @@ import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, SKILL_BUDGET_LIMIT, VaultConfigSchema } from "@acp/shared";
 import { joinDraft } from "@acp/shared";
 import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
-import { buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
+import { buildAutoWakePrompt, buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
 import { LeadChatOrchestrator } from "./lead-chat-orchestrator.js";
 
@@ -1203,6 +1203,20 @@ describe("LeadChatOrchestrator", () => {
     };
     await lead.sendMessage(session.id, "start it");
     expect(calls[1]!.input.prompt).toContain(`do not dispatch again: ${dispatched}`);
+  });
+
+  it("warns about partial review outside the truncated evidence JSON", () => {
+    const task = settledTask(newSession().id);
+    const audit = {
+      reviewerMembershipId: "reviewer", reviewerAdapter: "codex-cli", sameMembershipFallback: false,
+      summary: "x".repeat(4000), findings: []
+    };
+    const evidence = repo.createArtifact({
+      taskId: task.id, kind: "evidence_bundle", title: "Evidence",
+      payload: { checks: [], audit: { ...audit, partial: true }, riskyFiles: [], diffLineCount: 3 }
+    });
+    expect(buildAutoWakePrompt(task, evidence)).toContain("The review was partial");
+    expect(buildAutoWakePrompt(task, { ...evidence, payload: { ...evidence.payload, audit } })).not.toContain("The review was partial");
   });
 
   it("auto-wakes with evidence only, queueing while a turn is running", async () => {

@@ -16,10 +16,20 @@ describe("pull request text", () => {
     expect(body).toContain("#7 Say which phase this is");
     expect(body).toContain("| test | npm test -- a\\|b c | Passed |");
     expect(body).toContain("Looks fine.");
+    expect(body).not.toContain("Partial review");
     expect(body).toContain("- low, src/a.ts: Name could be clearer.");
     expect(body).toMatch(/\nCloses #7\n?$/);
     expect(body).not.toContain("secret output");
     expect(body).not.toContain("Resolve this issue.");
+  });
+
+  it("puts the partial review warning before the review summary", () => {
+    const body = buildPrBody({
+      task: { prompt: "Review the change" },
+      evidence: { checks: [], audit: { summary: "Looks fine.", findings: [], partial: true } },
+      issueNumber: null
+    });
+    expect(body).toContain("## Review\n\nPartial review: the reviewer did not see the whole change.\n\nLooks fine.");
   });
 
   it("leaves out local paths, addresses and tokens", () => {
