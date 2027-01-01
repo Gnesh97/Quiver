@@ -243,6 +243,16 @@ describe("Phase 2 orchestrator", () => {
     expect(pending).toHaveLength(1);
   }, 20_000);
 
+  it("does not keep a failing result whose approval request could not be written", async () => {
+    const { h, id, check } = await readyTask();
+    const bundles = () => h.repo.listArtifactsByTask(id).filter((artifact) => artifact.kind === "evidence_bundle").length;
+    const before = bundles();
+    vi.spyOn(h.repo, "createInboxItem").mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(check()).rejects.toThrow("disk full");
+    expect(bundles()).toBe(before);
+    expect(h.repo.getTask(id)!.status).toBe("ready_to_merge");
+  }, 20_000);
+
   it("accepting the request makes the task ready again", async () => {
     const { h, id, check } = await readyTask();
     const [item] = await check();

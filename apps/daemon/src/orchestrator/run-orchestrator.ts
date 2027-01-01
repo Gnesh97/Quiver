@@ -3321,7 +3321,8 @@ export class RunOrchestrator {
     } };
   }
 
-  private async collectEvidence(task: Task, workspace: Workspace, runId: string | null, membershipId: string | null, skipVerification: boolean, diff: string): Promise<{ artifact: Artifact; evidence: EvidenceBundlePayload }> {
+  private async collectEvidence(task: Task, workspace: Workspace, runId: string | null, membershipId: string | null, skipVerification: boolean, diff: string,
+    settle?: (artifact: Artifact, evidence: EvidenceBundlePayload) => void): Promise<{ artifact: Artifact; evidence: EvidenceBundlePayload }> {
     if (!this.deps.verificationGate || !task.worktreePath) throw new Error("Verification is unavailable for this task");
     const acpConfig = loadAcpConfig(workspace.rootPath);
     const approved = verificationCommandsApproved(workspace, acpConfig);
@@ -3349,7 +3350,12 @@ export class RunOrchestrator {
     if (before && evidence.checks.length > 0 && evidence.checks.every((check) => check.ok) && await stamp() === before) {
       evidence.verified = before;
     }
-    const artifact = this.persistEvidence(task.id, runId, evidence);
+    // One transaction with what the result leads to, so that an interrupted daemon keeps both or neither.
+    const artifact = this.deps.repo.runInTransaction(() => {
+      const saved = this.persistEvidence(task.id, runId, evidence);
+      settle?.(saved, evidence);
+      return saved;
+    });
     this.deps.playbooks?.record(task, evidence.checks);
     return { artifact, evidence };
   }
@@ -3435,10 +3441,11 @@ export class RunOrchestrator {
     return this.withTransition(taskId, async () => {
       const last = this.deps.repo.listTaskRuns(taskId).at(-1);
       const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!, taskDiffBase(task, workspace.mainBranch));
-      const { artifact, evidence } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff);
-      if (this.deps.repo.getTask(taskId)!.status === "ready_to_merge" && blocksMerge(evidence)) {
-        this.openVerificationInbox(taskId, last?.id ?? null, artifact.id, !diff);
-      }
+      const { artifact } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff, (saved, evidence) => {
+        if (this.deps.repo.getTask(taskId)!.status === "ready_to_merge" && blocksMerge(evidence)) {
+          this.openVerificationInbox(taskId, last?.id ?? null, saved.id, !diff);
+        }
+      });
       return artifact;
     });
   }
