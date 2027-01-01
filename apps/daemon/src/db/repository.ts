@@ -14,6 +14,7 @@ import {
   type ChatMessage,
   type ChatMessageRole,
   type ChatSession,
+  type QueuedChatMessage,
   type ChatSessionStatus,
   type CreateMemoryInput,
   type MemoryItem,
@@ -139,6 +140,7 @@ interface ChatSessionRow {
   status: ChatSessionStatus;
   created_at: string;
   updated_at: string;
+  queued_json: string | null;
 }
 
 interface ChatMessageRow {
@@ -163,7 +165,7 @@ type ChatSessionPatch = Partial<
     "title" | "membershipId" | "adapter" | "model" | "effort" | "externalSessionId" | "autoWake" | "status"
     | "branchedFromChatId"
   >
->;
+> & { queued?: QueuedChatMessage | null };
 
 const CHAT_SESSION_COLUMNS: Record<keyof ChatSessionPatch, string> = {
   branchedFromChatId: "branched_from_chat_id",
@@ -174,7 +176,8 @@ const CHAT_SESSION_COLUMNS: Record<keyof ChatSessionPatch, string> = {
   effort: "effort",
   externalSessionId: "external_session_id",
   autoWake: "auto_wake",
-  status: "status"
+  status: "status",
+  queued: "queued_json"
 };
 
 
@@ -368,6 +371,7 @@ const mapChatSession = (r: ChatSessionRow): ChatSession => ({
   branchedFromChatId: r.branched_from_chat_id,
   ...(r.lead_state_json != null && { leadState: readState(r.lead_state_json) }),
   ...(r.worker_selection_json != null && { workerSelection: readChoice(r.worker_selection_json) }),
+  ...(r.queued_json != null && { queued: JSON.parse(r.queued_json) as QueuedChatMessage }),
   ...(r.status === "awaiting_model" && r.pending_turn_json != null && { pauseId: readPendingTurn(r.pending_turn_json).pauseId }),
   id: r.id,
   workspaceId: r.workspace_id,
@@ -806,6 +810,8 @@ export class DaemonRepository {
       UNION ALL
       SELECT c.workspace_id, m.content FROM chat_messages m JOIN chat_sessions c ON c.id = m.chat_session_id
       WHERE instr(m.content, '@attachment:') > 0
+      UNION ALL
+      SELECT workspace_id, json_extract(queued_json, '$.content') FROM chat_sessions WHERE instr(queued_json, '@attachment:') > 0
     `).all() as { workspaceId: string; text: string }[];
   }
 
@@ -1375,7 +1381,8 @@ export class DaemonRepository {
       const value = patch[key];
       if (value === undefined) continue;
       sets.push(`${CHAT_SESSION_COLUMNS[key]} = ?`);
-      params.push(typeof value === "boolean" ? Number(value) : value);
+      params.push(typeof value === "boolean" ? Number(value)
+        : value !== null && typeof value === "object" ? JSON.stringify(value) : value);
     }
     this.db.prepare(`UPDATE chat_sessions SET ${sets.join(", ")} WHERE id = ?`).run(...params, id);
     return this.getChatSession(id);
