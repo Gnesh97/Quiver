@@ -250,7 +250,7 @@ export function App() {
   const taskPause = activeTask && pendingQuota(inboxItems, activeTask.id);
   const activeTaskStatus = activeTask && (steeringTaskId === activeTask.id
     ? STEERING_STATUS
-    : taskStatusLabel(activeTask.status, Boolean(taskPause)));
+    : taskStatusLabel(activeTask, Boolean(taskPause)));
   const chatPaused = activeChat?.status === "awaiting_model";
   const specPaused = specData?.status === "awaiting_model";
   const blocked = view === "task" ? Boolean(taskPause) : view === "chat" ? chatPaused : view === "specs" && specPaused;
@@ -827,7 +827,7 @@ export function App() {
     workspace: selectedWs, chat: activeChatId, empty: emptyChat, verificationFailure,
     tasks: activeWorkers.items.map(item => item.task), checks: activeChecks
   }, {
-    waitingApproval: !blocked && pendingApprovals(inboxItems).length > 0,
+    waitingApproval: pendingApprovals(inboxItems).length > 0,
     reviewing: Boolean(verifyingTaskId || runningCheckId) || activeChecks.some(check => check.status === "running") ||
       activeWorkers.items.some(item => item.task.status === "verifying"),
     activeWorkers: activeWorkers.counts.working,
@@ -1025,7 +1025,7 @@ export function App() {
           <div className={cn(column, "pt-3 pb-3", view !== "chat" && view !== "task" && "shrink-0")}>
           {view === "chat" && activeChat && quotaCard("chat", activeChat.id, leadState, chatPaused ? activeChat.pauseId : undefined)}
           {view === "task" && activeTask && quotaCard("task", activeTask.id, savedTask, taskPause?.id)}
-          <ApprovalBar blocked={blocked} allowFullAutoUpgrade={!outdatedDaemon} items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
+          <ApprovalBar allowFullAutoUpgrade={!outdatedDaemon} items={inboxItems} tasks={tasks} workspaces={workspaces} resolvingId={resolvingInboxId}
             onResolve={handleResolveInbox}
             onInspect={(item) => {
               setView("task");

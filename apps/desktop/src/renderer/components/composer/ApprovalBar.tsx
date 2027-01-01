@@ -105,12 +105,11 @@ function ApprovalCard({
   );
 }
 
-export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, allowFullAutoUpgrade = true, onResolve, onInspect }: {
+export function ApprovalBar({ items, tasks, workspaces, resolvingId, allowFullAutoUpgrade = true, onResolve, onInspect }: {
   items: InboxItem[];
   tasks: Task[];
   workspaces: Workspace[];
   resolvingId: string | null;
-  blocked?: boolean;
   allowFullAutoUpgrade?: boolean;
   onResolve: (id: string, decision: "approved" | "rejected", opts?: { switchToFullAuto?: boolean }) => Promise<void>;
   onInspect: (item: InboxItem) => void;
@@ -121,13 +120,13 @@ export function ApprovalBar({ items, tasks, workspaces, resolvingId, blocked, al
   const [rejecting, setRejecting] = useState<string | null>(null);
   const at = shownIndex(pending, shown);
   const item = pending[at];
-  if (!blocked && item && (shown?.id !== item.id || shown.index !== at)) {
+  if (item && (shown?.id !== item.id || shown.index !== at)) {
     setShown({ id: item.id, index: at });
   }
 
   return (
     <AnimatePresence initial={false}>
-      {blocked || !item ? null : (
+      {!item ? null : (
         <ApprovalCard
           key="approval-bar"
           item={item}

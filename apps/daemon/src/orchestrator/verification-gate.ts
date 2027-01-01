@@ -279,17 +279,22 @@ export class VerificationGate {
               fs.writeFileSync(settingsFile, JSON.stringify(settings), { mode: 0o600 });
             }
           }
-          const prompt = clampCliPrompt(scrubSecretsAndPii([
+          const fullPrompt = scrubSecretsAndPii([
             "Review this worktree diff as a read-only independent auditor.",
             "Return concise JSON: {summary:string, findings:[{severity:'high'|'medium'|'low',filePath?:string,summary:string}]}.",
             "Task:", clampCliPrompt(opts.task.prompt, 6000), "Diff:", opts.diff
-          ].join("\n")).text);
+          ].join("\n")).text;
+          const prompt = clampCliPrompt(fullPrompt);
+          const partial = prompt !== fullPrompt || /^# (Large|Non-regular) untracked file omitted/m.test(opts.diff);
           const command = adapter.buildCommand({ cwd: opts.worktreePath, prompt, effort: sameMembershipFallback ? "low" : undefined, readOnly: true, settingsFile });
           const resolved = resolveExecutable(command.command === adapter.binary ? membership.binary : command.command, command.args, { cwd: command.cwd });
           const env = accountEnv(membership);
           const result = await execFileAsync(resolved.command, resolved.args, { cwd: command.cwd, env, shell: false, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024, encoding: "utf8" });
           const parsed = parseAuditOutput(adapter, [result.stdout, result.stderr].filter(Boolean).join("\n"));
-          audit = { reviewerMembershipId: membership.id, reviewerAdapter: adapter.id, sameMembershipFallback, ...parsed };
+          audit = {
+            reviewerMembershipId: membership.id, reviewerAdapter: adapter.id, sameMembershipFallback, ...parsed,
+            ...(partial && !parsed.findings.some((finding) => finding.summary === NO_VERDICT_FINDING) ? { partial: true } : {})
+          };
           break;
         } catch (error) {
           const summary = `Audit unavailable (${(error as NodeJS.ErrnoException).code ?? "execution error"})`;

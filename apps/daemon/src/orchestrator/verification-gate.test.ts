@@ -199,6 +199,21 @@ describe("VerificationGate", () => {
   };
   const audited = { task, workspace, worktreePath: process.cwd(), acpConfig: null, commandsApproved: false, diff: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b", primaryMembershipId: "primary" };
 
+  it.each([
+    ["a truncated prompt", "+x\n".repeat(20_000), true],
+    ["a large untracked file", "diff --git a/b b/b\n# Large untracked file omitted (70000 bytes)\n", true],
+    ["a non-regular untracked file", "diff --git a/b b/b\n# Non-regular untracked file omitted\n", true],
+    ["a small diff", audited.diff, undefined],
+    ["an added line resembling a marker", "+# Large untracked file omitted\n", undefined],
+    ["a binary diff", "Binary files a/b and b/b differ\n", undefined]
+  ] as const)("reports partial review for %s only when content was omitted", async (_, diff, partial) => {
+    const { gate } = limitedReviewer({ ...membership, id: "primary" });
+    const result = await gate.run({ ...audited, diff });
+    expect(result.audit?.findings).toEqual([]);
+    if (partial) expect(result.audit).toHaveProperty("partial", true);
+    else expect(result.audit).not.toHaveProperty("partial");
+  });
+
   it("moves the audit to another account when the reviewer is at its limit, and rests that account", async () => {
     const { pool, built, gate } = limitedReviewer(membership);
     const result = await gate.run(audited);
@@ -220,7 +235,8 @@ describe("VerificationGate", () => {
 
   it("still blocks when every account that could review is at its limit", async () => {
     const { gate } = limitedReviewer(membership, []);
-    const fresh = await gate.run(audited);
+    const fresh = await gate.run({ ...audited, diff: "+x\n".repeat(20_000) });
+    expect(fresh.audit).not.toHaveProperty("partial");
     expect(fresh.audit?.findings).toEqual([{ severity: "high", summary: expect.stringContaining("Audit unavailable") }]);
   });
 
