@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { getAdapter } from "@acp/adapters";
 import { loadAcpConfig, WorktreeManager } from "@acp/core";
 import type { AdapterContract, AdapterResumeInput, AdapterRunInput, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
@@ -43,10 +44,12 @@ function setup(lines: string[] = []) {
     capabilities: { supportsJsonStream: true, supportsMidFlightSteering: false, supportsSessionResume: true,
       supportsMcpInjection: false, supportsEffortFlag: false, supportsApprovalHook: false },
     buildCommand, buildResumeCommand,
-    parseLine: (line) => ({
-      type: line.startsWith("TOOL:") ? "run.tool" : "run.output",
+    parseLine: id === "claude-code" ? getAdapter(id).parseLine : (line) => ({
+      type: line.startsWith("TOOL:") || line.startsWith("CALL:") ? "run.tool" : "run.output",
       summary: line,
-      data: line.startsWith("TOOL:") ? { command: line.slice(5) } : {},
+      data: line.startsWith("CALL:") ? JSON.parse(line.slice(5))
+        : line.startsWith("TOOL:") ? { command: line.slice(5) } : {},
+      denied: line.startsWith("DENIED:") ? JSON.parse(line.slice(7)) : undefined,
       highSignal: true,
       externalSessionId: line === "session" ? "session-1" : undefined
     }),
@@ -63,6 +66,103 @@ function setup(lines: string[] = []) {
   };
   return { repo, workspace, orchestrator, buildCommand, buildResumeCommand, messages };
 }
+
+it("keeps a single specific denial on success and clears it on the next launch", async () => {
+  const target = "npm run lint";
+  const reason = "Blocked by Quiver: command denied";
+  const h = setup([
+    'CALL:{"step_update":{"tool_info":{"parameters":{"CommandLine":"npm run lint"}}}}',
+    `DENIED:${JSON.stringify([{ target, reason }])}`,
+    `DENIED:${JSON.stringify([{ target: "command", reason }])}`
+  ]);
+  const { task, run } = await h.orchestrator.startTask(h.workspace, "test");
+  await vi.waitFor(() => expect(h.repo.getTask(task.id)?.status).toBe("done"), { timeout: 10_000 });
+  const denied = { target, reason, count: 1 };
+  expect(h.repo.getTask(task.id)?.denied).toEqual(denied);
+  expect(h.messages).toContainEqual({ kind: "task.updated", task: expect.objectContaining({ denied }) });
+  const events = h.repo.listEventsByTask(task.id).filter((event) => event.type === "run.denied");
+  expect(events).toMatchObject([{ runId: run.id, logOffset: expect.any(Number), payload: { summary: `${target}: ${reason}` } }]);
+  await h.orchestrator.runFollowUp(task.id, { prompt: "continue", permissionMode: "auto_edit" });
+  expect(h.repo.getTask(task.id)?.denied).toBeUndefined();
+});
+
+it("resolves generic denials from tool calls and scrubs and clips both fields", async () => {
+  const sensitive = "test@example.com " + "x".repeat(220);
+  const h = setup([
+    "TOOL:git status",
+    'DENIED:[{"target":"Bash","reason":"blocked"}]',
+    'CALL:{"message":{"content":[{"type":"tool_use","input":{"file_path":"notes.md"}}]}}',
+    'DENIED:[{"target":"","reason":"blocked"}]',
+    `DENIED:${JSON.stringify([{ target: sensitive, reason: sensitive }, { target: "git status", reason: "blocked" }])}`
+  ]);
+  const { task, run } = await h.orchestrator.startTask(h.workspace, "test");
+  await vi.waitFor(() => expect(h.repo.getTaskRun(run.id)?.status).toBe("completed"), { timeout: 10_000 });
+  const denied = h.repo.getTask(task.id)!.denied!;
+  expect(denied.count).toBe(3);
+  expect(denied.target).toHaveLength(200);
+  expect(denied.reason).toHaveLength(200);
+  const events = h.repo.listEventsByTask(task.id).filter((event) => event.type === "run.denied");
+  expect(events.map((event) => event.payload.summary)).toEqual([
+    "git status: blocked", "notes.md: blocked", `${denied.target}: ${denied.reason}`
+  ]);
+  expect(JSON.stringify(events)).not.toContain("test@example.com");
+});
+
+it.each([
+  { blocked: ["first"], targets: ["npm test"] },
+  { blocked: ["second", "first"], targets: ["notes.md", "npm test"] },
+  { blocked: ["unknown"], targets: ["tool"] },
+  { blocked: [""], targets: ["tool"] }
+])("matches Claude hook denials by ID for $blocked", async ({ blocked, targets }) => {
+  const reason = "Blocked by Quiver: permission denied";
+  const h = setup([
+    JSON.stringify({ type: "assistant", message: { content: [
+      { type: "tool_use", id: "first", name: "Bash", input: { command: "npm test" } },
+      { type: "tool_use", id: "second", name: "Read", input: { file_path: "notes.md" } }
+    ] } }),
+    JSON.stringify({ type: "user", message: { content: ["first", "second", "unknown", ""].map((tool_use_id) => ({
+      type: "tool_result", tool_use_id: tool_use_id || undefined, is_error: blocked.includes(tool_use_id), content: reason
+    })).reverse() } })
+  ]);
+  const { task, run } = await h.orchestrator.startTask(h.workspace, "test", { provider: "claude-code" });
+  await vi.waitFor(() => expect(h.repo.getTaskRun(run.id)?.status).toBe("completed"), { timeout: 10_000 });
+  const events = h.repo.listEventsByTask(task.id).filter((event) => event.type === "run.denied");
+  expect(events.map((event) => event.payload.summary)).toEqual(targets.map((target) => `${target}: ${reason}`));
+});
+
+it("does not record an ordinary exit_code 1 as a denial", async () => {
+  const h = setup(["TOOL:npm test", "exit_code 1: Missing script"]);
+  const { task, run } = await h.orchestrator.startTask(h.workspace, "test");
+  await vi.waitFor(() => expect(h.repo.getTaskRun(run.id)?.status).toBe("completed"), { timeout: 10_000 });
+  expect(h.repo.getTask(task.id)?.denied).toBeUndefined();
+  expect(h.repo.listEventsByTask(task.id).some((event) => event.type === "run.denied")).toBe(false);
+});
+
+it("offers the approved build, lint and test commands to a Claude worker", async () => {
+  const h = setup();
+  const verify = { build: [{ command: "make" }], lint: [{ command: "eslint", args: ["."] }], test: [{ command: "pytest" }] };
+  fs.writeFileSync(path.join(h.workspace.rootPath, ".acp.yaml"), JSON.stringify({ version: 1, verify }));
+  const workspace = h.repo.updateWorkspaceAcpConfig(h.workspace.id, loadAcpConfig(h.workspace.rootPath), true)!;
+  await h.orchestrator.startTask(workspace, "test", { provider: "claude-code" });
+  const input = h.buildCommand.mock.calls[0]![0];
+  expect(input.prompt).toContain("# Commands");
+  const { permissions } = JSON.parse(fs.readFileSync(input.settingsFile!, "utf8"));
+  expect(permissions.allow).toEqual(expect.arrayContaining(["Bash(make)", "Bash(eslint .)", "Bash(pytest)"]));
+});
+
+it.each(["auto_edit", "full_auto", "ask"] as const)("installs Claude worker rules for %s", async (permissionMode) => {
+  const h = setup();
+  const { run } = await h.orchestrator.startTask(h.workspace, "test", { provider: "claude-code", permissionMode });
+  const { settingsFile } = h.buildCommand.mock.calls[0]![0];
+  const settings = JSON.parse(fs.readFileSync(settingsFile!, "utf8"));
+  expect(settings.permissions.allow?.includes("Bash(git status:*)") ?? false).toBe(permissionMode === "auto_edit");
+  expect(settings.permissions.deny.includes("Bash(git push:*)")).toBe(permissionMode !== "ask");
+  expect(Boolean(settings.hooks?.PreToolUse)).toBe(permissionMode !== "ask");
+  if (permissionMode !== "ask") {
+    const guard = JSON.parse(fs.readFileSync(path.join(h.workspace.rootPath, "runs", `${run.id}-guard.json`), "utf8"));
+    expect(guard.inspect).toBe(permissionMode === "auto_edit");
+  }
+});
 
 it("passes the task mode to a queued launch even when the saved launch options are stale", async () => {
   const h = setup();
@@ -452,7 +552,7 @@ it("writes mcp(*) for writable agy runs and read-only MCP rules for ask runs", a
     await vi.waitFor(() => expect(repo.getTaskRun(ask.run!.id)?.status).toBe("completed"), { timeout: 10_000 });
     expect(seen.ask?.permissions?.allow).toEqual(["mcp(acp/*)"]);
     expect(seen.ask?.permissions?.deny).toEqual(expect.arrayContaining(["write_file(*)", "command(*)", "unsandboxed(*)"]));
-    expect(seen.ask?.prompt).not.toContain("# Tests");
+    expect(seen.ask?.prompt).not.toContain("# Commands");
   } finally {
     await orchestrator.stopAll();
     db.close();

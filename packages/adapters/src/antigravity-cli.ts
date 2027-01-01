@@ -14,6 +14,8 @@ import { clampEffort, EFFORT_ORDER } from "./effort-clamp.js";
 import { classifyError, probeCliVersion } from "./error-classifier.js";
 import { asRecord, tokenUsage } from "./usage.js";
 
+const PERMISSION_DENIAL_REASON = "Not allowed in this permission mode";
+
 function antigravityPermissionMode(input: AdapterRunInput): string {
   // Plan mode prompts for MCP writes, so read-only MCP turns rely on the deny rules in settings.
   if (input.readOnly) return input.mcpBridge && input.settingsFile ? "accept-edits" : "plan";
@@ -84,29 +86,38 @@ export class AntigravityCliAdapter implements AdapterContract {
 
         if (eventName === "result" && result) {
           const response = typeof result.response === "string" ? result.response.trim() : "";
-          if (result.status === "SUCCESS") {
-            const denied = Array.isArray(result.denied_actions) ? result.denied_actions : [];
-            if (!response && denied.length > 0) {
-              const actions = Array.from(new Set(denied.map((item) => {
-                const entry = asRecord(item);
-                return String(entry?.action ?? entry?.display_name ?? "tool");
-              })));
-              return event("run.error", `Headless permission denied: ${actions.join(", ")}`);
-            }
-            return event("run.output", response || "completed");
+          const denials = Array.isArray(result.denied_actions) ? result.denied_actions : [];
+          const denied = denials.map((item) => {
+            const entry = asRecord(item);
+            const target = String(entry?.action ?? entry?.display_name ?? "tool");
+            return { target, reason: PERMISSION_DENIAL_REASON };
+          });
+          const succeeded = result.status === "SUCCESS";
+          if (succeeded && !response && denied.length > 0) {
+            const actions = Array.from(new Set(denied.map(({ target }) => target)));
+            return { ...event("run.error", `Headless permission denied: ${actions.join(", ")}`), denied };
           }
-          return event("run.error", String(result.error || result.status || "ERROR"));
+          const resultEvent = succeeded
+            ? event("run.output", response || "completed")
+            : event("run.error", String(result.error || result.status || "ERROR"));
+          return denied.length > 0 ? { ...resultEvent, denied } : resultEvent;
         }
 
         if (eventName === "step_update" && step?.step_type === "tool") {
-          const toolInfo = step.tool_info as { name?: unknown; error?: { message?: unknown; type?: unknown } } | undefined;
+          const toolInfo = step.tool_info as { name?: unknown; parameters?: unknown; error?: { message?: unknown; type?: unknown } } | undefined;
           if (step.state === "ACTIVE") {
             return event("run.tool", String(step.tool_name ?? toolInfo?.name ?? "tool"), false);
           }
           if (step.state === "DONE" || step.state === "ERROR") {
             const toolError = toolInfo?.error;
             if (toolError || step.state === "ERROR") {
-              return event("run.error", String(toolError?.message ?? toolError?.type ?? step.tool_name ?? toolInfo?.name ?? "tool_error"));
+              const toolEvent = event("run.error", String(toolError?.message ?? toolError?.type ?? step.tool_name ?? toolInfo?.name ?? "tool_error"));
+              if (step.state === "ERROR" && typeof toolError?.message === "string" && toolError.message.startsWith("permission check failed")) {
+                const parameters = asRecord(toolInfo?.parameters);
+                const target = String(parameters?.CommandLine ?? parameters?.file_path ?? step.tool_name ?? toolInfo?.name ?? "tool");
+                return { ...toolEvent, denied: [{ target, reason: PERMISSION_DENIAL_REASON }] };
+              }
+              return toolEvent;
             }
             return event("run.tool", String(step.tool_name ?? toolInfo?.name ?? "tool"));
           }

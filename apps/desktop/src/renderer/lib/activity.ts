@@ -1,8 +1,8 @@
-import type { Event, TaskRun } from "@acp/shared";
+import { parseActivityLine, type ActivityKind, type Event, type ParsedLine, type TaskRun } from "@acp/shared";
 import { handoffText } from "./copy";
 import type { LogLine } from "./log-merge";
 
-export type ActivityKind = "edit" | "command" | "read" | "tool" | "message" | "handoff" | "guide" | "error" | "other";
+export type { ActivityKind } from "@acp/shared";
 
 export interface ActivityRow {
   id: string;
@@ -57,108 +57,10 @@ export function groupRows(rows: ActivityRow[], running: boolean): (ActivityRow |
   return items;
 }
 
-type Json = Record<string, unknown>;
-type Parsed =
-  | { row: Omit<ActivityRow, "id">; callId?: string }
-  | { result: { callId: string; ok: boolean; detail: string } }
-  | { final: string }
-  | { raw: string; stderr: boolean };
-
-const object = (value: unknown): Json | undefined => typeof value === "object" && value !== null ? value as Json : undefined;
 const str = (value: unknown): string => typeof value === "string" ? value : "";
-const row = (kind: ActivityKind, text: string, ok: boolean | null = null, detail = ""): Parsed => ({ row: { kind, text, ok, detail } });
-
-/** What a named tool did, from the arguments the CLIs give it. */
-function toolRow(name: string, input: Json | undefined, ok: boolean | null, detail: string): Parsed {
-  const command = str(input?.command) || str(input?.CommandLine);
-  const file = str(input?.file_path) || str(input?.path) || str(input?.AbsolutePath) || str(input?.TargetFile);
-  if (command) return row("command", `Ran ${command}`, ok, detail);
-  if (file && /edit|write|replace|patch/i.test(name)) return row("edit", `Edited ${file}`, ok, detail);
-  if (file && /read|view|open/i.test(name)) return row("read", `Read ${file}`, ok, detail);
-  const query = str(input?.pattern) || str(input?.query);
-  if (query) return row("read", `Searched for ${query}`, ok, detail);
-  return row("tool", `Used ${name}`, ok, detail);
-}
-
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  return Array.isArray(content) ? content.map((block) => str(object(block)?.text)).filter(Boolean).join("\n") : "";
-}
-
-function fromCodex(type: string, json: Json): Parsed[] {
-  if (type.includes("error") || type === "turn.failed") return [row("error", str(json.message) || str(object(json.error)?.message) || "The run failed", false)];
-  const item = object(json.item);
-  if (type !== "item.completed" || !item) return [];
-  const itemType = str(item.type);
-  if (itemType === "agent_message") return [row("message", str(item.text))];
-  // Codex sends notices about its own settings as error items too; the run goes on after them.
-  if (itemType === "error" && item.severity === "warning") return [row("other", `Warning: ${str(item.message)}`, null, str(item.message))];
-  if (itemType === "error") return [row("error", str(item.message) || "The run failed", false)];
-  if (itemType === "command_execution") {
-    const ok = typeof item.exit_code === "number" ? item.exit_code === 0 : null;
-    return [row("command", `Ran ${str(item.command)}`, ok, str(item.aggregated_output))];
-  }
-  if (itemType === "file_change" && Array.isArray(item.changes)) {
-    return item.changes.map((change) => row("edit", `Edited ${str(object(change)?.path)}`, item.status === "failed" ? false : null));
-  }
-  if (itemType === "web_search") return [row("read", `Searched the web for ${str(item.query)}`)];
-  if (itemType.includes("tool")) return [toolRow(str(item.tool) || str(item.name) || itemType, object(item.arguments), item.status === "failed" ? false : null, "")];
-  return [];
-}
-
-function fromClaude(type: string, json: Json): Parsed[] {
-  const content = object(json.message)?.content;
-  const blocks = Array.isArray(content) ? content.map(object).filter((block): block is Json => Boolean(block)) : [];
-  if (type === "assistant") {
-    return blocks.flatMap((block): Parsed[] => {
-      if (block.type === "text" && str(block.text)) return [row("message", str(block.text))];
-      if (block.type !== "tool_use") return [];
-      const parsed = toolRow(str(block.name), object(block.input), null, "");
-      return ["row" in parsed ? { ...parsed, callId: str(block.id) } : parsed];
-    });
-  }
-  if (type === "user") {
-    return blocks.filter((block) => block.type === "tool_result")
-      .map((block) => ({ result: { callId: str(block.tool_use_id), ok: block.is_error !== true, detail: textOf(block.content) } }));
-  }
-  if (type === "result" && json.is_error === true) return [row("error", str(json.result) || str(json.error) || "The run failed", false)];
-  if (type === "result" && str(json.result).trim()) return [{ final: str(json.result).trim() }];
-  return [];
-}
-
-function fromAntigravity(event: string, json: Json): Parsed[] {
-  if (event === "result") {
-    const result = object(json.result);
-    if (result && result.status !== "SUCCESS") return [row("error", str(result.error) || "The run failed", false)];
-    return str(result?.response).trim() ? [{ final: str(result?.response).trim() }] : [];
-  }
-  const step = object(json.step_update);
-  if (event !== "step_update" || step?.state !== "DONE") return [];
-  if (step.step_type === "agent_response") return str(step.text_delta).trim() ? [row("message", str(step.text_delta).trim())] : [];
-  if (step.step_type !== "tool") return [];
-  const info = object(step.tool_info);
-  const error = object(info?.error);
-  return [toolRow(str(step.tool_name) || str(info?.name), object(info?.parameters), !error, str(error?.message) || str(info?.output))];
-}
-
-function parseLine(entry: LogLine): Parsed[] {
-  const stderr = entry.stream === "stderr";
-  if (!stderr && entry.line.trimStart().startsWith("{")) {
-    try {
-      const json = JSON.parse(entry.line) as Json;
-      if (typeof json.event === "string") return fromAntigravity(json.event, json);
-      const type = str(json.type);
-      if (type === "assistant" || type === "user" || type === "result" || type === "system") return fromClaude(type, json);
-      return fromCodex(type, json);
-    } catch {
-      // A cut or broken line is shown as it came.
-    }
-  }
-  return [{ raw: entry.line, stderr }];
-}
 
 // Log entries keep their identity between updates, so a line is read once.
-const cache = new WeakMap<LogLine, Parsed[]>();
+const cache = new WeakMap<LogLine, ParsedLine[]>();
 
 function eventRow(event: Event, accountLabels: Readonly<Record<string, string>>): ActivityRow | null {
   const id = `event:${event.id}`;
@@ -171,6 +73,7 @@ function eventRow(event: Event, accountLabels: Readonly<Record<string, string>>)
   if (event.type === "skill.selected") return { id, kind: "guide", text: `Added skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "skill.used") return { id, kind: "other", text: `Used skill: ${str(event.payload.name)}`, ok: null, detail: "" };
   if (event.type === "run.steered") return { id, kind: "guide", text: `Steered: "${str(event.payload.summary)}"`, ok: null, detail: "" };
+  if (event.type === "run.denied") return { id, kind: "error", text: `Blocked: ${str(event.payload.summary)}`, ok: false, detail: "" };
   return null;
 }
 
@@ -189,7 +92,10 @@ export function activityRows(runs: Pick<TaskRun, "id">[], logsByRun: Record<stri
     for (const event of own.filter((e) => e.type === "skill.selected")) rows.push(eventRow(event, accountLabels)!);
     for (const entry of logsByRun[run.id] ?? []) {
       let parsed = cache.get(entry);
-      if (!parsed) cache.set(entry, parsed = parseLine(entry));
+      if (!parsed) {
+        const stream = entry.stream === "stderr" ? "stderr" : "stdout";
+        cache.set(entry, parsed = parseActivityLine(entry.line, stream));
+      }
       for (const [index, item] of parsed.entries()) {
         if ("raw" in item) {
           const text = item.stderr ? "Messages from the tool" : "Output";

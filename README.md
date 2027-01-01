@@ -7,7 +7,7 @@ Quiver drives the command line tools you already use (Claude Code, Codex CLI, An
 ## Highlights
 
 - **Isolated work folders and a check gate.** Every task works in its own copy of your project (a git worktree). Your project's checks run before the result is ready to merge.
-- **Restore points and early conflict warnings.** Each run leaves a restore point; **Try again from here** starts a new task from it, and the old task stays as it is. You are warned when a task starts to conflict with your main branch.
+- **Restore points and early conflict warnings.** Each run leaves a restore point; **Try again from here** starts a new task from it, and the old task stays as it is. Use **Branches** to choose your project's base branch. You are warned when a task starts to conflict with its base branch.
 - **Model choice and backups.** Pick the account, model and effort for a chat or a task, or leave them on Auto. Name a backup to use when the account reaches its limit.
 - **Account limits and routing suggestions.** Routine work moves to an emptier account before a limit is hit, and your real runs suggest a better model or effort per task size.
 - **Notes from repeated mistakes.** When the same check fails the same way again and again, keep a note about it in the project notes or in `AGENTS.md`.

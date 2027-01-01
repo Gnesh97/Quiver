@@ -402,6 +402,10 @@ interface LaunchRequest {
 
 interface ActiveRun {
   runId: string;
+  lastToolTarget?: string;
+  toolTargets: Map<string, string>;
+  reportAnswer?: string;
+  deniedTargets: Set<string>;
   writesOutside: boolean;
   pid: number;
   stopMode: "none" | "user" | "steer" | "pause_inbox";
@@ -494,7 +498,7 @@ function hasNpmTestScript({ rootPath, mainBranch }: Workspace): boolean {
  * A project without that file gets `npm test` if it has such a script, with no approval: the user chose this,
  * knowing that the script runs code the agent may have written.
  */
-function approvedTestCommands(workspace: Workspace): string[] {
+function approvedVerifyCommands(workspace: Workspace): string[] {
   let config: AcpProjectConfig | null;
   try {
     // The file as it is now, not as the task started with it: a command the user took out must not be allowed again.
@@ -504,7 +508,8 @@ function approvedTestCommands(workspace: Workspace): string[] {
   }
   if (!config) return hasNpmTestScript(workspace) ? ["npm test"] : [];
   if (!verificationCommandsApproved(workspace, config)) return [];
-  return config.verify.test
+  const { build, lint, test } = config.verify;
+  return [...build, ...lint, ...test]
     .map(({ command, args }) => [command, ...args])
     // Anything else (spaces, quotes, *, shell operators) would change what a permission rule or the shell reads.
     .filter((words) => words.every((word) => PLAIN_WORD.test(word)))
@@ -517,13 +522,13 @@ function approvedTestCommands(workspace: Workspace): string[] {
 const AGY_HINT = "# Files\nRead, search and list files with your file tools, not with shell commands: a shell command that was not allowed to you is denied and ends the run.";
 
 const testHint = (commands: string[]): string =>
-  `# Tests\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
+  `# Commands\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
 
 function launchHints(context: RunContext, workspace: Workspace) {
   const { adapter, profile, permissionMode } = context;
   const agy = adapter.id === "antigravity-cli";
   const testCommands = profile === "cross_review" || (agy && permissionMode === "ask") || adapter.id === "codex-cli"
-    ? [] : approvedTestCommands(workspace);
+    ? [] : approvedVerifyCommands(workspace);
   const coreHint = [agy && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
     .filter(Boolean).map((block) => `\n\n${block}`).join("");
   return { testCommands, coreHint };
@@ -533,6 +538,44 @@ const conflict = (message: string): Error => Object.assign(new Error(message), {
 
 function inboxConflict(): Error {
   return Object.assign(new Error("Inbox item is already resolved"), { code: "CONFLICT" });
+}
+
+function toolTarget(data: Record<string, unknown>): string | undefined {
+  const message = data.message as { content?: { type: string; input?: unknown }[] } | undefined;
+  const block = Array.isArray(message?.content) ? message.content.findLast((b) => b?.type === "tool_use") : undefined;
+  const step = data.step_update as { tool_info?: { parameters?: unknown } } | undefined;
+  for (const value of [block?.input, step?.tool_info?.parameters, data.tool_input, data.input, data.parameters, data.item, data]) {
+    if (!value || typeof value !== "object") continue;
+    const input = value as Record<string, unknown>;
+    const target = [input.command, input.CommandLine, input.file_path].find((v) => typeof v === "string" && v.trim());
+    if (typeof target === "string") return target.trim();
+  }
+  return undefined;
+}
+
+function trackClaudeTools(active: ActiveRun, data: Record<string, unknown>): void {
+  const message = data.message as { content?: unknown } | undefined;
+  if (!Array.isArray(message?.content)) return;
+  for (const block of message.content) {
+    if (block?.type === "tool_use" && typeof block.id === "string") {
+      const target = toolTarget({ input: block.input });
+      if (target) active.toolTargets.set(block.id, target);
+    } else if (block?.type === "tool_result" && typeof block.tool_use_id === "string") {
+      active.toolTargets.delete(block.tool_use_id);
+    }
+  }
+}
+
+function reportAnswer({ data, summary, type }: ParsedAdapterEvent): string | undefined {
+  if (type !== "run.output") return;
+  const item = data.item as { type?: string } | undefined;
+  const result = data.result as { response?: unknown } | undefined;
+  const answer = data.type === "item.completed" && item?.type === "agent_message" ? summary
+    : data.type === "result" ? data.result
+    : data.event === "result" ? result?.response : undefined;
+  if (typeof answer === "string" && answer.trim()) {
+    return scrubSecretsAndPii(answer.trim()).text.slice(0, 4000);
+  }
 }
 
 // Recognize tool completions carried by the adapters as generic output. The
@@ -1342,13 +1385,84 @@ export class RunOrchestrator {
     return active;
   }
 
+  /** The frozen skills a waiting task starts with. */
+  private async queuedSkills(taskId: string): Promise<FrozenSkill[]> {
+    const workspace = this.deps.repo.getTaskWorkspace(this.deps.repo.getTask(taskId)!);
+    if (!this.deps.skills || !workspace) return [];
+    return (await this.deps.skills.pinned(this.deps.repo.skills.listTaskSkills(taskId), workspace)).skills;
+  }
+
+  /** The CLIs a waiting task can start with, as far as its saved choice says. Empty when Auto still decides. */
+  private queuedAdapters(taskId: string): string[] {
+    const { nextSelection, selection } = this.deps.repo.models.readTask(taskId);
+    const choice = nextSelection ?? selection;
+    const start = this.deps.repo.models.queuedStart(taskId);
+    const accounts = choice.mode === "pinned"
+      ? [choice.primary.accountId, choice.fallback?.accountId]
+      : [start?.membershipId];
+    const adapters = accounts.flatMap((id) => (id && this.deps.providerPool?.getMembership(id)?.adapter) || []);
+    return adapters.length ? adapters : start?.provider ? [start.provider] : [];
+  }
+
+  /** A first prompt that is too long is cut at the end, where the notes are, so refuse a note that would not arrive. */
+  private requireQueuedNoteFits(taskId: string, note: string, skills: FrozenSkill[]): void {
+    const task = this.deps.repo.getTask(taskId);
+    const workspace = task && this.deps.repo.getTaskWorkspace(task);
+    if (!task || !workspace) return;
+    const profile = task.profile ?? "quick_fix";
+    const saved = `${task.prompt}\n\nAdditional instruction:\n${note}`;
+    const { text, dirs } = expandAttachmentRefs(saved, this.deps.dataDir, workspace.id);
+    const commands = profile === "cross_review" ? [] : approvedVerifyCommands(workspace);
+    const required = [TASK_PROFILES[profile].promptPrefix + text, selectedBlock(skills)].filter(Boolean).join("\n\n");
+    const ask = this.deps.repo.models.queuedStart(taskId)?.permissionMode === "ask";
+    // What the launch adds for that CLI: Codex gets no test hint and no folder arguments.
+    const extra = (adapter: string) => adapter === "codex-cli" ? 0 : attachmentArgvCost(dirs) +
+      promptCost([adapter === "antigravity-cli" ? AGY_HINT : "", commands.length && !(adapter === "antigravity-cli" && ask) ? testHint(commands) : ""]
+        .filter(Boolean).map((block) => `\n\n${block}`).join(""));
+    const adapters = this.queuedAdapters(taskId);
+    const overhead = Math.max(...(adapters.length ? adapters : ["claude-code"]).map(extra));
+    // The skill allowance counts the saved text, as the start does.
+    const overBudget = skills.length > 0 && skillBudget({ profile, task: saved, skills }).over;
+    if (overBudget || promptCost(required) + overhead > MAX_PROMPT_CHARS) {
+      throw conflict("The note does not fit in this waiting task's prompt. Shorten the note.");
+    }
+  }
+
+  /** A new session gets the note and the chosen skills together. Checked before the running one is stopped. */
+  private requireHandoffNoteFits(active: ActiveRun, note: string, skills: FrozenSkill[], selection?: ModelSelection): void {
+    const chosen = selectedBlock(skills);
+    if (!chosen) return;
+    const { taskId, workspace, rawPrompt, modelChoice } = active.context;
+    const stored = this.deps.repo.models.readTask(taskId);
+    const pick = this.workerPick(selection ? { ...stored, nextSelection: selection } : stored);
+    let next = active.context;
+    if (pick.kind !== "auto") {
+      next = { ...next, adapter: this.resolveAdapter(pick.membership.adapter), membership: pick.membership, model: pick.target.model };
+    }
+    // Leaving a pinned model routes again, so that session is not resumed either.
+    const repicked = pick.kind === "auto" && modelChoice?.pick.kind === "ready";
+    if (!repicked && this.resumeSession(next, this.deps.repo.getTaskRun(active.runId) ?? undefined)) return;
+    const expanded = expandAttachmentRefs(note, this.deps.dataDir, workspace.id);
+    const dirs = [...expandAttachmentRefs(rawPrompt, this.deps.dataDir, workspace.id).dirs, ...expanded.dirs];
+    const overhead = next.adapter.id === "codex-cli" ? 0
+      : promptCost(launchHints(next, workspace).coreHint) + attachmentArgvCost([...new Set(dirs)]);
+    if (promptCost(expanded.text) + overhead > roomBefore(chosen) - 2 * CUT_MARK) {
+      throw conflict("The note and the selected skills do not fit in a new session. Shorten the note.");
+    }
+  }
+
   /** `skills` are added to the task. A later handoff needs all of its skills, so all of them must fit. */
   async steerTask(taskId: string, instruction: string, skills: SkillRef[] = [], selection?: ModelSelection): Promise<{ runId: string | null }> {
     const { repo } = this.deps;
     if (this.deletingTasks.has(taskId)) throw conflict("The task is being deleted.");
     if (repo.getTask(taskId)?.status === "queued" && !this.transitioning.has(taskId) && !this.activeByTask.has(taskId)) {
       if (skills.length || selection) throw conflict("Skills and models can be changed once the task starts.");
+      // Await only for a task with skills: without one the note is saved before the caller continues.
+      const frozen = repo.skills.listTaskSkills(taskId).length ? await this.queuedSkills(taskId) : [];
+      // Read after that await: another note or the scheduler may have moved the task on.
       // The scheduler reads the prompt and registers its transition synchronously.
+      if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) throw conflict("The task already moved on. Send the note again.");
+      this.requireQueuedNoteFits(taskId, instruction, frozen);
       const { task, event } = repo.runInTransaction(() => {
         repo.appendTaskPrompt(taskId, instruction);
         const event = repo.appendEvent({ taskId, runId: null, type: "run.steered", payload: { summary: instruction }, logOffset: null });
@@ -1369,6 +1483,12 @@ export class RunOrchestrator {
       if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
       this.steerable(taskId);
       if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("Remove one or shorten the note");
+    }
+    if (active.context.skills.length || addedSkills.length) {
+      const known = await this.taskSkills(active.context) ?? active.context.skills;
+      if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
+      this.steerable(taskId);
+      this.requireHandoffNoteFits(active, instruction, withAdded(known) as FrozenSkill[], selection);
     }
 
     return this.withTransition(taskId, async () => {
@@ -2287,16 +2407,18 @@ export class RunOrchestrator {
         ...collectAttachedDeniedPaths(active, context.acpConfig)
       ];
       let shellGuardCommand: string | undefined;
-      if (adapter.id === "claude-code" && !readOnly && context.permissionMode === "full_auto") {
+      const worker = readOnly || agyReadOnly || context.permissionMode === "ask" ? undefined
+        : { inspect: context.permissionMode !== "full_auto" };
+      if (adapter.id === "claude-code" && worker) {
         guardConfigFile = path.join(this.deps.dataDir, "runs", `${tempRun.id}-guard.json`);
-        const approvedCommandHashes = context.approvedActions.size > 0
+        const approvedCommandHashes = context.permissionMode === "full_auto" && context.approvedActions.size > 0
           ? repo.listInboxItems({ taskId, status: "approved" })
             .filter((item) => item.kind === "permission" && typeof item.payload.fingerprint === "string" && context.approvedActions.has(item.payload.fingerprint))
             .flatMap((item) => Array.isArray(item.payload.commandHashes)
               ? item.payload.commandHashes.filter((h): h is string => typeof h === "string")
               : [])
           : [];
-        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, readOnlyPaths: effectiveReadOnlyPaths, approvedCommandHashes });
+        writePrivateJson(guardConfigFile, { deniedPaths: deniedAbs, readOnlyPaths: effectiveReadOnlyPaths, approvedCommandHashes, inspect: worker.inspect });
         const nodeBin = process.env.ACP_NODE_BIN ?? process.execPath;
         shellGuardCommand = `"${nodeBin}" "${resolveShellGuardEntry()}"`;
       }
@@ -2310,7 +2432,7 @@ export class RunOrchestrator {
                 : {})
             }
           : agyReadOnly ? { readOnly: true } : undefined,
-        effectiveReadOnlyPaths, testCommands, shellGuardCommand);
+        effectiveReadOnlyPaths, testCommands, shellGuardCommand, worker);
       // A long prompt is cut at its end, so optional folder listings only appear if they fit beside task instructions.
       const attachedPrompt = formatAttachedFoldersPrompt(active, forceReadOnly);
       const attachedHint = attachedPrompt ? `\n\n${attachedPrompt}` : "";
@@ -2436,6 +2558,7 @@ export class RunOrchestrator {
         const item = claim ? repo.resolveInboxItem(claim.inboxId, "approved", claim.note)! : undefined;
         if (claim) repo.models.setContinuation(taskId, null);
         repo.setMergeQueuedAt(taskId, null);
+        repo.setTaskDenied(taskId, null);
         if (request.isInitial) repo.models.setQueuedStart(taskId, null);
         const comment = context.diffCommentId ? repo.setDiffCommentRun(context.diffCommentId, tempRun.id) : undefined;
         if (context.permissionDowngraded) repo.setTaskPermissionMode(taskId, "auto_edit");
@@ -2454,6 +2577,8 @@ export class RunOrchestrator {
     const run: TaskRun = { ...tempRun, pid: child.pid, handoffFromRunId: request.quotaHandoff?.from.id ?? tempRun.handoffFromRunId };
     const active: ActiveRun = {
       runId: run.id,
+      deniedTargets: new Set(),
+      toolTargets: new Map(),
       writesOutside,
       pid: child.pid,
       stopMode: "none",
@@ -2490,6 +2615,14 @@ export class RunOrchestrator {
         active.lastLogOffset = offset;
         this.broadcast({ kind: "run.chunk", taskId, runId: run.id, stream, line, offset });
         const parsed = normalizeToolEvent(adapter.parseLine(line, stream));
+        if (context.profile === "report") {
+          active.reportAnswer = reportAnswer(parsed) ?? active.reportAnswer;
+        }
+        if (parsed.type === "run.tool" || parsed.denied?.length) {
+          active.lastToolTarget = toolTarget(parsed.data) ?? active.lastToolTarget;
+        }
+        if (parsed.denied?.length) this.recordDenials(active, parsed.denied, offset);
+        if (adapter.id === "claude-code") trackClaudeTools(active, parsed.data);
         if (parsed.externalSessionId && !active.externalSessionId) {
           active.externalSessionId = parsed.externalSessionId;
           if (!membership || !profileHomeOf(membership) ||
@@ -2613,7 +2746,7 @@ export class RunOrchestrator {
     if (active.stopMode !== "none" || (code === 0 && !active.resultError)) {
       releaseSlot();
       if (stopped()) return;
-      this.deps.repo.finishTaskRun(runId, "completed", code);
+      this.deps.repo.finishTaskRun(runId, "completed", code, { summary: active.reportAnswer });
       this.emitEvent(taskId, runId, "run.exited", { exitCode: code });
       this.markCommentAddressed(context.diffCommentId ?? this.deps.repo.findDiffCommentByRunId(runId)?.id);
       if (this.deps.verificationGate) {
@@ -2765,6 +2898,26 @@ export class RunOrchestrator {
     return new Set(this.deps.repo.listInboxItems({ taskId, status: "approved" })
       .filter((item) => item.kind === "permission" && typeof item.payload.fingerprint === "string")
       .map((item) => item.payload.fingerprint as string));
+  }
+
+  private recordDenials(active: ActiveRun, entries: NonNullable<ParsedAdapterEvent["denied"]>, offset: number): void {
+    const { taskId } = active.context;
+    const { repo } = this.deps;
+    for (const entry of entries) {
+      const raw = entry.target.trim();
+      const generic = !raw || /^(?:command|tool|bash)$/i.test(raw);
+      const match = entry.toolUseId ? active.toolTargets.get(entry.toolUseId)
+        : active.context.adapter.id === "claude-code" ? undefined : active.lastToolTarget;
+      const resolved = (generic && match) || raw || "tool";
+      // Antigravity repeats the tool refusal in its final result.
+      if (active.deniedTargets.has(resolved)) continue;
+      active.deniedTargets.add(resolved);
+      const target = scrubSecretsAndPii(resolved).text.slice(0, 200);
+      const reason = scrubSecretsAndPii(entry.reason.trim() || "Not allowed in this permission mode").text.slice(0, 200);
+      repo.setTaskDenied(taskId, { target, reason, count: active.deniedTargets.size });
+      this.emitEvent(taskId, active.runId, "run.denied", { summary: `${target}: ${reason}` }, offset);
+      this.broadcast({ kind: "task.updated", task: repo.getTask(taskId)! });
+    }
   }
 
   private checkEvent(active: ActiveRun, parsed: ParsedAdapterEvent): void {
@@ -3219,9 +3372,9 @@ export class RunOrchestrator {
       const baseline = taskDiffBase(task, workspace.mainBranch);
       const diff = await this.deps.worktreeManager.getDiff(worktreePath, baseline);
       emptyDiff = !diff;
-      // Read-only work changes nothing by design; its answer is the result.
+      // An answer alone can complete a report or an Ask task.
       // The folder stays: it may hold ignored files of the user's.
-      if (!diff && context.permissionMode === "ask") {
+      if (!diff && (context.permissionMode === "ask" || (context.profile === "report" && !active.writesOutside))) {
         this.deps.repo.setTaskPortBase(taskId, null);
         this.setTaskStatus(taskId, "done");
         return;

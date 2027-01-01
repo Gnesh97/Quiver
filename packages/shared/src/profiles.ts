@@ -31,5 +31,11 @@ export const TASK_PROFILES: Record<TaskProfileId, TaskProfilePreset> = {
     label: "Cross Review",
     description: "Audit current diff/code for bugs, security, and edge cases.",
     promptPrefix: "Do not edit files. Review the target code/diff for correctness bugs, security issues, and missing tests:\n\n"
+  },
+  report: {
+    id: "report",
+    label: "Report",
+    description: "Read, analyze and answer. No file change needed.",
+    promptPrefix: "Analyze and answer in your final message. Change files only if the task asks for it:\n\n"
   }
 };
