@@ -1474,6 +1474,64 @@ describe("first run to approved change", () => {
     }
   });
 
+  it("writes to the Lead while it is replying", async () => {
+    const release = path.join(dirs.codex, "release");
+    const untitled = page.getByRole("navigation", { name: "Projects and conversations" })
+      .getByRole("button", { name: "New Chat", exact: true });
+    const before = await untitled.count();
+    await button("New").click();
+    await page.getByRole("menuitem", { name: "New chat" }).click();
+    // Text written before the new chat opens would go to the old one.
+    await vi.waitFor(async () => {
+      expect(await untitled.count()).toBe(before + 1);
+      expect(await untitled.first().getAttribute("aria-pressed")).toBe("true");
+    }, { timeout: 15_000 });
+    const box = page.getByRole("textbox", { name: "Chat message" });
+    const card = page.getByRole("region", { name: "Waiting to send" });
+    const said = (text: string) => page.getByRole("log").getByText(text, { exact: false }).last().waitFor();
+    const write = async (text: string) => {
+      await box.fill(text);
+      await box.press("Enter");
+    };
+
+    await write("HOLD_REPLY one");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await write("NO_TASK after the reply");
+    await card.getByText("NO_TASK after the reply").waitFor();
+    expect(await box.inputValue()).toBe("");
+    fs.writeFileSync(release, "");
+    await card.waitFor({ state: "detached" });
+    await said("Noted.");
+    await said("NO_TASK after the reply");
+
+    fs.rmSync(release);
+    await write("HOLD_REPLY two");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await write("NO_TASK send this now");
+    await card.getByRole("button", { name: "Send now" }).click();
+    await card.waitFor({ state: "detached" });
+    await said("NO_TASK send this now");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "detached" });
+
+    await write("HOLD_REPLY three");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await write("NO_TASK kept after stop");
+    await card.waitFor();
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "detached" });
+    await box.fill("newer words");
+    await card.getByRole("button", { name: "Edit" }).click();
+    await card.waitFor({ state: "detached" });
+    expect(await box.inputValue()).toBe("NO_TASK kept after stop\n\nnewer words");
+
+    await write("HOLD_REPLY four");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await write("NO_TASK not wanted");
+    await card.getByRole("button", { name: "Remove" }).click();
+    await card.waitFor({ state: "detached" });
+    fs.writeFileSync(release, "");
+  });
+
   it("fits a 900px window at 200% zoom", async () => {
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
@@ -1494,4 +1552,5 @@ describe("first run to approved change", () => {
     // The window itself never scrolls: each column scrolls its own content.
     expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(1);
   });
+
 });

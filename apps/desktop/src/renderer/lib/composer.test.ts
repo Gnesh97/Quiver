@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStatus } from "@acp/shared";
 import { joinDraft, splitDraft } from "./attachments";
-import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveChoice, moveDraft, restoreFailed, queuedNoteProblem } from "./composer";
+import { modelDraftKey, boxSwapped, clearSent, composerMode, draftKey, moveChoice, moveDraft, restoreFailed, queuedNoteProblem, withRemoved } from "./composer";
 
 describe("queued notes", () => {
   it("allows plain text before the task starts", () => {
@@ -102,4 +102,12 @@ it("moves a new chat's choice to that chat only", () => {
   const choices: Record<string, string> = { ws: "full_auto", other: "ask" };
   expect(moveChoice(choices, "ws", "chat")).toEqual({ chat: "full_auto", other: "ask" });
   expect(moveChoice(choices, "none", "chat")).toBe(choices);
+});
+
+describe("withRemoved", () => {
+  it("puts a removed message in front of the draft and leaves it alone when the message had gone", () => {
+    const drafts = { "chat:x": "new words" };
+    expect(withRemoved(drafts, "chat:x", { content: "waiting" })).toEqual({ "chat:x": "waiting\n\nnew words" });
+    expect(withRemoved(drafts, "chat:x", null)).toBe(drafts);
+  });
 });

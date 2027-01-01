@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { serialSaves } from "../lib/serial-saves";
 import { checksSummary } from "../lib/checks";
 import { EvidenceBundlePayloadSchema, selectionSchema, WsServerMessageSchema } from "@acp/shared";
-import type { Artifact, AttachedFolderInput, BranchRebaseStatus, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
+import type { Artifact, AttachedFolderInput, BranchRebaseStatus, ChatSession, CreateChatSessionInput, CreateDiffCommentInput, CreateMemoryInput, CreateSpecInput, CreateTaskInput, DeleteInput, DiffComment, DryRunPreview, Event, InboxItem, IssueSelection, MemoryItem, ModelCatalog, ModelSelection, PlaybookSuggestion, ProviderState, SavePlaybookInput, SkillRef, SkillSummary, Task, TaskProfileId, UpdateChatSessionInput, Workspace } from "@acp/shared";
 import type { CheckProposal, QuotaNoticeView, SetupInput, SpecPayload, WsServerMessage } from "@acp/shared";
 import type { UpdateVaultConfigInput, VaultConfig, VaultSyncRecord } from "@acp/shared";
 import { daemonApi, RequestError, type DaemonConnection } from "../api";
@@ -897,6 +897,14 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     }));
   }
 
+  function handleQueuedChat(call: () => Promise<{ session: ChatSession }>): Promise<boolean> {
+    return runAction(async () => {
+      // A model chosen just before must be saved first.
+      await chatSaves.current.idle();
+      updateChatSession((await call()).session);
+    });
+  }
+
   function handleStopChat(chatId: string) {
     if (!conn) return;
     void runAction(async () => { await daemonApi.stopChat(conn, chatId); });
@@ -1518,7 +1526,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
-    handleNewChat, handleStartChat, handleBranchChat, handleChatTurn, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
+    handleNewChat, handleStartChat, handleBranchChat, handleChatTurn, handleQueuedChat, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     savingMainBranch, handleUpdateMainBranch,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,
     vaultConfig, savingVaultConfig, vaultConfigError, clearVaultConfigError, handleUpdateVaultConfig,

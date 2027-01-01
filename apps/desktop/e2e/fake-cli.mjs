@@ -67,7 +67,15 @@ async function callTool(name, args) {
   if (!response.ok || body.includes('"isError":true') || body.includes('"error":')) throw new Error(`${name} failed: ${response.status} ${body}`);
 }
 
-if (lead) {
+if (lead && process.argv.some((arg) => arg.includes("HOLD_REPLY"))) {
+  // Replies slowly, until a test lets it finish.
+  say("Thinking about it.");
+  const release = path.join(process.env.CODEX_HOME, "release");
+  while (!fs.existsSync(release)) await new Promise((resolve) => setTimeout(resolve, 50));
+  say("Held answer.");
+} else if (lead && process.argv.some((arg) => arg.includes("NO_TASK"))) {
+  say("Noted.");
+} else if (lead) {
   await callTool("acp_dispatch_task", { prompt: "Add a license note to the README" });
   say("I started a task for that.\n\n- It adds one line to `README.md`\n- You review it before it is merged\n\n```bash\ngit log --oneline\n```");
 } else if (process.argv.some((arg) => arg.includes("Propose Markdown notes for "))) {

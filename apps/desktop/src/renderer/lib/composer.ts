@@ -1,4 +1,4 @@
-import type { ChatSession, TaskStatus } from "@acp/shared";
+import type { ChatSession, QueuedChatMessage, TaskStatus } from "@acp/shared";
 import { joinDraft, splitDraft } from "./attachments";
 
 export type ComposerMode = "chat" | "chatBusy" | "newTask" | "guide";
@@ -64,4 +64,9 @@ type BoxState = { taskId: string | null; mode: ComposerMode; value: string };
 
 export function modelDraftKey(workspaceId: string, kind: "lead" | "worker" | "task" | "note" | "spec" | "rewind" | "issue", id?: string | null): string {
   return JSON.stringify([workspaceId, kind, id]);
+}
+
+/** A message taken back from the queue goes in front of the draft. `null`: it was already sent. */
+export function withRemoved(drafts: Drafts, key: string, removed: QueuedChatMessage | null): Drafts {
+  return removed ? restoreFailed(drafts, key, removed.content) : drafts;
 }

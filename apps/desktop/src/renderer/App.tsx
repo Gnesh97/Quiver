@@ -20,6 +20,7 @@ import { pendingApprovals, pendingQuota } from "./lib/approvals";
 import { QuotaNotice } from "./components/QuotaNotice";
 import { ApprovalBar } from "./components/composer/ApprovalBar";
 import { PlanDrawer } from "./components/composer/PlanDrawer";
+import { QueuedMessage } from "./components/composer/QueuedMessage";
 import { Composer, ComposerSelect } from "./components/composer/Composer";
 import { IssueDialog } from "./components/composer/IssueDialog";
 import { PullRequestDialog } from "./components/composer/PullRequestDialog";
@@ -60,7 +61,7 @@ import { Toaster } from "./components/ui/sonner";
 import { activityRows } from "./lib/activity";
 import { selectActiveWorkers, STEERING_STATUS } from "./lib/active-workers";
 import { collectAttachmentRefs } from "./lib/attachments";
-import { composerMode, draftKey, moveChoice, moveDraft, queuedNoteProblem, restoreFailed } from "./lib/composer";
+import { composerMode, draftKey, moveChoice, moveDraft, queuedNoteProblem, restoreFailed, withRemoved } from "./lib/composer";
 import { openComposerPopoverNextFrame, setPopoverOpen } from "./lib/composer-popover";
 import { canFocusComposer, promptHistory, redirectsToComposer } from "./lib/composer-keys";
 import { quoteWithin } from "./lib/quote";
@@ -198,7 +199,7 @@ export function App() {
     savingWorkspaceVault, workspaceVaultError, clearWorkspaceVaultError, handleUpdateWorkspaceVault,
     vaultSyncsByWs, vaultSyncBusy, vaultSyncError, clearVaultSyncError,
     handleStartVaultSync, handleApplyVaultSync, handleDiscardVaultSync, handleUndoVaultSync,
-    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
+    conn, skills, workspaces, tasks, providers, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId, profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment, instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec, setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds, canOpenWorktree, canVerify, canStart, input, taskSelection, setTaskSelection, modelCatalog, selectTask, invalidatePreview, selectWorkspace, selectProfile, handleNewChat, handleStartChat, handleChatTurn, handleQueuedChat, handleUpdateChat, handleDeleteChat, handleArchiveTask, handleDeleteTask, handleStopChat, handleMemoryWrite, handleAddWorkspace, handleSyncConfig, checkingHealth, detailFailed, handleCheckHealth, handleResetCooldown, handlePreview, handleStartTask, handleWizardPreview, handleStopTask, handleDiscardTask, handleSteerTask, handleCreateComment, handleResolveComment, handleResolveInbox, handleVerifyTask, handleCreateSpec, handleApproveSpec, handleEnqueueMerge, publishingTaskId, handlePublish, fetchingComments, handleGetReviewComments,
     handleGetFailedChecks, handleFixChecks, handleFixComment, handleOpenVsCode, notices, latestRun, skillsRevision, refreshSkills, skillInstalls, rebaseStatus, updatingTaskId, handleRewind, handleUpdateFromMain
     , activeChecks, runningCheckId, handleRunCheck, handleDismissCheck, handleBranchChat
   } = useDaemon(chatStore, { onTaskChange, onNoWorkspace, onRemoved: () => {
@@ -655,7 +656,7 @@ export function App() {
   // A preset being applied changes the draft's skills once its model is saved: Send waits for it.
   const canSubmit = !blocked && !(view === "chat" && saving?.workerSelection) && Boolean(composerText.trim()) && !chipsProblem && (
     // An open plan has its own Run, so it is the only one.
-    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? (queuedNote || note.valid) && !steeringTaskId : mode === "chat" && lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
+    mode === "newTask" ? quick.valid && canStart && !preview : mode === "guide" ? (queuedNote || note.valid) && !steeringTaskId : mode === "chatBusy" ? Boolean(conn && activeChat) : lead.valid && (Boolean(activeChat) || worker.valid) && Boolean(conn && selectedWs));
 
   function writeComposer(text: string) {
     if (view === "chat") setDrafts((prev) => ({ ...prev, [boxKey]: text }));
@@ -683,7 +684,9 @@ export function App() {
     let key = boxKey;
     writeComposer("");
     setSkillChips((prev) => removeSkills(prev, boxKey, sentSkills));
-    const sent = await (activeChat && conn
+    const sent = await (mode === "chatBusy" && activeChat && conn
+      ? handleQueuedChat(() => daemonApi.queueChatMessage(conn, activeChat.id, content, sentSkills))
+      : activeChat && conn
       ? handleChatTurn(() => daemonApi.sendChatMessage(conn, activeChat.id, content, sentSkills))
       : handleStartChat(content, sentSkills, (chatId) => {
         // The new chat takes over what was typed while it was being made.
@@ -699,6 +702,18 @@ export function App() {
     if (sent) return;
     setDrafts((prev) => restoreFailed(prev, key, content));
     setSkillChips((prev) => (sentSkills ?? []).reduce((next, skill) => addSkill(next, key, skill), prev));
+  }
+
+  /** Takes the waiting message back into the box, unless it was sent meanwhile. */
+  function editQueued(chatId: string) {
+    if (!conn) return;
+    const key = boxKey;
+    void handleQueuedChat(async () => {
+      const { session, removed } = await daemonApi.dropQueuedChatMessage(conn, chatId);
+      setDrafts((prev) => withRemoved(prev, key, removed));
+      setSkillChips((prev) => (removed?.skills ?? []).reduce((next, skill) => addSkill(next, key, skill), prev));
+      return { session };
+    });
   }
 
   const chatInstalls = openInstalls(skillInstalls.requests, skillInstalls.results).filter((request) => request.chatSessionId === activeChat?.id);
@@ -1050,6 +1065,13 @@ export function App() {
                   starting={starting} onCancel={invalidatePreview} onRun={(planned) => void startQuickTask(planned)} />
               )}
             </Drawer>
+            {view === "chat" && conn && activeChat?.queued && (
+              <QueuedMessage key={activeChat.id} text={activeChat.queued.content} skills={activeChat.queued.skills} stamp={activeChat.updatedAt}
+                replying={activeChat.status === "running"} canSendNow={activeChat.status !== "awaiting_model"}
+                onSendNow={() => handleQueuedChat(() => daemonApi.sendQueuedChatMessage(conn, activeChat.id))}
+                onEdit={() => editQueued(activeChat.id)}
+                onRemove={() => void handleQueuedChat(() => daemonApi.dropQueuedChatMessage(conn, activeChat.id))} />
+            )}
             <Composer
               view={view}
               hasProject={Boolean(project)}
