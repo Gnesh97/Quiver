@@ -232,6 +232,11 @@ function parseAuditOutput(adapter: AdapterContract, output: string): { summary: 
   return { summary: summary || "Audit produced no output", findings };
 }
 
+/** A failed command or a serious finding: the change must not become ready to merge on its own. */
+export function blocksMerge({ checks, audit }: Pick<EvidenceBundlePayload, "checks" | "audit">): boolean {
+  return checks.some((check) => !check.ok) || Boolean(audit?.findings.some((finding) => finding.severity === "high"));
+}
+
 export class VerificationGate {
   private readonly resolveAdapter: (id: string) => AdapterContract;
 

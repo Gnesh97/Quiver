@@ -103,7 +103,7 @@ import { accountEnv, profileHomeOf, type ProviderPool } from "./provider-pool.js
 import { CircuitBreaker, detectCriticalActions } from "./circuit-breaker.js";
 import { checkStamp } from "./prepare-branch.js";
 import { taskUpdateBase } from "./rebase-watcher.js";
-import { clampCliPrompt, type VerificationGate } from "./verification-gate.js";
+import { blocksMerge, clampCliPrompt, type VerificationGate } from "./verification-gate.js";
 
 export { clampCliPrompt } from "./verification-gate.js";
 
@@ -2961,10 +2961,14 @@ export class RunOrchestrator {
     const bounded = scrubbed.length > 4000
       ? `${scrubbed.slice(0, 2400)}\n… (${scrubbed.length - 3900} characters omitted) …\n${scrubbed.slice(-1500)}`
       : scrubbed;
-    const result = this.deps.repo.runInTransaction(() => ({
-      item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: bounded, payload }),
-      task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
-    }));
+    const result = this.deps.repo.runInTransaction(() => {
+      // A task that waits for a decision does not stay in the merge queue.
+      this.deps.repo.setMergeQueuedAt(taskId, null);
+      return {
+        item: this.deps.repo.createInboxItem({ taskId, runId, kind, title, detail: bounded, payload }),
+        task: this.deps.repo.updateTaskStatus(taskId, "needs_approval")!
+      };
+    });
     this.publishInbox(result);
     return result.item;
   }
@@ -3317,7 +3321,8 @@ export class RunOrchestrator {
     } };
   }
 
-  private async collectEvidence(task: Task, workspace: Workspace, runId: string | null, membershipId: string | null, skipVerification: boolean, diff: string): Promise<{ artifact: Artifact; evidence: EvidenceBundlePayload }> {
+  private async collectEvidence(task: Task, workspace: Workspace, runId: string | null, membershipId: string | null, skipVerification: boolean, diff: string,
+    settle?: (artifact: Artifact, evidence: EvidenceBundlePayload) => void): Promise<{ artifact: Artifact; evidence: EvidenceBundlePayload }> {
     if (!this.deps.verificationGate || !task.worktreePath) throw new Error("Verification is unavailable for this task");
     const acpConfig = loadAcpConfig(workspace.rootPath);
     const approved = verificationCommandsApproved(workspace, acpConfig);
@@ -3345,7 +3350,12 @@ export class RunOrchestrator {
     if (before && evidence.checks.length > 0 && evidence.checks.every((check) => check.ok) && await stamp() === before) {
       evidence.verified = before;
     }
-    const artifact = this.persistEvidence(task.id, runId, evidence);
+    // One transaction with what the result leads to, so that an interrupted daemon keeps both or neither.
+    const artifact = this.deps.repo.runInTransaction(() => {
+      const saved = this.persistEvidence(task.id, runId, evidence);
+      settle?.(saved, evidence);
+      return saved;
+    });
     this.deps.playbooks?.record(task, evidence.checks);
     return { artifact, evidence };
   }
@@ -3398,14 +3408,14 @@ export class RunOrchestrator {
       if (trip?.tripped) {
         this.pausedByTask.set(taskId, active);
         this.openInbox(taskId, runId, "doom_loop", "Diff limit exceeded", `${trip.reason}: ${evidence.diffLineCount} changed lines`, { fingerprint: trip.fingerprint, reason: trip.reason });
-      } else if (evidence.checks.every((check) => check.ok) && !evidence.audit?.findings.some((finding) => finding.severity === "high")) {
+      } else if (!blocksMerge(evidence)) {
         // A clean exit is not proof of work: an agent that was denied a permission ends the same way.
         if (diff) this.setTaskStatus(taskId, "ready_to_merge");
         else this.openInbox(taskId, runId, "verification_failed", "No files changed",
           "No file in the task differs. Check the activity and any attached folder it can write to before accepting.",
           { artifactId: artifact.id, noChanges: true, emptyDiff: true });
       } else {
-        this.openInbox(taskId, runId, "verification_failed", "Verification requires approval", "One or more verification checks or high-severity audit findings require review.", { artifactId: artifact.id, ...(!diff && { emptyDiff: true }) });
+        this.openVerificationInbox(taskId, runId, artifact.id, !diff);
       }
     } catch (err: unknown) {
       const summary = scrubSecretsAndPii(toError(err).message).text.slice(0, 4000);
@@ -3414,6 +3424,11 @@ export class RunOrchestrator {
           findings: [{ severity: "high", summary }] } });
       this.openInbox(taskId, runId, "verification_failed", "Verification failed", summary, { artifactId: artifact.id, ...(emptyDiff && { emptyDiff }) });
     }
+  }
+
+  private openVerificationInbox(taskId: string, runId: string | null, artifactId: string, emptyDiff: boolean): void {
+    this.openInbox(taskId, runId, "verification_failed", "Verification requires approval",
+      "One or more verification checks or high-severity audit findings require review.", { artifactId, ...(emptyDiff && { emptyDiff: true }) });
   }
 
   async runManualVerify(taskId: string): Promise<Artifact> {
@@ -3426,7 +3441,11 @@ export class RunOrchestrator {
     return this.withTransition(taskId, async () => {
       const last = this.deps.repo.listTaskRuns(taskId).at(-1);
       const diff = await this.deps.worktreeManager.getDiff(task.worktreePath!, taskDiffBase(task, workspace.mainBranch));
-      const { artifact } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff);
+      const { artifact } = await this.collectEvidence(task, workspace, last?.id ?? null, last?.membershipId ?? null, false, diff, (saved, evidence) => {
+        if (this.deps.repo.getTask(taskId)!.status === "ready_to_merge" && blocksMerge(evidence)) {
+          this.openVerificationInbox(taskId, last?.id ?? null, saved.id, !diff);
+        }
+      });
       return artifact;
     });
   }

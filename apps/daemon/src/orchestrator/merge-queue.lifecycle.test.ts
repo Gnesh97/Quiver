@@ -97,6 +97,43 @@ describe("MergeQueue: lifecycle and restarts", { timeout: 60_000 }, () => {
     expect(mainHead()).toBe(before);
   });
 
+  it("does not land a task that a manual check rejects while it waits in the queue", async () => {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const { repo, queue, workspace, orchestrator, task, mainHead } = await setup({
+      gate: async () => {
+        markStarted();
+        await pending;
+        return {
+          checks: [], audit: {
+            reviewerMembershipId: null, reviewerAdapter: null, sameMembershipFallback: false,
+            summary: "Serious finding", findings: [{ severity: "high", summary: "Serious finding" }]
+          }, riskyFiles: [], diffLineCount: 1
+        };
+      }
+    });
+    const t = await task({ "a.txt": "a\n" });
+    const before = mainHead();
+    const check = orchestrator.runManualVerify(t.id);
+    await Promise.race([started, check]);
+    // Read the manual check's result before the queue can change the task's status.
+    const checkedStatus = orchestrator.runExclusive(t.id, async () => repo.getTask(t.id)!.status);
+    try {
+      queue.enqueue(t.id);
+    } finally {
+      release();
+    }
+    await check;
+    await queue.whenIdle(workspace.id);
+
+    expect(await checkedStatus).toBe("needs_approval");
+    expect(mainHead()).toBe(before);
+    expect(repo.getTask(t.id)!.status).toBe("needs_approval");
+    expect(repo.getTask(t.id)!.mergeQueuedAt).toBeFalsy();
+  });
+
   it("returns an interrupted merge to ready_to_merge on startup", async () => {
     const { repo, worktreeManager, root, task } = await setup();
     const testing = await task({ "README.md": "task\n" });
