@@ -68,7 +68,7 @@ export function TaskCard({ task, warning, selected, busy, awaitingModel, diffSum
   onSummarize: () => void;
   onDiscard: () => void;
 }) {
-  const status = taskStatusLabel(task.status, awaitingModel);
+  const status = taskStatusLabel(task, awaitingModel);
   const failure = failureText(task);
   const denied = task.denied ? deniedText(task.denied) : null;
   const ranWith = ranWithText(task);

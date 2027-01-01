@@ -67,7 +67,7 @@ export function Sidebar(props: SidebarProps) {
   }
 
   function taskRow(task: Task) {
-    const status = taskStatusLabel(task.status, props.taskWaitingForModel(task.id));
+    const status = taskStatusLabel(task, props.taskWaitingForModel(task.id));
     const active = task.id === props.selectedTaskId && props.view === "task";
     const warning = props.warningFor(task);
     const canArchive = props.onArchiveTask && (task.status === "done" || task.status === "failed");

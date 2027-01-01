@@ -68,6 +68,19 @@ describe("approval queue", () => {
       queued("old", "2026-12-24T01:00:00.000Z")];
     expect(pendingApprovals(items).map((entry) => entry.id)).toEqual(["old", "new"]);
   });
+  it("keeps approvals for other tasks visible during a model pause", () => {
+    const items: InboxItem[] = [
+      { ...item("quota_reached"), id: "quota", taskId: "t1" },
+      { ...item("permission"), id: "permission1", taskId: "t1" },
+      { ...item("permission"), id: "permission2", taskId: "t2" }
+    ];
+    expect(pendingApprovals(items).map((entry) => entry.taskId)).toEqual(["t2"]);
+  });
+  it("shows pending approvals after the task's model pause is resolved", () => {
+    const permission = item("permission");
+    const resolvedQuota = { ...item("quota_reached"), id: "quota", status: "approved" as const };
+    expect(pendingApprovals([resolvedQuota, permission])).toEqual([permission]);
+  });
   it("starts at the oldest request", () => expect(shownIndex([{ id: "a" }, { id: "b" }], null)).toBe(0));
   it("keeps showing the same request when an earlier one leaves the queue", () => {
     expect(shownIndex([{ id: "b" }, { id: "c" }], { id: "b", index: 1 })).toBe(0);

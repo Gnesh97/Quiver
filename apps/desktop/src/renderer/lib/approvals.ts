@@ -35,7 +35,9 @@ export function approvalView(item: InboxItem): ApprovalView {
 }
 
 export function pendingApprovals(items: InboxItem[]): InboxItem[] {
-  return items.filter((item) => item.status === "pending" && item.kind !== "quota_reached").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const pending = items.filter((item) => item.status === "pending");
+  const awaitingModel = new Set(pending.filter((item) => item.kind === "quota_reached").map((item) => item.taskId));
+  return pending.filter((item) => !awaitingModel.has(item.taskId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 export function pendingQuota(items: readonly InboxItem[], taskId: string): InboxItem | undefined {
