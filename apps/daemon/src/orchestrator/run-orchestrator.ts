@@ -1414,9 +1414,10 @@ export class RunOrchestrator {
     const { text, dirs } = expandAttachmentRefs(saved, this.deps.dataDir, workspace.id);
     const commands = profile === "cross_review" ? [] : approvedVerifyCommands(workspace);
     const required = [TASK_PROFILES[profile].promptPrefix + text, selectedBlock(skills)].filter(Boolean).join("\n\n");
+    const ask = this.deps.repo.models.queuedStart(taskId)?.permissionMode === "ask";
     // What the launch adds for that CLI: Codex gets no test hint and no folder arguments.
     const extra = (adapter: string) => adapter === "codex-cli" ? 0 : attachmentArgvCost(dirs) +
-      promptCost([adapter === "antigravity-cli" ? AGY_HINT : "", commands.length ? testHint(commands) : ""]
+      promptCost([adapter === "antigravity-cli" ? AGY_HINT : "", commands.length && !(adapter === "antigravity-cli" && ask) ? testHint(commands) : ""]
         .filter(Boolean).map((block) => `\n\n${block}`).join(""));
     const adapters = this.queuedAdapters(taskId);
     const overhead = Math.max(...(adapters.length ? adapters : ["claude-code"]).map(extra));
