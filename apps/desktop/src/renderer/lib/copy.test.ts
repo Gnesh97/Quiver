@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import * as shared from "@acp/shared";
 import { TASK_FAILURE_REASONS, type ProviderState } from "@acp/shared";
 import { deniedText, permissionModeHint, permissionModeLabel } from "./copy";
+import { queuedNoteProblem } from "./composer";
 import { NOTIFICATION_TITLES, TEST_NOTIFICATION_TITLE } from "../../main/notifications";
 import { failureText, ranWithText, accountLabel, accountUsageText, chatMessageText, conflictWarning, errorText, handoffText, taskStatusLabel, planWarning, limitText, githubLeftovers, quotaNoticeText, skillScopeLabel, skillsProblem, skillsSize } from "./copy";
 
@@ -19,8 +20,11 @@ it("names the refused command and reason and counts additional refusals", () => 
 });
 
 const JARGON = /membership|worktree|dry[- ]run|\bsteer|daemon|\bdoom|evidence bundle|supersede|lead chat|direct run|cooldown/i;
+// The scanner replaces the interpolated note with a space inside the quotes.
+const STEERING_COPY = new Set(["Steer this worker...", "Steering...", 'Steered: " "']);
+const hasJargon = (text: string) => !STEERING_COPY.has(text) && JARGON.test(text);
 /** Attributes and object properties whose value a person reads. */
-const SHOWN = new Set(["title", "placeholder", "aria-label", "label", "description", "submit"]);
+const SHOWN = new Set(["title", "placeholder", "aria-label", "label", "description", "submit", "text"]);
 
 /** Text a person can read in this source. What sits inside <details> may use internal words. */
 function textIn(source: string): string[] {
@@ -79,6 +83,12 @@ describe("shared activity lines", () => {
 });
 
 describe("copy", () => {
+  it("explains the text-only limit for queued drafts with saved options", () => {
+    const message = queuedNoteProblem("queued", 1, true);
+    expect(message).toMatch(/text only/i);
+    expect(message).toMatch(/model.*skills/i);
+    expect(message).not.toMatch(JARGON);
+  });
   it("says what to do about a task that failed", () => {
     for (const reason of Object.values(TASK_FAILURE_REASONS)) expect(reason).not.toMatch(JARGON);
     expect(failureText({})).toBeNull();
@@ -197,9 +207,20 @@ describe("copy", () => {
   });
 
   it("shows no internal jargon in user-visible text", () => {
-    const hits = visibleText().filter(({ text }) => JARGON.test(text)).map(({ file, text }) => `${file}: ${text}`);
+    const hits = visibleText().filter(({ text }) => hasJargon(text)).map(({ file, text }) => `${file}: ${text}`);
     expect(hits).toEqual([]);
   });
+
+  it("allows only the approved steering copy", () => {
+    const source = 'const note = { text: `Steered: "${summary}"` }; <button aria-label="Steering..." title="Steer this worker..." />;';
+    const approved = textIn(source);
+    expect(approved).toEqual(['Steered: " "', "Steering...", "Steer this worker..."]);
+    expect(approved.filter(hasJargon)).toEqual([]);
+  });
+
+  it.each(["Steer another worker", "Currently steering...", "Steering... daemon", "Steered: another status"])(
+    "still rejects unapproved copy %s", (text) => expect(hasJargon(text)).toBe(true)
+  );
 
   it("shows no internal jargon in notification titles", () => {
     for (const title of [...Object.values(NOTIFICATION_TITLES), TEST_NOTIFICATION_TITLE]) {

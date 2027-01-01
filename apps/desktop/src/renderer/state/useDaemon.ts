@@ -9,7 +9,7 @@ import { daemonApi, RequestError, type DaemonConnection } from "../api";
 import { toast } from "sonner";
 import type { MemoryFilter } from "../components/MemoryPanel";
 import { pendingQuota } from "../lib/approvals";
-import { clearSent, draftKey, moveDraft } from "../lib/composer";
+import { clearSent, draftKey, moveDraft, queuedNoteProblem } from "../lib/composer";
 import { mergeRunLogs, type LogLine } from "../lib/log-merge";
 import { taskNotices, upsertEvent } from "../lib/notices";
 import { forget, notificationFor, remember, type SeenStatuses } from "../lib/notification-events";
@@ -140,7 +140,9 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   const [syncingConfig, setSyncingConfig] = useState(false);
   const [savingSetup, setSavingSetup] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [steering, setSteering] = useState(false);
+  const steeringRequestsRef = useRef(new Set<string>());
+  const [steeringTaskIds, setSteeringTaskIds] = useState<ReadonlySet<string>>(() => new Set());
+  const steeringTaskId = selectedTaskId && steeringTaskIds.has(selectedTaskId) ? selectedTaskId : null;
   const [submittingComment, setSubmittingComment] = useState(false);
   const [failure, setFailure] = useState<{ message: string; setupWorkspaceId?: string } | null>(null);
   const error = failure?.message ?? null;
@@ -1294,11 +1296,17 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   }
 
   async function handleSteerTask(selection?: ModelSelection): Promise<boolean> {
-    if (!conn || !selectedTaskId || !noteKey || !instruction.trim() || steering) return false;
-    setSteering(true);
+    const requests = steeringRequestsRef.current;
+    if (!conn || !selectedTaskId || !noteKey || !instruction.trim() || requests.has(selectedTaskId)) return false;
+    const noteSkills = skillChips[noteKey];
+    if (queuedNoteProblem(activeTask?.status, noteSkills?.length ?? 0, Boolean(selection))) return false;
+    requests.add(selectedTaskId);
+    setSteeringTaskIds(new Set(requests));
     try {
-      const { runId } = await daemonApi.steerTask(conn, selectedTaskId, instruction.trim(), skillChips[noteKey], selection);
-      rememberRun(selectedTaskId, runId);
+      const { runId } = activeTask?.status === "queued"
+        ? await daemonApi.steerTask(conn, selectedTaskId, instruction.trim())
+        : await daemonApi.steerTask(conn, selectedTaskId, instruction.trim(), noteSkills, selection);
+      if (runId !== null) rememberRun(selectedTaskId, runId);
       setDrafts((prev) => clearSent(prev, noteKey, instruction));
       setSkillChips((prev) => removeSkills(prev, noteKey, skillChips[noteKey]));
       return true;
@@ -1306,7 +1314,8 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
       setError(errorMessage(e));
       return false;
     } finally {
-      setSteering(false);
+      requests.delete(selectedTaskId);
+      setSteeringTaskIds(new Set(requests));
     }
   }
 
@@ -1505,7 +1514,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     handleDismissCheck: (checkId: string) => handleCheck(checkId, daemonApi.dismissChatCheck),
     quotaNotices, handleDismissQuotaNotice, handleQuotaSwitch, handleQuotaContinue,
     conn, skills, workspaces, tasks, providers, modelCatalog, inboxItems, resolvingInboxId, verifyingTaskId, verificationFailure, selectedWs, selectedTaskId,
-    profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steering, submittingComment,
+    profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
     canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,

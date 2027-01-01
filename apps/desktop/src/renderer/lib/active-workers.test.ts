@@ -47,6 +47,20 @@ describe("selectActiveWorkers", () => {
     expect(summary.headline).toBe("1 waiting · 1 working");
   });
 
+  it.each(["running", "queued"] as const)("shows steering only on the selected %s worker row", (status) => {
+    const tasks = [task("a", status), task("b", "running", old)];
+    const summary = selectActiveWorkers(tasks, "one", { steeringTaskId: "a" });
+    expect(summary.items.find((item) => item.task.id === "a")?.statusLabel).toBe("Steering...");
+    expect(summary.items.find((item) => item.task.id === "b")?.statusLabel).toBeUndefined();
+    expect(summary.counts).toEqual(selectActiveWorkers(tasks, "one").counts);
+  });
+
+  it("shows each steering request when two workers receive notes at once", () => {
+    const tasks = [task("a", "running"), task("b", "queued"), task("c", "running", old)];
+    const summary = selectActiveWorkers(tasks, "one", { steeringTaskIds: new Set(["a", "b"]) });
+    expect(summary.items.filter((item) => item.statusLabel === "Steering...").map((item) => item.task.id)).toEqual(["a", "b"]);
+  });
+
   it("orders by state then newest update and counts every visible task", () => {
     const tasks = [
       task("done", "done", recent),

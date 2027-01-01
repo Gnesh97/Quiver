@@ -1,10 +1,13 @@
 import type { ProviderState, Task } from "@acp/shared";
 
+export const STEERING_STATUS = { label: "Steering...", tone: "working" } as const;
+
 export type WorkerDisplayState = "needs_approval" | "working" | "queued" | "failed" | "done";
 
 export interface ActiveWorkerItem {
   task: Task;
   state: WorkerDisplayState;
+  statusLabel?: string;
   providerLabel: string | null;
   providerShort: string;
 }
@@ -26,6 +29,8 @@ export interface SelectActiveWorkersOptions {
   sessionStartedAtMs?: number;
   sessionTaskIds?: ReadonlySet<string>;
   waitingForModel?: (taskId: string) => boolean;
+  steeringTaskId?: string | null;
+  steeringTaskIds?: ReadonlySet<string>;
 }
 
 const priority: Record<WorkerDisplayState, number> = {
@@ -96,7 +101,10 @@ export function selectActiveWorkers(
   const items = tasks.flatMap((task) => {
     if (task.workspaceId !== workspaceId || task.archivedAt) return [];
     const state = displayState(task, opts);
-    return state ? [workerItem(task, state, opts.providers ?? [])] : [];
+    if (!state) return [];
+    const item = workerItem(task, state, opts.providers ?? []);
+    if (opts.steeringTaskId === task.id || opts.steeringTaskIds?.has(task.id)) item.statusLabel = STEERING_STATUS.label;
+    return [item];
   }).sort((a, b) =>
     priority[a.state] - priority[b.state] || Date.parse(b.task.updatedAt) - Date.parse(a.task.updatedAt)
   );
