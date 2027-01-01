@@ -151,8 +151,12 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     setFailure(message === null ? null : { message, setupWorkspaceId });
   }, []);
   const [checkingHealth, setCheckingHealth] = useState(false);
-  // A task whose detail could not be read stops showing as loading.
   const [detailFailed, setDetailFailed] = useState<string | null>(null);
+  const [detailRevision, setDetailRevision] = useState(0);
+
+  function reloadDetail() {
+    setDetailRevision((revision) => revision + 1);
+  }
   const [memory, setMemory] = useState<{ workspaceId: string; items: MemoryItem[] }>({ workspaceId: "", items: [] });
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>(emptyMemoryFilter);
   const [memoryRevision, setMemoryRevision] = useState(0);
@@ -530,10 +534,10 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
     let cancelled = false;
-    setDetailFailed(null);
     daemonApi.getTaskDetail(conn, selectedTaskId)
       .then((taskDetail) => {
         if (cancelled || selectedTaskIdRef.current !== selectedTaskId) return;
+        setDetailFailed(null);
         const updates = detailUpdatesRef.current;
         const taskInbox = updates.inboxItems.reduce(upsertInboxItem, taskDetail.inboxItems);
         setInboxItems((prev) => taskInbox.reduce(upsertInboxItem, prev));
@@ -550,7 +554,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
         setError(errorMessage(e));
       });
     return () => { cancelled = true; };
-  }, [conn, selectedTaskId, activeTask?.status, activeTask?.worktreePath, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace, liveRevision]);
+  }, [conn, selectedTaskId, activeTask?.status, activeTask?.worktreePath, activeTask?.runCount, activeTask?.handoffCount, observedRunIds, activeTaskWorkspace, liveRevision, detailRevision]);
 
   useEffect(() => {
     if (!conn || !selectedTaskId) return;
@@ -1525,7 +1529,7 @@ export function useDaemon(chatStore: ChatStore, options: DaemonOptions) {
     profile, prompt, setPrompt, logsByRun, preview, previewing, syncingConfig, starting, steeringTaskId, steeringTaskIds, submittingComment,
     instruction, setInstruction, error, setError, memory, memoryFilter, setMemoryFilter, problems, handleSaveProblem, handleIgnoreProblem, specs, resolutionsBySpec,
     setResolutionsBySpec, enqueuingTaskId, workspaceChats, activeChat, activeTask, activeDetail, detailRuns, runIds,
-    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
+    canOpenWorktree, canVerify, canStart, checkingHealth, detailFailed, reloadDetail, input, taskSelection, setTaskSelection, selectTask, invalidatePreview, selectWorkspace, selectProfile,
     handleNewChat, handleStartChat, handleBranchChat, handleChatTurn, handleQueuedChat, handleUpdateChat, handleStopChat, handleMemoryWrite, handleAddWorkspace,
     savingMainBranch, handleUpdateMainBranch,
     savingAttachedFolders, attachedFoldersError, clearAttachedFoldersError, handleUpdateAttachedFolders,

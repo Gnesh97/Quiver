@@ -226,7 +226,7 @@ export const daemonApi = {
   createTask: (c: DaemonConnection, body: CreateTaskInput) =>
     req<TaskStart>(c, "/api/tasks", { method: "POST", body: JSON.stringify(body) }),
   getTaskDetail: (c: DaemonConnection, taskId: string) =>
-    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[]; checkpoints: Checkpoint[]; mergeBlocker: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
+    req<{ task: Task; runs: TaskRun[]; events: Event[]; diff: string; diffError?: string; comments: DiffComment[]; artifacts: Artifact[]; inboxItems: InboxItem[]; checkpoints: Checkpoint[]; mergeBlocker: string | null }>(c, `/api/tasks/${encodeURIComponent(taskId)}`),
   updateTaskSelection: (c: DaemonConnection, taskId: string, body: UpdateSelectionInput) =>
     req<{ task: Task }>(c, `/api/tasks/${encodeURIComponent(taskId)}/selection`, { method: "PATCH", body: JSON.stringify(body) }),
   rewind: (c: DaemonConnection, checkpointId: string, body: RewindInput) =>

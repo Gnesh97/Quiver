@@ -922,6 +922,43 @@ errorRules: {}
     f.db.close();
   });
 
+  it("reports unreadable changes only for unfinished tasks with a worktree", async () => {
+    const f = createFixture();
+    const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });
+    const { app } = createDaemonApp({ ...f, orchestrator });
+    const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
+    const read = async () => {
+      const res = await app.request(`http://127.0.0.1:4000/api/tasks/${task.id}`, { headers: f.headers });
+      expect(res.status).toBe(200);
+      return await res.json() as { diffError?: string };
+    };
+    const getDiff = vi.spyOn(f.worktreeManager, "getDiff").mockRejectedValueOnce(new Error("boom"));
+    try {
+      const queuedBody = await read();
+      expect(queuedBody.diffError).toBeUndefined();
+      expect(getDiff).not.toHaveBeenCalled();
+
+      f.repo.setTaskWorktree(task.id, path.join(f.dataDir, "missing"), "task-branch");
+      f.repo.updateTaskStatus(task.id, "ready_to_merge");
+      const body = await read();
+      expect(body.diffError).toBe("The changes could not be read: boom");
+
+      f.repo.updateTaskStatus(task.id, "done");
+      getDiff.mockRejectedValueOnce(new Error("missing"));
+      const staleDoneBody = await read();
+      expect(staleDoneBody.diffError).toBeUndefined();
+      expect(getDiff).toHaveBeenCalledTimes(2);
+
+      f.repo.clearTaskWorktree(task.id);
+      const doneBody = await read();
+      expect(doneBody.diffError).toBeUndefined();
+      expect(getDiff).toHaveBeenCalledTimes(2);
+    } finally {
+      getDiff.mockRestore();
+      f.db.close();
+    }
+  });
+
   it("lists inbox items, returns task artifacts in detail, and rejects double resolution", async () => {
     const f = createFixture();
     const orchestrator = new RunOrchestrator({ repo: f.repo, worktreeManager: f.worktreeManager, dataDir: f.dataDir });

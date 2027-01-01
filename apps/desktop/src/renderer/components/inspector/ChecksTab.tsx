@@ -1,12 +1,16 @@
 import { EvidenceBundlePayloadSchema } from "@acp/shared";
 import type { Artifact, BranchRebaseStatus, EvidenceBundlePayload } from "@acp/shared";
 import { Button } from "@/components/ui/button";
+import { SkeletonLines } from "@/components/ui/skeleton";
 import { CircleCheck, CircleX } from "lucide-react";
 import { checksSummary } from "@/lib/checks";
 import { conflictWarning } from "@/lib/copy";
 import { PullRequestActions } from "./PullRequestActions";
 
 interface ChecksTabProps {
+  loading: boolean;
+  loadError: string | null;
+  onRetry: () => void;
   artifacts: Artifact[];
   canVerify: boolean;
   verifying: boolean;
@@ -101,7 +105,7 @@ function EvidenceContent({ bundle }: { bundle: EvidenceBundlePayload }) {
   );
 }
 
-export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain, pullRequest }: ChecksTabProps) {
+export function ChecksTab({ loading, loadError, onRetry, artifacts, canVerify, verifying, onVerify, canEnqueueMerge, mergeBlocker, enqueuing, onEnqueueMerge, notices, rebase, mainBranch, updating, onUpdateFromMain, pullRequest }: ChecksTabProps) {
   const latest = artifacts.filter((artifact) => artifact.kind === "evidence_bundle")
     .reduce<Artifact | undefined>((current, artifact) =>
       !current || Date.parse(artifact.createdAt) >= Date.parse(current.createdAt) ? artifact : current, undefined);
@@ -146,7 +150,14 @@ export function ChecksTab({ artifacts, canVerify, verifying, onVerify, canEnqueu
             </Button>
           </div>
         )}
-        {latest && parsed?.success ? (
+        {loadError ? (
+          <div className="flex flex-col items-start gap-2 text-xs">
+            <p role="alert" className="break-words text-failed">{loadError}</p>
+            <Button size="sm" variant="outline" type="button" onClick={onRetry}>Retry</Button>
+          </div>
+        ) : loading ? (
+          <SkeletonLines label="Loading checks" />
+        ) : latest && parsed?.success ? (
           <EvidenceContent key={latest.id} bundle={parsed.data} />
         ) : (
           <p className="text-xs text-muted-foreground">{latest ? "The check results could not be read." : "No checks have run yet. Test results and review notes appear here."}</p>

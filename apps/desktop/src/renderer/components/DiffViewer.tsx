@@ -17,6 +17,8 @@ import { SkeletonLines } from "@/components/ui/skeleton";
 export interface DiffViewerProps {
   diff: string;
   loading: boolean;
+  loadError: string | null;
+  onRetry: () => void;
   canOpenWorktree: boolean;
   terminalOpen: boolean;
   comments: DiffComment[];
@@ -581,6 +583,8 @@ function DiffFiles({ files, selection, onSelect, onLoadFileContents, revision }:
 export function DiffViewer({
   diff,
   loading,
+  loadError,
+  onRetry,
   canOpenWorktree,
   terminalOpen,
   comments,
@@ -633,7 +637,7 @@ export function DiffViewer({
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-background text-xs text-foreground">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-        {loading ? <span className="text-muted-foreground">Loading changes...</span> : <Summary files={files} />}
+        {!loadError && (loading ? <span className="text-muted-foreground">Loading changes...</span> : <Summary files={files} />)}
         <div className="ml-auto flex gap-2">
           <Button size="sm" variant="outline" type="button" disabled={!canOpenWorktree} onClick={onOpenVsCode}>
             Open in VS Code
@@ -645,13 +649,19 @@ export function DiffViewer({
           </Hint>
         </div>
       </div>
-      {loading && !diff && <SkeletonLines label="Loading changes" className="p-3" />}
-      {!loading && !diff && <p className="p-3 text-xs text-muted-foreground">No changes yet. Lines the agent adds or removes appear here.</p>}
-      {diff && (
+      {loadError && (
+        <div className="flex flex-col items-start gap-2 overflow-auto p-3">
+          <p role="alert" className="break-words text-failed">{loadError}</p>
+          <Button size="sm" variant="outline" type="button" onClick={onRetry}>Retry</Button>
+        </div>
+      )}
+      {!loadError && loading && !diff && <SkeletonLines label="Loading changes" className="p-3" />}
+      {!loadError && !loading && !diff && <p className="p-3 text-xs text-muted-foreground">No changes yet. Lines the agent adds or removes appear here.</p>}
+      {!loadError && diff && (
         <DiffFiles files={files} revision={snapshot.revision} selection={selection} onSelect={select}
           onLoadFileContents={onLoadFileContents} />
       )}
-      {canComment && commentSelection && (
+      {!loadError && canComment && commentSelection && (
         <div className="shrink-0 border-t border-border bg-card px-3 py-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0 break-all text-foreground">
