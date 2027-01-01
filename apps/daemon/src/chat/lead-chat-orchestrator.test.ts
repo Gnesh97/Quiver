@@ -10,6 +10,7 @@ import { runMigrations } from "../db/migrate.js";
 import { DaemonRepository } from "../db/repository.js";
 import { ProviderPool } from "../orchestrator/provider-pool.js";
 import { MAX_PROMPT_CHARS, promptCost, SKILL_BUDGET_LIMIT, VaultConfigSchema } from "@acp/shared";
+import { joinDraft } from "@acp/shared";
 import { attachmentArgvCost, expandAttachmentRefs, saveAttachment } from "../storage/attachments.js";
 import { buildLeadHandoffPrompt, buildLeadInitialPrompt } from "./lead-chat-handoff.js";
 import { SkillService } from "../skills/skill-service.js";
@@ -1682,6 +1683,49 @@ describe("a message written while the Lead replies", () => {
     lead.sendQueuedNow(chat.id);
     await settled(chat.id);
     expect(talk(chat.id)).toEqual([["user", "kept"], ["system", expect.stringMatching(/^Lead turn failed: The account changed/)]]);
+  });
+
+  it.each([false, true])("sends a waiting message after a continued report only if it was written during it (%s)", async (during) => {
+    const chat = pinnedChat(null, true);
+    if (!during) repo.updateChatSession(chat.id, { queued: { content: "kept" } });
+    scripts.push(afterGate(gate(), rateLimited));
+    const turn = lead.summarizeTask(chat.id, settledTask(chat.id).id);
+    await launched(1);
+    if (during) await lead.queueMessage(chat.id, "kept");
+    open();
+    const { session: paused } = await turn;
+    expect(paused.status).toBe("awaiting_model");
+    await lead.continueTurn(chat.id, { pauseId: paused.pauseId!, revision: paused.leadState!.revision,
+      selection: { mode: "pinned", primary: claudeTarget, fallback: null } });
+    if (during) await launched(3);
+    await settled(chat.id);
+    expect(calls).toHaveLength(during ? 3 : 2);
+    expect(queued(chat.id)).toEqual(during ? undefined : { content: "kept" });
+  });
+
+  it("keeps all of a long request that was cut before its session id", async () => {
+    const chat = newSession();
+    scripts.push(hang("partial"));
+    const turn = lead.sendMessage(chat.id, `${"x".repeat(1200)} Do not modify the tests.`);
+    await launched(1);
+    await said("partial");
+    await lead.queueMessage(chat.id, "second");
+    lead.sendQueuedNow(chat.id);
+    await turn;
+    await launched(2);
+    await settled(chat.id);
+    expect(calls[1]!.input.prompt).toContain("Do not modify the tests.");
+  });
+
+  it("joins attached files into one list at the end", async () => {
+    const chat = newSession();
+    const { ready } = start(chat.id);
+    await ready;
+    await lead.queueMessage(chat.id, joinDraft("Read this", ["@a.txt"]));
+    expect((await lead.queueMessage(chat.id, "Focus on page two.")).queued!.content)
+      .toBe(joinDraft("Read this\n\nFocus on page two.", ["@a.txt"]));
+    expect((await lead.queueMessage(chat.id, joinDraft("", ["@b.txt", "@a.txt"]))).queued!.content)
+      .toBe(joinDraft("Read this\n\nFocus on page two.", ["@a.txt", "@b.txt"]));
   });
 
   it("returns the removed message once", async () => {

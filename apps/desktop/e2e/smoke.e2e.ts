@@ -1505,8 +1505,11 @@ describe("first run to approved change", () => {
     await said("NO_TASK after the reply");
 
     fs.rmSync(release);
+    // Cut before the CLI has a session, the reply is rebuilt from history and this stand-in would hold it again.
+    const thinking = page.getByRole("log").getByText("Thinking about it.");
+    const heard = await thinking.count();
     await write("HOLD_REPLY two");
-    await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+    await vi.waitFor(async () => expect(await thinking.count()).toBeGreaterThan(heard), { timeout: 15_000 });
     await write("NO_TASK send this now");
     await card.getByRole("button", { name: "Send now" }).click();
     await card.waitFor({ state: "detached" });

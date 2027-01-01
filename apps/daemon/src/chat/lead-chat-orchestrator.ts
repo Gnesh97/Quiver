@@ -24,7 +24,7 @@ import type {
   Workspace,
   WsServerMessage
 } from "@acp/shared";
-import { initialSelectionState, MAX_PROMPT_CHARS, promptCost, QueuedChatMessageSchema, SKILL_BUDGET_LIMIT, skillKey } from "@acp/shared";
+import { joinDraft, splitDraft, initialSelectionState, MAX_PROMPT_CHARS, promptCost, QueuedChatMessageSchema, SKILL_BUDGET_LIMIT, skillKey } from "@acp/shared";
 import { buildCliSettingsPayload, getAdapter } from "@acp/adapters";
 import {
   changeSelection,
@@ -66,8 +66,10 @@ const chatError = (code: "BAD_REQUEST" | "NOT_FOUND" | "CONFLICT", message: stri
 /** The message that waits, with `text` added to its end. */
 function joinQueued(queued: QueuedChatMessage | undefined, text: string, refs: SkillRef[]): QueuedChatMessage {
   const skills = [...new Map([...queued?.skills ?? [], ...refs].map((ref) => [skillKey(ref), ref])).values()];
+  const held = splitDraft(queued?.content ?? "");
+  const added = splitDraft(text);
   const joined = QueuedChatMessageSchema.safeParse({
-    content: queued ? `${queued.content}\n\n${text}` : text,
+    content: queued ? joinDraft([held.text, added.text].filter(Boolean).join("\n\n"), [...held.refs, ...added.refs]) : text,
     ...(skills.length > 0 && { skills })
   });
   if (!joined.success) throw chatError("BAD_REQUEST", "The waiting message is full. Send it now, edit it or remove it.");
@@ -435,6 +437,7 @@ export class LeadChatOrchestrator {
         throw chatError("CONFLICT", "The paused chat request is no longer available.");
       }
       active.report = task !== null;
+      active.keptAtStart = pending.keptQueued;
       active.began = true;
       active.pending = { ...pending, attemptPid: undefined, attemptStartedAt: undefined };
       const claimed = repo.runInTransaction(() => {
@@ -582,7 +585,8 @@ export class LeadChatOrchestrator {
       active.began = true;
       const pending: PendingTurn = {
         pauseId: crypto.randomUUID(), messageId: message?.id ?? null, reportTaskId: "taskId" in request ? request.taskId : null,
-        dispatchedTaskIds: [], skills: active.skills.map(({ scope, name, hash }) => ({ scope, name, hash }))
+        dispatchedTaskIds: [], skills: active.skills.map(({ scope, name, hash }) => ({ scope, name, hash })),
+        ...(active.report && active.keptAtStart && { keptQueued: active.keptAtStart })
       };
       const selection = session.leadState?.nextSelection ?? session.leadState?.selection;
       if (selection?.mode === "pinned") repo.models.setPendingTurn(session.id, pending);
@@ -852,7 +856,8 @@ export class LeadChatOrchestrator {
               requestAttachmentDirs,
               chargeAttachmentDirs: adapter.id !== "codex-cli",
               maxChars,
-              history
+              history,
+              keepLastRequest: handoffReason === CUT_OFF_REASON
             });
           }
         });

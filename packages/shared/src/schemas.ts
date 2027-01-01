@@ -1219,7 +1219,9 @@ export const PendingTurnSchema = z.strictObject({
   messageId: z.string().min(1).nullable(),
   reportTaskId: z.string().min(1).nullable(),
   dispatchedTaskIds: z.array(z.string().min(1)),
-  skills: z.array(SkillRefSchema.extend({ hash: z.string().min(1) }))
+  skills: z.array(SkillRefSchema.extend({ hash: z.string().min(1) })),
+  /** The message already waiting when a report turn began. The report does not send it. */
+  keptQueued: QueuedChatMessageSchema.optional()
 }).refine((turn) => (turn.messageId === null) !== (turn.reportTaskId === null));
 export type PendingTurn = z.infer<typeof PendingTurnSchema>;
 

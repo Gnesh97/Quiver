@@ -52,6 +52,8 @@ interface LeadHandoffInput {
   chargeAttachmentDirs?: boolean;
   maxChars?: number;
   history?: { messages: number; chars: number };
+  /** The last user message was cut off before any session saw it, so it goes in whole. */
+  keepLastRequest?: boolean;
 }
 
 export function buildLeadHandoffPrompt(input: LeadHandoffInput): string {
@@ -62,8 +64,9 @@ export function buildLeadHandoff(input: LeadHandoffInput) {
   const { chosen } = input.skills ?? {};
   let catalog = input.skills?.catalog;
   const limits = input.history ?? DEFAULT_HANDOFF_HISTORY;
+  const request = input.keepLastRequest ? input.messages.findLast(({ role }) => role === "user") : undefined;
   const history = input.messages.slice(Math.max(0, input.messages.length - limits.messages))
-    .map((m) => ({ line: `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, limits.chars)}`, dirs: m.attachmentDirs ?? [] }));
+    .map((m) => ({ line: `${m.role.toUpperCase()}: ${scrub(m.content).slice(0, m === request ? undefined : limits.chars)}`, dirs: m.attachmentDirs ?? [] }));
   const tasks = input.tasks.slice(-10)
     .map((t) => ({ line: `- ${t.id} [${t.status}] ${scrub(t.prompt).slice(0, 120)}`, dirs: t.attachmentDirs ?? [] }));
   const requestDirs = new Set(input.requestAttachmentDirs);
