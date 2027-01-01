@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getAdapter } from "@acp/adapters";
 import { isProcessAlive, killProcessTree, ProvidersConfigLoader, RoutingConfigLoader, WorktreeManager } from "@acp/core";
 import type { AdapterContract, AdapterRunInput, EvidenceBundlePayload, WsServerMessage } from "@acp/shared";
 import { openDatabase } from "../db/connection.js";
@@ -246,6 +247,42 @@ describe("Phase 2 orchestrator", () => {
     expect(h.repo.getTask(task.id)?.worktreePath).not.toBeNull();
   });
 
+  it("finishes a report task that changed nothing and keeps its folder", async () => {
+    const message = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } });
+    const h = setup([message("I will inspect the parser"), message("The parser skips blanks. test@example.com " + "x".repeat(5000)),
+      JSON.stringify({ type: "turn.completed" })], undefined, emptyEvidence);
+    h.adapter.parseLine = getAdapter("codex-cli").parseLine;
+    h.getDiff.mockResolvedValue("");
+    const { task, run } = await h.orchestrator.startTask(h.workspace, "explain README.md", { profile: "report" });
+    await waitFor(() => ["done", "failed"].includes(h.repo.getTask(task.id)!.status));
+    expect(h.repo.getTask(task.id)).toMatchObject({ status: "done", worktreePath: expect.any(String) });
+    expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
+    expect(h.verify).not.toHaveBeenCalled();
+    const answer = h.repo.getTaskRun(run.id)?.summary;
+    expect(answer).toMatch(/^The parser skips blanks\./);
+    expect(answer).not.toContain("test@example.com");
+    expect(answer?.length).toBeLessThanOrEqual(4000);
+  });
+
+  it.each([
+    ["claude-code", { type: "result", result: "Claude answer" }, "Claude answer"],
+    ["antigravity-cli", { event: "result", result: { status: "SUCCESS", response: "Antigravity answer" } }, "Antigravity answer"]
+  ] as const)("saves the %s final Report answer", async (provider, result, answer) => {
+    const h = setup([JSON.stringify(result)], undefined, emptyEvidence);
+    h.adapter.parseLine = getAdapter(provider).parseLine;
+    h.getDiff.mockResolvedValue("");
+    const { task, run } = await h.orchestrator.startTask(h.workspace, "explain README.md", { profile: "report" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "done");
+    expect(h.repo.getTaskRun(run.id)?.summary).toBe(answer);
+  });
+
+  it("verifies a report task that wrote a file", async () => {
+    const h = setup(["done"], undefined, emptyEvidence);
+    const { task } = await h.orchestrator.startTask(h.workspace, "write README.md", { profile: "report" });
+    await waitFor(() => h.repo.getTask(task.id)?.status === "ready_to_merge");
+    expect(h.verify).toHaveBeenCalledTimes(1);
+  });
+
   it("finishes a task in read-only permission mode that changed nothing", async () => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.getDiff.mockResolvedValue("");
@@ -258,7 +295,7 @@ describe("Phase 2 orchestrator", () => {
     expect(h.repo.listPortBases()).toEqual([]);
   }, 20_000);
 
-  it("asks instead of failing when the run could write to an attached folder, and never offers a merge", async () => {
+  it.each(["quick_fix", "report"] as const)("verifies %s with writable attachments and requires approval without a merge", async (profile) => {
     const h = setup(["done"], undefined, emptyEvidence);
     h.getDiff.mockResolvedValue("");
     // The real path: a folder reached through a link (/var on macOS) is skipped.
@@ -267,10 +304,11 @@ describe("Phase 2 orchestrator", () => {
     h.repo.updateWorkspaceAttachedFolders(h.workspace.id, [{ id: "notes", label: "Notes", path: notes, access: "read-write" }]);
     (h.adapter as { id: string }).id = "claude-code";
     const workspace = h.repo.getWorkspace(h.workspace.id)!;
-    const { task } = await h.orchestrator.startTask(workspace, "write the notes");
+    const { task } = await h.orchestrator.startTask(workspace, "write the notes", { profile });
     expect(h.builds[0]?.writableDirs).toEqual([notes]);
     h.repo.updateWorkspaceAttachedFolders(workspace.id, []);
-    await waitFor(() => ["failed", "needs_approval"].includes(h.repo.getTask(task.id)!.status));
+    await waitFor(() => ["done", "failed", "needs_approval"].includes(h.repo.getTask(task.id)!.status));
+    expect(h.verify).toHaveBeenCalledTimes(1);
     expect(h.repo.getTask(task.id)?.status).toBe("needs_approval");
     expect(h.repo.getTask(task.id)?.failureCode).toBeUndefined();
     await h.orchestrator.resolveInboxItem(h.repo.listInboxItems({ taskId: task.id, status: "pending" })[0]!.id, "approved");

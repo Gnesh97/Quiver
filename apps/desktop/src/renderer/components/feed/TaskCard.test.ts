@@ -25,3 +25,8 @@ it("shows who ran a task and keeps the actions of one that ran", () => {
   expect(html).toContain("View changes");
   expect(html).toContain("Summarize in chat");
 });
+
+it("shows a refused command on one warning line with the full text in its title", () => {
+  const html = render({ status: "done", denied: { target: "git push", reason: "Permission refused.", count: 2 } });
+  expect(html).toMatch(/<p class="(?=[^"]*\btruncate\b)(?=[^"]*\btext-attention\b)[^"]*" title="Blocked: git push\. Permission refused\. \(\+1 more\)">Blocked: git push\. Permission refused\. \(\+1 more\)<\/p>/);
+});

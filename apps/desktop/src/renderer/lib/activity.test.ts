@@ -89,6 +89,16 @@ describe("activityRows", () => {
     expect(out.map((row) => row.text)).toEqual(["Added skill: bug-fix", "Done.", "Used skill: bug-fix"]);
   });
 
+  it("shows a refused command as an error", () => {
+    const event: Event = {
+      id: 1, runId: "r1", taskId: "task-1", type: "run.denied", logOffset: null, createdAt: "2026-01-01T00:00:00Z",
+      payload: { summary: "git push: Permission refused" }
+    };
+    expect(activityRows(runs, {}, [event])).toMatchObject([
+      { kind: "error", text: "Blocked: git push: Permission refused", ok: false }
+    ]);
+  });
+
   it("keeps the short final answer visible when a skill-use notice follows it", () => {
     const checks = ["pnpm typecheck", "pnpm test", "pnpm build"].map((command) =>
       JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, exit_code: 0 } }));

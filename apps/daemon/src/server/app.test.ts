@@ -1589,8 +1589,21 @@ describe("Daemon Phase 3A routes", () => {
     expect((await f.send("POST", `${url}/messages`, { content: "two" })).status).toBe(409);
     const task = f.repo.createTask({ workspaceId: f.workspace.id, prompt: "p" });
     expect((await f.send("POST", `${url}/summarize-task`, { taskId: task.id })).status).toBe(409);
-    fs.writeFileSync(release, "");
+    const query = new URLSearchParams({
+      workspaceId: f.workspace.id, chatSessionId: session.id, runId: f.leadChat.attemptId(session.id)!
+    });
+    const token = scopeMcpToken("l".repeat(48), query);
+    const request = f.app.request(`http://127.0.0.1:4000/mcp/lead?${query}`, {
+      method: "POST",
+      headers: { ...f.headers, Authorization: `Bearer ${token}`, Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+    });
+    const listed = await Promise.resolve(request).finally(() => fs.writeFileSync(release, ""));
     expect((await first).status).toBe(200);
+    expect(listed.status).toBe(200);
+    const { result } = (await listed.json()) as { result: { tools: { name: string }[] } };
+    expect(result.tools).toHaveLength(18);
+    expect(result.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["read_task_activity", "read_task_output"]));
     expect((await f.send("POST", `${url}/stop`)).status).toBe(404);
     f.db.close();
   });
@@ -1620,7 +1633,7 @@ describe("Daemon Phase 3A routes", () => {
       });
       expect(init.result).toMatchObject({ serverInfo: { name: "acp-lead-mcp-server" } });
       const listed = await rpc(2, "tools/list", {});
-      expect((listed.result.tools as unknown[]).length).toBe(16);
+      expect((listed.result.tools as unknown[]).length).toBe(18);
       await rpc(3, "tools/call", { name: "memory_add", arguments: { kind: "note", title: "via bridge", content: "c" } });
       expect(f.repo.listMemoryItems(f.workspace.id).map((i) => i.title)).toEqual(["via bridge"]);
       const rawList = (url: URL) => f.app.request(url, {

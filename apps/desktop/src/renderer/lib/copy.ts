@@ -1,5 +1,5 @@
 import { modelName } from "./model-picker";
-import type { RanWith, TaskFailure, BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
+import type { RanWith, TaskDenied, TaskFailure, BranchRebaseStatus, ChatMessage, PermissionMode, ProviderState, SkillScope, TaskStatus, skillBudget } from "@acp/shared";
 import type { UpdateState } from "../../main/update-state";
 
 const permissionModes = {
@@ -48,6 +48,10 @@ export function failureText({ failureReason, failureFiles, failureFileCount = 0 
   if (!failureFiles?.length) return failureReason;
   const more = failureFileCount - failureFiles.length;
   return `${failureReason} Affected: ${failureFiles.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+}
+
+export function deniedText({ target, reason, count }: TaskDenied): string {
+  return `Blocked: ${target}${target.endsWith(".") ? "" : "."} ${reason}${count > 1 ? ` (+${count - 1} more)` : ""}`;
 }
 
 export function ranWithText({ provider, accountLabel, model }: Partial<RanWith>): string | null {

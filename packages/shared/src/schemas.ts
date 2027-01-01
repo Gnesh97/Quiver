@@ -221,6 +221,14 @@ export const TaskFailureSchema = z.object({
 });
 export type TaskFailure = z.infer<typeof TaskFailureSchema>;
 
+/** A command or path the CLI refused during the latest run. */
+export const TaskDeniedSchema = z.object({
+  target: z.string(),
+  reason: z.string(),
+  count: z.number().int().min(1)
+});
+export type TaskDenied = z.infer<typeof TaskDeniedSchema>;
+
 /** Who the latest run really ran on, also when the task was left to Auto. */
 export const RanWithSchema = z.object({
   provider: z.string(),
@@ -361,7 +369,8 @@ export const TaskProfileIdSchema = z.enum([
   "quick_fix",
   "spec_feature",
   "deep_debug",
-  "cross_review"
+  "cross_review",
+  "report"
 ]);
 export type TaskProfileId = z.infer<typeof TaskProfileIdSchema>;
 
@@ -635,6 +644,7 @@ export const TaskSchema = z.object({
   ...TaskFailureSchema.partial().shape,
   ...RanWithSchema.partial().shape,
   selectionState: SelectionStateSchema.optional(),
+  denied: TaskDeniedSchema.optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   prompt: z.string().min(1),
@@ -744,6 +754,7 @@ export const EventTypeSchema = z.enum([
   "run.started",
   "run.output",
   "run.tool",
+  "run.denied",
   "run.error",
   "run.handoff",
   "run.steered",
