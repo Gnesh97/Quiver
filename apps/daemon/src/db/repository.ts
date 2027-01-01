@@ -779,6 +779,12 @@ export class DaemonRepository {
     return this.selectTasks("WHERE t.id = ?", "t.id", id)[0] ?? null;
   }
 
+  appendTaskPrompt(id: string, note: string): void {
+    const result = this.db.prepare("UPDATE tasks SET prompt = prompt || ?, updated_at = ? WHERE id = ? AND status = 'queued'")
+      .run(`\n\nAdditional instruction:\n${note}`, new Date().toISOString(), id);
+    if (!result.changes) throw Object.assign(new Error("The task already moved on. Send the note again."), { code: "CONFLICT" });
+  }
+
   listQueuedDagTasks(): Task[] {
     return this.selectTasks("WHERE t.status = 'queued' AND t.spec_artifact_id IS NOT NULL", "t.created_at ASC, t.rowid ASC");
   }

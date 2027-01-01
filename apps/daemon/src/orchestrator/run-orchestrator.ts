@@ -524,6 +524,16 @@ const AGY_HINT = "# Files\nRead, search and list files with your file tools, not
 const testHint = (commands: string[]): string =>
   `# Commands\nYou may run these without asking. Type each one exactly, alone, with no pipe, redirect or cd:\n${commands.map((c) => `- ${c}`).join("\n")}`;
 
+function launchHints(context: RunContext, workspace: Workspace) {
+  const { adapter, profile, permissionMode } = context;
+  const agy = adapter.id === "antigravity-cli";
+  const testCommands = profile === "cross_review" || (agy && permissionMode === "ask") || adapter.id === "codex-cli"
+    ? [] : approvedVerifyCommands(workspace);
+  const coreHint = [agy && AGY_HINT, testCommands.length > 0 && testHint(testCommands)]
+    .filter(Boolean).map((block) => `\n\n${block}`).join("");
+  return { testCommands, coreHint };
+}
+
 const conflict = (message: string): Error => Object.assign(new Error(message), { code: "CONFLICT" });
 
 function inboxConflict(): Error {
@@ -1369,23 +1379,116 @@ export class RunOrchestrator {
   }
 
   private steerable(taskId: string): ActiveRun {
-    if (this.transitioning.has(taskId)) throw new Error(`Task ${taskId} is already in transition`);
+    if (this.transitioning.has(taskId)) throw conflict(`Task ${taskId} is already in transition`);
     const active = this.activeByTask.get(taskId);
     if (!active || active.stopMode !== "none") throw new Error(`Task ${taskId} has no active run to steer`);
     return active;
   }
 
+  /** The frozen skills a waiting task starts with. */
+  private async queuedSkills(taskId: string): Promise<FrozenSkill[]> {
+    const workspace = this.deps.repo.getTaskWorkspace(this.deps.repo.getTask(taskId)!);
+    if (!this.deps.skills || !workspace) return [];
+    return (await this.deps.skills.pinned(this.deps.repo.skills.listTaskSkills(taskId), workspace)).skills;
+  }
+
+  /** The CLIs a waiting task can start with, as far as its saved choice says. Empty when Auto still decides. */
+  private queuedAdapters(taskId: string): string[] {
+    const { nextSelection, selection } = this.deps.repo.models.readTask(taskId);
+    const choice = nextSelection ?? selection;
+    const start = this.deps.repo.models.queuedStart(taskId);
+    const accounts = choice.mode === "pinned"
+      ? [choice.primary.accountId, choice.fallback?.accountId]
+      : [start?.membershipId];
+    const adapters = accounts.flatMap((id) => (id && this.deps.providerPool?.getMembership(id)?.adapter) || []);
+    return adapters.length ? adapters : start?.provider ? [start.provider] : [];
+  }
+
+  /** A first prompt that is too long is cut at the end, where the notes are, so refuse a note that would not arrive. */
+  private requireQueuedNoteFits(taskId: string, note: string, skills: FrozenSkill[]): void {
+    const task = this.deps.repo.getTask(taskId);
+    const workspace = task && this.deps.repo.getTaskWorkspace(task);
+    if (!task || !workspace) return;
+    const profile = task.profile ?? "quick_fix";
+    const saved = `${task.prompt}\n\nAdditional instruction:\n${note}`;
+    const { text, dirs } = expandAttachmentRefs(saved, this.deps.dataDir, workspace.id);
+    const commands = profile === "cross_review" ? [] : approvedVerifyCommands(workspace);
+    const required = [TASK_PROFILES[profile].promptPrefix + text, selectedBlock(skills)].filter(Boolean).join("\n\n");
+    const ask = this.deps.repo.models.queuedStart(taskId)?.permissionMode === "ask";
+    // What the launch adds for that CLI: Codex gets no test hint and no folder arguments.
+    const extra = (adapter: string) => adapter === "codex-cli" ? 0 : attachmentArgvCost(dirs) +
+      promptCost([adapter === "antigravity-cli" ? AGY_HINT : "", commands.length && !(adapter === "antigravity-cli" && ask) ? testHint(commands) : ""]
+        .filter(Boolean).map((block) => `\n\n${block}`).join(""));
+    const adapters = this.queuedAdapters(taskId);
+    const overhead = Math.max(...(adapters.length ? adapters : ["claude-code"]).map(extra));
+    // The skill allowance counts the saved text, as the start does.
+    const overBudget = skills.length > 0 && skillBudget({ profile, task: saved, skills }).over;
+    if (overBudget || promptCost(required) + overhead > MAX_PROMPT_CHARS) {
+      throw conflict("The note does not fit in this waiting task's prompt. Shorten the note.");
+    }
+  }
+
+  /** A new session gets the note and the chosen skills together. Checked before the running one is stopped. */
+  private requireHandoffNoteFits(active: ActiveRun, note: string, skills: FrozenSkill[], selection?: ModelSelection): void {
+    const chosen = selectedBlock(skills);
+    if (!chosen) return;
+    const { taskId, workspace, rawPrompt, modelChoice } = active.context;
+    const stored = this.deps.repo.models.readTask(taskId);
+    const pick = this.workerPick(selection ? { ...stored, nextSelection: selection } : stored);
+    let next = active.context;
+    if (pick.kind !== "auto") {
+      next = { ...next, adapter: this.resolveAdapter(pick.membership.adapter), membership: pick.membership, model: pick.target.model };
+    }
+    // Leaving a pinned model routes again, so that session is not resumed either.
+    const repicked = pick.kind === "auto" && modelChoice?.pick.kind === "ready";
+    if (!repicked && this.resumeSession(next, this.deps.repo.getTaskRun(active.runId) ?? undefined)) return;
+    const expanded = expandAttachmentRefs(note, this.deps.dataDir, workspace.id);
+    const dirs = [...expandAttachmentRefs(rawPrompt, this.deps.dataDir, workspace.id).dirs, ...expanded.dirs];
+    const overhead = next.adapter.id === "codex-cli" ? 0
+      : promptCost(launchHints(next, workspace).coreHint) + attachmentArgvCost([...new Set(dirs)]);
+    if (promptCost(expanded.text) + overhead > roomBefore(chosen) - 2 * CUT_MARK) {
+      throw conflict("The note and the selected skills do not fit in a new session. Shorten the note.");
+    }
+  }
+
   /** `skills` are added to the task. A later handoff needs all of its skills, so all of them must fit. */
-  async steerTask(taskId: string, instruction: string, skills: SkillRef[] = [], selection?: ModelSelection): Promise<{ runId: string }> {
-    let active = this.steerable(taskId);
+  async steerTask(taskId: string, instruction: string, skills: SkillRef[] = [], selection?: ModelSelection): Promise<{ runId: string | null }> {
+    const { repo } = this.deps;
+    if (this.deletingTasks.has(taskId)) throw conflict("The task is being deleted.");
+    if (repo.getTask(taskId)?.status === "queued" && !this.transitioning.has(taskId) && !this.activeByTask.has(taskId)) {
+      if (skills.length || selection) throw conflict("Skills and models can be changed once the task starts.");
+      // Await only for a task with skills: without one the note is saved before the caller continues.
+      const frozen = repo.skills.listTaskSkills(taskId).length ? await this.queuedSkills(taskId) : [];
+      // Read after that await: another note or the scheduler may have moved the task on.
+      // The scheduler reads the prompt and registers its transition synchronously.
+      if (this.transitioning.has(taskId) || this.activeByTask.has(taskId)) throw conflict("The task already moved on. Send the note again.");
+      this.requireQueuedNoteFits(taskId, instruction, frozen);
+      const { task, event } = repo.runInTransaction(() => {
+        repo.appendTaskPrompt(taskId, instruction);
+        const event = repo.appendEvent({ taskId, runId: null, type: "run.steered", payload: { summary: instruction }, logOffset: null });
+        return { task: repo.getTask(taskId)!, event };
+      });
+      this.broadcast({ kind: "task.updated", task });
+      this.broadcast({ kind: "event", event });
+      return { runId: null };
+    }
+
+    const active = this.steerable(taskId);
     let addedSkills: FrozenSkill[] = [];
     const withAdded = <T extends SkillRef>(known: T[]) => mergeByName<T | FrozenSkill>(known, addedSkills);
     if (skills.length && this.deps.skills) {
       // Before the run is stopped, so that a refusal changes nothing.
       const { workspace, profile, rawPrompt, steering, skills: known } = active.context;
       addedSkills = await this.deps.skills.resolve(skills, workspace);
+      if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
+      this.steerable(taskId);
       if (skillBudget({ profile, task: [rawPrompt, ...steering, instruction].join("\n"), skills: withAdded(known) }).over) throw skillsDoNotFit("Remove one or shorten the note");
-      active = this.steerable(taskId);
+    }
+    if (active.context.skills.length || addedSkills.length) {
+      const known = await this.taskSkills(active.context) ?? active.context.skills;
+      if (this.activeByTask.get(taskId)?.runId !== active.runId) throw conflict("The task already moved on. Send the note again.");
+      this.steerable(taskId);
+      this.requireHandoffNoteFits(active, instruction, withAdded(known) as FrozenSkill[], selection);
     }
 
     return this.withTransition(taskId, async () => {
@@ -2082,12 +2185,7 @@ export class RunOrchestrator {
     const preparePrompt = () => {
       // Read again: the user may have changed folder access or command approval since the task started.
       const currentWorkspace = repo.getTaskWorkspace(repo.getTask(taskId)!) ?? workspace;
-      const testCommands = readOnly || agyReadOnly || adapter.id === "codex-cli" ? []
-        : approvedVerifyCommands(currentWorkspace);
-      const coreHint = [
-        adapter.id === "antigravity-cli" && AGY_HINT,
-        testCommands.length > 0 && testHint(testCommands)
-      ].filter(Boolean).map((block) => `\n\n${block}`).join("");
+      const { testCommands, coreHint } = launchHints(context, currentWorkspace);
       const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, workspace.id);
       const { text: promptText, dirs } = expand(request.promptText);
       const requiredText = request.requiredPromptText && expand(request.requiredPromptText).text;
@@ -3406,9 +3504,9 @@ export class RunOrchestrator {
   }
 
   private async handoffPrompt(context: RunContext, recentLines: string[], reason: string, reserve = 0): Promise<Required<Pick<LaunchRequest, "promptText" | "catalog" | "attachmentDirs">>> {
+    const task = this.deps.repo.getTask(context.taskId);
     let diff: string;
     try {
-      const task = this.deps.repo.getTask(context.taskId);
       diff = await this.deps.worktreeManager.getDiff(context.worktreePath, taskDiffBase(task, context.workspace.mainBranch));
     } catch {
       diff = "(diff unavailable; inspect the worktree directly)";
@@ -3418,7 +3516,13 @@ export class RunOrchestrator {
     const expand = (text: string) => expandAttachmentRefs(text, this.deps.dataDir, context.workspace.id);
     const original = expand(context.rawPrompt);
     const steering = context.steering.map(expand);
+    const attachmentDirs = [...original.dirs, ...steering.flatMap(note => note.dirs)];
+    const workspace = task && this.deps.repo.getTaskWorkspace(task) || context.workspace;
+    const overhead = steering.length && context.adapter.id !== "codex-cli"
+      ? promptCost(launchHints(context, workspace).coreHint) + attachmentArgvCost([...new Set(attachmentDirs)])
+      : 0;
     const promptText = buildCleanHandoffPrompt({
+      overhead,
       originalPrompt: original.text,
       diff: scrubSecretsAndPii(diff).text,
       recentLines: recentLines.map((line) => scrubSecretsAndPii(line).text),
@@ -3434,7 +3538,7 @@ export class RunOrchestrator {
           ? "Do not edit files. This task is a read-only cross-review."
           : undefined
     });
-    return { promptText, catalog, attachmentDirs: [...original.dirs, ...steering.flatMap(note => note.dirs)] };
+    return { promptText, catalog, attachmentDirs };
   }
 
   setTaskStatus(taskId: string, status: Task["status"]): void {

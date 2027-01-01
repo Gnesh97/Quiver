@@ -18,8 +18,10 @@ export interface CleanHandoffInput {
   chosenSkills?: string;
   catalog?: string;
   skills?: string;
-  /** Room that the caller needs after the chosen skills; the reason and the notes give up at most half of theirs for it. */
+  /** Room that the caller needs after the chosen skills; the reason and older notes give up at most half of theirs for it. */
   reserve?: number;
+  /** CLI hints and attachment arguments that also count against the prompt limit. */
+  overhead?: number;
 }
 
 /** Room for the headings around the parts, and for the mark that a cut leaves. */
@@ -33,17 +35,19 @@ export const roomBefore = (chosen: string): number => Math.max(0, MAX_PROMPT_CHA
 export const fit = (text: string, room: number): string =>
   promptCost(text) <= room ? text : clampCliPrompt(text, room - CUT_MARK);
 
-/** The task keeps its place first, as it was checked to fit beside the skills; the reason and the notes share the rest. */
-function fitBefore(chosen: string, task: string, reason: string, notes: string[], reserve: number): { task: string; reason: string; notes: string[] } {
-  const room = roomBefore(chosen);
-  task = fit(task, room);
+/** Keep the latest instruction whole before allocating space to the task and older notes. */
+function fitBefore(input: CleanHandoffInput): { task: string; reason: string; notes: string[] } {
+  const newest = input.steering?.at(-1) ?? "";
+  let older = input.steering?.slice(0, -1) ?? [];
+  const room = Math.max(0, roomBefore(input.chosenSkills ?? "") - promptCost(newest) - (input.overhead ?? 0));
+  const reasonRoom = newest ? Math.min(promptCost(input.reason), 2 * CUT_MARK) : 0;
+  const task = fit(input.originalPrompt, Math.max(0, room - reasonRoom));
   const free = Math.max(0, room - promptCost(task));
-  const rest = free - Math.min(reserve, free / 2);
-  reason = fit(reason, Math.max(rest / 2, rest - promptCost(notes.join("\n"))));
+  const rest = free - Math.min(input.reserve ?? 0, free / 2);
+  const reason = fit(input.reason, Math.max(rest / 2, rest - promptCost(older.join("\n"))));
   const forNotes = Math.max(0, rest - promptCost(reason));
-  // The newest note counts most.
-  while (notes.length > 1 && promptCost(notes.join("\n")) > forNotes) notes = notes.slice(1);
-  return { task, reason, notes: notes.map((note) => fit(note, forNotes)) };
+  while (older.length && promptCost(older.join("\n")) > forNotes) older = older.slice(1);
+  return { task, reason, notes: newest ? [...older, newest] : older };
 }
 
 export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
@@ -57,10 +61,9 @@ export function buildCleanHandoffPrompt(input: CleanHandoffInput): string {
       .map((line) => line.slice(0, MAX_TAIL_LINE_CHARS))
       .join("\n") || "(no recent output)";
 
-  const whole = { task: input.originalPrompt, reason: input.reason, notes: input.steering ?? [] };
-  const { task, reason, notes } = input.chosenSkills
-    ? fitBefore(input.chosenSkills, whole.task, whole.reason, whole.notes, input.reserve ?? 0)
-    : whole;
+  const { task, reason, notes } = input.chosenSkills || input.steering?.length
+    ? fitBefore(input)
+    : { task: input.originalPrompt, reason: input.reason, notes: [] };
   const parts = [
     "# Clean Handoff Context",
     `Reason: ${reason}`,

@@ -495,6 +495,15 @@ describe("MCP HTTP server", () => {
     expect((await call("lead", "acp_steer_task", { taskId: own.id, instruction: "go" })).data).toEqual({ ok: true, runId: "run_2" });
   });
 
+  it("limits steering instructions to 4000 characters and returns a null run for a queued task", async () => {
+    const task = repo.createTask({ workspaceId: wsA, prompt: "fix it", queuedStart: {} });
+    orchestrator.steerTask.mockResolvedValue({ runId: null });
+    const steer = (instruction: string) => call("lead", "acp_steer_task", { taskId: task.id, instruction });
+    expect((await steer("x".repeat(4001))).isError).toBe(true);
+    expect(orchestrator.steerTask).not.toHaveBeenCalled();
+    expect((await steer("x".repeat(4000))).data).toEqual({ ok: true, runId: null });
+  });
+
   it("returns the latest artifact only for tasks of the scoped workspace", async () => {
     const own = repo.createTask({ workspaceId: wsA, prompt: "private prompt" });
     const foreign = repo.createTask({ workspaceId: wsB, prompt: "b" });

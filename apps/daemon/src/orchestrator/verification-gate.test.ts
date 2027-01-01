@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AcpProjectConfigSchema, type AdapterContract, type AdapterRunInput, type DiffComment, type ProviderMembershipConfig, type Task, type Workspace } from "@acp/shared";
+import { AcpProjectConfigSchema, promptCost, type AdapterContract, type AdapterRunInput, type DiffComment, type ProviderMembershipConfig, type Task, type Workspace } from "@acp/shared";
 import { getAdapter } from "@acp/adapters";
 import { buildDiffCommentPrompt } from "./diff-comment-prompt.js";
 import { buildCleanHandoffPrompt } from "./clean-handoff.js";
@@ -34,6 +34,20 @@ describe("VerificationGate", () => {
     const comment = { externalId: null, filePath: "a.txt", startLine: 1, endLine: 1, codeSnippet: "",
       body: "Rename it." } as DiffComment;
     expect(clampCliPrompt(buildDiffCommentPrompt(comment, "a".repeat(30_000)))).toContain("Rename it.");
+  });
+
+  it.each(["", "# Selected skills\nKeep this skill"])("keeps the latest note with a long task and chosen skills %j", (chosenSkills) => {
+    const newest = '"\\'.repeat(1_990) + "end of note";
+    const result = clampCliPrompt(buildCleanHandoffPrompt({
+      originalPrompt: "task ".repeat(6_000), reason: "User steering", diff: "+x", recentLines: [],
+      steering: ["older note ".repeat(100), newest], chosenSkills, constraints: "Read only."
+    }));
+    expect(promptCost(result)).toBeLessThanOrEqual(24_000);
+    expect(result).toContain("## Original Task\ntask ");
+    expect(result).toContain("Read only.");
+    expect(result).toContain(newest);
+    if (chosenSkills) expect(result).toContain(chosenSkills);
+    expect(result).not.toContain("older note");
   });
 
   it("cuts everything else before the end of a chosen skill", () => {
